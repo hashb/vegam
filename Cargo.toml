@@ -1,37 +1,40 @@
 [package]
 name = "vegam"
-# Kept in step with [project].version in pyproject.toml by scripts/release.py.
-version = "0.0.1"
-edition = "2024"
-rust-version = "1.85"
-description = "Jerk-limited time-optimal path parameterization (TOPP)"
-license = "Apache-2.0"
+version = "0.0.2"
+edition = "2021"
+rust-version = "1.88"
+description = "Jerk-limited time-optimal path parameterization for robot motion"
+license = "MIT OR Apache-2.0"
+homepage = "https://hashb.github.io/vegam/"
 repository = "https://github.com/hashb/vegam"
-readme = "README.md"
-keywords = ["robotics", "trajectory", "motion-planning", "topp", "jerk"]
-categories = ["science::robotics", "api-bindings"]
-build = "rust/build.rs"
-# The crate lives at the repository root so the published package can bundle
-# the C++ sources; only these files go into it.
+keywords = ["robotics", "motion-planning", "trajectory", "toppra", "jerk"]
+categories = ["science::robotics", "algorithms"]
+build = "bindings/rust/build.rs"
+links = "vegam"
 include = [
-    "/Cargo.toml",
-    "/LICENSE",
-    "/README.md",
-    "/include/**",
-    "/src/vegam.cpp",
-    "/rust/**",
+    "/bindings/rust/**", "/examples/*.rs", "/tests/rust/**",
+    "/examples/ur5e/ur5e.urdf", "/examples/ur5e/LICENSE",
+    "/CMakeLists.txt", "/cmake/**", "/include/**", "/src/**", "/VERSION",
+    "/LICENSE-APACHE", "/LICENSE-MIT", "/NOTICE", "/README.md", "/docs/rust.md",
 ]
-autobins = false
-autoexamples = false
-autotests = false
-autobenches = false
 
 [lib]
-path = "rust/src/lib.rs"
+path = "bindings/rust/lib.rs"
 
 [[test]]
-name = "api"
-path = "rust/tests/api.rs"
+name = "planner"
+path = "tests/rust/planner.rs"
+
+[dependencies]
+cxx = "1.0"
 
 [build-dependencies]
-cc = "1.2"
+cmake = "0.1"
+cxx-build = "1.0"
+
+# Used only by the UR5e example.
+[dev-dependencies]
+phyz-math = "0.4.1"
+phyz-model = "0.4.1"
+phyz-rigid = "0.4.1"
+phyz-urdf = "0.4.1"

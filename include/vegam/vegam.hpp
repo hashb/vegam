@@ -1,35 +1,61 @@
-#pragma once
+#ifndef VEGAM_VEGAM_HPP
+#define VEGAM_VEGAM_HPP
 
-#include <stdexcept>
+#include <limits>
+#include <memory>
 #include <vector>
+
+#include <Eigen/Core>
+
+#include <vegam/log.hpp>
 
 namespace vegam {
 
-/// Thrown by API entry points that are not implemented yet.
-class NotImplementedError : public std::logic_error {
-public:
-    using std::logic_error::logic_error;
-};
+using value_type = double;  ///< Floating-point type of all computations.
+/// Positive infinity, for unbounded limits.
+constexpr value_type infty = std::numeric_limits<value_type>::infinity();
 
-/// Per-joint kinematic limits. Each vector has one entry per joint.
-struct Limits {
-    std::vector<double> max_velocity;
-    std::vector<double> max_acceleration;
-    std::vector<double> max_jerk;
-};
+using Vector = Eigen::Matrix<value_type, Eigen::Dynamic, 1>;  ///< Dynamic-size column vector.
+using Matrix = Eigen::Matrix<value_type, Eigen::Dynamic, Eigen::Dynamic>;  ///< Dynamic matrix.
 
-/// A time-parameterized trajectory sampled at discrete times.
-struct Trajectory {
-    std::vector<double> times;                   ///< Sample times [s], increasing.
-    std::vector<std::vector<double>> positions;  ///< Joint positions per sample.
+using Vectors = std::vector<Vector>;   ///< Sequence of vectors (one per sample).
+using Matrices = std::vector<Matrix>;  ///< Sequence of matrices (one per sample).
 
-    /// Total duration [s]; 0 for an empty trajectory.
-    double duration() const;
-};
+/// [lower, upper] bound of a scalar variable.
+using Bound = Eigen::Matrix<value_type, 1, 2>;
+using Bounds = std::vector<Bound>;  ///< Sequence of bounds (one per gridpoint).
 
-/// Compute a jerk-limited time-optimal parameterization of the path through
-/// `waypoints` (one row per waypoint, one column per joint).
-Trajectory parameterize(const std::vector<std::vector<double>>& waypoints,
-                        const Limits& limits);
+class LinearConstraint;
+using LinearConstraintPtr = std::shared_ptr<const LinearConstraint>;  ///< Shared constraint.
+using LinearConstraintPtrs = std::vector<LinearConstraintPtr>;        ///< Constraints of a problem.
+namespace constraint {
+class JointVelocity;
+class JointAcceleration;
+class JointTorque;
+class JointTorqueRate;
+class JointJerk;
+class ToolVelocity;
+class ToolAcceleration;
+class ToolJerk;
+class ToolVelocityNorm;
+class ToolAccelerationNorm;
+class ToolJerkNorm;
+}  // namespace constraint
+
+class GeometricPath;
+using GeometricPathPtr = std::shared_ptr<GeometricPath>;  ///< Shared path.
+
+class PiecewisePolyPath;
+using PiecewisePolyPathPtr =
+    std::shared_ptr<PiecewisePolyPath>;  ///< Shared piecewise polynomial path.
+
+class Parameterizer;
+using ParameterizerPtr = std::shared_ptr<Parameterizer>;  ///< Shared trajectory.
+
+class PathParameterizationAlgorithm;
+/// Shared algorithm.
+using PathParameterizationAlgorithmPtr = std::shared_ptr<PathParameterizationAlgorithm>;
 
 }  // namespace vegam
+
+#endif  // VEGAM_VEGAM_HPP

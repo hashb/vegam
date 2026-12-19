@@ -1,101 +1,97 @@
 name: Rust crate
 
+# Packages the vegam crate and builds it from the package, and, when run by
+# hand (Actions > Rust crate > Run workflow) with "Release version" set (on
+# main): checks that every version number matches it, that CI passed on this
+# commit, that the crates.io version does not exist yet and that the tag does
+# not exist or is on this commit, and that `cargo publish --dry-run` succeeds.
+# Only then does it push the tag v<version> (unless wheels.yml already did)
+# and publish to crates.io (after approval in the crates-io environment).
+# Python wheels are published by wheels.yml; both use release-checks.yml and
+# release-tag.yml. Pushing a tag does not publish anything: see "Releasing"
+# in CONTRIBUTING.md.
+#
+# Publishing uses crates.io trusted publishing (no API token): see
+# "Releasing" in CONTRIBUTING.md for the one-time setup on crates.io.
+
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-  release:
-    types: [published]
+    inputs:
+      release:
+        description: Release version to tag and publish to crates.io
+        type: string
+        default: ""
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
+  group: rust-crate-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  test:
-    name: Test on ${{ matrix.os }} (${{ matrix.toolchain }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - ubuntu-latest      # linux x86_64, gcc
-        toolchain: [stable]
-        include:
-          - os: ubuntu-latest
-            toolchain: "1.85"  # rust-version in Cargo.toml
-    steps:
-      - uses: actions/checkout@v5
+  check:
+    name: Release checks
+    uses: ./.github/workflows/release-checks.yml
+    permissions:
+      contents: read
+      actions: read  # CI runs of this commit
+    with:
+      release: ${{ inputs.release }}
+      registry: crates-io
 
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ matrix.toolchain }}
-
-      - uses: Swatinem/rust-cache@v2
-
-      - run: cargo test --all-targets
-
-      - run: cargo test --doc
-
-  lint:
-    name: Lint and package
+  crate:
+    name: Rust crate (cargo publish --dry-run)
+    needs: check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Eigen
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+      - name: Ensure Rust 1.94+
+        run: |
+          if ! rustc --version | grep -Eq 'rustc (1\.(9[4-9]|[1-9][0-9]{2})|[2-9]\.)'; then
+            rustup update stable --no-self-update
+          fi
+      - name: Package the crate and build it from the package
+        run: cargo publish --dry-run
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-
-      - uses: Swatinem/rust-cache@v2
-
-      - run: cargo fmt --check
-
-      - run: cargo clippy --all-targets -- -D warnings
-
-      - name: Check docs
-        run: cargo doc --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-
-      # Builds the crate from the packaged tarball, catching files missing
-      # from `include` in Cargo.toml.
-      - run: cargo package
+  tag:
+    name: Release tag
+    needs: crate
+    if: inputs.release != ''
+    uses: ./.github/workflows/release-tag.yml
+    permissions:
+      contents: write
+    with:
+      release: ${{ inputs.release }}
 
   publish:
     name: Publish to crates.io
-    needs: [test, lint]
+    needs: tag
     runs-on: ubuntu-latest
-    if: github.event_name == 'release' && github.event.action == 'published'
     environment:
       name: crates-io
       url: https://crates.io/crates/vegam
     permissions:
       id-token: write  # trusted publishing
     steps:
-      - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      # Tags use the Python spelling (v1.2.0rc1); the crate uses semver
-      # (1.2.0-rc.1). See scripts/release.py.
-      - name: Check the tag matches the crate version
-        shell: bash
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Eigen
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+      - name: Ensure Rust 1.94+
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
-          expected=$(echo "$version" | sed -E 's/-alpha\./a/; s/-beta\./b/; s/-rc\./rc/')
-          if [ "v$expected" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Cargo.toml version $version does not match tag $GITHUB_REF_NAME"
-            exit 1
+          if ! rustc --version | grep -Eq 'rustc (1\.(9[4-9]|[1-9][0-9]{2})|[2-9]\.)'; then
+            rustup update stable --no-self-update
           fi
-
-      - uses: rust-lang/crates-io-auth-action@v1
+      # Verify (package and build from the package) before getting the
+      # token, which expires after 30 minutes, then upload what was verified.
+      - name: Package the crate and build it from the package
+        run: cargo publish --dry-run
+      - name: Get a crates.io token by trusted publishing
         id: auth
-
-      - run: cargo publish
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9  # v1.0.6
+      - name: Publish vegam to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --no-verify

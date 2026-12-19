@@ -1,0 +1,98 @@
+name: Docs
+
+# Builds the documentation (docs/, Sphinx) and publishes it on GitHub Pages:
+# on pushes to main that change what the documentation is built from, or when
+# started by hand (Actions > Docs > Run workflow). Pull requests that change
+# those files only build it (warnings are errors), so a broken build is caught
+# before it reaches main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "include/**"
+      - "src/**"
+      - "bindings/**"
+      - "python/**"
+      - "examples/**"
+      - "README.md"
+      - "CMakeLists.txt"
+      - "VERSION"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "include/**"
+      - "src/**"
+      - "bindings/**"
+      - "python/**"
+      - "examples/**"
+      - "README.md"
+      - "CMakeLists.txt"
+      - "VERSION"
+      - ".github/workflows/docs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deployment at a time; a newer push replaces a queued one. A pull
+# request's build is replaced by its next push.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('docs-{0}', github.ref) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+      # EGL and Mesa: MuJoCo renders the videos of the diagrams headless.
+      - name: Install doxygen, Eigen and EGL
+        run: >-
+          sudo apt-get update && sudo apt-get install -y doxygen libeigen3-dev ninja-build
+          libegl1 libgl1-mesa-dri libegl-mesa0
+      # The Python reference and the data of the animated diagrams come from
+      # the installed package.
+      - name: Install vegam and Sphinx
+        run: python -m pip install . -r docs/requirements.txt
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: 4
+      # Cache the generated MuJoCo videos and diagram data when only docs text changes.
+      - name: Cache visualization data
+        id: viz-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: docs/_generated/static
+          key: docs-viz-${{ hashFiles('src/**', 'include/**', 'bindings/**', 'python/**', 'examples/**', 'docs/viz/**', 'docs/requirements.txt', 'CMakeLists.txt') }}
+      # Also downloads the UR5e model of MuJoCo Menagerie, at a fixed commit.
+      - name: Build the documentation
+        run: sphinx-build -W --keep-going -b html docs docs/_build/html
+        env:
+          MUJOCO_GL: egl
+          VEGAM_DOCS_SKIP_VIZ: ${{ steps.viz-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5
+        if: github.event_name != 'pull_request'
+        with:
+          path: docs/_build/html
+
+  deploy:
+    name: Deploy
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5

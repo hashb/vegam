@@ -1,0 +1,79 @@
+# Patterns applied by nanobind stubgen to the generated vegam/_vegam.pyi
+# (nanobind_add_stub in CMakeLists.txt). They give precise types to methods
+# that take or return nb::handle / nb::object in bindings/python, so that
+# type checkers (ty, CI) see numpy arrays instead of `object`. Keep them in
+# sync with the bindings. `\doc` keeps the docstring of the binding.
+
+# Equality of option structs compares with any object (returns False for
+# other types), as object.__eq__ does.
+\.__(eq|ne)__$:
+    def __\1__(self, other: object, /) -> bool: ...
+
+GeometricPath\.__call__$:
+    def __call__(self, path_positions: float | numpy.typing.ArrayLike, order: int = 0) -> numpy.typing.NDArray[numpy.float64]:
+        \doc
+
+GeometricPath\.(eval|evald|evaldd|evalddd)$:
+    def \1(self, path_positions: float | numpy.typing.ArrayLike) -> numpy.typing.NDArray[numpy.float64]:
+        \doc
+
+Parameterizer\.__call__$:
+    def __call__(self, times: float | numpy.typing.ArrayLike, order: int = 0) -> numpy.typing.NDArray[numpy.float64]:
+        \doc
+
+Parameterizer\.(eval|evald|evaldd|evalddd)$:
+    def \1(self, times: float | numpy.typing.ArrayLike) -> numpy.typing.NDArray[numpy.float64]:
+        \doc
+
+Parameterizer\.eval_derivatives$:
+    def eval_derivatives(self, times: float | numpy.typing.ArrayLike) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]:
+        \doc
+
+Parameterizer\.eval_path_position$:
+    @overload
+    def eval_path_position(self, times: float) -> tuple[float, float, float, float]:
+        \doc
+    @overload
+    def eval_path_position(self, times: numpy.typing.ArrayLike) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]:
+        \doc
+
+Parameterizer\.time_at_path_position$:
+    @overload
+    def time_at_path_position(self, positions: float) -> float:
+        \doc
+    @overload
+    def time_at_path_position(self, positions: numpy.typing.ArrayLike) -> numpy.typing.NDArray[numpy.float64]:
+        \doc
+
+Parameterizer\.sample_at_cycle$:
+    def sample_at_cycle(self, dt: float) -> tuple[numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64], numpy.typing.NDArray[numpy.float64]]:
+        \doc
+
+LinearConstraint\.limit_ratios$:
+    @overload
+    def limit_ratios(self, trajectory: Parameterizer, times: float | numpy.typing.ArrayLike) -> numpy.typing.NDArray[numpy.float64]:
+        \doc
+    @overload
+    def limit_ratios(self, s: float | numpy.typing.ArrayLike = 0.0, q: numpy.typing.ArrayLike | None = None, qd: numpy.typing.ArrayLike | None = None, qdd: numpy.typing.ArrayLike | None = None, qddd: numpy.typing.ArrayLike | None = None) -> numpy.typing.NDArray[numpy.float64]:
+        \doc
+
+# Sequences of vectors or matrices can also be one 2D or 3D array.
+PiecewisePolyPath\.__init__$:
+    @overload
+    def __init__(self, coefficients: numpy.typing.ArrayLike, breakpoints: numpy.typing.ArrayLike) -> None:
+        \doc
+    @overload
+    def __init__(self, coefficients: numpy.typing.ArrayLike, breakpoints: Sequence[float], waypoint_positions: numpy.typing.ArrayLike) -> None: ...
+
+PiecewisePolyPath\.cubic_hermite_spline$:
+    @staticmethod
+    def cubic_hermite_spline(waypoints: numpy.typing.ArrayLike, derivatives: numpy.typing.ArrayLike, path_positions: numpy.typing.ArrayLike) -> PiecewisePolyPath:
+        \doc
+
+# Used by vegam.compat.toppra.ParametrizeSpline: returns the waypoints.
+_init_toppra_spline$:
+    def _init_toppra_spline(self: object, path: GeometricPath, gridpoints: numpy.typing.ArrayLike, velocities: numpy.typing.ArrayLike) -> numpy.typing.NDArray[numpy.float64]: ...
+
+# Set by module.cpp (m.attr), which stubgen does not list.
+_vegam\.__suffix__$:
+    __version__: str

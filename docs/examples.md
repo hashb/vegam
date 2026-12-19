@@ -1,0 +1,127 @@
+# Examples
+
+These short Python examples build up from a single joint to torque limits,
+diagnostics, and custom constraints. You can run any of them from a checkout
+once vegam is installed (`pip install .`):
+
+```bash
+python -m examples.one_joint
+```
+
+The [Rust examples](rust.md) cover the moves below, custom constraints,
+UR5e motion with Phyz and CSV output.
+Run `cargo run --example waypoints` to start.
+
+The first four scripts need only vegam and NumPy—the videos alongside them were
+rendered during the documentation build by replaying each trajectory on a
+simulated UR5e in MuJoCo.
+
+Looking for full physics comparisons or C++ / Pinocchio code?
+
+- See the [MuJoCo UR5e gallery](mujoco-examples.md) for six side-by-side
+  constraint demonstrations (liquid spill, suction grasp, camera exposure,
+  compliant probe, sliding stack, and constant-speed light painting).
+- See [C++ and Pinocchio examples](cpp-examples.md) for C++ trajectories,
+  Pinocchio UR5e dynamics/kinematics, and a standalone CMake project.
+- See [Porting from toppra](porting.md) for a runnable before-and-after
+  migration script.
+
+## One joint, two poses
+
+Point-to-point motion of a single joint from `0.0` to `1.2` rad under velocity
+and acceleration limits, evaluated via `eval_derivatives`. In the animation,
+the scalar trajectory drives the UR5e base joint.
+
+<div class="vviz" data-viz="example" data-example="one_joint"></div>
+
+```{literalinclude} ../examples/one_joint.py
+:language: python
+```
+
+## Six joints through waypoints
+
+Construct a clamped cubic spline with `SplineInterpolator` and compare
+second-order (`TOPPRA`) against jerk-limited (`TOPPRA3`) parameterization.
+Adding `JointJerk` switches `vegam.plan` from `TOPPRA` to `TOPPRA3`, replacing
+bang-bang acceleration jumps with continuous ramps. Waypoint arrival times
+are recovered via `time_at_path_position`.
+
+<div class="vviz" data-viz="ur5e"></div>
+
+```{literalinclude} ../examples/waypoints.py
+:language: python
+```
+
+## Arrive on a controller tick
+
+Pass `duration` to stretch a trajectory to a fixed arrival time and
+`cycle_time` to quantize duration up to an integer multiple of a controller
+period (4 ms / 250 Hz here). The first call intentionally requests an
+infeasible `0.1 s` duration to illustrate recovering `minimum_duration` from
+`result.data` before re-planning and sampling with `sample_at_cycle`.
+
+<div class="vviz" data-viz="example" data-example="controller_ticks"></div>
+
+```{literalinclude} ../examples/controller_ticks.py
+:language: python
+```
+
+## Stop or blend at a waypoint
+
+For polyline paths (e.g., pick-and-place moves), planning each segment
+separately forces full stops at interior waypoints. `BlendedPath` inserts $C^2$
+corner blends within a per-joint tolerance so the arm traverses corners without
+stopping.
+
+<div class="vviz" data-viz="example" data-example="stop_or_blend"></div>
+
+```{literalinclude} ../examples/stop_or_blend.py
+:language: python
+```
+
+## Carry a heavy payload
+
+A UR5e carries a 5 kg payload with actuator torques clamped at 45% of rated
+capacity. Under joint velocity and acceleration limits alone, shoulder torque
+saturates and the tool drifts off the path; adding `JointTorque` (via MuJoCo
+inverse dynamics) respects actuator limits and maintains tracking accuracy.
+
+<div class="vviz" data-viz="torque"></div>
+
+```{literalinclude} ../examples/mujoco_ur5e/heavy_payload.py
+:language: python
+```
+
+Run it locally with `python -m examples.mujoco_ur5e.heavy_payload` (see
+[Running the simulations locally](mujoco-examples.md#running-the-simulations-locally)
+for MuJoCo setup and MP4 export).
+
+## Inspecting diagnostics, errors, and logs
+
+Demonstrates reading `result.data` (`limiting_constraint`, `limiting_position`,
+`max_limit_ratio`, `message`) on success, handling infeasibility (25 N m
+shoulder torque limit cannot support gravity) via `ReturnCode` and
+`result.data.message`, and forwarding C++ core logs to Python `logging` via
+`vegam.log_handler`. See [Results, errors, and tuning](guide/diagnostics.md).
+
+```{literalinclude} ../examples/diagnostics.py
+:language: python
+```
+
+## Writing custom constraints in Python
+
+If you need a limit vegam does not ship out of the box, subclass
+`vegam.constraint.LinearConstraint` and write vectorized NumPy callbacks. This
+example implements three custom constraints alongside the built-in ones:
+
+- `CoupledAcceleration`: bounds the combined acceleration of a coupled wrist
+  ($|w \cdot \ddot q| \le \text{limit}$).
+- `KineticEnergy`: caps total kinetic energy ($\frac{1}{2} \dot q^T M(q) \dot q \le E_{\max}$) via `xbound`.
+- `CoupledJerk`: bounds coupled wrist jerk (third-order, handled by `TOPPRA3`).
+
+See [Custom constraints](guide/constraints.md#custom-constraints) for the
+coefficient equations and expected array shapes.
+
+```{literalinclude} ../examples/custom_constraints.py
+:language: python
+```

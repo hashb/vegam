@@ -1,0 +1,26 @@
+# Doxygen configuration for the C++ API reference. Only the XML output is
+# generated: Sphinx renders it with Breathe (docs/conf.py runs doxygen).
+PROJECT_NAME           = vegam
+INPUT                  = ../include/vegam
+RECURSIVE              = YES
+FILE_PATTERNS          = *.hpp
+OUTPUT_DIRECTORY       = _doxygen
+GENERATE_XML           = YES
+GENERATE_HTML          = NO
+GENERATE_LATEX         = NO
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = YES
+HIDE_UNDOC_MEMBERS     = NO
+EXCLUDE_SYMBOLS        = vegam::detail vegam::detail::* detail
+MARKDOWN_SUPPORT       = YES
+JAVADOC_AUTOBRIEF      = YES
+QUIET                  = YES
+WARN_IF_UNDOCUMENTED   = NO
+ENABLE_PREPROCESSING   = YES
+MACRO_EXPANSION        = YES
+PREDEFINED             = DOXYGEN
+# A documentation comment that does not match its declaration (for example a
+# \param naming an argument that was renamed) fails the docs build.
+WARN_IF_DOC_ERROR      = YES
+WARN_AS_ERROR          = FAIL_ON_WARNINGS

@@ -1,0 +1,11 @@
+# The actions are pinned by commit SHA (with the tag in a comment): Dependabot
+# updates the pins in one pull request a month.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

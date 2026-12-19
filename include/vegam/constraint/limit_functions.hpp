@@ -1,0 +1,67 @@
+#ifndef VEGAM_CONSTRAINT_LIMIT_FUNCTIONS_HPP
+#define VEGAM_CONSTRAINT_LIMIT_FUNCTIONS_HPP
+
+#include <functional>
+#include <utility>
+#include <vegam/vegam.hpp>
+
+namespace vegam {
+namespace constraint {
+
+/// Function returning per-component [lower, upper] limits at path position s.
+using BoundsLimitFn = std::function<std::pair<Vector, Vector>(value_type s)>;
+
+/// Function returning symmetric positive per-component limits at path position s.
+using VectorLimitFn = std::function<Vector(value_type s)>;
+
+/// Function returning a non-negative scalar limit or scale factor at path position s.
+using ScalarLimitFn = std::function<value_type(value_type s)>;
+
+/// Multiply a nominal scalar limit by a non-negative finite factor at s.
+ScalarLimitFn scaledLimit(value_type nominal, ScalarLimitFn scale);
+
+/// Wrap a symmetric vector limit function `s -> lim(s)` as `s -> (-lim(s), lim(s))`.
+BoundsLimitFn symmetricLimits(VectorLimitFn limitFn);
+
+/// Scale constant `[lower, upper]` vector bounds by a path-position-dependent
+/// non-negative scalar factor `scaleFn(s)`.
+BoundsLimitFn scaledLimits(const Vector& lower, const Vector& upper, ScalarLimitFn scaleFn);
+
+/// Per-component limits `[lower(s), upper(s)]` of a constraint: constant, or varying with the
+/// path position s. A vector converts to symmetric limits, so `JointVelocity(vmax)` works.
+class Limits {
+ public:
+  /// Symmetric constant limits `[-limit, limit]` (`limit` non-negative).
+  template <class Derived>
+  Limits(const Eigen::MatrixBase<Derived>& limit) : Limits(symmetric(limit)) {}
+  /// Constant limits `[lower, upper]`.
+  Limits(const Vector& lower, const Vector& upper);
+  /// Limits `limitFn(s) = (lower, upper)` on `size` components, varying with the path position s.
+  Limits(Eigen::Index size, BoundsLimitFn limitFn);
+
+  /// These constant limits multiplied by the non-negative factor `scaleFn(s)` along the path.
+  Limits scaled(ScalarLimitFn scaleFn) const;
+
+  /// Number of limited components.
+  Eigen::Index size() const { return m_size; }
+  /// Whether the limits vary with the path position.
+  bool varies() const { return static_cast<bool>(m_limitFn); }
+  /// Constant lower limits (empty when the limits vary).
+  const Vector& lower() const { return m_lower; }
+  /// Constant upper limits (empty when the limits vary).
+  const Vector& upper() const { return m_upper; }
+  /// The limit function (empty when the limits are constant).
+  const BoundsLimitFn& function() const { return m_limitFn; }
+
+ private:
+  static Limits symmetric(const Eigen::Ref<const Matrix>& limit);
+
+  Eigen::Index m_size = 0;
+  Vector m_lower, m_upper;
+  BoundsLimitFn m_limitFn;
+};
+
+}  // namespace constraint
+}  // namespace vegam
+
+#endif  // VEGAM_CONSTRAINT_LIMIT_FUNCTIONS_HPP

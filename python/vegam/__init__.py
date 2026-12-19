@@ -1,9 +1,123 @@
-"""Jerk-limited time-optimal path parameterization."""
+"""vegam: jerk-limited time-optimal path parameterization based on TOPP-RA."""
 
-from importlib.metadata import version
+import atexit as _atexit
+import contextlib as _contextlib
+import logging as _logging
+import threading as _threading
+from collections.abc import Callable, Generator
 
-from ._core import Limits, Trajectory, parameterize
+from . import _vegam
+from ._vegam import (
+    BlendedWaypointsOptions,
+    BoundaryCond,
+    GeometricPath,
+    LimitEnforcementOptions,
+    LogLevel,
+    OutputType,
+    ParameterizationData,
+    Parameterizer,
+    PathSmoothingOptions,
+    PiecewisePolyPath,
+    ReturnCode,
+    TOPPRA3Options,
+    smooth_path,
+)
+from . import algorithm, constraint, parameterizer
+from .planner import PlanOptions, PlanResult, plan
+from .interpolator import BlendedPath, SplineInterpolator, remove_duplicate_waypoints
 
-__version__ = version("pyvegam")
+__version__: str = _vegam.__version__
 
-__all__ = ["Limits", "Trajectory", "__version__", "parameterize"]
+LogHandler = Callable[[LogLevel, str], None]
+
+_PYTHON_LOG_LEVELS = {
+    LogLevel.Debug: _logging.DEBUG,
+    LogLevel.Info: _logging.INFO,
+    LogLevel.Warning: _logging.WARNING,
+}
+
+_logger = _logging.getLogger("vegam")
+_logger.addHandler(_logging.NullHandler())
+
+_log_lock = _threading.RLock()
+_base_log_handler: tuple[LogHandler | None, LogLevel] = (None, LogLevel.Warning)
+_scoped_log_handlers: dict[object, tuple[LogHandler | None, LogLevel]] = {}
+
+
+def python_log_handler(level: LogLevel, message: str) -> None:
+    """Forward a C++ core log message to Python's ``logging.getLogger('vegam')``."""
+    _logger.log(_PYTHON_LOG_LEVELS.get(level, _logging.WARNING), "%s", message.rstrip())
+
+
+def get_log_handler() -> tuple[LogHandler | None, LogLevel]:
+    """Return the active ``(handler, level)`` installed for C++ core logs."""
+    with _log_lock:
+        return next(reversed(_scoped_log_handlers.values()), _base_log_handler)
+
+
+def set_log_handler(handler: LogHandler | None, level: LogLevel = LogLevel.Warning) -> None:
+    """Install ``handler(level, message)`` for C++ core logs >= ``level`` (``None`` disables).
+
+    By default, ``python_log_handler`` is installed at ``LogLevel.Warning``, bridging
+    warnings from the C++ core to Python's ``logging.getLogger('vegam')``.
+    """
+    global _base_log_handler
+    with _log_lock:
+        _vegam._set_log_handler(handler, level)
+        if _scoped_log_handlers:
+            _scoped_log_handlers[next(reversed(_scoped_log_handlers))] = (handler, level)
+        else:
+            _base_log_handler = (handler, level)
+
+
+@_contextlib.contextmanager
+def log_handler(handler: LogHandler | None, level: LogLevel = LogLevel.Warning) -> Generator[None, None, None]:
+    """Temporarily install a process-wide handler. The most recently entered active scope wins."""
+    scope = object()
+    with _log_lock:
+        _vegam._set_log_handler(handler, level)
+        _scoped_log_handlers[scope] = (handler, level)
+    try:
+        yield
+    finally:
+        with _log_lock:
+            was_active = scope is next(reversed(_scoped_log_handlers))
+            del _scoped_log_handlers[scope]
+            if was_active:
+                _vegam._set_log_handler(*get_log_handler())
+
+
+set_log_handler(python_log_handler, LogLevel.Warning)
+
+# A Python handler must not outlive the interpreter.
+_atexit.register(_vegam._set_log_handler, None)
+
+__all__ = [
+    "BlendedPath",
+    "BlendedWaypointsOptions",
+    "BoundaryCond",
+    "GeometricPath",
+    "LimitEnforcementOptions",
+    "LogHandler",
+    "LogLevel",
+    "OutputType",
+    "ParameterizationData",
+    "Parameterizer",
+    "PathSmoothingOptions",
+    "PiecewisePolyPath",
+    "PlanOptions",
+    "PlanResult",
+    "ReturnCode",
+    "SplineInterpolator",
+    "TOPPRA3Options",
+    "algorithm",
+    "constraint",
+    "get_log_handler",
+    "log_handler",
+    "parameterizer",
+    "plan",
+    "python_log_handler",
+    "remove_duplicate_waypoints",
+    "set_log_handler",
+    "smooth_path",
+]
