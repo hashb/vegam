@@ -3,7 +3,7 @@
 import enum
 import logging
 from collections.abc import Sequence
-from typing import Any, Literal
+from typing import Any, Literal, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -34,6 +34,10 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 GridSelection = Literal["toppra", "vegam"]
+
+# compute_parameterization: (sdd_vec, sd_vec, v_vec), and the controllable sets with return_data.
+_Profile = tuple[NDArray[np.float64] | None, NDArray[np.float64] | None, None]
+_ProfileWithSets = tuple[NDArray[np.float64] | None, NDArray[np.float64] | None, None, NDArray[np.float64]]
 
 # The cubic spline uses the same speed profile as constant acceleration.
 _PARAMETERIZERS: dict[str | None, OutputType] = {
@@ -213,15 +217,28 @@ class ParameterizationAlgorithm:
         """Feasible sets of squared path velocities, shape (N+1, 2)."""
         return self._vegam.compute_feasible_sets()
 
+    @overload
+    def compute_parameterization(
+        self, sd_start: float = 0, sd_end: float = 0, return_data: Literal[False] = False
+    ) -> _Profile: ...
+    @overload
+    def compute_parameterization(
+        self, sd_start: float, sd_end: float, return_data: Literal[True]
+    ) -> _ProfileWithSets: ...
+    @overload
+    def compute_parameterization(
+        self, sd_start: float = 0, sd_end: float = 0, *, return_data: Literal[True]
+    ) -> _ProfileWithSets: ...
+    @overload
+    def compute_parameterization(
+        self, sd_start: float = 0, sd_end: float = 0, return_data: bool = False
+    ) -> _Profile | _ProfileWithSets: ...
     def compute_parameterization(
         self,
         sd_start: float = 0,
         sd_end: float = 0,
         return_data: bool = False,
-    ) -> (
-        tuple[NDArray[np.float64] | None, NDArray[np.float64] | None, None]
-        | tuple[NDArray[np.float64] | None, NDArray[np.float64] | None, None, NDArray[np.float64]]
-    ):
+    ) -> _Profile | _ProfileWithSets:
         """Compute the rest-to-rest parameterization, returning ``(sdd_vec, sd_vec, v_vec)``,
         and the controllable sets ``K`` with ``return_data``. ``v_vec`` is None, and so
         are ``sdd_vec`` and ``sd_vec`` on failure."""
@@ -281,16 +298,29 @@ class TOPPRAsd(TOPPRA):
         options.duration = self._duration
         self._vegam = self._vegam_class(self._vegam.path, self._vegam.constraints, options)
 
+    @overload
+    def compute_parameterization(
+        self, sd_start: float = 0, sd_end: float = 0, return_data: Literal[False] = False, atol: float = 1e-5
+    ) -> _Profile: ...
+    @overload
+    def compute_parameterization(
+        self, sd_start: float, sd_end: float, return_data: Literal[True], atol: float = 1e-5
+    ) -> _ProfileWithSets: ...
+    @overload
+    def compute_parameterization(
+        self, sd_start: float = 0, sd_end: float = 0, *, return_data: Literal[True], atol: float = 1e-5
+    ) -> _ProfileWithSets: ...
+    @overload
+    def compute_parameterization(
+        self, sd_start: float = 0, sd_end: float = 0, return_data: bool = False, atol: float = 1e-5
+    ) -> _Profile | _ProfileWithSets: ...
     def compute_parameterization(
         self,
         sd_start: float = 0,
         sd_end: float = 0,
         return_data: bool = False,
         atol: float = 1e-5,
-    ) -> (
-        tuple[NDArray[np.float64] | None, NDArray[np.float64] | None, None]
-        | tuple[NDArray[np.float64] | None, NDArray[np.float64] | None, None, NDArray[np.float64]]
-    ):
+    ) -> _Profile | _ProfileWithSets:
         """See :meth:`ParameterizationAlgorithm.compute_parameterization`; ``atol`` is ignored."""
         if self._duration is None:
             raise ValueError("Call set_desired_duration before compute_parameterization.")

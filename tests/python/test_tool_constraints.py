@@ -122,6 +122,8 @@ def test_identity_kinematics_match_joint_constraints():
     for cls, extra in [(algo.TOPPRA, []), (algo.TOPPRA3, [constraint.JointJerk(jlim)])]:
         ref = cls(path, joint + extra, ta.PlanOptions(gridpoints=grid)).compute_trajectory()
         got = cls(path, tool + extra, ta.PlanOptions(gridpoints=grid)).compute_trajectory()
+        assert got is not None
+        assert ref is not None
         assert got.duration == pytest.approx(ref.duration, rel=1e-9)
     # Per-axis asymmetric limits on a subset of the axes.
     vsub = np.array([[-0.5, 1.0], [-1.0, 0.7]])
@@ -135,6 +137,7 @@ def test_identity_kinematics_match_joint_constraints():
         path, [constraint.JointVelocity(vjoint), constraint.JointAcceleration(ajoint)], ta.PlanOptions(gridpoints=grid)
     ).compute_trajectory()
     got = algo.TOPPRA(path, sub, ta.PlanOptions(gridpoints=grid)).compute_trajectory()
+    assert got is not None and ref is not None
     assert got.duration == pytest.approx(ref.duration, rel=1e-9)
 
 
@@ -210,6 +213,7 @@ def test_planar_arm_selected_axes():
     assert xy[3].limit_ratios(0.0, q, qd, qdd, np.zeros(2)).max() == pytest.approx(
         np.max(np.abs(arm.velocity(q, qd))) / vmax
     )
+    assert isinstance(xy[4], constraint.ToolAcceleration)
     np.testing.assert_allclose(xy[4].tool_acceleration(q, qd, qdd), arm.acceleration(q, qd, qdd))
 
 
@@ -288,6 +292,7 @@ def test_norm_limits_on_a_straight_tool_motion():
     ]
     traj = algo.TOPPRA(path, pcs, ta.PlanOptions(gridpoints=grid)).compute_trajectory()
     # Accelerate, cruise and brake at the limits.
+    assert traj is not None
     assert traj.duration == pytest.approx(distance / vmax + vmax / amax, rel=2e-3)
 
     # The acceleration felt by what the tool carries includes gravity, which
@@ -295,6 +300,7 @@ def test_norm_limits_on_a_straight_tool_motion():
     g, felt = 9.81, 12.0
     carried = constraint.ToolAccelerationNorm(lambda q, qd, qdd: qdd + np.array([0, 0, g]), felt)
     traj = algo.TOPPRA(path, [carried], ta.PlanOptions(gridpoints=grid)).compute_trajectory()
+    assert traj is not None
     assert traj.duration == pytest.approx(2 * np.sqrt(distance / np.sqrt(felt**2 - g**2)), rel=2e-3)
     below_gravity = constraint.ToolAccelerationNorm(lambda q, qd, qdd: qdd + np.array([0, 0, g]), 5.0)
     instance = algo.TOPPRA(path, [below_gravity], ta.PlanOptions(gridpoints=grid))
@@ -312,9 +318,9 @@ def test_norm_limit_arguments():
     assert constraint.ToolAccelerationNorm(lambda q, qd, qdd: qdd, 2.0).directions == 16
     assert "Speed limit: 0.25" in repr(speed) and "Directions: 32" in repr(acc)
     with pytest.raises(ValueError, match="one number"):
-        constraint.ToolVelocityNorm(lambda q, qd: qd, [1.0, 1.0, 1.0])
+        constraint.ToolVelocityNorm(lambda q, qd: qd, [1.0, 1.0, 1.0])  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="one number"):
-        constraint.ToolAccelerationNorm(lambda q, qd, qdd: qdd, np.ones(3))
+        constraint.ToolAccelerationNorm(lambda q, qd, qdd: qdd, np.ones(3))  # ty: ignore[invalid-argument-type]
     for bad in (-1.0, float("nan")):
         with pytest.raises(ValueError):
             constraint.ToolVelocityNorm(lambda q, qd: qd, bad)
@@ -362,11 +368,15 @@ def test_tool_jerk_and_norm_on_planar_arm():
     for inst, traj in [(inst_x, t_x), (inst_xy, t_xy), (inst_norm, t_norm), (inst_inner, t_inner)]:
         assert traj is not None and inst.problem_data.limits_satisfied
 
+    assert t_norm is not None
     ts = np.linspace(0, t_norm.duration, 5001)
     q, qd, qdd, qddd = t_norm.eval_derivatives(ts)
     norms = np.array([np.linalg.norm(arm.jerk(a, b, c, d)) for a, b, c, d in zip(q, qd, qdd, qddd, strict=False)])
     assert 0.97 * jmax <= norms.max() <= jmax * (1 + 2e-3)
+    assert t_xy is not None
+    assert t_x is not None
     assert t_xy.duration > t_x.duration * 1.005
+    assert t_inner is not None
     assert t_xy.duration * 1.005 < t_norm.duration < t_inner.duration * 0.995
 
     # Check tool_jerk() and limit_ratio() methods.
@@ -426,6 +436,7 @@ def test_joint_torque_rate_analytic_and_fd_and_combined():
     inst_all = algo.TOPPRA3(path, combined, ta.PlanOptions(gridpoints=grid))
     traj_all = inst_all.compute_trajectory()
     assert traj_all is not None and inst_all.problem_data.limits_satisfied
+    assert inst_all.problem_data.max_limit_ratio is not None
     assert inst_all.problem_data.max_limit_ratio <= 1.0 + 1e-3
 
 
@@ -436,11 +447,11 @@ def test_third_order_constraint_validation_and_toppra_rejection(expect_invalid_i
 
     # Positional calls on JointTorqueRate raise TypeError (use from_inverse_dynamics[_dot] or keywords).
     with pytest.raises(TypeError):
-        constraint.JointTorqueRate(np.ones(2), id_dyn)
+        constraint.JointTorqueRate(np.ones(2), id_dyn)  # ty: ignore[too-many-positional-arguments, missing-argument]
     with pytest.raises(TypeError):
-        constraint.JointTorqueRate(id_dyn, np.ones(2))
+        constraint.JointTorqueRate(id_dyn, np.ones(2))  # ty: ignore[too-many-positional-arguments, missing-argument]
     with pytest.raises(TypeError):
-        constraint.JointTorqueRate(np.ones(2), inv_dyn=id_dyn)
+        constraint.JointTorqueRate(np.ones(2), inv_dyn=id_dyn)  # ty: ignore[too-many-positional-arguments, missing-argument]
 
     # TOPPRA rejects all third-order constraints.
     for pc in [

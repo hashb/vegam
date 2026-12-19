@@ -277,6 +277,7 @@ def _public_cpp(xml_dir):
         if kind in ("class", "struct"):
             tree = ET.parse(Path(xml_dir) / f"{compound.get('refid')}.xml")
             definition = tree.find("compounddef")
+            assert definition is not None, compound.get("refid")
             if definition.get("prot", "public") != "public":
                 continue
             if any(name.startswith(f"{ns}::") and name.count("::") == ns.count("::") + 1 for ns in CPP_NAMESPACES):

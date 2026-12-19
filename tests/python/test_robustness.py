@@ -111,7 +111,7 @@ def test_invalid_values_raise(expect_invalid_input):
     for make in (constraint.JointVelocity, constraint.JointAcceleration, constraint.JointJerk):
         for bad in ([1.0, -1.0], [[-1, -2], [-2, 2]], [1.2, None]):
             with pytest.raises(ValueError):
-                make(bad)
+                make(bad)  # ty: ignore[invalid-argument-type]
     # Infinite limits mean no limit.
     instance = algo.TOPPRA3(path, limits([1.0, np.inf], [5.0, np.inf], [30.0, np.inf]))
     assert instance.compute_trajectory() is not None
@@ -177,6 +177,7 @@ def test_coarse_grid_without_refinement_is_slowed_down_or_reported():
     assert strict.compute_trajectory() is None
     data = strict.problem_data
     assert data.status == ta.ReturnCode.ERR_LIMITS_NOT_SATISFIED
+    assert data.max_limit_ratio is not None
     assert not data.limits_satisfied and data.max_limit_ratio > 1 + 5e-4
     assert strict.compute_parameterization().status == ta.ReturnCode.ERR_LIMITS_NOT_SATISFIED
 
@@ -296,8 +297,8 @@ def test_default_gridpoints_of_a_path_implemented_in_python():
         def __init__(self):
             super().__init__(2)
 
-        def __call__(self, s, order=0):
-            s = np.asarray(s, dtype=float)
+        def __call__(self, path_positions, order=0):
+            s = np.asarray(path_positions, dtype=float)
             w = 4 * np.pi
             first = [np.sin(w * s), w * np.cos(w * s), -(w**2) * np.sin(w * s), -(w**3) * np.cos(w * s)][order]
             second = [s, np.ones_like(s), np.zeros_like(s), np.zeros_like(s)][order]
@@ -316,8 +317,9 @@ def test_default_gridpoints_of_a_path_implemented_in_python():
     instance = algo.TOPPRA3(path, limits(*lims))
     traj = instance.compute_trajectory()
     assert traj is not None and instance.problem_data.limits_satisfied
-    fine = algo.TOPPRA3(path, limits(*lims), ta.PlanOptions(gridpoints=np.linspace(0, 1, 801)))
-    assert fine.compute_trajectory().duration < traj.duration < 1.01 * fine.compute_trajectory().duration
+    fine = algo.TOPPRA3(path, limits(*lims), ta.PlanOptions(gridpoints=np.linspace(0, 1, 801))).compute_trajectory()
+    assert fine is not None
+    assert fine.duration < traj.duration < 1.01 * fine.duration
 
 
 @pytest.mark.parametrize("parameterizer", ["ConstAccel", "QuinticSpline"])
@@ -344,6 +346,8 @@ def test_enforcement_is_on_by_default_and_checks_the_returned_trajectory(paramet
     traj = instance.compute_trajectory()
     assert instance.problem_data.limits_satisfied
     assert max_ratio(traj, (v, a)) <= 1 + 2e-3
+    assert unchecked is not None
+    assert traj is not None
     assert unchecked.duration <= traj.duration <= 1.25 * unchecked.duration
 
 
@@ -412,8 +416,8 @@ def test_a_motion_that_no_constraint_bounds_is_an_error(make, expect_invalid_inp
     path = ta.SplineInterpolator(rng.uniform(-1, 1, (6, 3)), np.linspace(0, 1, 6))
     expect_invalid_input(make(path), "No constraint bounds the path velocity")
     # One limit that does is enough.
-    bounded = algo.TOPPRA(path, [constraint.JointAcceleration(np.full(3, 5.0))])
-    assert bounded.compute_trajectory().duration > 0.1
+    bounded = algo.TOPPRA(path, [constraint.JointAcceleration(np.full(3, 5.0))]).compute_trajectory()
+    assert bounded is not None and bounded.duration > 0.1
     # Tight-blend BlendedPath with acceleration limits only is also bounded.
     tight = ta.BlendedPath([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], 1e-6)
     acc_only = algo.TOPPRA(tight, [constraint.JointAcceleration(np.full(2, 5.0))])
@@ -427,8 +431,8 @@ def test_noisy_stationary_joint_does_not_inflate_custom_path_grid():
         def __init__(self):
             super().__init__(2)
 
-        def __call__(self, s, order=0):
-            s = np.asarray(s, dtype=float)
+        def __call__(self, path_positions, order=0):
+            s = np.asarray(path_positions, dtype=float)
             if order == 0:
                 return np.stack([s, np.zeros_like(s)], axis=-1)
             if order == 1:
@@ -492,6 +496,7 @@ def test_limit_enforcement_enabled_and_verify_only():
     )
     assert verify_only.compute_trajectory() is None
     assert verify_only.problem_data.status == ta.ReturnCode.ERR_LIMITS_NOT_SATISFIED
+    assert verify_only.problem_data.max_limit_ratio is not None
     assert verify_only.problem_data.max_limit_ratio > 1
 
     # With default grid_refinements and uniform_slowdown, max_iterations=1 still

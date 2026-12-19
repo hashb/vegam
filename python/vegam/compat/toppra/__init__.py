@@ -13,6 +13,7 @@ are supported. ``TOPPRAsd`` stretches the time-optimal profile uniformly.
 """
 
 import logging
+from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -62,6 +63,18 @@ class ParametrizeConstAccel(_ConstAccel):
         return self.time_interval
 
 
+class _ToppraPath(Protocol):
+    """A path with toppra's interface, not derived from GeometricPath."""
+
+    @property
+    def dof(self) -> int: ...
+
+    @property
+    def path_interval(self) -> ArrayLike: ...
+
+    def __call__(self, path_positions: Any, order: int = 0, /) -> Any: ...
+
+
 class _CallablePath(GeometricPath):
     """Forward TOPPRA paths and Python overrides of native spline evaluation."""
 
@@ -73,14 +86,14 @@ class _CallablePath(GeometricPath):
     def path_interval(self):
         return self._path.path_interval
 
-    def __call__(self, s, order=0):
-        return self._path(s, order)
+    def __call__(self, path_positions, order=0):
+        return self._path(path_positions, order)
 
 
 class ParametrizeSpline(SplineInterpolator):
     """Cubic spline through the timed gridpoints with prescribed endpoint velocities."""
 
-    def __init__(self, path: GeometricPath, gridpoints: ArrayLike, velocities: ArrayLike) -> None:
+    def __init__(self, path: GeometricPath | _ToppraPath, gridpoints: ArrayLike, velocities: ArrayLike) -> None:
         if not isinstance(path, GeometricPath) or (
             # PiecewisePolyPath has no C++ trampoline, so Python __call__ overrides must be wrapped.
             isinstance(path, PiecewisePolyPath) and type(path).__call__ is not GeometricPath.__call__

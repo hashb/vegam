@@ -48,7 +48,7 @@ def test_spline_interpolator():
     np.testing.assert_allclose(auto.path_interval, [0, 1])
     np.testing.assert_allclose(auto(auto.waypoint_positions), way, atol=1e-12)
     with pytest.raises(ValueError):
-        ta.SplineInterpolator(way, ss, bc_type=123)
+        ta.SplineInterpolator(way, ss, bc_type=123)  # ty: ignore[invalid-argument-type]
     path = ta.SplineInterpolator(way, ss, bc_type="clamped")
     np.testing.assert_allclose(path(np.array([0.0, 1.0]), 1), 0, atol=1e-12)
 
@@ -114,9 +114,11 @@ def test_bulk_path_inputs_and_outputs_are_independent():
     np.testing.assert_allclose(raw(ss), wp, atol=1e-12)
 
     with pytest.raises(TypeError):
-        ta.PiecewisePolyPath.cubic_spline(None)
+        ta.PiecewisePolyPath.cubic_spline(None)  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError):
-        ta.PiecewisePolyPath(waypoints=wp, path_positions=ss, bc_start=ta.BoundaryCond(), bc_end=ta.BoundaryCond())
+        ta.PiecewisePolyPath(  # ty: ignore[no-matching-overload]
+            waypoints=wp, path_positions=ss, bc_start=ta.BoundaryCond(), bc_end=ta.BoundaryCond()
+        )
 
     # Degree-6 blended path evaluated via fused trajectory paths (including outside [0, duration]).
     traj = ta.parameterizer.ConstAccel(blend, np.linspace(0, blend.length, 21), np.ones(21))
@@ -165,8 +167,8 @@ def test_python_defined_path():
         def __init__(self):
             super().__init__(2)
 
-        def __call__(self, s, order=0):
-            s = np.asarray(s, dtype=float)
+        def __call__(self, path_positions, order=0):
+            s = np.asarray(path_positions, dtype=float)
             d = np.array([1.0, 0.5])
             if order == 0:
                 return np.multiply.outer(s, d)
@@ -190,6 +192,7 @@ def test_python_defined_path():
     )
     traj = instance.compute_trajectory()
     # bang-coast-bang with sd <= 1, sdd <= 2 over a unit path
+    assert traj is not None
     assert traj.duration == pytest.approx(1.5, rel=5e-3)
 
     # Unimplemented GeometricPath subclass raises NotImplementedError (not infinite recursion).
@@ -208,7 +211,8 @@ def test_single_joint_custom_path_accepts_scalar_and_flat_results():
     class Line(ta.GeometricPath):
         path_interval = (0.0, 1.0)
 
-        def __call__(self, s, order=0):
+        def __call__(self, path_positions, order=0):
+            s = path_positions
             if order == 0:
                 return s
             return np.ones_like(s) if order == 1 else np.zeros_like(s)
@@ -227,7 +231,8 @@ def test_single_joint_custom_path_accepts_scalar_and_flat_results():
 
 def test_custom_path_rejects_transposed_and_flattened_batches():
     class BadShape(ta.GeometricPath):
-        def __call__(self, s, order=0):
+        def __call__(self, path_positions, order=0):
+            s = path_positions
             return np.zeros((1, len(s))) if self.dof == 1 else np.zeros(len(s) * self.dof)
 
     for dof in (1, 2):
@@ -270,6 +275,7 @@ def test_compute_parameterization_outputs():
     assert data.status == ta.ReturnCode.OK
     assert np.all(sd**2 <= K[:, 1] + 1e-9)
     X = instance.compute_feasible_sets()
+    assert X is not None
     assert X.shape == (N + 1, 2)
     assert np.all(K[:, 1] <= X[:, 1] + 1e-9)
 
@@ -334,6 +340,7 @@ def test_feasible_sets_are_nonnegative():
         enforcement = ta.LimitEnforcementOptions(max_iterations=10 if enforce else 0)
         instance = algo.TOPPRA(path, constraints, ta.PlanOptions(gridpoints=gridpoints, enforcement=enforcement))
         X = instance.compute_feasible_sets()
+        assert X is not None
         assert np.all(X >= 0)
         assert np.all(X[:, 0] <= X[:, 1])
 
@@ -372,6 +379,7 @@ def test_parameterizers(parameterizer):
         ta.PlanOptions(output=getattr(ta.OutputType, parameterizer)),
     )
     traj = instance.compute_trajectory()
+    assert traj is not None
     assert traj.validate()
     assert not isinstance(traj, ta.GeometricPath)
     assert not hasattr(traj, "path_interval")
@@ -422,7 +430,8 @@ def test_eval_derivatives_evaluates_python_path_once_per_order():
             super().__init__(2)
             self.calls = []
 
-        def __call__(self, s, order=0):
+        def __call__(self, path_positions, order=0):
+            s = path_positions
             self.calls.append(order)
             s = np.asarray(s)
             coeffs = ([0, 0, 1], [0, 2], [2], [0])[order]
@@ -455,8 +464,8 @@ def test_eval_derivatives_preserves_configuration_dimension():
         def __init__(self):
             super().__init__(3, 2)
 
-        def __call__(self, s, order=0):
-            s = np.asarray(s, dtype=float)
+        def __call__(self, path_positions, order=0):
+            s = np.asarray(path_positions, dtype=float)
             if s.ndim == 0:
                 if order == 0:
                     return np.array([float(s), 2.0 * float(s), 1.0])
@@ -663,6 +672,7 @@ def test_time_at_path_position():
     ]
     traj = algo.TOPPRA3(path, cs).compute_trajectory()
     # The times at which the trajectory passes the waypoints.
+    assert traj is not None
     times = traj.time_at_path_position(path.waypoint_positions)
     assert times.shape == (6,)
     assert times[0] == 0 and times[-1] == pytest.approx(traj.duration, rel=1e-12)
@@ -693,22 +703,23 @@ def test_numpy_scalar_evaluation():
         with pytest.raises(ValueError):
             obj(np.zeros((2, 2)))
         with pytest.raises(TypeError):
-            obj(None)
+            obj(None)  # ty: ignore[invalid-argument-type]
 
 
 def test_non_callable_constraint_callbacks_fail_eagerly():
+    # The callbacks are deliberately of the wrong type.
     for make in (
-        lambda: constraint.JointTorque(None, [1.0, 1.0]),
-        lambda: constraint.JointTorqueRate(inv_dyn="not_callable", tau_dot_lim=[1.0, 1.0]),
-        lambda: constraint.JointTorqueRate(inv_dyn_dot=123, tau_dot_lim=[1.0, 1.0]),
-        lambda: constraint.JointTorqueRate.from_inverse_dynamics("not_callable", [1.0, 1.0]),
-        lambda: constraint.JointTorqueRate.from_inverse_dynamics_dot(123, [1.0, 1.0]),
-        lambda: constraint.ToolVelocity(None, [1.0, 1.0]),
-        lambda: constraint.ToolAcceleration(123, [1.0, 1.0]),
-        lambda: constraint.ToolJerk(None, [1.0, 1.0]),
-        lambda: constraint.ToolVelocityNorm(None, 1.0),
-        lambda: constraint.ToolAccelerationNorm(None, 1.0),
-        lambda: constraint.ToolJerkNorm("bad", 1.0),
+        lambda: constraint.JointTorque(None, [1.0, 1.0]),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.JointTorqueRate(inv_dyn="not_callable", tau_dot_lim=[1.0, 1.0]),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.JointTorqueRate(inv_dyn_dot=123, tau_dot_lim=[1.0, 1.0]),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.JointTorqueRate.from_inverse_dynamics("not_callable", [1.0, 1.0]),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.JointTorqueRate.from_inverse_dynamics_dot(123, [1.0, 1.0]),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.ToolVelocity(None, [1.0, 1.0]),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.ToolAcceleration(123, [1.0, 1.0]),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.ToolJerk(None, [1.0, 1.0]),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.ToolVelocityNorm(None, 1.0),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.ToolAccelerationNorm(None, 1.0),  # ty: ignore[invalid-argument-type]
+        lambda: constraint.ToolJerkNorm("bad", 1.0),  # ty: ignore[invalid-argument-type]
     ):
         with pytest.raises(ValueError, match="callable"):
             make()
@@ -760,9 +771,9 @@ def test_algorithm_properties(expect_invalid_input):
     ]
     # Options are fixed at construction; options other than PlanOptions are rejected.
     with pytest.raises(TypeError):
-        algo.TOPPRA3(path, cs, {"intervals": 20})
+        algo.TOPPRA3(path, cs, {"intervals": 20})  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError):
-        algo.TOPPRA3(path, cs, intervals=20)
+        algo.TOPPRA3(path, cs, intervals=20)  # ty: ignore[unknown-argument]
     options = ta.PlanOptions(gridpoints=np.linspace(0, 1, 21))
     inst = algo.TOPPRA3(path, cs, options)
     assert inst.options == options
@@ -859,6 +870,7 @@ def test_default_spline_knots_near_duplicate_waypoints_and_zero_jerk_failure():
     # Zero symmetric limit prints 0 (never "-0").
     j0 = constraint.JointJerk([0.0, 1.0])
     assert "-0" not in repr(j0)
+    assert j0.lower is not None
     assert not np.signbit(j0.lower[0])
 
     # Infeasible zero jerk limit returns failure cleanly instead of raising ValueError.

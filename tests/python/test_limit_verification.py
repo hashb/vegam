@@ -1,5 +1,7 @@
 """Check limits against the returned trajectory, including model-only constraints."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -29,7 +31,7 @@ class TerminalAcceleration(c.LinearConstraint):
 def test_feasible_quintic_terminal_bound():
     # A TOPPRA quintic has zero acceleration at rest. The unrestricted result
     # already satisfies this additional terminal bound.
-    kwargs = dict(intervals=4, parameterizer="QuinticSpline")
+    kwargs: dict[str, Any] = dict(intervals=4, parameterizer="QuinticSpline")
     reference = vegam.plan(line(), limits(), **kwargs)
     assert reference.ok
     t = reference.trajectory
@@ -74,9 +76,11 @@ def test_time_stretch_checks_both_ends_of_each_interpolated_row(option):
     assert vegam.plan(line(), constraints, intervals=4).ok
     # The outgoing acceleration still satisfies the row after stretching,
     # but the incoming acceleration no longer supplies the required braking.
-    r = vegam.plan(line(), constraints, intervals=4, **{option: 2.4})
+    stretch: dict[str, Any] = {option: 2.4}
+    r = vegam.plan(line(), constraints, intervals=4, **stretch)
     assert r.status == vegam.ReturnCode.ERR_LIMITS_NOT_SATISFIED
     assert not r.data.limits_satisfied
+    assert r.data.max_limit_ratio is not None
     assert r.data.max_limit_ratio > 2
 
 

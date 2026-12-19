@@ -14,6 +14,7 @@ API_SYNC = Path(__file__).resolve().parents[2] / "docs" / "_ext" / "api_sync.py"
 @pytest.mark.skipif(not API_SYNC.exists(), reason="the docs are not in this source tree")
 def test_python_api_reference_in_sync():
     spec = importlib.util.spec_from_file_location("api_sync", API_SYNC)
+    assert spec is not None and spec.loader is not None
     api_sync = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(api_sync)
     assert api_sync.check_python() == []

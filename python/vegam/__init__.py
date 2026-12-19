@@ -4,7 +4,7 @@ import atexit as _atexit
 import contextlib as _contextlib
 import logging as _logging
 import threading as _threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 
 from . import _vegam
 from ._vegam import (
@@ -71,7 +71,7 @@ def set_log_handler(handler: LogHandler | None, level: LogLevel = LogLevel.Warni
 
 
 @_contextlib.contextmanager
-def log_handler(handler: LogHandler | None, level: LogLevel = LogLevel.Warning) -> Iterator[None]:
+def log_handler(handler: LogHandler | None, level: LogLevel = LogLevel.Warning) -> Generator[None, None, None]:
     """Temporarily install a process-wide handler. The most recently entered active scope wins."""
     scope = object()
     with _log_lock:

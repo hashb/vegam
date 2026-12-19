@@ -79,7 +79,7 @@ class Comparison:
     robot: UR5e
     runs: tuple
     measure: str
-    threshold: float = None
+    threshold: float | None = None
     view: tuple = FRONT_VIEW
     inset: object = None
     traces: object = None  # (run, index) -> traces for UR5e.render

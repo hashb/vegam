@@ -33,13 +33,16 @@ def test_plan_returns_trajectory_and_diagnostics():
     assert result.trajectory.duration > 0
     data = result.data
     assert data.limits_satisfied and not data.stationary
+    assert data.limiting_constraint is not None
     assert 0 <= data.limiting_constraint < 3
+    assert data.limiting_position is not None
     assert 0 <= data.limiting_position <= 1
     assert data.failure_position is None
     assert data.minimum_duration == pytest.approx(result.trajectory.duration, rel=1e-12)
     assert data.compute_time > 0
     # The same as the algorithm class.
     traj = algo.TOPPRA3(path, joint_limits(6)).compute_trajectory()
+    assert traj is not None
     assert result.trajectory.duration == pytest.approx(traj.duration, rel=1e-12)
     second = ta.plan(path, joint_limits(6, jerk=False), intervals=80, cycle_time=0.004)
     assert second.ok
@@ -90,7 +93,9 @@ def test_failures_carry_the_diagnostics_and_the_best_attempt():
     result = ta.plan(path, joint_limits(6), intervals=6, enforcement=enforcement)
     assert result.status == ta.ReturnCode.ERR_LIMITS_NOT_SATISFIED
     assert result.trajectory is not None and not result.ok  # the best attempt
+    assert result.data.max_limit_ratio is not None
     assert result.data.max_limit_ratio > 1
+    assert result.data.limiting_constraint is not None
     assert result.data.limiting_constraint >= 0
     assert result.data.message
 
@@ -110,6 +115,7 @@ def test_failures_carry_the_diagnostics_and_the_best_attempt():
     fast = algo.TOPPRA3(path, joint_limits(6), ta.PlanOptions(duration=1e-3))
     assert fast.compute_trajectory() is None
     assert fast.problem_data.status == ta.ReturnCode.ERR_TARGET_DURATION
+    assert fast.problem_data.minimum_duration is not None
     assert fast.problem_data.minimum_duration > 1e-3
 
 
@@ -139,6 +145,7 @@ def test_path_that_does_not_move():
             np.testing.assert_array_equal(qs[0], q)
             assert not qd.any() and not qdd.any() and not qddd.any()
         held = algo.TOPPRA3(path, joint_limits(3), ta.PlanOptions(duration=0.5)).compute_trajectory()
+        assert held is not None
         assert held.duration == 0.5
     result = ta.plan(ta.SplineInterpolator(np.tile(q, (3, 1)), np.linspace(0, 1, 3)), joint_limits(3))
     assert result.ok and result.data.stationary
@@ -150,7 +157,8 @@ def test_constant_custom_path_explains_how_to_request_a_hold(jerk):
     class Hold(ta.GeometricPath):
         path_interval = (0.0, 1.0)
 
-        def __call__(self, s, order=0):
+        def __call__(self, path_positions, order=0):
+            s = path_positions
             return np.full(np.shape(s) + (1,), 0.25 if order == 0 else 0.0)
 
     limits = joint_limits(1, jerk)
@@ -174,8 +182,8 @@ def test_motion_between_gridpoints_is_not_a_stationary_hold():
         # A unit excursion in [0, 1/8], flat at every gridpoint and midpoint.
         curve = np.polynomial.Polynomial([0, 32, -256]) ** 4
 
-        def __call__(self, s, order=0):
-            s = np.asarray(s)
+        def __call__(self, path_positions, order=0):
+            s = np.asarray(path_positions)
             return np.where(s < 0.125, self.curve.deriv(order)(s), 0.0)[..., None]
 
     path = Bump(1)
@@ -300,6 +308,7 @@ def test_a_feasible_target_duration_is_reached_on_bisected_gridpoints():
     result = ta.plan(line, limits, intervals=3, duration=1.9)
     assert result.status == ta.ReturnCode.ERR_TARGET_DURATION
     assert "time-optimal duration on" in result.data.message
+    assert result.data.minimum_duration is not None
     assert result.data.minimum_duration >= 2 * (1 - 1e-9)
 
 

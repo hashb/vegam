@@ -9,6 +9,8 @@ motions, so they are timed here from rest to rest, on the same gridpoints
 (32 per span). The corner blend (case_00_franka) is rest-to-rest in toppra too.
 """
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -18,7 +20,7 @@ import vegam.constraint as constraint
 
 # Joint coefficients of each span (highest degree first); the last column is the
 # path parameter itself, whose velocity limit is the feed rate.
-SPANS = {}
+SPANS: dict[str, dict[str, Any]] = {}
 SPANS["ForwardPassAlongNearlyParallelConstraints"] = dict(
     C=[
         np.array(
@@ -349,8 +351,8 @@ class CornerBlend(ta.GeometricPath):
         super().__init__(len(a))
         self._eval, self.knots = corner_blend(a, b, c, deviation)
 
-    def __call__(self, s, order=0):
-        s = np.asarray(s, dtype=float)
+    def __call__(self, path_positions, order=0):
+        s = np.asarray(path_positions, dtype=float)
         if s.ndim == 0:
             return self._eval(float(s), order)
         return np.array([self._eval(x, order) for x in s])

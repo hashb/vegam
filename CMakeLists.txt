@@ -197,7 +197,9 @@ if(VEGAM_BUILD_PYTHON)
       INCLUDE_PRIVATE
       OUTPUT ${VEGAM_STUB}
       PYTHON_PATH ${VEGAM_STUBGEN_DIR}/module
-      DEPENDS _vegam vegam_python_stubgen_module)
+      PATTERN_FILE ${CMAKE_CURRENT_SOURCE_DIR}/bindings/python/stubgen_patterns.txt
+      DEPENDS _vegam vegam_python_stubgen_module
+        ${CMAKE_CURRENT_SOURCE_DIR}/bindings/python/stubgen_patterns.txt)
     if(SKBUILD)
       install(FILES ${VEGAM_STUB} DESTINATION vegam)
     endif()

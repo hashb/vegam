@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -200,7 +200,7 @@ def _component_limits(
             raise ValueError(f"Cannot pass both a varying {name} and scale.")
         if size is None:
             raise ValueError(f"{size_hint} is required when {name} is a callable.")
-        return _Limits(int(size), _wrap_bounds_fn(limit, name))
+        return _Limits(int(size), _wrap_bounds_fn(cast(VectorLimitFn, limit), name))
     limits = _Limits(*_bounds(limit, name))
     return limits if scale is None else limits.scaled(_wrap_scalar_fn(scale))
 
@@ -214,7 +214,7 @@ def _scalar_limit(
     if callable(value):
         if scale is not None:
             raise ValueError(f"Cannot pass both a varying {name} and scale.")
-        return _wrap_scalar_fn(value)
+        return _wrap_scalar_fn(cast(ScalarLimitFn, value))
     arr = np.asarray(value, dtype=float)
     if arr.ndim != 0:
         raise ValueError(f"{name} must be one number or a scalar function of path position.")

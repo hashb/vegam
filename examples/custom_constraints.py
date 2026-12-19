@@ -147,7 +147,9 @@ def main():
 
     # The algorithm classes take them the same way.
     algorithm = vegam.algorithm.TOPPRA3(path, builtin + custom)
-    print(f"TOPPRA3: {algorithm.compute_trajectory().duration:.3f} s")
+    trajectory = algorithm.compute_trajectory()
+    assert trajectory is not None
+    print(f"TOPPRA3: {trajectory.duration:.3f} s")
 
 
 if __name__ == "__main__":

@@ -78,6 +78,21 @@ environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER =
 select = "*-manylinux_aarch64"
 before-all = ["dnf install -y epel-release", "dnf install -y ccache", "bash tools/install_eigen.sh /opt/eigen"]
 
+# Type checking with ty: run tools/check_types.sh after installing pyvegam
+# (CI: Tests (Linux x86-64)).
+[tool.ty.environment]
+root = ["python", "."]
+# numpy >= 2.5 (and its type stubs) needs Python 3.12; ruff (target-version
+# py310) keeps the syntax compatible with 3.10.
+python-version = "3.12"
+
+[tool.ty.analysis]
+# Optional dependencies of the examples and the docs.
+allowed-unresolved-imports = [
+  "docutils", "docutils.**", "imageio", "imageio.**", "matplotlib", "matplotlib.**", "mujoco",
+  "PIL", "PIL.**", "pinocchio", "ruckig", "sphinx", "sphinx.**", "toppra", "toppra.**",
+]
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"

@@ -43,7 +43,9 @@ def test_same_parameterization_as_toppra(seed, dof):
     np.testing.assert_allclose(sd, sd_ref, atol=1e-5)
     traj_ref = ref.compute_trajectory()
     traj = ours.compute_trajectory()
-    assert traj.duration == pytest.approx(traj_ref.duration, rel=1e-5)
+    assert traj is not None and traj_ref is not None
+    # toppra types its trajectory as a path: its duration is the end of the path interval.
+    assert traj.duration == pytest.approx(traj_ref.path_interval[1], rel=1e-5)
 
     # By default the output is checked and brought within its limits, at the
     # cost of a slightly longer trajectory.
@@ -55,4 +57,5 @@ def test_same_parameterization_as_toppra(seed, dof):
     safe = checked.compute_trajectory()
     assert checked.problem_data.limits_satisfied
     assert worst(safe) <= 1 + 2e-3
+    assert safe is not None
     assert traj.duration <= safe.duration <= 1.25 * traj.duration

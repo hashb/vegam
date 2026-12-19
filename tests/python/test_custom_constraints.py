@@ -6,6 +6,7 @@ import re
 import runpy
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import numpy as np
 import pytest
@@ -107,8 +108,9 @@ def test_second_order_matches_the_builtin_constraints(constant_f):
             options = vegam.PlanOptions()
             if enforcement is not None:
                 options.enforcement = vegam.LimitEnforcementOptions(max_iterations=enforcement)
-            algo = algorithm.TOPPRA(path, constraints, options)
-            durations.append(algo.compute_trajectory().duration)
+            traj = algorithm.TOPPRA(path, constraints, options).compute_trajectory()
+            assert traj is not None
+            durations.append(traj.duration)
         assert durations[1] == pytest.approx(durations[0], rel=1e-9)
     reference = vegam.plan(path, builtin_second_order(), algorithm="toppra")
     result = vegam.plan(path, python, algorithm="toppra")
@@ -126,6 +128,7 @@ def test_third_order_matches_joint_jerk():
     _, _, _, qddd = traj.eval_derivatives(np.linspace(0, traj.duration, 20001))
     assert np.max(np.abs(qddd) / JLIM) <= 1 + 1e-3
     via_class = algorithm.TOPPRA3(path, builtin_second_order() + [Jerk(JLIM)]).compute_trajectory()
+    assert via_class is not None
     assert via_class.duration == pytest.approx(traj.duration, rel=1e-9)
 
 
@@ -297,16 +300,17 @@ def test_properties_and_validation():
     assert (acc.order, acc.is_position_dependent) == (2, True)
     jerk = Jerk(JLIM)
     assert jerk.order == 3
-    for kwargs in [
+    invalid: list[dict[str, Any]] = [
         {"order": 4, "has_xbound": True},
         {"nb_constraints": 2},
         {"nb_constraints": -1, "nb_variables": 1},
         {"order": 3, "has_ubound": True},
-    ]:
+    ]
+    for kwargs in invalid:
         with pytest.raises(ValueError):
             c.LinearConstraint(**kwargs)
     with pytest.raises(TypeError):
-        c.LinearConstraint(2)  # keyword arguments only
+        c.LinearConstraint(2)  # ty: ignore[too-many-positional-arguments]  # keyword arguments only
 
 
 def returning(**changes):
@@ -314,7 +318,7 @@ def returning(**changes):
 
     class Changed(Acceleration):
         def compute_constraint_params(self, path, gridpoints):
-            result = dict(
+            result: dict[str, Any] = dict(
                 zip(
                     "a b c F g ubound xbound".split(), super().compute_constraint_params(path, gridpoints), strict=False
                 )
@@ -398,7 +402,7 @@ def test_the_algorithms_keep_the_constraints_alive():
     acc = Acceleration(ALIM)
     alive = weakref.ref(acc)
     algo = algorithm.TOPPRA(make_path(), [c.JointVelocity(VLIM), acc])
-    algo._constraints = []
+    algo._constraints = ()
     del acc
     gc.collect()
     assert alive() is not None

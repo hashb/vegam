@@ -52,8 +52,10 @@ def test_toppra_basic_retime(kind):
     assert data.path_velocities.shape == data.gridpoints.shape
     np.testing.assert_array_equal(data.path_velocities[[0, -1]], 0)
     for sets in (data.controllable_sets, solver.compute_feasible_sets()):
+        assert sets is not None
         assert np.all(np.isfinite(sets)) and np.all(sets >= 0)
     traj = solver.compute_trajectory()
+    assert traj is not None
     np.testing.assert_allclose(traj(np.array([0, traj.duration]), 1), 0, atol=1e-7)
 
 
@@ -257,8 +259,11 @@ def test_toppra_reachable_speeds(toppra_cubic):
     data = solver.compute_parameterization()
     np.testing.assert_allclose(data.controllable_sets, sets, atol=1e-6)
     np.testing.assert_allclose(data.path_velocities**2, sd**2, atol=1e-6)
-    np.testing.assert_allclose(solver.compute_feasible_sets(), oracle.compute_feasible_sets(), atol=1e-6)
+    feasible_sets = solver.compute_feasible_sets()
+    assert feasible_sets is not None
+    np.testing.assert_allclose(feasible_sets, oracle.compute_feasible_sets(), atol=1e-6)
     trajectory = solver.compute_trajectory()
+    assert trajectory is not None
     assert trajectory.duration > 0
     np.testing.assert_allclose(trajectory([0, trajectory.duration]), [[0, 0], [0, 0]], atol=1e-10)
 

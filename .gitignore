@@ -86,3 +86,4 @@ result-*
 # Cargo
 target/
 Cargo.lock
+python/vegam/_vegam.pyi

@@ -1,7 +1,7 @@
 """Geometric paths."""
 
 from collections.abc import Sequence
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -113,10 +113,11 @@ class SplineInterpolator(PiecewisePolyPath):
         if isinstance(bc_type, (str, BoundaryCond)) or (
             isinstance(bc_type, (tuple, list)) and len(bc_type) == 2 and isinstance(bc_type[0], (int, np.integer))
         ):
-            bc = _boundary_condition(bc_type)
+            bc = _boundary_condition(cast(BoundaryCondSpec, bc_type))
             bcs = (bc, bc)
         elif isinstance(bc_type, (tuple, list)) and len(bc_type) == 2:
-            bcs = (_boundary_condition(bc_type[0]), _boundary_condition(bc_type[1]))
+            pair = cast(tuple[BoundaryCondSpec, BoundaryCondSpec], bc_type)
+            bcs = (_boundary_condition(pair[0]), _boundary_condition(pair[1]))
         else:
             raise ValueError(f"bc_type must be a string, BoundaryCond, or 2-tuple, got {bc_type!r}.")
         _init_cubic_spline(self, wp, ss, bcs[0], bcs[1])

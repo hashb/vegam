@@ -95,7 +95,8 @@ def test_native_cubic_keeps_times_and_endpoint_velocities():
 
 def test_cubic_wraps_spline_subclass_overriding_call():
     class ShiftedSpline(ta.SplineInterpolator):
-        def __call__(self, s, order=0):
+        def __call__(self, path_positions, order=0):
+            s = path_positions
             values = super().__call__(s, order)
             return values + 1.0 if order == 0 else values
 
@@ -114,7 +115,8 @@ def test_cubic_samples_custom_paths_in_one_batch():
         def __init__(self):
             self.calls = []
 
-        def __call__(self, s, order=0):
+        def __call__(self, path_positions, order=0):
+            s = path_positions
             self.calls.append((np.size(s), order))
             return np.ones_like(s) if order else np.asarray(s)
 
@@ -179,9 +181,12 @@ def test_limit_enforcement_override(parametrizer):
     assert instance.limit_enforcement.grid_refinements == 0
     traj = instance.compute_trajectory()
     assert instance.vegam.problem_data.limits_satisfied
+    assert instance.problem_data.gridpoints is not None
     np.testing.assert_allclose(instance.problem_data.gridpoints, algo.toppra_gridpoints(path))
     assert max(peak_ratios(traj, vlim, alim)) <= 1 + 1e-3
     assert max(peak_ratios(unchecked, vlim, alim)) > 1 + 1e-4
+    assert traj is not None
+    assert unchecked is not None
     assert traj.duration >= unchecked.duration
 
 
@@ -233,6 +238,8 @@ def test_vegam_overrides_match_native_api():
     native = vegam.algorithm.TOPPRA(
         path, cs, vegam.PlanOptions(output=vegam.OutputType.QuinticSpline)
     ).compute_trajectory()
+    assert compat is not None
+    assert native is not None
     assert compat.duration == pytest.approx(native.duration, rel=1e-12)
 
 
@@ -263,6 +270,7 @@ def test_failure_returns_none():
     path = ta.SplineInterpolator(ss, way)
     instance = algo.TOPPRAsd([constraint.JointVelocityConstraint(vlim)], path)
     optimal = algo.TOPPRA([constraint.JointVelocityConstraint(vlim)], path).compute_trajectory()
+    assert optimal is not None
     instance.set_desired_duration(0.5 * optimal.duration)
     assert instance.compute_trajectory() is None
     assert instance.problem_data.return_code != algo.ParameterizationReturnCode.Ok
@@ -271,10 +279,12 @@ def test_failure_returns_none():
 def test_stationary_path_preserves_duration():
     path = ta.SplineInterpolator([0, 1], [2, 2])
     cs = [constraint.JointVelocityConstraint([1])]
-    assert algo.TOPPRA(cs, path).compute_trajectory().duration == 0
+    rest = algo.TOPPRA(cs, path).compute_trajectory()
+    assert rest is not None and rest.duration == 0
     instance = algo.TOPPRAsd(cs, path)
     instance.set_desired_duration(3)
     trajectory = instance.compute_trajectory()
+    assert trajectory is not None
     assert trajectory.duration == 3
     np.testing.assert_allclose(trajectory([0, 1, 3]), [[2], [2], [2]])
 
@@ -289,6 +299,7 @@ def test_desired_duration():
         instance.compute_parameterization(0, 0)
     with pytest.raises(ValueError):
         instance.compute_trajectory(0, 0)
+    assert optimal is not None
     instance.set_desired_duration(1.5 * optimal.duration)
     _, sd, _ = instance.compute_parameterization(0, 0)
     assert sd is not None

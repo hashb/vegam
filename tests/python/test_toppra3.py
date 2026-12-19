@@ -46,6 +46,7 @@ def test_s_curve_is_near_optimal():
     )
     traj = instance.compute_trajectory()
     optimal = s_curve_time(1.0, 1 / 1.5, 2 / 1.5, 8 / 1.5)
+    assert traj is not None
     assert optimal * (1 - 1e-3) <= traj.duration <= optimal * 1.02
     assert max(max_ratios(traj, (vlim, alim, jlim))) <= 1 + 1e-3
     assert instance.problem_data.limits_satisfied
@@ -62,8 +63,9 @@ def test_limits_on_random_paths(seed):
     pcs = [constraint.JointVelocity(vlim), constraint.JointAcceleration(alim)]
     # TOPP-RA on 100 intervals is a few percent slower than the time-optimal
     # second-order trajectory, which a fine grid approaches.
-    second_order = algo.TOPPRA(path, pcs, ta.PlanOptions(gridpoints=np.linspace(0, 1, 10001)))
-    t2 = second_order.compute_trajectory().duration
+    second_order = algo.TOPPRA(path, pcs, ta.PlanOptions(gridpoints=np.linspace(0, 1, 10001))).compute_trajectory()
+    assert second_order is not None
+    t2 = second_order.duration
     instance = algo.TOPPRA3(path, pcs + [constraint.JointJerk(jlim)], ta.PlanOptions(gridpoints=np.linspace(0, 1, 101)))
     traj = instance.compute_trajectory()
     assert traj is not None and traj.validate()
@@ -93,7 +95,9 @@ def test_high_jerk_limits(seed):
     alim = rng.uniform(2, 6, dof)
     jlim = rng.uniform(10, 40, dof)
     pcs = [constraint.JointVelocity(vlim), constraint.JointAcceleration(alim)]
-    t2 = algo.TOPPRA(path, pcs, ta.PlanOptions(gridpoints=np.linspace(0, 1, 10001))).compute_trajectory().duration
+    second_order = algo.TOPPRA(path, pcs, ta.PlanOptions(gridpoints=np.linspace(0, 1, 10001))).compute_trajectory()
+    assert second_order is not None
+    t2 = second_order.duration
     durations = []
     for scale in (1, 10, 100, 1000):
         instance = algo.TOPPRA3(
@@ -165,6 +169,7 @@ def test_options_and_data():
     # the 8 geometric halving levels on each end interval.
     assert len(data.gridpoints) == 53 + 2 * 8
     assert data.path_accelerations.shape == (53 + 2 * 8,)
+    assert isinstance(traj, ta.parameterizer.QuinticSpline)
     np.testing.assert_allclose(traj.path_accelerations, data.path_accelerations)
 
 
@@ -306,6 +311,7 @@ def test_smoothing_within_a_deviation_tube():
         traj = instance.compute_trajectory()
         assert instance.problem_data.limits_satisfied
         assert max(max_ratios(traj, (vlim, alim, jlim))) <= 1 + 2e-3
+        assert traj is not None
         durations.append(traj.duration)
         ts = np.linspace(0, traj.duration, 301)
         s = traj.eval_path_position(ts)[0]
@@ -358,6 +364,7 @@ def test_target_duration(expect_invalid_input):
     ]
     instance = algo.TOPPRA3(path, cs)
     fast = instance.compute_trajectory()
+    assert fast is not None
     T = fast.duration
     assert instance.problem_data.minimum_duration == pytest.approx(T, rel=1e-12)
 
@@ -366,6 +373,7 @@ def test_target_duration(expect_invalid_input):
     slow = slower.compute_trajectory()
     pd = slower.problem_data
     assert pd.status == ta.ReturnCode.OK
+    assert slow is not None
     assert slow.duration == pytest.approx(1.5 * T, rel=1e-9)
     assert pd.minimum_duration == pytest.approx(T, rel=1e-9)
     assert pd.limits_satisfied and pd.time_scaling == 1
@@ -386,11 +394,15 @@ def test_target_duration(expect_invalid_input):
         expect_invalid_input(algo.TOPPRA3(path, cs, ta.PlanOptions(duration=invalid)), "target duration")
 
     # The second-order algorithm, through compute_parameterization.
-    T2 = algo.TOPPRA(path, cs[:2]).compute_trajectory().duration
+    optimal = algo.TOPPRA(path, cs[:2]).compute_trajectory()
+    assert optimal is not None
+    T2 = optimal.duration
     second = algo.TOPPRA(path, cs[:2], ta.PlanOptions(duration=3 * T2))
     data2 = second.compute_parameterization()
     assert data2.status == ta.ReturnCode.OK
-    assert second.compute_trajectory().duration == pytest.approx(3 * T2, rel=1e-9)
+    stretched = second.compute_trajectory()
+    assert stretched is not None
+    assert stretched.duration == pytest.approx(3 * T2, rel=1e-9)
 
 
 @pytest.mark.parametrize("dt", [0.001, 0.004])
@@ -406,7 +418,9 @@ def test_cycle_time_quantization(dt, expect_invalid_input):
 
     base = algo.TOPPRA3(path, cs)
     assert base.options.cycle_time == 0.0
-    T_opt = base.compute_trajectory().duration
+    optimal = base.compute_trajectory()
+    assert optimal is not None
+    T_opt = optimal.duration
 
     quant = algo.TOPPRA3(path, cs, ta.PlanOptions(cycle_time=dt))
     assert quant.options.cycle_time == pytest.approx(dt)

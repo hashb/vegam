@@ -65,7 +65,7 @@ class PathParameterizationAlgorithm:
     change the options, or if a constraint or its callback data changes.
     """
 
-    _core_class: ClassVar[type[_CoreAlgorithm]]
+    _core_class: ClassVar[type[_CoreTOPPRA] | type[_CoreTOPPRA3]]
     _third_order: ClassVar[bool]
 
     def __init__(

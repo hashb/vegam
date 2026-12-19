@@ -138,9 +138,9 @@ def _drop_overridden_using_members(xml_dir):
                 return member.findtext("definition", "").rsplit(" ", 1)[-1].startswith(prefix)
 
             overridden = {
-                m.find("reimplements").get("refid")
+                reimplements.get("refid")
                 for m in compound.iter("memberdef")
-                if m.find("reimplements") is not None and own(m)
+                if (reimplements := m.find("reimplements")) is not None and own(m)
             }
             for section in compound.iter("sectiondef"):
                 for member in list(section.findall("memberdef")):
