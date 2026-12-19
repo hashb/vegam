@@ -70,6 +70,32 @@ struct Toppra3Core::KnotRow {
   Eigen::Index k;
 };
 
+// Penalize a change in jerk within an interval less than the same jump at a gridpoint.
+constexpr value_type kJerkRampWeight = 0.5;
+
+// L1 regularization term w * |c^T z + c0| over z = (g0 .. g0 + 5) in interleaved order.
+struct Toppra3Core::RegularizationTerm {
+  Eigen::Index g0;
+  std::array<value_type, 6> c;
+  value_type c0, w;
+};
+
+struct Toppra3Core::RefinementState {
+  Vector xbest, abest, xfeas, afeas;
+  Vector xnew, anew;
+  value_type Cbest = infty, Vbest = infty, Cfeas = infty;
+  value_type rho = 0.5;
+  int it = 0;
+  bool converged = false;
+};
+
+// Model row value(z) <= 0 with gradient coef over columns start .. start + 3.
+struct Toppra3Core::ModelRow {
+  Eigen::Index start;
+  std::array<value_type, 4> coef;
+  value_type value, scale;
+};
+
 struct Toppra3Core::ElasticRow {
   Eigen::Index start;
   int width;

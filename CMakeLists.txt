@@ -73,6 +73,7 @@ add_library(vegam
   src/algorithm/toppra3.cpp
   src/algorithm/toppra3_grid.cpp
   src/algorithm/toppra3_model.cpp
+  src/algorithm/toppra3_ipm.cpp
   src/algorithm/waypoint_solver.cpp
   src/planner.cpp
   src/log.cpp

@@ -26,6 +26,8 @@ class Toppra3Core : public ToppraCore {
   // Cumulative LP calls, including retries and fallbacks across refinement passes.
   std::size_t lpSolves() const { return m_lpSolves; }
   std::size_t localLpSolves() const { return m_localLpSolves; }
+  // Cumulative Newton iterations of the interior point method (TOPPRA3Options::Method).
+  std::size_t ipmIterations() const { return m_ipmIterations; }
 
   static Vector proposeGridpoints(const GeometricPath& path, int intervalsPerSegment = 15,
                                   int minIntervals = 40, int maxIntervals = 2000);
@@ -75,6 +77,9 @@ class Toppra3Core : public ToppraCore {
   ReturnCode refineImpl(bool allowLocal);
   struct RefinementState;
   void initializeWarmStart(Vector& xbest, Vector& abest) const;
+  bool scaleToFeasible(Vector& x, Vector& a, value_type tolV) const;
+  value_type knotViolation(const Vector& x, const Vector& a) const;
+  ReturnCode runInteriorPoint(RefinementState& st, value_type tolT);
   ReturnCode runContinuationPhase(RefinementState& st, value_type tolV, value_type tolT);
   ReturnCode runOptimizationPhase(RefinementState& st, value_type tolV, value_type tolT);
   bool restrictToChanges(const Vector& x, const Vector& a);
@@ -150,7 +155,15 @@ class Toppra3Core : public ToppraCore {
                         const IntervalModel& m);
   void addThirdOrderRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                          const IntervalModel& m);
+  struct RegularizationTerm;
+  void regularizationTerms(const Subproblem& sp, std::vector<RegularizationTerm>& out) const;
   void addRegularizationCost(const Subproblem& sp, value_type weight);
+  // Interior point method (toppra3_ipm.cpp).
+  struct ModelRow;
+  struct IpmModel;
+  bool evaluateIpmModel(const Vector& x, const Vector& a, IpmModel& model);
+  std::vector<ModelRow>* m_rowSink = nullptr;
+  std::size_t m_ipmIterations = 0;
   void addElasticPenalties(value_type regWeight);
 
   TOPPRA3Options m_options;

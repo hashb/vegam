@@ -8,7 +8,7 @@
 
 #include "log_internal.hpp"
 
-#include "toppra3_types.hpp"
+#include "toppra3_model_types.hpp"
 
 #include "hard_constraint_rows.hpp"
 #include "tolerances.hpp"
@@ -25,11 +25,6 @@
 
 namespace vegam {
 namespace algorithm {
-namespace {
-// Penalize a change in jerk within an interval less than the same jump at a gridpoint.
-constexpr value_type kJerkRampWeight = 0.5;
-}  // namespace
-
 void Toppra3Core::thirdOrderRowEnd(value_type scaleLimit, value_type tight, value_type g,
                                    value_type fd, value_type& rhs, value_type& scale) {
   rhs = tightenedHeadroom(scaleLimit, tight, g, fd);
@@ -611,41 +606,6 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
   return violation;
 }
 
-struct Toppra3Core::Subproblem {
-  const Vector& xbar;
-  const Vector& abar;
-  SubproblemParams params;
-  bool relaxOthers = false;
-  Eigen::Index N = 0, ncols = 0;
-  detail::HardConstraintRows* hardRows = nullptr;
-  bool infeasible = false;
-  value_type wj = 0, wa = 0;
-
-  value_type value(Eigen::Index g) const { return (g % 2 == 0) ? xbar[g / 2] : abar[g / 2]; }
-};
-
-struct Toppra3Core::IntervalModel {
-  value_type D;
-  value_type v0, v1;
-  value_type a0, a1;
-  value_type vfloor0, vfloor1;
-  value_type T;
-  std::array<value_type, 4> g, zbar;
-  value_type c0;
-  value_type dvbar;
-  std::array<value_type, 4> ddv;
-};
-
-struct Toppra3Core::SampleModel {
-  const ProfilePoint& point;
-  PathDerivatives q;
-  bool interior;
-  Eigen::Index interiorIdx;
-  value_type sd, sdd, Nbar;
-  std::array<value_type, 4> dsd, dsdd, dN, ds;
-  value_type pos;
-};
-
 void Toppra3Core::setSubproblemBounds(Subproblem& sp) {
   const Eigen::Index N = sp.N;
   const Vector &xbar = sp.xbar, &abar = sp.abar;
@@ -693,6 +653,20 @@ void Toppra3Core::setSubproblemBounds(Subproblem& sp) {
 void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
                                    const std::array<value_type, 4>& c, value_type rhs,
                                    value_type rowScale) {
+  if (m_rowSink) {
+    // Interior point model: record the row value and its gradient in columns.
+    ModelRow row{-1, {}, -rhs, rowScale};
+    for (int w = 0; w < 4; ++w) {
+      if (c[w] == 0) continue;
+      const Eigen::Index g = g0 + w, col = m_colOf[g];
+      row.value += c[w] * sp.value(g);
+      if (col < 0) continue;
+      if (row.start < 0) row.start = col;
+      row.coef[col - row.start] = c[w];
+    }
+    if (row.start >= 0) m_rowSink->push_back(row);
+    return;
+  }
   std::array<value_type, 4> coef{};
   value_type maxabs = 0, maxlhs = 0, minlhs = 0;
   value_type magnitude = std::abs(rhs);
@@ -990,39 +964,51 @@ void Toppra3Core::addThirdOrderRows(Subproblem& sp, Eigen::Index k, const Sample
   if (!ok) sp.infeasible = true;
 }
 
-void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight) {
+void Toppra3Core::regularizationTerms(const Subproblem& sp,
+                                      std::vector<RegularizationTerm>& out) const {
   const Eigen::Index N = sp.N;
-  auto addVariation = [&](Eigen::Index g0, const std::array<value_type, 6>& c, value_type c0,
-                          value_type w) {
-    std::array<value_type, 6> coef{};
-    Eigen::Index start = -1;
-    value_type maxabs = 0;
-    for (int i = 0; i < 6; ++i) {
-      const Eigen::Index col = g0 + i < 2 * (N + 1) ? m_colOf[g0 + i] : -1;
-      if (col < 0 || c[i] == 0) continue;
-      if (start < 0) start = col;
-      coef[col - start] = c[i] * m_scale[col];
-      maxabs = std::max(maxabs, std::abs(coef[col - start]));
-    }
-    if (start < 0 || maxabs == 0 || w <= 0) return;
-    for (value_type& v : coef) v /= maxabs;
-    m_lp->addAbsoluteCost(start, coef.data(), -c0 / maxabs, weight * w * maxabs, 6);
-  };
+  out.clear();
   for (Eigen::Index k = 0; k < N; ++k) {
     const std::size_t ku = static_cast<std::size_t>(k);
     const auto& ms = m_pathJerkStart[ku];
     const auto& me = m_pathJerkEnd[ku];
     if (k > 0) {
       const auto& pe = m_pathJerkEnd[ku - 1];
-      addVariation(2 * (k - 1), {-pe[0], -pe[1], ms[0] - pe[2], ms[1] - pe[3], ms[2], ms[3]},
-                   ms[4] - pe[4], sp.wj * m_jerkWeight[k]);
+      out.push_back({2 * (k - 1),
+                     {-pe[0], -pe[1], ms[0] - pe[2], ms[1] - pe[3], ms[2], ms[3]},
+                     ms[4] - pe[4],
+                     sp.wj * m_jerkWeight[k]});
     }
-    addVariation(2 * k, {me[0] - ms[0], me[1] - ms[1], me[2] - ms[2], me[3] - ms[3], 0, 0},
-                 me[4] - ms[4],
-                 sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]));
+    out.push_back({2 * k,
+                   {me[0] - ms[0], me[1] - ms[1], me[2] - ms[2], me[3] - ms[3], 0, 0},
+                   me[4] - ms[4],
+                   sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1])});
     const auto& mr = m_ripple[ku];
-    addVariation(2 * k, {mr[0], mr[1], mr[2], mr[3], 0, 0}, mr[4],
-                 sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8);
+    out.push_back({2 * k,
+                   {mr[0], mr[1], mr[2], mr[3], 0, 0},
+                   mr[4],
+                   sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8});
+  }
+}
+
+void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight) {
+  const Eigen::Index N = sp.N;
+  std::vector<RegularizationTerm> terms;
+  regularizationTerms(sp, terms);
+  for (const RegularizationTerm& t : terms) {
+    std::array<value_type, 6> coef{};
+    Eigen::Index start = -1;
+    value_type maxabs = 0;
+    for (int i = 0; i < 6; ++i) {
+      const Eigen::Index col = t.g0 + i < 2 * (N + 1) ? m_colOf[t.g0 + i] : -1;
+      if (col < 0 || t.c[i] == 0) continue;
+      if (start < 0) start = col;
+      coef[col - start] = t.c[i] * m_scale[col];
+      maxabs = std::max(maxabs, std::abs(coef[col - start]));
+    }
+    if (start < 0 || maxabs == 0 || t.w <= 0) continue;
+    for (value_type& v : coef) v /= maxabs;
+    m_lp->addAbsoluteCost(start, coef.data(), -t.c0 / maxabs, weight * t.w * maxabs, 6);
   }
 }
 

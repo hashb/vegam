@@ -120,10 +120,19 @@ struct TOPPRA3Options {
   /// Fix path acceleration a = 0 at rest endpoints (left free where ||q'|| ~ 0,
   /// since joint acceleration q' a + q'' x vanishes at rest regardless).
   bool zero_end_acceleration = true;
+  /// Refinement method of the first solve (experimental). SLP relaxes the third-order
+  /// limits of the second-order warm start and tightens them back (continuation), then
+  /// minimizes duration. FeasibleStartSLP instead slows the warm start down uniformly
+  /// until it meets every limit and runs SLP from there. InteriorPoint solves the
+  /// nonlinear model directly with a banded primal-dual interior point method from that
+  /// feasible start; ContinuationInteriorPoint runs it from the end of SLP continuation.
+  /// Later limit-enforcement solves always use SLP.
+  enum class Method { SLP, FeasibleStartSLP, InteriorPoint, ContinuationInteriorPoint };
+  Method method = Method::SLP;
 
   bool operator==(const TOPPRA3Options& other) const {
     return max_iterations == other.max_iterations && tolerance == other.tolerance &&
-           zero_end_acceleration == other.zero_end_acceleration;
+           zero_end_acceleration == other.zero_end_acceleration && method == other.method;
   }
   bool operator!=(const TOPPRA3Options& other) const { return !(*this == other); }
 };

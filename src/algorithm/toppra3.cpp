@@ -532,15 +532,6 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   return ReturnCode::OK;
 }
 
-struct Toppra3Core::RefinementState {
-  Vector xbest, abest, xfeas, afeas;
-  Vector xnew, anew;
-  value_type Cbest = infty, Vbest = infty, Cfeas = infty;
-  value_type rho = 0.5;
-  int it = 0;
-  bool converged = false;
-};
-
 void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest) const {
   const Eigen::Index N = m_N;
   xbest = m_data.path_velocities_squared;
@@ -556,6 +547,48 @@ void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest) const {
   }
   if (m_colOf[1] < 0) abest[0] = 0;
   if (m_colOf[2 * N + 1] < 0) abest[N] = 0;
+}
+
+value_type Toppra3Core::knotViolation(const Vector& x, const Vector& a) const {
+  value_type violation = 0;
+  for (const KnotRow& row : m_knotRows) {
+    const value_type lhs = row.cx * x[row.k] + row.ca * a[row.k];
+    const value_type scale = std::max({row.scale, std::abs(row.rhs), 1e-300});
+    violation = std::max(violation, (lhs - row.rhs) / scale);
+  }
+  return violation;
+}
+
+// Slow the profile down uniformly in time (x and a both scale by c < 1) until it
+// satisfies every row of the model. Velocity, acceleration and cubic jerk terms
+// shrink as c^(1/2), c and c^(3/2) (Chen and Ding, arXiv 2612.21150, Lemma 2), so a
+// few model evaluations find c. Static terms (gravity) do not scale, which the
+// measured violation accounts for.
+bool Toppra3Core::scaleToFeasible(Vector& x, Vector& a, value_type tolV) const {
+  constexpr value_type kMargin = 0.98;
+  const value_type knot0 = std::max(tolV, knotViolation(x, a));
+  auto violation = [&](const Vector& xs, const Vector& as) {
+    return std::max(modelViolation(xs, as, true), knotViolation(xs, as) - knot0 + tolV / 2);
+  };
+  value_type V = violation(x, a);
+  if (V <= tolV / 2) return true;
+  const value_type exponent = m_hasLinearThirdOrder ? -2.0 : -2.0 / 3.0;
+  value_type c = 1;
+  for (int it = 0; it < 40; ++it) {
+    c *= std::isfinite(V) ? kMargin * std::pow(1 + V, exponent) : 0.5;
+    if (!(c > 1e-8)) return false;
+    const Vector xs = c * x, as = c * a;
+    for (Eigen::Index k = 0; k <= m_N; ++k)
+      if (xs[k] < m_xBounds[k][0]) return false;
+    V = violation(xs, as);
+    if (V <= tolV / 2) {
+      VEGAM_LOG_DEBUG("feasible start: scaled by " << c << " after " << it + 1 << " evaluations");
+      x = xs;
+      a = as;
+      return true;
+    }
+  }
+  return false;
 }
 
 ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tolV,
@@ -715,9 +748,35 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   const value_type tolT =
       intermediate ? std::max(m_options.tolerance, kIntermediateTolerance) : m_options.tolerance;
 
-  ReturnCode rc = runContinuationPhase(st, tolV, tolT);
-  if (rc != ReturnCode::OK) return rc;
-  rc = runOptimizationPhase(st, tolV, tolT);
+  using Method = TOPPRA3Options::Method;
+  const bool feasibleStart =
+      (m_options.method == Method::FeasibleStartSLP || m_options.method == Method::InteriorPoint) &&
+      m_solveIndex == 0 && !m_localResolve;
+  if (feasibleStart) {
+    Vector xs = st.xbest, as = st.abest;
+    if (scaleToFeasible(xs, as, tolV)) {
+      st.xbest = st.xfeas = xs;
+      st.abest = st.afeas = as;
+      st.Cbest = st.Cfeas = objective(xs, as);
+      st.Vbest = modelViolation(xs, as, true);
+    }
+  }
+  ReturnCode rc = ReturnCode::OK;
+  if (m_options.method == Method::ContinuationInteriorPoint && m_solveIndex == 0 &&
+      !m_localResolve) {
+    rc = runContinuationPhase(st, tolV, tolT);
+    if (rc != ReturnCode::OK) return rc;
+    if (st.Cfeas < infty && !st.converged)
+      rc = runInteriorPoint(st, tolT);
+    else
+      rc = runOptimizationPhase(st, tolV, tolT);
+  } else if (m_options.method == Method::InteriorPoint && st.Cfeas < infty) {
+    rc = runInteriorPoint(st, tolT);
+  } else {
+    rc = runContinuationPhase(st, tolV, tolT);
+    if (rc != ReturnCode::OK) return rc;
+    rc = runOptimizationPhase(st, tolV, tolT);
+  }
   if (rc != ReturnCode::OK) return rc;
 
   if (st.xfeas.size() > 0) {
