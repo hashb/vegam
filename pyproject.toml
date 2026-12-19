@@ -1,15 +1,11 @@
 [build-system]
-# nanobind generates extension type stubs (VEGAM_PYTHON_STUBS in CMakeLists.txt)
-# by importing the built module, which imports numpy.
 requires = ["scikit-build-core>=0.11.6,<1", "nanobind>=2.12,<4", "numpy>=1.23,<3"]
 build-backend = "scikit_build_core.build"
 
 [project]
-# The distribution is published as `pyvegam` (the name `vegam` is taken on
-# PyPI); the package is still imported as `vegam`.
 name = "pyvegam"
 dynamic = ["version"]
-description = "Jerk-limited time-optimal path parameterization based on TOPP-RA"
+description = "Jerk-limited time-optimal path parameterization for robots"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"]
@@ -34,7 +30,7 @@ Source = "https://github.com/hashb/vegam"
 Issues = "https://github.com/hashb/vegam/issues"
 
 [project.optional-dependencies]
-test = ["pytest", "scipy"]
+test = ["pytest", "scipy", "toppra"]
 
 [tool.scikit-build]
 cmake.version = ">=3.18"
@@ -44,7 +40,6 @@ wheel.packages = ["python/vegam"]
 metadata.version.provider = "scikit_build_core.metadata.regex"
 metadata.version.input = "VERSION"
 metadata.version.regex = '(?P<value>\S+)'
-# The sdist holds what the wheel is built from, and the tests.
 sdist.exclude = [
   ".github", "examples",
   "Cargo.toml", "Cargo.lock", "bindings/rust", "tests/rust",
@@ -58,26 +53,12 @@ VEGAM_BUILD_EXAMPLES = "OFF"
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
 
-# Wheels (.github/workflows/wheels.yml). Eigen is installed from source to
-# /opt/eigen in the manylinux containers, and by the workflow on the macOS and
-# Windows runners (CMAKE_PREFIX_PATH is passed through there). On Linux and
-# macOS, ccache (tools/install_ccache.sh) compiles the C++ library once per
-# platform: only the bindings depend on the Python version. Not on Windows,
-# where it got no cache hits with MSVC.
 [tool.cibuildwheel]
 build-verbosity = 1
-# CPython 3.10+ (requires-python: nanobind 3 needs 3.10), 64-bit, glibc
-# (manylinux) only on Linux. No Windows ARM64 wheels (no such runner in the
-# workflow). No free-threaded wheels: the extension does not declare itself
-# free-threading safe, so it would turn the GIL back on.
 skip = ["*t-*", "*-win32", "*-win_arm64", "*_i686", "*-musllinux_*"]
-# scipy is left out (its cross-checks are skipped): it may have no wheel
-# for the newest Python, and CI runs them.
 test-requires = ["pytest"]
 test-command = "pytest {project}/tests/python -q -p no:cacheprovider"
 before-test = "ccache --show-stats"
-# VEGAM_ALLOW_STALE_EXTENSION: the tests compare the extension with the
-# source tree's mtimes, which says nothing about an installed wheel.
 environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache" }
 archs = ["native"]
 
@@ -86,17 +67,13 @@ before-test = ""
 environment = { VEGAM_ALLOW_STALE_EXTENSION = "1" }
 
 [tool.cibuildwheel.linux]
-# ccache first: CMAKE_CXX_COMPILER_LAUNCHER applies to the Eigen install too.
 before-all = ["bash tools/install_ccache.sh /usr/local/bin", "bash tools/install_eigen.sh /opt/eigen"]
 environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache", CMAKE_PREFIX_PATH = "/opt/eigen" }
 
-# C++17 library features (e.g. std::optional) require macOS 10.14+; arm64 starts at 11.0.
 [[tool.cibuildwheel.overrides]]
 select = "*-macosx_x86_64"
 environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache", MACOSX_DEPLOYMENT_TARGET = "10.15" }
 
-# The official Linux aarch64 ccache binary requires glibc 2.34, while
-# manylinux_2_28 ships 2.28; install ccache from EPEL instead.
 [[tool.cibuildwheel.overrides]]
 select = "*-manylinux_aarch64"
 before-all = ["dnf install -y epel-release", "dnf install -y ccache", "bash tools/install_eigen.sh /opt/eigen"]
@@ -108,11 +85,9 @@ src = ["python"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "I", "UP"]
-# Small local functions are written as lambdas.
 ignore = ["E731"]
 
 [tool.ruff.lint.per-file-ignores]
-# The order of the imports is the order in which the package initializes.
 "python/vegam/__init__.py" = ["I001"]
 
 [tool.ruff.lint.isort]
