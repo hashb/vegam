@@ -1,7 +1,7 @@
 #!/bin/sh
 # Refuses to push a v<version> tag whose commit fails tools/check_versions.py.
 # Enable it once per clone with: git config core.hooksPath tools/hooks
-# Releases are tagged by the Wheels workflow (see "Releasing" in
+# Releases are tagged by the Wheels and Rust crate workflows (see "Releasing" in
 # CONTRIBUTING.md); this catches a tag pushed by hand before it leaves.
 
 zero=0000000000000000000000000000000000000000
@@ -20,7 +20,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     python3 tools/check_versions.py --root "$tmp" --release "$tag"; then
     :
   else
-    echo "pre-push: not pushing $tag. Fix the versions, or use the Wheels workflow to release." >&2
+    echo "pre-push: not pushing $tag. Fix the versions, or use the Wheels or Rust crate workflow to release." >&2
     status=1
   fi
   rm -rf "$tmp"

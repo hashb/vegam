@@ -1,0 +1,97 @@
+name: Rust crate
+
+# Packages the vegam crate and builds it from the package, and, when run by
+# hand (Actions > Rust crate > Run workflow) with "Release version" set (on
+# main): checks that every version number matches it, that CI passed on this
+# commit, that the crates.io version does not exist yet and that the tag does
+# not exist or is on this commit, and that `cargo publish --dry-run` succeeds.
+# Only then does it push the tag v<version> (unless wheels.yml already did)
+# and publish to crates.io (after approval in the crates-io environment).
+# Python wheels are published by wheels.yml; both use release-checks.yml and
+# release-tag.yml. Pushing a tag does not publish anything: see "Releasing"
+# in CONTRIBUTING.md.
+#
+# Publishing uses crates.io trusted publishing (no API token): see
+# "Releasing" in CONTRIBUTING.md for the one-time setup on crates.io.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release version to tag and publish to crates.io
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-crate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Release checks
+    uses: ./.github/workflows/release-checks.yml
+    permissions:
+      contents: read
+      actions: read  # CI runs of this commit
+    with:
+      release: ${{ inputs.release }}
+      registry: crates-io
+
+  crate:
+    name: Rust crate (cargo publish --dry-run)
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Eigen
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+      - name: Ensure Rust 1.94+
+        run: |
+          if ! rustc --version | grep -Eq 'rustc (1\.(9[4-9]|[1-9][0-9]{2})|[2-9]\.)'; then
+            rustup update stable --no-self-update
+          fi
+      - name: Package the crate and build it from the package
+        run: cargo publish --dry-run
+
+  tag:
+    name: Release tag
+    needs: crate
+    if: inputs.release != ''
+    uses: ./.github/workflows/release-tag.yml
+    permissions:
+      contents: write
+    with:
+      release: ${{ inputs.release }}
+
+  publish:
+    name: Publish to crates.io
+    needs: tag
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/vegam
+    permissions:
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Eigen
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+      - name: Ensure Rust 1.94+
+        run: |
+          if ! rustc --version | grep -Eq 'rustc (1\.(9[4-9]|[1-9][0-9]{2})|[2-9]\.)'; then
+            rustup update stable --no-self-update
+          fi
+      # Verify (package and build from the package) before getting the
+      # token, which expires after 30 minutes, then upload what was verified.
+      - name: Package the crate and build it from the package
+        run: cargo publish --dry-run
+      - name: Get a crates.io token by trusted publishing
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9  # v1.0.6
+      - name: Publish vegam to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --no-verify

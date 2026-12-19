@@ -83,15 +83,24 @@ cannot be subclassed, and the C++ ABI may change in minor releases.
 
 ## Releasing
 
-Releases are tagged by the **Wheels** workflow, never by hand: it creates
-the `v<version>` tag only after every check passes, so a broken commit
-cannot use up a version number. Pushing a tag yourself publishes nothing.
+Python wheels and the Rust crate are released by two workflows, **Wheels**
+(`wheels.yml`, PyPI) and **Rust crate** (`rust.yml`, crates.io). Both call
+`release-checks.yml`, which checks the version numbers and that the release
+can be tagged and published, and `release-tag.yml`, which pushes the
+`v<version>` tag. Tags are never created by hand: a workflow creates the tag
+only after its checks and builds pass, so a broken commit cannot use up a
+version number. Whichever workflow gets there first pushes the tag; the
+other finds it on the same commit and goes on. Pushing a tag yourself
+publishes nothing.
 
 Set up trusted publishing for `pyvegam` on PyPI and TestPyPI using the
 GitHub repository `hashb/vegam` and the workflow `wheels.yml`. Use the
-`pypi` environment for PyPI and `testpypi` for TestPyPI. Configure a
-required reviewer on the `pypi` environment to approve publication, and
-let it deploy from `main`, where the release runs.
+`pypi` environment for PyPI and `testpypi` for TestPyPI. Set up trusted
+publishing for the `vegam` crate on crates.io (crates.io > vegam > Settings
+> Trusted Publishing) using the repository `hashb/vegam`, the workflow
+`rust.yml` and the environment `crates-io`. Configure a required reviewer
+on the `pypi` and `crates-io` environments to approve publication, and let
+them deploy from `main`, where releases run.
 
 1. Update `VERSION`, `Cargo.toml`, both ROS package manifests, and
    `CHANGELOG.rst`, whose newest heading becomes `<version> (YYYY-MM-DD)`
@@ -101,15 +110,15 @@ let it deploy from `main`, where the release runs.
 2. Run **Wheels** on `main` with **Publish to TestPyPI** selected. Check
    that the uploaded version installs and imports as `vegam` in a clean
    environment.
-3. Run **Wheels** on `main` with **Release version** set to `<version>`.
-   It checks that every version matches and CI passed on the push of that
-   commit to `main`. The tag and the PyPI and crates.io versions must be
-   unused. The sdist, all wheels and `cargo publish --dry-run` must succeed.
-   It then pushes the tag and, after approval, publishes to PyPI.
+3. Run **Wheels** and **Rust crate** on `main` with **Release version** set
+   to `<version>`. Each checks that every version matches and CI passed on
+   the push of that commit to `main`, that its registry (PyPI or crates.io)
+   does not have the version yet, and that the tag does not exist or is on
+   this commit. **Wheels** builds the sdist and all wheels; **Rust crate**
+   runs `cargo publish --dry-run`. Each then pushes the tag if it does not
+   exist yet and, after approval, publishes `pyvegam` to PyPI or `vegam` to
+   crates.io.
 4. Create the GitHub release from the existing tag.
-5. From a clean checkout of the same tag, run `cargo publish --dry-run`.
-   If verification succeeds, run `cargo publish` to publish `vegam` to
-   crates.io. This step is manual.
 
 To check a tag you push by hand, enable the pre-push hook once per clone:
 `git config core.hooksPath tools/hooks`.
@@ -125,7 +134,7 @@ workflow's own token cannot bypass a ruleset, so it tags as a GitHub App:
 2. In Settings > Environments, create `release-tag`. Under **Deployment
    branches and tags**, allow only the branch `main`. Store the App's private
    key as the environment secret `TAG_APP_PRIVATE_KEY`. Only the `tag` job
-   should reference this environment. Keep the key out of repository and
+   of `release-tag.yml` should reference this environment. Keep the key out of repository and
    organization secrets so other workflows cannot use the App's bypass.
 3. Add the App's client ID as the repository Actions variable
    `RELEASE_APP_CLIENT_ID` (Settings > Secrets and variables > Actions).
