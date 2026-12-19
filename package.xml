@@ -8,9 +8,9 @@
   <name>vegam</name>
   <version>0.0.2</version>
   <description>
-    Fast, jerk-limited time-optimal path parameterization based on TOPP-RA:
-    joint velocity, acceleration, jerk, torque and torque-rate limits, and
-    Cartesian tool velocity, acceleration and jerk limits.
+    Time-optimal path parameterization (TOPP) for robots. Computes rest-to-rest
+    trajectories subject to joint, Cartesian tool, and torque constraints up to
+    third order (jerk and torque rate), plus custom linear constraints.
   </description>
   <maintainer email="chenna@outlook.com">Chenna Kautilya</maintainer>
   <!-- MIT OR Apache-2.0, at your option. -->

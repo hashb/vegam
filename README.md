@@ -6,8 +6,11 @@
     </picture>
   </h1>
   <h3 align="center">
-    Jerk-limited time-optimal path parameterization for robots.
+    Time-optimal path parameterization for robots.
   </h3>
+  <p align="center">
+    <strong>Fast. Smooth. Extensible.</strong>
+  </p>
 </div>
 <p align="center">
   <a href="https://github.com/hashb/vegam/actions/workflows/ci.yml">

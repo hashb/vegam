@@ -4,8 +4,8 @@
 
 NB_MODULE(_vegam, m) {
   m.doc() =
-      "vegam: jerk-limited time-optimal path parameterization based on "
-      "TOPP-RA (C++ core).";
+      "vegam: time-optimal path parameterization for robots with joint, tool, "
+      "torque, and custom constraints up to third order (C++ core).";
   m.attr("__version__") = VEGAM_VERSION;
   // Plans and algorithms hold the Python paths, constraints and callbacks
   // they are given (std::shared_ptr, std::function), which the garbage

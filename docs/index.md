@@ -1,6 +1,6 @@
 # vegam
 
-**Time-optimal path parameterization with jerk and torque-rate constraints.**
+**Time-optimal path parameterization for robots. Fast. Smooth. Extensible.**
 
 Given a geometric path $q(s)$ in joint space and kinematic or dynamic
 constraints, **vegam** computes a rest-to-rest time parameterization $s(t)$

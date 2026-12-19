@@ -5,7 +5,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "pyvegam"
 dynamic = ["version"]
-description = "Jerk-limited time-optimal path parameterization for robots"
+description = "Time-optimal path parameterization for robots with joint, tool, torque, and custom constraints up to third order."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"]

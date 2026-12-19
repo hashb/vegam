@@ -92,7 +92,7 @@ sitemap_url_scheme = "{link}"
 ogp_site_url = html_baseurl
 ogp_site_name = "vegam"
 ogp_image = "_static/og.png"
-ogp_image_alt = "The vegam logo above the words: Jerk-limited time-optimal path parameterization"
+ogp_image_alt = "The vegam logo above the words: Time-optimal path parameterization for robots. Fast. Smooth. Extensible."
 ogp_social_cards = {"enable": False}
 ogp_custom_meta_tags = ['<meta name="twitter:card" content="summary_large_image">']
 # _generated/static/viz-data is written by docs/viz/generate.py at builder-inited.
