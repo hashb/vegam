@@ -118,18 +118,56 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
   }
   const bool sameS = m_interiorCache->valid && m_interiorCache->s.size() == nInterior &&
                      m_interiorCache->s == sNext;
+  const bool canIncremental = m_interiorCache->valid && m_interiorCache->s.size() == nInterior &&
+                              m_interiorCache->dq.size() == static_cast<std::size_t>(nInterior);
+  bool incrementalPath = false;
   if (!sameS) {
-    m_interiorCache->s.swap(sNext);
-    m_path->evalInto(m_interiorCache->s, 1, m_interiorCache->dq);
-    m_path->evalInto(m_interiorCache->s, 2, m_interiorCache->ddq);
-    m_path->evalInto(m_interiorCache->s, 3, m_interiorCache->dddq);
-    m_interiorCache->valid = true;
-    m_interiorCache->constraintsValid = false;
+    auto& changed = m_interiorCache->changedIdx;
+    changed.clear();
+    if (canIncremental) {
+      for (Eigen::Index i = 0; i < nInterior; ++i)
+        if (m_interiorCache->s[i] != sNext[i]) changed.push_back(i);
+      incrementalPath =
+          !changed.empty() && changed.size() * 2 < static_cast<std::size_t>(nInterior);
+    }
+    if (incrementalPath) {
+      const Eigen::Index nCh = static_cast<Eigen::Index>(changed.size());
+      Vector& sCh = m_interiorCache->sChanged;
+      sCh.resize(nCh);
+      for (Eigen::Index j = 0; j < nCh; ++j) {
+        const Eigen::Index idx = changed[static_cast<std::size_t>(j)];
+        sCh[j] = sNext[idx];
+        m_interiorCache->s[idx] = sNext[idx];
+      }
+      m_path->evalInto(sCh, 1, m_interiorCache->dqChanged);
+      m_path->evalInto(sCh, 2, m_interiorCache->ddqChanged);
+      m_path->evalInto(sCh, 3, m_interiorCache->dddqChanged);
+      for (Eigen::Index j = 0; j < nCh; ++j) {
+        const std::size_t idx = static_cast<std::size_t>(changed[static_cast<std::size_t>(j)]);
+        const std::size_t ju = static_cast<std::size_t>(j);
+        m_interiorCache->dq[idx] = m_interiorCache->dqChanged[ju];
+        m_interiorCache->ddq[idx] = m_interiorCache->ddqChanged[ju];
+        m_interiorCache->dddq[idx] = m_interiorCache->dddqChanged[ju];
+      }
+      m_interiorCache->valid = true;
+    } else {
+      m_interiorCache->s.swap(sNext);
+      m_path->evalInto(m_interiorCache->s, 1, m_interiorCache->dq);
+      m_path->evalInto(m_interiorCache->s, 2, m_interiorCache->ddq);
+      m_path->evalInto(m_interiorCache->s, 3, m_interiorCache->dddq);
+      m_interiorCache->valid = true;
+      m_interiorCache->constraintsValid = false;
+    }
   }
-  if (needConstraints && !m_interiorCache->constraintsValid) {
+  if (needConstraints && (!m_interiorCache->constraintsValid || incrementalPath)) {
+    const bool partial = m_interiorCache->constraintsValid && incrementalPath;
     if (m_interiorCache->hasNonDirect) {
-      const vegam::detail::PathDerivativeCache pathData(
-          *m_path, m_interiorCache->s, &m_interiorCache->dq, &m_interiorCache->ddq);
+      const auto& changed = m_interiorCache->changedIdx;
+      const Eigen::Index nEval = partial ? static_cast<Eigen::Index>(changed.size()) : nInterior;
+      const Vector& sEval = partial ? m_interiorCache->sChanged : m_interiorCache->s;
+      const Vectors& dqEval = partial ? m_interiorCache->dqChanged : m_interiorCache->dq;
+      const Vectors& ddqEval = partial ? m_interiorCache->ddqChanged : m_interiorCache->ddq;
+      const vegam::detail::PathDerivativeCache pathData(*m_path, sEval, &dqEval, &ddqEval);
       const vegam::detail::PathDerivativeCacheScope cacheScope(&pathData);
       for (InteriorConstraintEval& ev : m_interiorCache->evals) {
         const ConstraintParams& prm = m_params[ev.paramIdx];
@@ -140,21 +178,22 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
           // are known, so only the limit vector G(s) needs evaluation.
           const auto& acc = static_cast<const constraint::JointAcceleration&>(lc);
           const Eigen::Index dof = m_path->dof();
-          ev.G.resize(static_cast<std::size_t>(nInterior));
-          for (Eigen::Index i = 0; i < nInterior; ++i) {
-            const auto bounds = acc.limitsAt(m_interiorCache->s[i]);
-            Vector& gi = ev.G[static_cast<std::size_t>(i)];
+          if (!partial) ev.G.resize(static_cast<std::size_t>(nInterior));
+          for (Eigen::Index j = 0; j < nEval; ++j) {
+            const Eigen::Index dst = partial ? changed[static_cast<std::size_t>(j)] : j;
+            const auto bounds = acc.limitsAt(sEval[j]);
+            Vector& gi = ev.G[static_cast<std::size_t>(dst)];
             if (gi.size() != 2 * dof) gi.resize(2 * dof);
             gi.head(dof) = bounds.second;
             gi.tail(dof) = -bounds.first;
           }
           continue;
         }
-        vegam::detail::computeRawParams(lc, *m_path, m_interiorCache->s, m_interiorCache->aScratch,
+        vegam::detail::computeRawParams(lc, *m_path, sEval, m_interiorCache->aScratch,
                                         m_interiorCache->bScratch, m_interiorCache->cScratch,
                                         m_interiorCache->FScratch, m_interiorCache->gScratch,
                                         m_interiorCache->uScratch, m_interiorCache->xScratch);
-        const std::size_t nInt = static_cast<std::size_t>(nInterior);
+        const std::size_t nInt = static_cast<std::size_t>(nEval);
         const bool constF = ev.constantF;
         const std::size_t nF = constF ? 1 : nInt;
         if (m_interiorCache->aScratch.size() != nInt || m_interiorCache->bScratch.size() != nInt ||
@@ -162,22 +201,25 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
             m_interiorCache->gScratch.size() != nF)
           throw std::invalid_argument("Constraint " + std::to_string(prm.cid) +
                                       ": wrong number of interior parameters.");
-        ev.Fa.resize(nInterior);
-        ev.Fb.resize(nInterior);
-        ev.Fc.resize(nInterior);
-        ev.G.resize(nInterior);
-        for (Eigen::Index i = 0; i < nInterior; ++i) {
-          const std::size_t fk = constF ? 0 : static_cast<std::size_t>(i);
-          if (!m_interiorCache->aScratch[i].allFinite() ||
-              !m_interiorCache->bScratch[i].allFinite() ||
-              !m_interiorCache->cScratch[i].allFinite() ||
+        if (!partial) {
+          ev.Fa.resize(nInterior);
+          ev.Fb.resize(nInterior);
+          ev.Fc.resize(nInterior);
+          ev.G.resize(nInterior);
+        }
+        for (Eigen::Index j = 0; j < nEval; ++j) {
+          const Eigen::Index dst = partial ? changed[static_cast<std::size_t>(j)] : j;
+          const std::size_t fk = constF ? 0 : static_cast<std::size_t>(j);
+          if (!m_interiorCache->aScratch[j].allFinite() ||
+              !m_interiorCache->bScratch[j].allFinite() ||
+              !m_interiorCache->cScratch[j].allFinite() ||
               !m_interiorCache->FScratch[fk].allFinite() || m_interiorCache->gScratch[fk].hasNaN())
             throw std::invalid_argument("Constraint " + std::to_string(prm.cid) +
                                         ": interior parameter is not finite.");
-          ev.Fa[i].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->aScratch[i];
-          ev.Fb[i].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->bScratch[i];
-          ev.Fc[i].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->cScratch[i];
-          ev.G[i] = m_interiorCache->gScratch[fk];
+          ev.Fa[dst].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->aScratch[j];
+          ev.Fb[dst].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->bScratch[j];
+          ev.Fc[dst].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->cScratch[j];
+          ev.G[dst] = m_interiorCache->gScratch[fk];
         }
       }
     }
@@ -738,8 +780,10 @@ void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
 }
 
 void Toppra3Core::addKnotRows(Subproblem& sp) {
-  for (const KnotRow& row : m_knotRows)
+  for (const KnotRow& row : m_knotRows) {
+    if (m_localResolve && m_colOf[2 * row.k] < 0 && m_colOf[2 * row.k + 1] < 0) continue;
     addSubproblemRow(sp, 2 * row.k, {row.cx, row.ca, 0, 0}, row.rhs, row.scale);
+  }
 }
 
 // Integrating the cubic path velocity gives D = beta T + alpha T^2, where D is
@@ -1008,15 +1052,23 @@ void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight)
     for (value_type& v : coef) v /= maxabs;
     m_lp->addAbsoluteCost(start, coef.data(), -c0 / maxabs, weight * w * maxabs, 6);
   };
+  auto intervalFree = [&](Eigen::Index k) {
+    return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
+           m_colOf[2 * k + 3] >= 0;
+  };
   for (Eigen::Index k = 0; k < N; ++k) {
+    const bool freeK = !m_localResolve || intervalFree(k);
+    const bool freePrev = !m_localResolve || (k > 0 && intervalFree(k - 1));
+    if (!freeK && !freePrev) continue;
     const std::size_t ku = static_cast<std::size_t>(k);
     const auto& ms = m_pathJerkStart[ku];
-    const auto& me = m_pathJerkEnd[ku];
     if (k > 0) {
       const auto& pe = m_pathJerkEnd[ku - 1];
       addVariation(2 * (k - 1), {-pe[0], -pe[1], ms[0] - pe[2], ms[1] - pe[3], ms[2], ms[3]},
                    ms[4] - pe[4], sp.wj * m_jerkWeight[k]);
     }
+    if (!freeK) continue;
+    const auto& me = m_pathJerkEnd[ku];
     addVariation(2 * k, {me[0] - ms[0], me[1] - ms[1], me[2] - ms[2], me[3] - ms[3], 0, 0},
                  me[4] - ms[4],
                  sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]));
@@ -1071,7 +1123,18 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   m_f.setZero(sp.ncols);
   const bool hasJointJerk = !m_jointJerkConstraints.empty();
   const bool hasGeneral = !m_thirdOrderParams.empty();
+  auto intervalFree = [&](Eigen::Index k) {
+    return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
+           m_colOf[2 * k + 3] >= 0;
+  };
   for (Eigen::Index k = 0; k < N; ++k) {
+    if (m_localResolve && !intervalFree(k)) {
+      if (regularize && ((k > 0 && intervalFree(k - 1)) || (k + 1 < N && intervalFree(k + 1)))) {
+        const IntervalModel m = linearizeInterval(sp, k);
+        setPathJerkModels(k, m);
+      }
+      continue;
+    }
     const IntervalModel m = linearizeInterval(sp, k);
     if (regularize) setPathJerkModels(k, m);
     addVelocityHullRows(sp, k, m);
@@ -1102,6 +1165,7 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   }
   ++m_lpSolves;
   if (m_localResolve) ++m_localLpSolves;
+  m_lp->options().tolerance = params.lpTolerance;
   const solver::BandedLP::Status status = m_lp->solve(m_f, m_z);
   if (status != solver::BandedLP::Status::Optimal) {
     VEGAM_LOG_DEBUG("BandedLP failed with status " << static_cast<int>(status) << " after "

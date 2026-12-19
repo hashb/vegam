@@ -35,8 +35,15 @@ class BandedLP {
   Eigen::Index nbRows() const { return static_cast<Eigen::Index>(m_rows.size()); }
   Eigen::Index nbAbsoluteCosts() const { return static_cast<Eigen::Index>(m_absCosts.size()); }
 
+  struct WarmStart {
+    Vector x, s, y;
+    bool valid() const { return x.size() > 0 && s.size() > 0 && s.size() == y.size(); }
+  };
+
   /// Solve starting from `x` (need not be feasible); writes last iterate back to `x`.
-  Status solve(const Vector& f, Vector& x);
+  /// When `warm` is provided and compatible, applies a shifted primal-dual warm start
+  /// and updates `warm` with the converged state.
+  Status solve(const Vector& f, Vector& x, WarmStart* warm = nullptr);
 
   Options& options() { return m_options; }
   int iterations() const { return m_iterations; }
@@ -44,7 +51,11 @@ class BandedLP {
  private:
   void multiply(const Vector& x, Vector& out) const;
   void multiplyTransposed(const Vector& y, Vector& out) const;
+  template <int Band>
+  bool factorNormalMatrixT(const Vector& d);
   bool factorNormalMatrix(const Vector& d);
+  template <int Band>
+  void solveNormalT(Vector& rhs);
   void solveNormal(Vector& rhs);
   void solveDirection();
   void improveCentrality(value_type mu, value_type sigma, value_type& ap, value_type& ad);

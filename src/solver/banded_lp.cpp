@@ -182,10 +182,11 @@ void BandedLP::multiplyTransposed(const Vector& y, Vector& out) const {
   }
 }
 
-bool BandedLP::factorNormalMatrix(const Vector& d) {
+template <int Band>
+bool BandedLP::factorNormalMatrixT(const Vector& d) {
   const Eigen::Index nn = nbInternalVars();
-  m_L.assign(nn * B, 0.0);
-  // Accumulate A^T D A: entry (i, i - k) at m_L[i*B + k].
+  m_L.assign(nn * Band, 0.0);
+  // Accumulate A^T D A: entry (i, i - k) at m_L[i * Band + k].
   // The rows of group s only touch the 4x4 block at (s, s).
   const value_type *a0 = m_a[0].data(), *a1 = m_a[1].data(), *a2 = m_a[2].data(),
                    *a3 = m_a[3].data();
@@ -211,87 +212,107 @@ bool BandedLP::factorNormalMatrix(const Vector& d) {
       c32 += w3 * a2[r];
       c33 += w3 * a3[r];
     }
-    value_type* L = m_L.data() + s * B;  // row s of the band
+    value_type* L = m_L.data() + s * Band;  // row s of the band
     L[0] += c00;
-    L[B + 1] += c10;
-    L[B] += c11;
-    L[2 * B + 2] += c20;
-    L[2 * B + 1] += c21;
-    L[2 * B] += c22;
-    L[3 * B + 3] += c30;
-    L[3 * B + 2] += c31;
-    L[3 * B + 1] += c32;
-    L[3 * B] += c33;
+    L[Band + 1] += c10;
+    L[Band] += c11;
+    L[2 * Band + 2] += c20;
+    L[2 * Band + 1] += c21;
+    L[2 * Band] += c22;
+    L[3 * Band + 3] += c30;
+    L[3 * Band + 2] += c31;
+    L[3 * Band + 1] += c32;
+    L[3 * Band] += c33;
   }
-  // Schur complement eliminating auxiliary variable t adds 4 d1 d2 / (d1 + d2) c c^T.
-  const Eigen::Index m = nbRows();
-  const Eigen::Index K = nbAbsoluteCosts();
-  m_absDiag.resize(K);
-  m_absOff.resize(K);
-  for (Eigen::Index k = 0; k < K; ++k) {
-    const value_type d1 = dd[m + 2 * k], d2 = dd[m + 2 * k + 1];
-    const value_type sum = d1 + d2;
-    if (!(sum > 0) || !std::isfinite(sum)) return false;
-    m_absDiag[k] = sum;
-    m_absOff[k] = d2 - d1;
-    const value_type weight = 4 * d1 * (d2 / sum);
-    const value_type* c = m_absCosts[k].coef.data();
-    value_type* L = m_L.data() + m_absCosts[k].start * B;
-    for (int i = 0; i < B; ++i) {
-      if (c[i] == 0) continue;
-      const value_type wi = weight * c[i];
-      for (int j = 0; j <= i; ++j) L[i * B + (i - j)] += wi * c[j];
+  if constexpr (Band == B) {
+    // Schur complement eliminating auxiliary variable t adds 4 d1 d2 / (d1 + d2) c c^T.
+    const Eigen::Index m = nbRows();
+    const Eigen::Index K = nbAbsoluteCosts();
+    m_absDiag.resize(K);
+    m_absOff.resize(K);
+    for (Eigen::Index k = 0; k < K; ++k) {
+      const value_type d1 = dd[m + 2 * k], d2 = dd[m + 2 * k + 1];
+      const value_type sum = d1 + d2;
+      if (!(sum > 0) || !std::isfinite(sum)) return false;
+      m_absDiag[k] = sum;
+      m_absOff[k] = d2 - d1;
+      const value_type weight = 4 * d1 * (d2 / sum);
+      const value_type* c = m_absCosts[k].coef.data();
+      value_type* L = m_L.data() + m_absCosts[k].start * B;
+      for (int i = 0; i < B; ++i) {
+        if (c[i] == 0) continue;
+        const value_type wi = weight * c[i];
+        for (int j = 0; j <= i; ++j) L[i * B + (i - j)] += wi * c[j];
+      }
     }
   }
   value_type max_diag = 0;
-  for (Eigen::Index i = 0; i < nn; ++i) max_diag = std::max(max_diag, m_L[i * B]);
+  for (Eigen::Index i = 0; i < nn; ++i) max_diag = std::max(max_diag, m_L[i * Band]);
   if (!(max_diag > 0) || !std::isfinite(max_diag)) return false;
   const value_type reg = 1e-13 * max_diag;
   // In-place banded Cholesky.
   for (Eigen::Index j = 0; j < nn; ++j) {
-    const Eigen::Index i0 = std::max<Eigen::Index>(0, j - (B - 1));
+    const Eigen::Index i0 = std::max<Eigen::Index>(0, j - (Band - 1));
     for (Eigen::Index i = i0; i <= j; ++i) {
-      value_type sum = m_L[j * B + (j - i)];
-      for (Eigen::Index k = std::max(i0, i - (B - 1)); k < i; ++k)
-        sum -= m_L[j * B + (j - k)] * m_L[i * B + (i - k)];
+      value_type sum = m_L[j * Band + (j - i)];
+      for (Eigen::Index k = std::max(i0, i - (Band - 1)); k < i; ++k)
+        sum -= m_L[j * Band + (j - k)] * m_L[i * Band + (i - k)];
       if (i == j)
-        m_L[j * B] = std::sqrt(std::max(sum, reg) + reg);
+        m_L[j * Band] = std::sqrt(std::max(sum, reg) + reg);
       else
-        m_L[j * B + (j - i)] = sum / m_L[i * B];
+        m_L[j * Band + (j - i)] = sum / m_L[i * Band];
     }
   }
   return true;
 }
 
-void BandedLP::solveNormal(Vector& rhs) {
+bool BandedLP::factorNormalMatrix(const Vector& d) {
+  return m_absCosts.empty() ? factorNormalMatrixT<W>(d) : factorNormalMatrixT<B>(d);
+}
+
+template <int Band>
+void BandedLP::solveNormalT(Vector& rhs) {
   const Eigen::Index nn = nbInternalVars();
-  const Eigen::Index K = nbAbsoluteCosts();
-  // Block elimination of the auxiliary variables of the absolute-value
-  // costs (see factorNormalMatrix).
-  for (Eigen::Index k = 0; k < K; ++k) {
-    const value_type* c = m_absCosts[k].coef.data();
-    value_type* r = rhs.data() + m_absCosts[k].start;
-    const value_type g = m_absOff[k] / m_absDiag[k] * rhs[nn + k];
-    for (int w = 0; w < B; ++w) r[w] -= g * c[w];
+  if constexpr (Band == B) {
+    const Eigen::Index K = nbAbsoluteCosts();
+    // Block elimination of the auxiliary variables of the absolute-value
+    // costs (see factorNormalMatrix).
+    for (Eigen::Index k = 0; k < K; ++k) {
+      const value_type* c = m_absCosts[k].coef.data();
+      value_type* r = rhs.data() + m_absCosts[k].start;
+      const value_type g = m_absOff[k] / m_absDiag[k] * rhs[nn + k];
+      for (int w = 0; w < B; ++w) r[w] -= g * c[w];
+    }
   }
   for (Eigen::Index i = 0; i < nn; ++i) {
     value_type v = rhs[i];
-    for (Eigen::Index k = std::max<Eigen::Index>(0, i - (B - 1)); k < i; ++k)
-      v -= m_L[i * B + (i - k)] * rhs[k];
-    rhs[i] = v / m_L[i * B];
+    for (Eigen::Index k = std::max<Eigen::Index>(0, i - (Band - 1)); k < i; ++k)
+      v -= m_L[i * Band + (i - k)] * rhs[k];
+    rhs[i] = v / m_L[i * Band];
   }
   for (Eigen::Index i = nn - 1; i >= 0; --i) {
     value_type v = rhs[i];
-    for (Eigen::Index k = i + 1; k < std::min(nn, i + B); ++k) v -= m_L[k * B + (k - i)] * rhs[k];
-    rhs[i] = v / m_L[i * B];
+    for (Eigen::Index k = i + 1; k < std::min(nn, i + Band); ++k)
+      v -= m_L[k * Band + (k - i)] * rhs[k];
+    rhs[i] = v / m_L[i * Band];
   }
-  for (Eigen::Index k = 0; k < K; ++k) {
-    const value_type* c = m_absCosts[k].coef.data();
-    const value_type* xs = rhs.data() + m_absCosts[k].start;
-    value_type v = 0;
-    for (int w = 0; w < B; ++w) v += c[w] * xs[w];
-    rhs[nn + k] = (rhs[nn + k] - m_absOff[k] * v) / m_absDiag[k];
+  if constexpr (Band == B) {
+    const Eigen::Index K = nbAbsoluteCosts();
+    for (Eigen::Index k = 0; k < K; ++k) {
+      const value_type* c = m_absCosts[k].coef.data();
+      const value_type* xs = rhs.data() + m_absCosts[k].start;
+      value_type v = 0;
+      for (int w = 0; w < B; ++w) v += c[w] * xs[w];
+      rhs[nn + k] = (rhs[nn + k] - m_absOff[k] * v) / m_absDiag[k];
+    }
   }
+}
+
+void BandedLP::solveNormal(Vector& rhs) {
+  if (m_absCosts.empty())
+    solveNormalT<W>(rhs);
+  else
+    solveNormalT<B>(rhs);
 }
 
 void BandedLP::solveDirection() {
@@ -363,7 +384,7 @@ void BandedLP::improveCentrality(value_type mu, value_type sigma, value_type& ap
   }
 }
 
-BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out) {
+BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* warm) {
   const Eigen::Index K = nbAbsoluteCosts();
   const Eigen::Index m = nbRows() + 2 * K;
   m_iterations = 0;
@@ -377,7 +398,12 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out) {
   Vector& f = m_f;
   Vector& x = m_x;
   f.head(m_n) = f_in;
-  if (x_out.size() == m_n) x.head(m_n) = x_out;
+  const bool useWarm =
+      warm != nullptr && warm->valid() && warm->x.size() == m_n && warm->s.size() == m;
+  if (useWarm)
+    x.head(m_n) = warm->x;
+  else if (x_out.size() == m_n)
+    x.head(m_n) = x_out;
   for (Eigen::Index k = 0; k < K; ++k) {
     const value_type* c = m_absCosts[k].coef.data();
     value_type v = -m_absCosts[k].target;
@@ -388,13 +414,45 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out) {
   }
 
   multiply(x, m_Ax);
-  m_s = (b - m_Ax).cwiseMax(1e-2);
-  m_y.setOnes(m);
-  // Start with y1 = y2 = w / 2 so y1 + y2 = w holds from iteration 0.
-  for (Eigen::Index k = 0; k < K; ++k)
-    m_y[nbRows() + 2 * k] = m_y[nbRows() + 2 * k + 1] = 0.5 * m_absCosts[k].weight;
+  if (useWarm) {
+    // Shifted primal-dual warm start (HALO-LP / ODYN-style): preserve active-set
+    // scaling while shifting s, y away from zero by the initial residual magnitude
+    // so the normal equations stay well-conditioned.
+    value_type rp0 = 0;
+    for (Eigen::Index i = 0; i < m; ++i) rp0 = std::max(rp0, m_Ax[i] - b[i]);
+    m_y.resize(m);
+    for (Eigen::Index i = 0; i < m; ++i) m_y[i] = std::max(warm->y[i], 0.0);
+    multiplyTransposed(m_y, m_rd);
+    m_rd += f;
+    const value_type rd0 = m_rd.cwiseAbs().maxCoeff();
+    const value_type tau = std::min<value_type>(1.0, std::max<value_type>({1e-4, rp0, rd0}));
+    m_s.resize(m);
+    for (Eigen::Index i = 0; i < m; ++i) {
+      value_type si = std::max(b[i] - m_Ax[i], tau);
+      value_type yi = std::max(warm->y[i], tau);
+      // Bound initial D_i = y_i / s_i to keep the first Cholesky well-conditioned.
+      if (yi > 1e6 * si) si = yi * 1e-6;
+      if (si > 1e6 * yi) yi = si * 1e-6;
+      m_s[i] = si;
+      m_y[i] = yi;
+    }
+    for (Eigen::Index k = 0; k < K; ++k) {
+      const value_type w = m_absCosts[k].weight;
+      const Eigen::Index i1 = nbRows() + 2 * k, i2 = i1 + 1;
+      const value_type y1 = std::min(std::max(warm->y[i1], 0.05 * w), 0.95 * w);
+      m_y[i1] = y1;
+      m_y[i2] = w - y1;
+    }
+  } else {
+    m_s = (b - m_Ax).cwiseMax(1e-2);
+    m_y.setOnes(m);
+    // Start with y1 = y2 = w / 2 so y1 + y2 = w holds from iteration 0.
+    for (Eigen::Index k = 0; k < K; ++k)
+      m_y[nbRows() + 2 * k] = m_y[nbRows() + 2 * k + 1] = 0.5 * m_absCosts[k].weight;
+  }
   const value_type bnorm = b.cwiseAbs().maxCoeff();
   const value_type fnorm = f.cwiseAbs().maxCoeff();
+  const bool feasibilityOnly = (fnorm == 0 && K == 0);
   const value_type tol = m_options.tolerance;
   Vector& D = m_scaling;
 
@@ -433,6 +491,26 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out) {
     } else if ((rp > tol * (1 + bnorm) || rowsUnconverged) && ++rp_stalled >= 8) {
       status = Status::NumericalFailure;
       break;
+    }
+    if (feasibilityOnly && rp <= tol * (1 + bnorm)) {
+      multiply(x, m_Ax);
+      bool feasOk = true;
+      for (Eigen::Index i = 0; i < m; ++i) {
+        const value_type ax = Axd[i];
+        if (ax - bd[i] > tol * (1 + std::abs(bd[i]) + std::abs(ax))) {
+          feasOk = false;
+          break;
+        }
+      }
+      if (feasOk) {
+        status = Status::Optimal;
+        break;
+      }
+      for (Eigen::Index i = 0; i < m; ++i) {
+        const value_type r = Axd[i] + sd[i] - bd[i];
+        rpd[i] = r;
+        tmpd[i] = Dd[i] * r;
+      }
     }
     if (rp <= tol * (1 + bnorm) && gap <= tol * (1 + std::abs(fx))) {
       multiplyTransposed(m_y, m_rd);
@@ -549,6 +627,11 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out) {
     }
   }
   x_out = x.head(m_n);
+  if (warm != nullptr && status == Status::Optimal) {
+    warm->x = x_out;
+    warm->s = m_s;
+    warm->y = m_y;
+  }
   return status;
 }
 

@@ -571,7 +571,9 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     // Cubic jerk scales as sd^3 (x ~ ratio^(-2/3)); linear terms as sd (x ~ ratio^(-2)).
     const value_type shrinkExp = m_hasLinearThirdOrder ? -2.0 : -2.0 / 3.0;
     const value_type rho1 = std::max(st.rho, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
-    SubproblemParams params{rho1, target, /*aFloor=*/1.0};
+    const value_type lpTol = target > 1.0 ? 1e-5 : 1e-6;
+    SubproblemParams params{rho1, target, /*aFloor=*/1.0, /*interiorKeep=*/1.0, /*elastic=*/false,
+                            lpTol};
     bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
     // On a local re-solve, fall back to full-path solve rather than elastic.
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
@@ -628,22 +630,30 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   auto merit = [&](value_type C, value_type V) { return C * (1 + kMu * std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
   st.rho = std::min(std::max(st.rho, kTrustRegion), kMaxTrustRegion);
+  const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   bool first = st.Cbest == infty;
+  value_type prevC = st.Cbest;
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
-    bool solved =
-        solveSubproblem(st.xbest, st.abest, SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5},
-                        st.xnew, st.anew);
+    const bool nearConv =
+        !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
+    const value_type lpTol = intermediate ? 1e-6 : (nearConv ? 1e-8 : 1e-7);
+    bool solved = solveSubproblem(
+        st.xbest, st.abest,
+        SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5, /*interiorKeep=*/1.0,
+                         /*elastic=*/false, lpTol},
+        st.xnew, st.anew);
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
     if (!solved)
       solved = solveSubproblem(
           st.xbest, st.abest,
-          SubproblemParams{st.rho, /*relax=*/1 + tolV, /*aFloor=*/0.5, /*interiorKeep=*/0.5},
+          SubproblemParams{st.rho, /*relax=*/1 + tolV, /*aFloor=*/0.5, /*interiorKeep=*/0.5,
+                           /*elastic=*/false, std::min<value_type>(lpTol, 1e-7)},
           st.xnew, st.anew);
     if (!solved)
       solved = solveSubproblem(
           st.xbest, st.abest,
           SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5, /*interiorKeep=*/1.0,
-                           /*elastic=*/true},
+                           /*elastic=*/true, std::min<value_type>(lpTol, 1e-7)},
           st.xnew, st.anew);
     if (!solved) {
       st.rho *= 0.5;
@@ -664,6 +674,7 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
     st.converged = !first && V <= tolV && std::abs(st.Cbest - C) < tolT * st.Cbest;
     if (m_solveIndex > 0 && V <= tolV) st.converged = true;
     if (better) {
+      prevC = st.Cbest;
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;

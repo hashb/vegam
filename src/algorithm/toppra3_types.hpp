@@ -42,6 +42,7 @@ struct Toppra3Core::SubproblemParams {
   value_type aFloor = 0.0;
   value_type interiorKeep = 1.0;
   bool elastic = false;
+  value_type lpTolerance = 1e-9;
 };
 
 struct Toppra3Core::InteriorConstraintEval {
@@ -59,6 +60,9 @@ struct Toppra3Core::InteriorCache {
   Vectors dq, ddq, dddq;
   std::vector<InteriorConstraintEval> evals;
   Vector sScratch;
+  std::vector<Eigen::Index> changedIdx;
+  Vector sChanged;
+  Vectors dqChanged, ddqChanged, dddqChanged;
   Vectors aScratch, bScratch, cScratch, gScratch;
   Matrices FScratch;
   Bounds uScratch, xScratch;

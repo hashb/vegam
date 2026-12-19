@@ -81,8 +81,8 @@ class AxisProblem {
  public:
   // With `output`, write the coefficients of the verified solution. `smooth` adds the
   // L1 jerk-jump objective; without it any verified feasible point is accepted.
-  bool solve(const Grid& grid, const Axis& axis, Matrices* output, Index joint,
-             bool smooth = true) {
+  bool solve(const Grid& grid, const Axis& axis, Matrices* output, Index joint, bool smooth = true,
+             BandedLP::WarmStart* warm = nullptr) {
     const Index n = grid.t.size() - 1;
     const auto t = [&](Index i) { return grid.knot(i); };
     auto& p = controls[0];
@@ -149,11 +149,11 @@ class AxisProblem {
         prev = current;
       }
     }
-    Vector x = Vector::Zero(variables);
+    Vector x = (warm && warm->x.size() == variables) ? warm->x : Vector::Zero(variables);
     lp.options().tolerance = output ? 1e-8 : 1e-6;
     lp.options().max_iterations = output ? 70 : 24;
     lp.options().max_correctors = output ? 2 : 0;
-    const auto status = lp.solve(Vector::Zero(variables), x);
+    const auto status = lp.solve(Vector::Zero(variables), x, warm);
     if (polish && status != BandedLP::Status::Optimal) return false;
     // Timing trials only need a feasible point. Independently validate
     // every derivative control, including constant rows, in both modes.
@@ -225,11 +225,11 @@ Vector seedDurations(const Vectors& poses, const Vector& v, const Vector& a, con
 
 void optimizeTiming(Vector& h, const Vectors& poses, const Vector& velocity,
                     const std::vector<Axis>& axes, std::vector<Index>& active, AxisProblem& problem,
-                    const WaypointOptions& options) {
+                    std::vector<BandedLP::WarmStart>& warmStarts, const WaypointOptions& options) {
   auto feasible = [&](const Vector& dt) {
     Grid grid(dt, options.spans_per_section);
     for (auto it = active.begin(); it != active.end(); ++it)
-      if (!problem.solve(grid, axes[*it], nullptr, *it)) {
+      if (!problem.solve(grid, axes[*it], nullptr, *it, true, &warmStarts[*it])) {
         // Try the last limiting joint first on the next timing trial.
         std::iter_swap(active.begin(), it);
         return false;
@@ -347,8 +347,9 @@ WaypointResult WaypointSolver::solve(const Vectors& waypoints, const Vector& vel
   }
   const int spans = m_options.spans_per_section;
   AxisProblem problem;
+  std::vector<BandedLP::WarmStart> warmStarts(dof);
   Vector h = seedDurations(poses, velocity, acceleration, jerk);
-  optimizeTiming(h, poses, velocity, axes, active, problem, m_options);
+  optimizeTiming(h, poses, velocity, axes, active, problem, warmStarts, m_options);
 
   // Re-solve at the chosen times with an L1 jerk-jump objective. Leave a
   // small numerical margin even when the requested smoothing budget is zero.
