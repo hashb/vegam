@@ -1,4 +1,6 @@
-"""vegam: time-optimal path parameterization for robots with joint, tool, torque, and custom constraints up to third order."""
+"""vegam: time-optimal path parameterization for robots with joint, tool,
+torque, and custom constraints up to third order.
+"""
 
 import atexit as _atexit
 import contextlib as _contextlib
