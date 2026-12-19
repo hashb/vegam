@@ -1,0 +1,592 @@
+#include <gtest/gtest.h>
+
+#include <functional>
+#include <iostream>
+#include <random>
+#include "solver/banded_lp.hpp"
+#include "solver/lp2d.hpp"
+#include <Eigen/Dense>
+
+using namespace vegam;
+
+namespace {
+
+// Brute force LP: max c.y over the vertices of {A y <= b} (rows of A include
+// the box). Returns -inf if infeasible.
+double bruteForceMax(const Eigen::VectorXd& c, const Eigen::MatrixXd& A, const Eigen::VectorXd& b) {
+  const int n = static_cast<int>(c.size()), m = static_cast<int>(A.rows());
+  double best = -infty;
+  std::vector<int> idx(n);
+  std::function<void(int, int)> rec = [&](int start, int depth) {
+    if (depth == n) {
+      Eigen::MatrixXd M(n, n);
+      Eigen::VectorXd r(n);
+      for (int k = 0; k < n; ++k) {
+        M.row(k) = A.row(idx[k]);
+        r[k] = b[idx[k]];
+      }
+      Eigen::FullPivLU<Eigen::MatrixXd> lu(M);
+      if (lu.rank() < n) return;
+      const Eigen::VectorXd y = lu.solve(r);
+      if (((A * y - b).array() <= 1e-9 * (1 + b.cwiseAbs().maxCoeff())).all())
+        best = std::max(best, c.dot(y));
+      return;
+    }
+    for (int i = start; i < m; ++i) {
+      idx[depth] = i;
+      rec(i + 1, depth + 1);
+    }
+  };
+  rec(0, 0);
+  return best;
+}
+
+}  // namespace
+
+TEST(Solvers, LP2DMatchesBruteForceOnRandomProblems) {
+  std::mt19937 gen(42);
+  std::normal_distribution<double> nd;
+  solver::LP2D lp;
+  int feasible = 0;
+  for (int trial = 0; trial < 300; ++trial) {
+    const int m = 3 + trial % 12;
+    solver::RowsX3 rows(m, 3);
+    for (int r = 0; r < m; ++r) rows.row(r) << nd(gen), nd(gen), nd(gen) + 0.5;
+    const Eigen::Vector2d low(-2 - std::abs(nd(gen)), -1), high(1, 2 + std::abs(nd(gen)));
+    const Eigen::Vector2d c(nd(gen), nd(gen));
+    Eigen::MatrixXd A(m + 4, 2);
+    Eigen::VectorXd b(m + 4);
+    A.topRows(m) = rows.leftCols(2);
+    b.head(m) = rows.col(2);
+    A.bottomRows(4) << -1, 0, 1, 0, 0, -1, 0, 1;
+    b.tail(4) << -low[0], high[0], -low[1], high[1];
+    const double ref = bruteForceMax(c, A, b);
+    Eigen::Vector2d y;
+    const bool ok = lp.solve(c, rows, low, high, y);
+    EXPECT_EQ(ok, std::isfinite(ref));
+    if (ok && std::isfinite(ref)) {
+      ++feasible;
+      EXPECT_NEAR(c.dot(y), ref, 1e-7 * (1 + std::abs(ref)));
+      EXPECT_TRUE(((A * y - b).array() <= 1e-7).all());
+    }
+  }
+  EXPECT_GT(feasible, 100);
+}
+
+TEST(Solvers, LP2DHandlesTighteningRowOrderAndWarmStarts) {
+  // Every successive pair cuts off the previous optimum. In insertion
+  // order this requires quadratic prefix rescans without the fallback.
+  const int pairs = 4096;
+  solver::LP2D lp;
+  solver::RowsX3 rows(2 * pairs + 1, 3);
+  const Eigen::Vector2d low(-2, -2), high(2, 2);
+  for (double theta : {0.0, 0.37}) {
+    const Eigen::Vector2d a(std::cos(theta), std::sin(theta));
+    const Eigen::Vector2d b(-std::sin(theta), std::cos(theta));
+    const Eigen::Vector2d c = a + b;
+    for (int i = 0; i < pairs; ++i) {
+      const double rhs = 1 - 0.75 * (i + 1) / pairs;
+      rows.row(2 * i) << a[0], a[1], rhs;
+      rows.row(2 * i + 1) << b[0], b[1], rhs;
+    }
+    lp.resetWarmStart();
+    Eigen::Vector2d cold, warm, repeated;
+    EXPECT_TRUE(lp.solve(c, rows.topRows(2 * pairs), low, high, cold));
+    EXPECT_LE((cold - 0.25 * c).norm(), 1e-8);
+    EXPECT_TRUE(
+        ((rows.topRows(2 * pairs).leftCols(2) * cold - rows.topRows(2 * pairs).col(2)).array() <=
+         1e-9)
+            .all());
+    EXPECT_TRUE(lp.solve(c, rows.topRows(2 * pairs), low, high, warm));
+    EXPECT_LE((warm - cold).norm(), 1e-9);
+    lp.resetWarmStart();
+    EXPECT_TRUE(lp.solve(c, rows.topRows(2 * pairs), low, high, repeated));
+    EXPECT_TRUE((repeated.array() == cold.array()).all());
+
+    // The extra lower bound contradicts the tightest upper bounds, even
+    // when the shuffled suffix encounters it before those upper bounds.
+    rows.row(2 * pairs) << -a[0], -a[1], -0.5;
+    lp.resetWarmStart();
+    EXPECT_FALSE(lp.solve(c, rows, low, high, repeated));
+  }
+}
+
+TEST(Solvers, LP2DRejectsNonfiniteInputsAndNaNRows) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const Eigen::Vector2d c(1, 1), low(-1, -1), high(1, 1);
+  solver::RowsX3 valid(1, 3);
+  valid << 1, 1, 1;
+  solver::LP2D lp;
+  Eigen::Vector2d y;
+
+  // NaN in row coefficients or RHS must return false (never true with NaN y).
+  for (int col = 0; col < 3; ++col) {
+    solver::RowsX3 bad(2, 3);
+    bad << 1, 1, 1, 1, 0, 0.5;
+    bad(1, col) = nan;
+    lp.resetWarmStart();
+    EXPECT_FALSE(lp.solve(c, bad, low, high, y));
+  }
+  // Infinite row coefficients and -inf RHS must return false; +inf RHS is redundant.
+  {
+    solver::RowsX3 infCoef(1, 3);
+    infCoef << infty, 1, 1;
+    EXPECT_FALSE(lp.solve(c, infCoef, low, high, y));
+
+    solver::RowsX3 negInfRhs(1, 3);
+    negInfRhs << 0, 1, -infty;
+    EXPECT_FALSE(lp.solve(c, negInfRhs, low, high, y));
+
+    solver::RowsX3 posInfRhs(2, 3);
+    posInfRhs << 1, 1, 1, 0, 1, infty;
+    EXPECT_TRUE(lp.solve(c, posInfRhs, low, high, y));
+    EXPECT_TRUE(y.allFinite());
+    EXPECT_NEAR(y[0] + y[1], 1.0, 1e-9);
+  }
+  // Non-finite c, low, high, or non-positive/non-finite scale must return false.
+  EXPECT_FALSE(lp.solve(Eigen::Vector2d(nan, 1), valid, low, high, y));
+  EXPECT_FALSE(lp.solve(Eigen::Vector2d(infty, 1), valid, low, high, y));
+  EXPECT_FALSE(lp.solve(c, valid, Eigen::Vector2d(nan, -1), high, y));
+  EXPECT_FALSE(lp.solve(c, valid, Eigen::Vector2d(-infty, -1), high, y));
+  EXPECT_FALSE(lp.solve(c, valid, low, Eigen::Vector2d(1, nan), y));
+  EXPECT_FALSE(lp.solve(c, valid, low, Eigen::Vector2d(1, infty), y));
+  EXPECT_FALSE(lp.solve(c, valid, low, high, y, Eigen::Vector2d(0, 1)));
+  EXPECT_FALSE(lp.solve(c, valid, low, high, y, Eigen::Vector2d(-1, 1)));
+  EXPECT_FALSE(lp.solve(c, valid, low, high, y, Eigen::Vector2d(nan, 1)));
+  EXPECT_FALSE(lp.solve(c, valid, low, high, y, Eigen::Vector2d(infty, 1)));
+}
+
+TEST(Solvers, BandedLPMatchesBruteForceOnSmallProblems) {
+  std::mt19937 gen(7);
+  std::normal_distribution<double> nd;
+  solver::BandedLP lp;
+  const int n = 3, W = solver::BandedLP::kWidth;
+  for (int trial = 0; trial < 60; ++trial) {
+    lp.reset(n);
+    std::vector<std::vector<double>> dense;
+    std::vector<double> rhs;
+    auto add = [&](Eigen::Index start, std::array<double, 4> c, double r) {
+      lp.addRow(start, c.data(), r);
+      std::vector<double> row(n, 0.0);
+      for (int w = 0; w < W; ++w)
+        if (start + w >= 0 && start + w < n) row[start + w] = c[w];
+      dense.push_back(row);
+      rhs.push_back(r);
+    };
+    // Box 0 <= x <= 2 (keeps the problem bounded), then random rows that are
+    // satisfied at x = 0.5.
+    for (int j = 0; j < n; ++j) {
+      add(j, {1, 0, 0, 0}, 2);
+      add(j, {-1, 0, 0, 0}, 0);
+    }
+    for (int r = 0; r < 8; ++r) {
+      const Eigen::Index start = static_cast<int>(gen() % 4) - 1;
+      std::array<double, 4> c{nd(gen), nd(gen), nd(gen), nd(gen)};
+      double at_half = 0;
+      for (int w = 0; w < W; ++w) {
+        if (start + w < 0 || start + w >= n) c[w] = 0;
+        at_half += 0.5 * c[w];
+      }
+      add(start, c, at_half + std::abs(nd(gen)));
+    }
+    Eigen::VectorXd f(n);
+    for (int j = 0; j < n; ++j) f[j] = nd(gen);
+    Eigen::MatrixXd A(dense.size(), n);
+    for (std::size_t r = 0; r < dense.size(); ++r)
+      for (int j = 0; j < n; ++j) A(r, j) = dense[r][j];
+    const Eigen::VectorXd b = Eigen::Map<Eigen::VectorXd>(rhs.data(), rhs.size());
+    const double ref = -bruteForceMax(-f, A, b);
+    Vector x = Vector::Zero(n);
+    EXPECT_EQ(lp.solve(f, x), solver::BandedLP::Status::Optimal);
+    EXPECT_NEAR(f.dot(x), ref, 1e-6 * (1 + std::abs(ref)));
+    EXPECT_TRUE(((A * x - b).array() <= 1e-7).all());
+  }
+}
+
+namespace {
+// x_i in [0, 1 + 0.1 i], x_{i+1} - x_i <= step. Optionally add loose upper bounds.
+void buildChain(solver::BandedLP& lp, int n, double step, double looseBound = infty) {
+  lp.reset(n);
+  for (int i = 0; i < n; ++i) {
+    const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0};
+    lp.addRow(i, up, 1 + 0.1 * i);
+    lp.addRow(i, lo, 0);
+    if (std::isfinite(looseBound)) lp.addRow(i, up, looseBound);
+    if (i + 1 < n) {
+      const double d[4] = {-1, 1, 0, 0};
+      lp.addRow(i, d, step);
+    }
+  }
+}
+}  // namespace
+
+TEST(Solvers, BandedLPScalesToLongChains) {
+  const int n = 2000;
+  solver::BandedLP lp;
+  buildChain(lp, n, 0.05);
+  Vector x = Vector::Zero(n);
+  EXPECT_EQ(lp.solve(-Vector::Ones(n), x), solver::BandedLP::Status::Optimal);
+  for (int i = 0; i < n; ++i) EXPECT_NEAR(x[i], 1 + 0.05 * i, 1e-6);
+}
+
+TEST(Solvers, BandedLPSeparableAbsoluteValueCosts) {
+  // min sum_i f_i x_i + w_i |x_i - d_i| over the box [0, 1]^n: x_i is d_i
+  // when |f_i| < w_i and a bound otherwise. The weights span two orders of
+  // magnitude.
+  std::mt19937 gen(23);
+  std::uniform_real_distribution<double> ud(0, 1);
+  solver::BandedLP lp;
+  for (int n : {1, 2, 5, 6, 7, 40}) {
+    lp.reset(n);
+    Vector f(n), expected(n);
+    for (int i = 0; i < n; ++i) {
+      const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0};
+      lp.addRow(i, up, 1);
+      lp.addRow(i, lo, 0);
+      const double w = std::pow(10.0, -1 + 2 * ud(gen)), d = 0.1 + 0.8 * ud(gen);
+      const double c = i % 2 ? -2.0 : 0.5;  // w |c x - c d| = w |c| |x - d|
+      lp.addAbsoluteCost(i, &c, c * d, w / std::abs(c), 1);
+      switch (i % 3) {
+        case 0:
+          f[i] = (2 * ud(gen) - 1) * 0.9 * w;
+          expected[i] = d;
+          break;
+        case 1:
+          f[i] = (1.1 + ud(gen)) * w;
+          expected[i] = 0;
+          break;
+        default:
+          f[i] = -(1.1 + ud(gen)) * w;
+          expected[i] = 1;
+          break;
+      }
+    }
+    EXPECT_EQ(lp.nbAbsoluteCosts(), n);
+    for (double start : {-2.0, 0.5, 3.0}) {
+      Vector x = Vector::Constant(n, start);
+      EXPECT_EQ(lp.solve(f, x), solver::BandedLP::Status::Optimal);
+      EXPECT_LT((x - expected).cwiseAbs().maxCoeff(), 1e-6);
+    }
+  }
+}
+
+TEST(Solvers, BandedLPAbsoluteValueCostsMatchKKTSolutions) {
+  // Term i is w_i |c_i^T x - d_i| with c_i on the columns i, ..., i + 5, so
+  // that the matrix C of the c_i is triangular and nonsingular. All terms
+  // vanish at the expected point and f = -C^T g with subgradients
+  // |g_i| < w_i: the point is the unique minimizer, at a kink of every
+  // term. Additional terms that do not vanish there act as linear costs.
+  std::mt19937 gen(29);
+  std::normal_distribution<double> nd;
+  std::uniform_real_distribution<double> ud(0, 1);
+  solver::BandedLP lp;
+  for (int n : {1, 3, 6, 11, 32}) {
+    lp.reset(n);
+    Vector expected(n), f = Vector::Zero(n);
+    for (int i = 0; i < n; ++i) expected[i] = 0.2 + 0.6 * ud(gen);
+    for (int i = 0; i < n; ++i) {
+      const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0};
+      lp.addRow(i, up, 1);
+      lp.addRow(i, lo, 0);
+      const int width = std::min(6, n - i);
+      double c[6]{};
+      Vector row = Vector::Zero(n);
+      for (int w = 0; w < width; ++w) row[i + w] = c[w] = nd(gen);
+      row[i] = c[0] = c[0] < 0 ? c[0] - 1 : c[0] + 1;
+      const double weight = std::pow(10.0, -2 + 4 * ud(gen));
+      lp.addAbsoluteCost(i, c, row.dot(expected), weight, width);
+      f -= (1.6 * ud(gen) - 0.8) * weight * row;
+      if (i % 4 == 0) {
+        // Inactive term: its gradient at the expected point is sign * w * c.
+        double e[6]{};
+        Vector other = Vector::Zero(n);
+        for (int w = 0; w < width; ++w) other[i + w] = e[w] = nd(gen);
+        const double sign = i % 8 ? 1 : -1;
+        lp.addAbsoluteCost(i, e, other.dot(expected) - sign * (0.5 + ud(gen)), 0.3, width);
+        f -= sign * 0.3 * other;
+      }
+      // Costs of weight zero are dropped.
+      lp.addAbsoluteCost(i, c, 0.0, 0.0, width);
+    }
+    EXPECT_EQ(lp.nbAbsoluteCosts(), n + (n + 3) / 4);
+    for (double start : {-2.0, 0.5, 3.0}) {
+      Vector x = Vector::Constant(n, start);
+      EXPECT_EQ(lp.solve(f, x), solver::BandedLP::Status::Optimal);
+      EXPECT_LT((x - expected).cwiseAbs().maxCoeff(), 1e-6);
+    }
+    // reset must clear the costs.
+    lp.reset(n);
+    EXPECT_EQ(lp.nbAbsoluteCosts(), 0);
+    for (int i = 0; i < n; ++i) {
+      const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0};
+      lp.addRow(i, up, 1);
+      lp.addRow(i, lo, 0);
+    }
+    Vector x = Vector::Zero(n);
+    EXPECT_EQ(lp.solve(-Vector::Ones(n), x), solver::BandedLP::Status::Optimal);
+    EXPECT_LT((x - Vector::Ones(n)).cwiseAbs().maxCoeff(), 1e-7);
+  }
+}
+
+TEST(Solvers, BandedLPTotalVariationAndInvalidInputs) {
+  // min sum_i |x_i - y_i| + w sum_i |x_{i+1} - x_i| with a step signal y
+  // carrying one outlier. Flattening the outlier saves 2 w of variation
+  // per unit of misfit and flattening the step (of 12 samples) w per 12
+  // units, so for 1/2 < w < 12 the minimizer is the step without the
+  // outlier.
+  const int n = 30;
+  solver::BandedLP lp;
+  lp.reset(n);
+  Vector y(n), expected(n);
+  for (int i = 0; i < n; ++i) {
+    expected[i] = i < 12 ? 0.25 : 0.75;
+    y[i] = i == 20 ? 0.95 : expected[i];
+    const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0}, one = 1;
+    lp.addRow(i, up, 1);
+    lp.addRow(i, lo, 0);
+    lp.addAbsoluteCost(i, &one, y[i], 1.0, 1);
+    const double diff[2] = {-1, 1};
+    if (i + 1 < n) lp.addAbsoluteCost(i, diff, 0.0, 0.8, 2);
+  }
+  Vector x = Vector::Constant(n, 0.5);
+  EXPECT_EQ(lp.solve(Vector::Zero(n), x), solver::BandedLP::Status::Optimal);
+  EXPECT_LT((x - expected).cwiseAbs().maxCoeff(), 1e-6);
+
+  const double c[7] = {1, 1, 1, 1, 1, 1, 1};
+  const double bad[2] = {1, std::numeric_limits<double>::quiet_NaN()};
+  EXPECT_ANY_THROW(lp.addAbsoluteCost(-1, c, 0.0, 1.0));
+  EXPECT_ANY_THROW(lp.addAbsoluteCost(n, c, 0.0, 1.0));
+  EXPECT_ANY_THROW(lp.addAbsoluteCost(0, c, 0.0, 1.0, 7));
+  EXPECT_ANY_THROW(lp.addAbsoluteCost(0, c, 0.0, 1.0, 0));
+  EXPECT_ANY_THROW(lp.addAbsoluteCost(0, c, 0.0, -1.0));
+  EXPECT_ANY_THROW(lp.addAbsoluteCost(0, c, infty, 1.0));
+  EXPECT_ANY_THROW(lp.addAbsoluteCost(0, bad, 0.0, 1.0, 2));
+
+  // A rejected cost must leave the coefficients of the next cost intact.
+  const double one = 1;
+  const int end = n - 1;
+  lp.addAbsoluteCost(end, &one, 0.1, 20.0, 1);
+  EXPECT_EQ(lp.solve(Vector::Zero(n), x), solver::BandedLP::Status::Optimal);
+  EXPECT_NEAR(x[end], 0.1, 1e-6);
+}
+
+TEST(Solvers, BandedLPMaintainsAccuracyWithLargeSlacksAndInfeasibleStarts) {
+  // The upper bound at x_0 and each adjacent difference determine the
+  // unique optimum. Loose redundant bounds produce a wide range of s/y
+  // near convergence, exercising the direct primal slack directions.
+  const int n = 32;
+  solver::BandedLP lp;
+  lp.options().tolerance = 1e-10;
+  const Vector f = -Vector::Ones(n);
+  for (double slack : {1.0, 1e3, 1e6}) {
+    buildChain(lp, n, 0.02, slack + 10);
+    for (double start : {0.0, -10.0, 10.0, 1e3}) {
+      Vector x = Vector::Constant(n, start);
+      EXPECT_EQ(lp.solve(f, x), solver::BandedLP::Status::Optimal);
+      EXPECT_TRUE(x.allFinite());
+      for (int i = 0; i < n; ++i) {
+        EXPECT_NEAR(x[i], 1 + 0.02 * i, 1e-8);
+        EXPECT_GE(x[i], -1e-9);
+        EXPECT_LE(x[i], 1 + 0.1 * i + 1e-9);
+        if (i + 1 < n) EXPECT_LE(x[i + 1] - x[i], 0.02 + 1e-9);
+      }
+    }
+  }
+}
+
+TEST(Solvers, BandedLPRejectsInfeasibilityRegardlessOfOtherRowScales) {
+  // y <= 0 and y >= 1 contradict each other for every x. The objective and
+  // the upper bound on x give a large scale unrelated to those rows, which
+  // must not set their tolerance.
+  solver::BandedLP lp;
+  lp.reset(2);
+  const double positive[4] = {1, 0, 0, 0}, negative[4] = {-1, 0, 0, 0};
+  lp.addRow(0, positive, 1e12);
+  lp.addRow(1, positive, 0);
+  lp.addRow(1, negative, -1);
+  Vector objective(2), point(2);
+  objective << -1, 0;
+  point << 1e12, 0;
+  EXPECT_NE(lp.solve(objective, point), solver::BandedLP::Status::Optimal);
+}
+
+TEST(Solvers, LP2DKeepsBindingRowInsideLargeBox) {
+  // x <= 1e12 binds halfway across the finite box. Both choices of units
+  // must yield the same answer in the caller's coordinates.
+  solver::RowsX3 rows(1, 3);
+  rows << 1, 0, 1e12;
+  for (double scaleX : {1e12, 1.0}) {
+    solver::LP2D lp;
+    Eigen::Vector2d point;
+    const bool ok = lp.solve({1, 0}, rows, {0, 0}, {2e12, 1}, point, {scaleX, 1});
+    EXPECT_TRUE(ok);
+    if (ok) EXPECT_NEAR(point[0] / 1e12, 1, 1e-8);
+  }
+  // A row that holds over the whole box is dropped, and one that no point
+  // of the box satisfies is infeasible, also with tiny coefficients.
+  rows << 1e-15, 0, 1;
+  Eigen::Vector2d point;
+  solver::LP2D lp;
+  EXPECT_TRUE(lp.solve({1, 0}, rows, {0, 0}, {2, 1}, point, {1, 1}));
+  EXPECT_NEAR(point[0], 2, 1e-12);
+  rows << -1e-15, 0, -1;
+  EXPECT_FALSE(lp.solve({1, 0}, rows, {0, 0}, {2, 1}, point, {1, 1}));
+}
+
+TEST(Solvers, BandedLPGondzioCorrectorsReduceIterationsOnDegenerateProblems) {
+  // Long coupled banded chains with tight 1st/2nd/3rd differences, wide
+  // redundant slacks and width-6 absolute-value costs: Gondzio multiple
+  // centrality correctors should match Mehrotra's optimum while taking fewer
+  // interior-point iterations overall.
+  auto buildDegenerateChain = [](solver::BandedLP& lp, int n) {
+    lp.reset(n);
+    for (int i = 0; i < n; ++i) {
+      const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0};
+      lp.addRow(i, up, 1.0 + 0.1 * i);
+      lp.addRow(i, lo, 0.0);
+      lp.addRow(i, up, 1e4 + 10.0);
+      if (i + 1 < n) {
+        const double d1[4] = {-1, 1, 0, 0}, d2[4] = {1, -1, 0, 0};
+        lp.addRow(i, d1, 0.05);
+        lp.addRow(i, d2, 0.05);
+      }
+      if (i + 2 < n) {
+        const double c1[4] = {1, -2, 1, 0}, c2[4] = {-1, 2, -1, 0};
+        lp.addRow(i, c1, 0.002);
+        lp.addRow(i, c2, 0.002);
+      }
+      if (i + 3 < n) {
+        const double j1[4] = {-1, 3, -3, 1}, j2[4] = {1, -3, 3, -1};
+        lp.addRow(i, j1, 0.001);
+        lp.addRow(i, j2, 0.001);
+      }
+      const double one = 1.0;
+      if (i % 5 == 0) lp.addAbsoluteCost(i, &one, 0.5 + 0.02 * i, 0.1, 1);
+    }
+  };
+  int itsMehrotra = 0, itsGondzio = 0;
+  for (int n : {400, 1000}) {
+    solver::BandedLP lp0, lp2;
+    lp0.options().max_correctors = 0;
+    lp2.options().max_correctors = 2;
+    buildDegenerateChain(lp0, n);
+    buildDegenerateChain(lp2, n);
+    const Vector f = -Vector::Ones(n);
+    Vector x0 = Vector::Zero(n), x2 = Vector::Zero(n);
+    EXPECT_EQ(lp0.solve(f, x0), solver::BandedLP::Status::Optimal);
+    EXPECT_EQ(lp2.solve(f, x2), solver::BandedLP::Status::Optimal);
+    EXPECT_TRUE(x2.allFinite());
+    EXPECT_NEAR(f.dot(x2), f.dot(x0), 1e-6 * (1 + std::abs(f.dot(x0))));
+    itsMehrotra += lp0.iterations();
+    itsGondzio += lp2.iterations();
+  }
+  // Coupled random banded LPs with width-6 absolute-value costs.
+  std::mt19937 gen(123);
+  std::normal_distribution<double> nd;
+  for (int trial = 0; trial < 12; ++trial) {
+    const int n = 300;
+    solver::BandedLP lp0, lp2;
+    lp0.options().max_correctors = 0;
+    lp2.options().max_correctors = 2;
+    lp0.reset(n);
+    lp2.reset(n);
+    const Vector xtrue = Vector::Ones(n);
+    for (int i = 0; i < n; ++i) {
+      const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0};
+      lp0.addRow(i, up, 3.0);
+      lp0.addRow(i, lo, 0.0);
+      lp2.addRow(i, up, 3.0);
+      lp2.addRow(i, lo, 0.0);
+      for (int r = 0; r < 6; ++r) {
+        double c[4] = {nd(gen), nd(gen), nd(gen), nd(gen)};
+        if (i + 3 >= n)
+          for (int w = n - i; w < 4; ++w) c[w] = 0;
+        double rhs = 0;
+        for (int w = 0; w < 4; ++w)
+          if (i + w < n) rhs += c[w] * xtrue[i + w];
+        const double b = rhs + 0.01 * std::abs(nd(gen));
+        lp0.addRow(i, c, b);
+        lp2.addRow(i, c, b);
+      }
+      if (i + 5 < n) {
+        const double c6[6] = {1, -2, 1, -1, 2, -1};
+        lp0.addAbsoluteCost(i, c6, 0.0, 0.05, 6);
+        lp2.addAbsoluteCost(i, c6, 0.0, 0.05, 6);
+      }
+    }
+    Vector f(n);
+    for (int i = 0; i < n; ++i) f[i] = nd(gen);
+    Vector x0 = Vector::Constant(n, 0.2), x2 = x0;
+    EXPECT_EQ(lp0.solve(f, x0), solver::BandedLP::Status::Optimal);
+    EXPECT_EQ(lp2.solve(f, x2), solver::BandedLP::Status::Optimal);
+    EXPECT_NEAR(f.dot(x2), f.dot(x0), 1e-5 * (1 + std::abs(f.dot(x0))));
+    itsMehrotra += lp0.iterations();
+    itsGondzio += lp2.iterations();
+  }
+  std::cout << "    Gondzio iterations: " << itsGondzio << " vs Mehrotra " << itsMehrotra << "\n";
+  EXPECT_LT(itsGondzio, itsMehrotra);
+
+  // Exact one-sided L1 hinge penalty max(0, c^T x - rhs) = 0.5(|c^T x - rhs| +
+  // c^T x - rhs) recovers the minimum-violation point on an otherwise
+  // conflicting system (the encoding used by TOPPRA3 elastic Phase 2).
+  {
+    solver::BandedLP lp;
+    lp.reset(2);
+    const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0};
+    // Box: x0 in [0, 1], x1 in [0, 1].
+    lp.addRow(0, up, 1.0);
+    lp.addRow(0, lo, 0.0);
+    lp.addRow(1, up, 1.0);
+    lp.addRow(1, lo, 0.0);
+    // Soft conflicting constraints: x0 + x1 <= 0.4 and -(x0 + x1) <= -1.2
+    // (weighted 20 vs 5) plus small linear cost -x0 - 0.5 x1: the stronger
+    // constraint x0 + x1 <= 0.4 must bind tightly (x0 + x1 = 0.4), and within
+    // that line -x0 - 0.5 x1 picks (0.4, 0.0).
+    Vector f(2);
+    f << -1.0, -0.5;
+    const double c1[4] = {1, 1, 0, 0};
+    const double c2[4] = {-1, -1, 0, 0};
+    const double w1 = 20.0, w2 = 5.0;
+    f[0] += 0.5 * w1 * c1[0] + 0.5 * w2 * c2[0];
+    f[1] += 0.5 * w1 * c1[1] + 0.5 * w2 * c2[1];
+    lp.addAbsoluteCost(0, c1, 0.4, 0.5 * w1, 2);
+    lp.addAbsoluteCost(0, c2, -1.2, 0.5 * w2, 2);
+    Vector x = Vector::Constant(2, 0.5);
+    EXPECT_EQ(lp.solve(f, x), solver::BandedLP::Status::Optimal);
+    EXPECT_NEAR(x[0], 0.4, 1e-6);
+    EXPECT_NEAR(x[1], 0.0, 1e-6);
+  }
+
+  // An unconstrained LP with zero rows fails cleanly instead of producing NaN.
+  {
+    solver::BandedLP empty;
+    empty.reset(2);
+    Vector x = Vector::Zero(2);
+    EXPECT_EQ(empty.solve(Vector::Ones(2), x), solver::BandedLP::Status::NumericalFailure);
+  }
+
+  // Starting far from the feasible region induces massive step cancellation in
+  // incremental A * x updates; recomputing A * x before Optimal keeps true
+  // primal feasibility within tolerance.
+  {
+    solver::BandedLP lp;
+    lp.reset(3);
+    const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+      lp.addRow(i, up, 1.0);
+      lp.addRow(i, lo, 0.0);
+    }
+    const double sumRow[4] = {1, 1, 1, 0};
+    lp.addRow(0, sumRow, 1.5);
+    Vector f(3);
+    f << -3.0, -2.0, -1.0;
+    Vector x = Vector::Constant(3, 1e12);
+    EXPECT_EQ(lp.solve(f, x), solver::BandedLP::Status::Optimal);
+    EXPECT_GE(x.minCoeff(), -1e-7);
+    EXPECT_LE(x.maxCoeff(), 1.0 + 1e-7);
+    EXPECT_LE(x.sum(), 1.5 + 1e-7);
+    EXPECT_NEAR(x[0], 1.0, 1e-6);
+    EXPECT_NEAR(x[1], 0.5, 1e-6);
+    EXPECT_NEAR(x[2], 0.0, 1e-6);
+  }
+}

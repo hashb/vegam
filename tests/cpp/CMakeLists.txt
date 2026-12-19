@@ -1,0 +1,59 @@
+vegam_find_googletest()
+
+add_executable(vegam_tests test_path.cpp test_solvers.cpp test_toppra_lp.cpp test_algorithm.cpp
+  test_constraints.cpp test_constraint_cache.cpp test_robustness.cpp
+  test_parameterizer_eval.cpp test_cobot_constraints.cpp
+  test_limit_guarantees.cpp test_stationary.cpp test_planner.cpp test_waypoint_solver.cpp
+  test_concurrency.cpp test_log.cpp test_hard_constraint_rows.cpp)
+target_include_directories(vegam_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+find_package(Threads REQUIRED)
+target_link_libraries(vegam_tests PRIVATE vegam GTest::gtest_main Threads::Threads)
+if(MSVC)
+  # M_PI is only declared with _USE_MATH_DEFINES on MSVC.
+  target_compile_definitions(vegam_tests PRIVATE _USE_MATH_DEFINES)
+  target_compile_options(vegam_tests PRIVATE /utf-8 /bigobj)
+endif()
+
+option(VEGAM_BUILD_PERFORMANCE_TESTS "Include wall-clock performance tests" OFF)
+if(VEGAM_BUILD_PERFORMANCE_TESTS)
+  target_sources(vegam_tests PRIVATE test_performance.cpp)
+endif()
+
+# The option structs are aggregates: check that C++20 callers can use designated
+# initializers (test_designated_init.cpp turns missing-field warnings into errors).
+if("cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+  add_executable(vegam_cxx20_tests test_designated_init.cpp)
+  target_compile_features(vegam_cxx20_tests PRIVATE cxx_std_20)
+  target_link_libraries(vegam_cxx20_tests PRIVATE vegam GTest::gtest_main)
+  if(MSVC)
+    target_compile_options(vegam_cxx20_tests PRIVATE /utf-8 /bigobj)
+  endif()
+endif()
+
+# Narrow target for the ThreadSanitizer job: compiles only the multithreaded
+# tests instead of the whole test suite.
+add_executable(vegam_tsan_tests EXCLUDE_FROM_ALL test_concurrency.cpp test_log.cpp)
+target_include_directories(vegam_tsan_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(vegam_tsan_tests PRIVATE vegam GTest::gtest_main Threads::Threads)
+if(MSVC)
+  target_compile_definitions(vegam_tsan_tests PRIVATE _USE_MATH_DEFINES)
+  target_compile_options(vegam_tsan_tests PRIVATE /utf-8 /bigobj)
+endif()
+
+include(GoogleTest)
+if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
+  # Source scanning works without running the target binary.
+  gtest_add_tests(TARGET vegam_tests TEST_LIST vegam_tests_TESTS)
+  include(TestProperties.cmake)
+  if(TARGET vegam_cxx20_tests)
+    gtest_add_tests(TARGET vegam_cxx20_tests)
+  endif()
+else()
+  # Discover each parameterized case individually, with its GoogleTest name.
+  gtest_discover_tests(vegam_tests NO_PRETTY_VALUES DISCOVERY_MODE PRE_TEST)
+  if(TARGET vegam_cxx20_tests)
+    gtest_discover_tests(vegam_cxx20_tests DISCOVERY_MODE PRE_TEST)
+  endif()
+  set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
+    "${CMAKE_CURRENT_SOURCE_DIR}/TestProperties.cmake")
+endif()

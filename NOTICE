@@ -1,0 +1,56 @@
+vegam
+Copyright 2026 Chenna Kautilya
+
+vegam is licensed under either of the Apache License, Version 2.0
+(LICENSE-APACHE) or the MIT License (LICENSE-MIT), at your option.
+
+This product is derived from the following works. Each source file that
+contains code derived from one of them says so at its top.
+
+toppra (https://github.com/hungpham2511/toppra):
+the public API (GeometricPath, LinearConstraint and its canonical form,
+PathParameterizationAlgorithm, ParameterizationData, ReturnCode, parameterizers,
+the Python API), the interpolation discretization and the gridpoint proposal.
+
+  MIT License
+
+  Copyright (c) 2017 Hung Pham
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+vegam also follows ideas from intrinsic-core
+(https://github.com/intrinsic-ai/intrinsic-core): the TOPP-RA performance
+techniques (precomputed constraint steps, pre-allocated stage-wise LPs,
+analytic forward pass) and the iterative limit enforcement. No code from
+intrinsic-core is included.
+
+examples/ur5e/ur5e.urdf is the UR5e robot description of Universal Robots
+(https://github.com/UniversalRobots/Universal_Robots_ROS2_Description,
+ur_description), flattened and stripped of its geometry for the examples
+only; it is not part of the library.
+
+  Copyright (c) Universal Robots A/S
+  Licensed under the BSD 3-Clause License, see examples/ur5e/LICENSE.
+
+examples/mujoco_ur5e/assets/onrobot_vgc10 contains the VGC10 body and suction
+cup meshes from RoboticManipulation/onrobot_gripper, commit
+4b99ffcf4672ae7510b1bd708e232ba6e8083d9d (onrobot_vgc10_visualization/meshes/visual).
+
+  Copyright (c) 2022 Takuya Kiyokawa, Benedikt Kreis, Patrick Reitz
+  Licensed under the MIT License, see examples/mujoco_ur5e/assets/onrobot_vgc10/LICENSE.

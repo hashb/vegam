@@ -1,0 +1,155 @@
+# Rust bindings
+
+The `vegam` crate builds the C++ planner and links it statically. You need
+Rust 1.88 or newer with Cargo, CMake 3.18 or newer, a C++17 compiler, and a build
+tool such as Make, Ninja, or Visual Studio. CMake uses an installed Eigen
+3.4 or 5.x, downloading a pinned copy if needed.
+
+Run these command-line examples from the repository root. Use Rust 1.94
+or newer for the examples and tests, which build the Phyz development
+dependencies. They need no Python installation, simulator or graphical display.
+
+| Command | What it demonstrates |
+| --- | --- |
+| `cargo run --example waypoints` | Compare TOPPRA and TOPPRA3 arrival times on a six-joint path. |
+| `cargo run --example controller_ticks` | Recover from a target that's too short and sample at 250 Hz. |
+| `cargo run --example stop_or_blend` | Compare stopping at corners with blending within 0.05 rad. |
+| `cargo run --example diagnostics` | Use a two-link torque model and distinguish infeasibility from invalid input. |
+| `cargo run --example custom_constraints` | Limit shared wrist acceleration, kinetic energy and wrist jerk with Rust callbacks. |
+| `cargo run --release --example ur5e` | Plan motion with a payload using Phyz for inverse dynamics and tool kinematics. |
+
+## Using vegam in another project
+
+To use a checkout from another Rust project, add the repository root
+to that project's `Cargo.toml`. Adjust the relative path as needed.
+
+```toml
+[dependencies]
+vegam = { path = "../vegam" }
+```
+
+For an offline build, first cache the Rust dependencies with `cargo fetch`.
+Set `CMAKE_PREFIX_PATH` to an Eigen installation prefix or
+`FETCHCONTENT_SOURCE_DIR_EIGEN` to an absolute path to an Eigen source tree.
+With an installed Eigen, `VEGAM_FETCH_DEPENDENCIES=OFF` disables CMake downloads.
+Cargo's `--offline` flag only affects Cargo.
+
+## Plan and sample a move
+
+Each waypoint is a row of joint positions. The path can be built from
+arrays, vectors, or slices. Constraints take one limit per joint.
+
+```rust
+use vegam::{plan, Constraint, Path, PlanOptions};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let path = Path::cubic_spline(&[[0.0, 0.0], [1.0, 0.5]])?;
+    let limits = [
+        Constraint::joint_velocity(&[2.0; 2])?,
+        Constraint::joint_acceleration(&[5.0; 2])?,
+        Constraint::joint_jerk(&[30.0; 2])?,
+    ];
+    let options = PlanOptions {
+        cycle_time: 0.004,
+        ..Default::default()
+    };
+    let result = plan(&path, &limits, &options)?;
+    let traj = result.trajectory;
+    println!("Duration {:.3} s", traj.duration());
+    for sample in traj.sample_at_cycle(options.cycle_time)? {
+        println!("{:.3} s  {:?}", sample.time, sample.q);
+    }
+    Ok(())
+}
+```
+
+`Path::cubic_spline` uses chord-length spacing on [0, 1]. Use
+`cubic_spline_with` for explicit path positions or boundary conditions,
+`cubic_hermite_spline` for specified tangents, and `blended_waypoints`
+for straight segments with rounded corners. `path.smooth(&tolerance, &options)`
+smooths a path within a per-joint tube before planning. Path position `s` and time `t` [s]
+are distinct; `traj.time_at_path_position(s)` returns the arrival time at `s`.
+
+`Algorithm::Auto` selects TOPPRA3 for jerk or torque-rate limits and TOPPRA
+otherwise. `PlanOptions::default()` reads the native defaults. Set
+`duration` to request a longer move or `cycle_time` to round up the duration
+to controller ticks. The returned trajectory owns its path and remains
+usable after the input objects are dropped.
+
+`eval_derivatives(&times)` and `sample_at_cycle(dt)` return samples with
+time, path position, and joint position, velocity, acceleration and jerk
+(`q`, `qd`, `qdd`, `qddd`). For a controller loop, `eval_into` writes a single
+state into four reusable slices of length `traj.dof()`.
+
+`Path`, `Constraint`, `Trajectory`, `Plan` and `PlanError` are `Send + Sync`,
+so you can share immutable paths and constraints across planning threads and
+move trajectories to a controller thread.
+
+## Variable limits and robot models
+
+Use the `_bounds` constructors for asymmetric joint limits. For joint velocity,
+acceleration or jerk limits that depend on path position, pass a closure
+returning symmetric limits. For example, on the two-joint path above
+this reduces the speed limit near the midpoint.
+
+```rust
+let speed = Constraint::joint_velocity_varying(2, |s| {
+    Ok(vec![0.5 + (s - 0.5).abs(); 2])
+})?;
+```
+
+Torque, torque-rate and Cartesian limits take owned `Send + Sync` Rust
+closures returning `Result<Vec<f64>, String>`. Supply rigid-body inverse
+dynamics for torque and its time derivative for torque rate. For tool limits,
+return the components to constrain, in the same frame and units as the limits.
+For example, the following model assumes a Cartesian stage whose first
+two joint velocities are its tool's x and y velocities.
+
+```rust
+let tool = Constraint::tool_velocity_norm(0.5, |_, qd| Ok(qd[..2].to_vec()))?;
+```
+
+### UR5e with Phyz
+
+Run `cargo run --release --example ur5e` to compare three plans for the
+same five waypoints. The example uses
+[Phyz](https://github.com/muni-works/phyz) to load `examples/ur5e/ur5e.urdf`,
+adds a 5 kg point mass at `tool0` and shares the model between Rust callbacks.
+Phyz is a development dependency, so applications using vegam can choose
+their own robot model library.
+
+1. Plan with joint velocity, acceleration and jerk limits.
+2. Use [inverse dynamics](https://docs.rs/phyz-rigid/latest/phyz_rigid/)
+   to limit each joint's torque to 80% of its URDF effort rating.
+3. Use forward kinematics to compute the tool's linear velocity and acceleration.
+   The callbacks rotate both vectors into the world frame to limit motion
+   along each axis to 1 m/s and 4 m/s².
+
+The table reports peaks over 2,001 samples. A torque ratio above 1 means at
+least one sampled joint exceeded the configured torque limit. The speed and
+acceleration columns show the largest absolute component over all three axes.
+
+## Standalone CSV application
+
+The separate Cargo project in `examples/rust_project` uses the checkout as
+a path dependency. Write 250 Hz position and velocity setpoints to a file,
+or omit the filename to write CSV to standard output.
+
+```bash
+cd examples/rust_project
+cargo run --release -- setpoints.csv
+```
+
+## Errors and diagnostics
+
+Path construction, constraint construction and evaluation return
+`Result<_, vegam::Error>`. Planning returns `Result<Plan, PlanError>`.
+Both outcomes carry `data` with the solver grid, sampled limit checks,
+warnings and enforcement remedies. Sampled checks can miss peaks between
+samples. On failure, inspect `status` and `data.message`. The optional
+`trajectory` of a `PlanError` is the best attempt, which can violate limits or
+miss the requested duration.
+
+Run `cargo doc --no-deps --open` for the Rust API reference. The bindings
+cover the high-level planner. The reusable solver classes and custom
+constraint subclasses remain part of the C++ and Python APIs.

@@ -1,91 +1,246 @@
-name: Build and publish
+name: Wheels
+
+# Builds the sdist and the wheels of pyvegam, and, when run by hand
+# (Actions > Wheels > Run workflow):
+# - with "Release version" set (on main): checks that every version number
+#   matches it, that CI passed on this commit, that the tag and the PyPI and
+#   crates.io versions do not exist yet, and that the wheels, the sdist and
+#   the Rust crate build. Only then does it push the tag v<version> and
+#   publish to PyPI (after approval in the pypi environment);
+# - with "Publish to TestPyPI" checked, publishes to TestPyPI;
+# - otherwise only builds them.
+# Pushing a tag does not publish anything: see "Releasing" in CONTRIBUTING.md.
+#
+# Publishing uses PyPI trusted publishing (no API token): see "Releasing" in
+# CONTRIBUTING.md for the one-time setup on PyPI and TestPyPI.
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-  release:
-    types: [published]
+    inputs:
+      release:
+        description: Release version to tag and publish to PyPI, for example 0.1.0 (empty to only build)
+        type: string
+        default: ""
+      testpypi:
+        description: Publish to TestPyPI
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: wheels-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  EIGEN_VERSION: "3.4.0"
 
 jobs:
-  build_sdist:
-    name: Build sdist
+  check-version:
+    name: Check the version numbers${{ inputs.release && ' and the release' || '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # CI runs of this commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Check every version number against VERSION${{ inputs.release && ' and the release' || '' }}
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: python3 tools/check_versions.py ${RELEASE:+--release "$RELEASE"}
+      - name: Check that the release can be tagged and published
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          TESTPYPI: ${{ inputs.testpypi }}
+        run: |
+          version=${RELEASE#v}
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || fail "Run the release on main, not $GITHUB_REF."
+          [ "$TESTPYPI" = false ] || fail "Choose a release version or Publish to TestPyPI, not both."
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            fail "The tag v$version already exists."
+          fi
+          code=$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/pyvegam/$version/json")
+          [ "$code" = 404 ] || fail "pyvegam $version is already on PyPI (HTTP $code)."
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -A "vegam release workflow" \
+            "https://crates.io/api/v1/crates/vegam/$version")
+          [ "$code" = 404 ] || fail "vegam $version is already on crates.io (HTTP $code)."
+          # PR runs can test a synthetic merge commit. Require the push to main.
+          passed=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f status=success --jq .total_count)
+          [ "$passed" -gt 0 ] || fail "CI has not passed on $GITHUB_SHA yet. Wait for it to pass on main, then run this again."
+          echo "Ready to release $version from $GITHUB_SHA once the builds pass"
+
+  sdist:
+    name: Source distribution
+    needs: check-version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-
-      - name: Build sdist
-        run: pipx run build --sdist
-
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
-          name: cibw-sdist
+          python-version: "3.12"
+      - name: Build the sdist
+        run: pipx run build --sdist
+      - name: Build and test a wheel from the sdist
+        run: |
+          sudo apt-get update && sudo apt-get install -y libeigen3-dev
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install dist/*.tar.gz pytest scipy
+          tar xzf dist/*.tar.gz -C /tmp
+          cd /tmp && VEGAM_ALLOW_STALE_EXTENSION=1 /tmp/venv/bin/python -m pytest /tmp/pyvegam-*/tests/python -q -p no:cacheprovider
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: dist-sdist
           path: dist/*.tar.gz
 
-  build_wheels:
-    name: Wheels on ${{ matrix.os }}
+  wheels:
+    name: Wheels (${{ matrix.name }})
+    needs: check-version
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest      # linux x86_64
-          - ubuntu-24.04-arm   # linux aarch64
-          - windows-latest     # windows amd64
-          - macos-latest       # macos arm64
+        include:
+          - name: Linux x86-64
+            os: ubuntu-latest
+          - name: Linux aarch64
+            os: ubuntu-24.04-arm
+          - name: macOS arm64
+            os: macos-latest
+          - name: macOS x86-64
+            os: macos-15-intel
+          - name: Windows x86-64
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
-      - uses: pypa/cibuildwheel@v4.3.5
-        env:
-          # PRs: only CPython 3.14 for fast feedback. main, releases and
-          # manual runs: every supported version (skip list in pyproject.toml).
-          CIBW_BUILD: ${{ github.event_name == 'pull_request' && 'cp314-*' || '*' }}
-
-      - uses: actions/upload-artifact@v4
+      # On Linux, cibuildwheel installs Eigen inside the build containers
+      # (before-all in pyproject.toml).
+      - name: Cache Eigen
+        if: runner.os != 'Linux'
+        id: eigen-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
         with:
-          name: cibw-wheels-${{ matrix.os }}
+          path: ${{ runner.temp }}/eigen
+          key: eigen-${{ env.EIGEN_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Eigen
+        if: runner.os != 'Linux' && steps.eigen-cache.outputs.cache-hit != 'true'
+        run: tools/install_eigen.sh "${{ runner.temp }}/eigen" "${EIGEN_VERSION}"
+      - name: Point CMake to Eigen
+        if: runner.os != 'Linux'
+        run: echo "CMAKE_PREFIX_PATH=${{ runner.temp }}/eigen" >> "$GITHUB_ENV"
+
+      # ccache (CMAKE_CXX_COMPILER_LAUNCHER in pyproject.toml) on Linux and
+      # macOS: on Linux, installed in the build containers (before-all). Not on
+      # Windows, where it got no cache hits with MSVC.
+      - name: Install ccache
+        if: runner.os == 'macOS'
+        run: |
+          tools/install_ccache.sh "${{ runner.temp }}/ccache-bin"
+          echo "${{ runner.temp }}/ccache-bin" >> "$GITHUB_PATH"
+      # Ninja with MSVC instead of the Visual Studio generator, which
+      # compiles the files of a target one after the other (4 minutes per
+      # wheel).
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1
+        with:
+          arch: x64
+      - name: Use Ninja and MSVC (not the MinGW g++ on the PATH)
+        if: runner.os == 'Windows'
+        run: |
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+          echo "CC=cl" >> "$GITHUB_ENV"
+          echo "CXX=cl" >> "$GITHUB_ENV"
+
+      - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: dist-wheels-${{ matrix.name }}
           path: wheelhouse/*.whl
 
-  publish:
-    name: Publish to PyPI
-    needs: [build_sdist, build_wheels]
+  crate:
+    name: Rust crate (cargo publish --dry-run)
+    needs: check-version
     runs-on: ubuntu-latest
-    if: github.event_name == 'release' && github.event.action == 'published'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Eigen
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+      - name: Ensure Rust 1.94+
+        run: |
+          if ! rustc --version | grep -Eq 'rustc (1\.(9[4-9]|[1-9][0-9]{2})|[2-9]\.)'; then
+            rustup update stable --no-self-update
+          fi
+      - name: Package the crate and build it from the package
+        run: cargo publish --dry-run
+
+  tag:
+    name: Tag v${{ inputs.release }}
+    needs: [check-version, sdist, wheels, crate]
+    if: inputs.release != ''
+    runs-on: ubuntu-latest
+    environment: release-tag  # Restrict to main and store the App key only here.
+    permissions:
+      contents: write
+    steps:
+      # A tag ruleset on v* lets only a GitHub App create tags (see
+      # "Releasing" in CONTRIBUTING.md). Without the App's client ID and key,
+      # the workflow's own token pushes the tag, which works while no ruleset
+      # restricts tag creation.
+      - name: Get a token of the release GitHub App
+        id: app-token
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAG_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          token: ${{ steps.app-token.outputs.token || github.token }}
+      - name: Push the tag
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          version=${RELEASE#v}
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$version" -m "vegam $version" "$GITHUB_SHA"
+          git push origin "refs/tags/v$version"
+
+  publish:
+    name: Publish to ${{ inputs.release && 'PyPI' || 'TestPyPI' }}
+    needs: [sdist, wheels, tag]
+    # tag is skipped when only publishing to TestPyPI.
+    if: >-
+      !cancelled() && needs.sdist.result == 'success' && needs.wheels.result == 'success' &&
+      (needs.tag.result == 'success' || (inputs.release == '' && inputs.testpypi))
+    runs-on: ubuntu-latest
     environment:
-      name: pypi
-      url: https://pypi.org/p/pyvegam
+      name: ${{ inputs.release && 'pypi' || 'testpypi' }}
+      url: ${{ inputs.release && 'https://pypi.org/p/pyvegam' || 'https://test.pypi.org/p/pyvegam' }}
     permissions:
       id-token: write  # trusted publishing
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
-          pattern: cibw-*
+          pattern: dist-*
           path: dist
           merge-multiple: true
-
-      - uses: pypa/gh-action-pypi-publish@release/v1
-
-  upload_release_assets:
-    name: Upload to GitHub release
-    needs: [build_sdist, build_wheels]
-    runs-on: ubuntu-latest
-    if: github.event_name == 'release' && github.event.action == 'published'
-    permissions:
-      contents: write  # upload release assets
-    steps:
-      - uses: actions/download-artifact@v4
+      - run: ls -l dist
+      - name: Publish to PyPI
+        if: inputs.release != ''
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
+      - name: Publish to TestPyPI
+        if: inputs.release == ''
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
-          pattern: cibw-*
-          path: dist
-          merge-multiple: true
-
-      - name: Upload wheels and sdist to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/* --repo "${{ github.repository }}" --clobber
+          repository-url: https://test.pypi.org/legacy/

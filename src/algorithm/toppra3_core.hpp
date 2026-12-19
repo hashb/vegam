@@ -1,0 +1,207 @@
+#ifndef VEGAM_SRC_ALGORITHM_TOPPRA3_CORE_HPP
+#define VEGAM_SRC_ALGORITHM_TOPPRA3_CORE_HPP
+
+#include <array>
+#include <memory>
+#include <vector>
+
+#include "algorithm/toppra_core.hpp"
+
+namespace vegam {
+namespace solver {
+class BandedLP;
+}  // namespace solver
+namespace algorithm {
+
+class Toppra3Core : public ToppraCore {
+ public:
+  Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs constraints);
+  ~Toppra3Core() override;
+
+  void setTOPPRA3Options(const TOPPRA3Options& options);
+
+  ParameterizerPtr makeParameterizer() const override;
+  value_type currentDuration() const override;
+
+  // Cumulative LP calls, including retries and fallbacks across refinement passes.
+  std::size_t lpSolves() const { return m_lpSolves; }
+  std::size_t localLpSolves() const { return m_localLpSolves; }
+
+  static Vector proposeGridpoints(const GeometricPath& path, int intervalsPerSegment = 15,
+                                  int minIntervals = 40, int maxIntervals = 2000);
+
+  // Fixed SLP tuning (not part of TOPPRA3Options; see docs/design.md).
+  static constexpr value_type kContinuationFactor = 4.0;  // per-step divisor for initial violations
+  static constexpr value_type kTrustRegion = 0.5;         // initial relative trust-region radius
+  static constexpr value_type kMaxTrustRegion = 1.0;      // cap on the relative radius
+  static constexpr value_type kMinTrustRegion = 1e-4;     // stopping floor on the relative radius
+  // Relative margin (factor 1 - kFeasibilityTolerance) tightening third-order and interior
+  // second-order limits in subproblems so iterates within this model violation satisfy the
+  // actual limits.
+  static constexpr value_type kFeasibilityTolerance = 5e-3;
+  static constexpr int kJerkSamples = 3;           // collocation points per interior interval
+  static constexpr int kEndpointJerkSamples = 17;  // collocation points on end intervals
+  static constexpr value_type kJerkRegularization = 3e-4;
+  static constexpr value_type kAccelerationRegularization = 1.2e-3;
+  static constexpr int kEndpointRefinement = 8;
+
+  // Test-only overrides for fixed internal SLP tuning.
+  void setEndpointRefinement(int levels) {
+    m_endpointRefinement = levels;
+    m_initialized = false;
+    invalidateResult();
+  }
+  void setRegularization(value_type jerk, value_type acceleration) {
+    m_jerkRegularization = jerk;
+    m_accelerationRegularization = acceleration;
+    invalidateResult();
+  }
+
+ protected:
+  void configureAlgorithm(const PlanOptions& options) override;
+  void evaluateThirdOrderConstraints(const detail::PathDerivativeCache& pathData) override;
+  void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst) override;
+  value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
+  Vector defaultGridpoints() const override { return proposeGridpoints(*m_path); }
+  Vector refineGridpoints(const Vector& gridpoints) const override;
+  bool constantAccelerationOutput() const override {
+    return m_outputType == OutputType::ConstAccel;
+  }
+  int requiredPathContinuity() const override { return hasThirdOrderConstraints() ? 2 : 1; }
+  bool boundVelocityBetweenGridpoints() const override {
+    return hasThirdOrderConstraints() || ToppraCore::boundVelocityBetweenGridpoints();
+  }
+  ReturnCode refine() override;
+  ReturnCode refineImpl(bool allowLocal);
+  struct RefinementState;
+  void initializeWarmStart(Vector& xbest, Vector& abest) const;
+  ReturnCode runContinuationPhase(RefinementState& st, value_type tolV, value_type tolT);
+  ReturnCode runOptimizationPhase(RefinementState& st, value_type tolV, value_type tolT);
+  bool restrictToChanges(const Vector& x, const Vector& a);
+  bool handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) override;
+  value_type duration(const Vector& x, const Vector& a) const;
+  value_type objective(const Vector& x, const Vector& a) const;
+  value_type modelViolation(const Vector& x, const Vector& a, bool interior,
+                            std::vector<value_type>* perInterval = nullptr) const;
+  value_type velocityHullViolation(const Vector& x, const Vector& a) const;
+  value_type velocityHullViolation(Eigen::Index k, value_type v0, value_type v1, value_type a0,
+                                   value_type a1, value_type T) const;
+
+  // Internal types are defined in src/algorithm/toppra3_types.hpp.
+  struct ProfilePoint;
+  static ProfilePoint makePoint(value_type theta);
+  ReturnCode prepareRefinementModel();
+  void buildVelocityHulls();
+
+  struct ThirdOrderConstraintParams;
+  struct VelocityHullEntry;
+
+  // Reduce positive headroom only; shrinking a negative headroom would relax the constraint.
+  static value_type tightenedHeadroom(value_type scaleLimit, value_type tight, value_type g,
+                                      value_type fd) {
+    const value_type head = scaledHeadroom(scaleLimit, g, fd);
+    return head - (1 - tight) * std::max<value_type>(0.0, head);
+  }
+  static void thirdOrderRowEnd(value_type scaleLimit, value_type tight, value_type g, value_type fd,
+                               value_type& rhs, value_type& scale);
+  // Local floor relative to neighboring gridpoints (a global floor exceeds x in refined end
+  // intervals).
+  value_type xFloor(const Vector& x, Eigen::Index k) const {
+    value_type m = x[k];
+    if (k > 0) m = std::max(m, x[k - 1]);
+    if (k < m_N) m = std::max(m, x[k + 1]);
+    return std::max(1e-12 * m_xScale, 1e-6 * m);
+  }
+  value_type flooredX(const Vector& x, Eigen::Index k) const {
+    return (k == 0 || k == m_N) ? std::max(x[k], 0.0) : std::max(x[k], xFloor(x, k));
+  }
+
+  struct PathDerivatives;
+  PathDerivatives pathDerivativesAt(Eigen::Index k, Eigen::Index p) const;
+  void prepareInteriorCache(const Vector& x, const Vector& a, bool useFloor,
+                            bool needConstraints) const;
+  template <typename F>
+  void forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, value_type sd, value_type sdd,
+                          F&& f) const;
+  template <typename F>
+  void forEachVelocityHullRow(Eigen::Index k, value_type v0, value_type v1, value_type T,
+                              F&& f) const;
+  struct ThirdOrderRow;
+  template <typename F>
+  bool forEachThirdOrderRow(Eigen::Index k, value_type lam, value_type relax, F&& f,
+                            std::optional<std::size_t> originalConstraint = {}) const;
+  struct SubproblemParams;
+  bool solveSubproblem(const Vector& xbar, const Vector& abar, const SubproblemParams& params,
+                       Vector& xnew, Vector& anew);
+  struct Subproblem;
+  struct IntervalModel;
+  struct SampleModel;
+  void setSubproblemBounds(Subproblem& sp);
+  void addSubproblemRow(Subproblem& sp, Eigen::Index g0, const std::array<value_type, 4>& c,
+                        value_type rhs, value_type rowScale);
+  void addKnotRows(Subproblem& sp);
+  IntervalModel linearizeInterval(const Subproblem& sp, Eigen::Index k);
+  void setPathJerkModels(Eigen::Index k, const IntervalModel& m);
+  void addVelocityHullRows(Subproblem& sp, Eigen::Index k, const IntervalModel& m);
+  SampleModel sampleModel(Eigen::Index k, Eigen::Index p, const IntervalModel& m) const;
+  void addInteriorRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
+                       const IntervalModel& m);
+  void addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
+                        const IntervalModel& m);
+  void addThirdOrderRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
+                         const IntervalModel& m);
+  void addRegularizationCost(const Subproblem& sp, value_type weight);
+  void addElasticPenalties(value_type regWeight);
+
+  TOPPRA3Options m_options;
+  value_type m_jerkRegularization = kJerkRegularization;
+  value_type m_accelerationRegularization = kAccelerationRegularization;
+  int m_endpointRefinement = kEndpointRefinement;
+  value_type m_regularizationTime = 1;
+  Vector m_jerkWeight, m_accelWeight;
+  Vector m_previousX, m_previousA;
+  std::vector<Vector> m_previousLimitScale;
+  std::vector<char> m_newSampleIntervals;
+  bool m_localResolve = false;
+  std::size_t m_lpSolves = 0, m_localLpSolves = 0;
+  bool hasThirdOrderConstraints() const {
+    return !m_jointJerkConstraints.empty() || !m_generalThirdOrderConstraints.empty();
+  }
+  std::vector<std::size_t> m_jointJerkConstraints;
+  std::vector<std::size_t> m_generalThirdOrderConstraints;
+  std::vector<ThirdOrderConstraintParams> m_thirdOrderParams;
+  bool m_hasLinearThirdOrder = false;
+
+  Vectors m_dddqStart, m_dddqEnd;  // one-sided q''' at interval starts and ends
+  std::vector<ProfilePoint> m_points;
+  std::vector<Eigen::Index> m_pointBegin;
+  std::vector<Eigen::Index> m_interiorBegin;
+  std::vector<Eigen::Index> m_interiorOfPoint;
+  std::vector<Eigen::Index> m_interiorInterval;
+  struct InteriorConstraintEval;
+  struct InteriorCache;
+  std::unique_ptr<InteriorCache> m_interiorCache;
+  std::vector<std::vector<value_type>> m_extraSamples;
+  std::vector<std::pair<value_type, value_type>> m_pendingSamples;
+  bool m_samplesDirty = true;
+  void initialPoint(Vector& x, Vector& a) const;
+  bool zeroDerivativeEnd(Eigen::Index e) const;
+  void buildSamplePoints();
+  Matrix m_jlo, m_jhi;  // (N, dof) combined scaled jerk bounds per interval
+  struct KnotRow;
+  std::vector<KnotRow> m_knotRows;
+  std::vector<VelocityHullEntry> m_velocityHulls;
+  std::vector<Eigen::Index> m_velocityHullBegin;
+  std::vector<std::array<value_type, 5>> m_pathJerkStart, m_pathJerkEnd, m_ripple;
+
+  struct ElasticRow;
+  std::vector<Eigen::Index> m_colOf;  // LP column for x_k (2k) and a_k (2k+1), -1 if fixed
+  std::vector<ElasticRow> m_elasticRows;
+  std::unique_ptr<solver::BandedLP> m_lp;
+  Vector m_lb, m_ub, m_scale, m_f, m_z;
+};
+
+}  // namespace algorithm
+}  // namespace vegam
+
+#endif  // VEGAM_SRC_ALGORITHM_TOPPRA3_CORE_HPP

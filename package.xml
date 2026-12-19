@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<!-- ROS package manifest, for colcon and the ROS build farm (bloom). The
+     library is built with plain CMake and does not depend on ROS; see
+     examples/ros2/ for a ROS 2 node that uses it. Keep the version in step
+     with VERSION. -->
+<package format="3">
+  <name>vegam</name>
+  <version>0.1.0</version>
+  <description>
+    Fast, jerk-limited time-optimal path parameterization based on TOPP-RA:
+    joint velocity, acceleration, jerk, torque and torque-rate limits, and
+    Cartesian tool velocity, acceleration and jerk limits.
+  </description>
+  <maintainer email="chenna@outlook.com">Chenna Kautilya</maintainer>
+  <!-- MIT OR Apache-2.0, at your option. -->
+  <license file="LICENSE-MIT">MIT</license>
+  <license file="LICENSE-APACHE">Apache-2.0</license>
+
+  <url type="website">https://hashb.github.io/vegam/</url>
+  <url type="repository">https://github.com/hashb/vegam</url>
+  <url type="bugtracker">https://github.com/hashb/vegam/issues</url>
+
+  <author email="chenna@outlook.com">Chenna Kautilya</author>
+
+  <buildtool_depend>cmake</buildtool_depend>
+
+  <!-- The public headers include Eigen, so packages that use vegam need it too. -->
+  <depend>eigen</depend>
+  <test_depend>gtest</test_depend>
+
+  <export>
+    <build_type>cmake</build_type>
+  </export>
+</package>

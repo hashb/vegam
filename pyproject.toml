@@ -1,46 +1,119 @@
 [build-system]
-requires = ["scikit-build-core>=0.11", "nanobind>=2.9"]
+# nanobind generates extension type stubs (VEGAM_PYTHON_STUBS in CMakeLists.txt)
+# by importing the built module, which imports numpy.
+requires = ["scikit-build-core>=0.11.6,<1", "nanobind>=2.12,<4", "numpy>=1.23,<3"]
 build-backend = "scikit_build_core.build"
 
 [project]
+# The distribution is published as `pyvegam` (the name `vegam` is taken on
+# PyPI); the package is still imported as `vegam`.
 name = "pyvegam"
-version = "0.0.1"
-description = "Jerk-limited time-optimal path parameterization (TOPP)"
+dynamic = ["version"]
+description = "Jerk-limited time-optimal path parameterization based on TOPP-RA"
 readme = "README.md"
-license = "Apache-2.0"
-license-files = ["LICENSE"]
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"]
+authors = [{ name = "Chenna Kautilya", email = "chenna@outlook.com" }]
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["numpy"]
+keywords = ["robotics", "motion planning", "trajectory", "toppra", "time-optimal", "jerk"]
 classifiers = [
-    "Programming Language :: C++",
-    "Programming Language :: Python :: 3",
-    "Operating System :: OS Independent",
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: C++",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering",
 ]
 
 [project.urls]
-Homepage = "https://github.com/hashb/vegam"
+Documentation = "https://hashb.github.io/vegam/"
+Source = "https://github.com/hashb/vegam"
+Issues = "https://github.com/hashb/vegam/issues"
 
-[dependency-groups]
-test = ["pytest>=8"]
+[project.optional-dependencies]
+test = ["pytest", "scipy"]
 
 [tool.scikit-build]
-minimum-version = "build-system.requires"
+cmake.version = ">=3.18"
 build-dir = "build/{wheel_tag}"
 wheel.packages = ["python/vegam"]
-# The Rust crate is published separately to crates.io.
-sdist.exclude = ["Cargo.toml", "Cargo.lock", "rust/"]
+# The version is in the VERSION file, read by CMakeLists.txt
+metadata.version.provider = "scikit_build_core.metadata.regex"
+metadata.version.input = "VERSION"
+metadata.version.regex = '(?P<value>\S+)'
+# The sdist holds what the wheel is built from, and the tests.
+sdist.exclude = [
+  ".github", "examples",
+  "Cargo.toml", "Cargo.lock", "bindings/rust", "tests/rust",
+]
+
+[tool.scikit-build.cmake.define]
+VEGAM_BUILD_PYTHON = "ON"
+VEGAM_BUILD_TESTS = "OFF"
+VEGAM_BUILD_EXAMPLES = "OFF"
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests/python"]
 
+# Wheels (.github/workflows/wheels.yml). Eigen is installed from source to
+# /opt/eigen in the manylinux containers, and by the workflow on the macOS and
+# Windows runners (CMAKE_PREFIX_PATH is passed through there). On Linux and
+# macOS, ccache (tools/install_ccache.sh) compiles the C++ library once per
+# platform: only the bindings depend on the Python version. Not on Windows,
+# where it got no cache hits with MSVC.
 [tool.cibuildwheel]
-# Free-threaded (cp3xxt) builds need nanobind_add_module(... FREE_THREADED) and a
-# thread-safe core; enable once the TOPP implementation is ready for it.
-# 32-bit Windows and musllinux are not built.
-skip = ["*t-*", "*-win32", "*-musllinux_*"]
-test-groups = ["test"]
-test-sources = ["tests"]
-test-command = "pytest"
+build-verbosity = 1
+# CPython 3.10+ (requires-python: nanobind 3 needs 3.10), 64-bit, glibc
+# (manylinux) only on Linux. No Windows ARM64 wheels (no such runner in the
+# workflow). No free-threaded wheels: the extension does not declare itself
+# free-threading safe, so it would turn the GIL back on.
+skip = ["*t-*", "*-win32", "*-win_arm64", "*_i686", "*-musllinux_*"]
+# scipy is left out (its cross-checks are skipped): it may have no wheel
+# for the newest Python, and CI runs them.
+test-requires = ["pytest"]
+test-command = "pytest {project}/tests/python -q -p no:cacheprovider"
+before-test = "ccache --show-stats"
+# VEGAM_ALLOW_STALE_EXTENSION: the tests compare the extension with the
+# source tree's mtimes, which says nothing about an installed wheel.
+environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache" }
+archs = ["native"]
 
-[tool.cibuildwheel.macos.environment]
-MACOSX_DEPLOYMENT_TARGET = "11.0"
+[tool.cibuildwheel.windows]
+before-test = ""
+environment = { VEGAM_ALLOW_STALE_EXTENSION = "1" }
+
+[tool.cibuildwheel.linux]
+# ccache first: CMAKE_CXX_COMPILER_LAUNCHER applies to the Eigen install too.
+before-all = ["bash tools/install_ccache.sh /usr/local/bin", "bash tools/install_eigen.sh /opt/eigen"]
+environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache", CMAKE_PREFIX_PATH = "/opt/eigen" }
+
+# C++17 library features (e.g. std::optional) require macOS 10.14+; arm64 starts at 11.0.
+[[tool.cibuildwheel.overrides]]
+select = "*-macosx_x86_64"
+environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache", MACOSX_DEPLOYMENT_TARGET = "10.15" }
+
+# The official Linux aarch64 ccache binary requires glibc 2.34, while
+# manylinux_2_28 ships 2.28; install ccache from EPEL instead.
+[[tool.cibuildwheel.overrides]]
+select = "*-manylinux_aarch64"
+before-all = ["dnf install -y epel-release", "dnf install -y ccache", "bash tools/install_eigen.sh /opt/eigen"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["python"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP"]
+# Small local functions are written as lambdas.
+ignore = ["E731"]
+
+[tool.ruff.lint.per-file-ignores]
+# The order of the imports is the order in which the package initializes.
+"python/vegam/__init__.py" = ["I001"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["vegam"]

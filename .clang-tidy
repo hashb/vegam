@@ -1,0 +1,14 @@
+# Run in CI on the library sources (tools/run_clang_tidy.sh).
+Checks: >
+  -*,
+  bugprone-*,
+  performance-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-narrowing-conversions,
+  -performance-enum-size
+CheckOptions:
+  # Eigen::Ref is a view, passed by value.
+  performance-unnecessary-value-param.AllowedTypes: 'Eigen::Ref'
+HeaderFilterRegex: '(include/vegam|src)/'
+WarningsAsErrors: '*'

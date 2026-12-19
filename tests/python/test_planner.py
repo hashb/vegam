@@ -1,0 +1,429 @@
+"""vegam.plan, typed exceptions, structured diagnostics and paths that do not
+move."""
+
+import numpy as np
+import pytest
+
+import vegam as ta
+import vegam.algorithm as algo
+import vegam.constraint as constraint
+
+
+def joint_limits(dof, jerk=True):
+    cs = [
+        constraint.JointVelocity(np.full(dof, 2.0)),
+        constraint.JointAcceleration(np.full(dof, 5.0)),
+    ]
+    if jerk:
+        cs.append(constraint.JointJerk(np.full(dof, 30.0)))
+    return cs
+
+
+def random_path(dof=6, n=5, seed=1):
+    rng = np.random.default_rng(seed)
+    return ta.SplineInterpolator(rng.uniform(-1, 1, (n, dof)), np.linspace(0, 1, n), bc_type="clamped")
+
+
+def test_plan_returns_trajectory_and_diagnostics():
+    path = random_path()
+    result = ta.plan(path, joint_limits(6))
+    assert bool(result)
+    assert result.ok and result.status == ta.ReturnCode.OK
+    assert result.trajectory is not None
+    assert result.trajectory.duration > 0
+    data = result.data
+    assert data.limits_satisfied and not data.stationary
+    assert 0 <= data.limiting_constraint < 3
+    assert 0 <= data.limiting_position <= 1
+    assert data.failure_position is None
+    assert data.minimum_duration == pytest.approx(result.trajectory.duration, rel=1e-12)
+    assert data.compute_time > 0
+    # The same as the algorithm class.
+    traj = algo.TOPPRA3(path, joint_limits(6)).compute_trajectory()
+    assert result.trajectory.duration == pytest.approx(traj.duration, rel=1e-12)
+    second = ta.plan(path, joint_limits(6, jerk=False), intervals=80, cycle_time=0.004)
+    assert second.ok
+    assert second.trajectory.duration / 0.004 == pytest.approx(round(second.trajectory.duration / 0.004), abs=1e-6)
+
+
+def test_plan_reports_invalid_input_as_a_status():
+    path = random_path(dof=3)
+    bad = [constraint.JointVelocity(np.ones(4)), constraint.JointAcceleration(np.ones(3))]
+    result = ta.plan(path, bad)
+    assert result.status == ta.ReturnCode.ERR_INVALID_INPUT
+    assert not bool(result)
+    assert not result.ok and result.trajectory is None
+    assert "dof mismatch" in result.data.message
+    # The algorithm classes report it the same way.
+    instance = algo.TOPPRA(path, bad)
+    assert instance.compute_trajectory() is None
+    assert instance.problem_data.status == ta.ReturnCode.ERR_INVALID_INPUT
+    assert "dof mismatch" in instance.problem_data.message
+
+    # Invalid plan options also return ERR_INVALID_INPUT.
+    bad_algo = ta.plan(path, joint_limits(3), algorithm="fastest")
+    assert bad_algo.status == ta.ReturnCode.ERR_INVALID_INPUT and not bad_algo.ok
+    assert "algorithm" in bad_algo.data.message
+    bad_param = ta.plan(path, joint_limits(3), parameterizer="Cubic")
+    assert bad_param.status == ta.ReturnCode.ERR_INVALID_INPUT
+    bad_opts = ta.plan(path, joint_limits(3), options="not_options")
+    assert bad_opts.status == ta.ReturnCode.ERR_INVALID_INPUT
+
+    # PlanOptions and OutputType work directly with vegam.plan (without mutating caller options).
+    opts = ta.PlanOptions()
+    opts.intervals = 60
+    opts.cycle_time = 0.004
+    opts.output = ta.OutputType.QuinticSpline
+    from_opts = ta.plan(path, joint_limits(3, jerk=False), options=opts)
+    assert from_opts.ok and isinstance(from_opts.trajectory, ta.parameterizer.QuinticSpline)
+    override = ta.plan(path, joint_limits(3, jerk=False), options=opts, parameterizer="const_accel")
+    assert override.ok and isinstance(override.trajectory, ta.parameterizer.ConstAccel)
+    assert opts.output == ta.OutputType.QuinticSpline  # caller options unchanged
+
+
+def test_failures_carry_the_diagnostics_and_the_best_attempt():
+    path = random_path(seed=3, n=6)
+    enforcement = ta.LimitEnforcementOptions()
+    enforcement.max_iterations = 2
+    enforcement.grid_refinements = 0
+    enforcement.uniform_slowdown = False
+    result = ta.plan(path, joint_limits(6), intervals=6, enforcement=enforcement)
+    assert result.status == ta.ReturnCode.ERR_LIMITS_NOT_SATISFIED
+    assert result.trajectory is not None and not result.ok  # the best attempt
+    assert result.data.max_limit_ratio > 1
+    assert result.data.limiting_constraint >= 0
+    assert result.data.message
+
+    # The algorithm API returns no trajectory on failure.
+    instance = algo.TOPPRA3(
+        path,
+        joint_limits(6),
+        ta.PlanOptions(
+            gridpoints=np.linspace(0, 1, 7),
+            enforcement=ta.LimitEnforcementOptions(max_iterations=2, grid_refinements=0, uniform_slowdown=False),
+        ),
+    )
+    assert instance.compute_trajectory() is None
+    assert instance.problem_data.status == ta.ReturnCode.ERR_LIMITS_NOT_SATISFIED
+    assert instance.core.make_parameterizer() is not None  # the best attempt
+
+    fast = algo.TOPPRA3(path, joint_limits(6), ta.PlanOptions(duration=1e-3))
+    assert fast.compute_trajectory() is None
+    assert fast.problem_data.status == ta.ReturnCode.ERR_TARGET_DURATION
+    assert fast.problem_data.minimum_duration > 1e-3
+
+
+def test_slowdown_is_reported():
+    path = random_path(seed=3, n=6)
+    enforcement = ta.LimitEnforcementOptions(max_iterations=2, grid_refinements=0)
+    result = ta.plan(path, joint_limits(6), intervals=6, enforcement=enforcement)
+    assert result.ok
+    assert result.data.time_scaling > 1
+    assert "slowed down uniformly" in result.data.message
+
+
+def test_path_that_does_not_move():
+    q = np.array([0.1, -0.4, 1.2])
+    for path in (
+        ta.SplineInterpolator(np.tile(q, (3, 1)), np.linspace(0, 1, 3)),
+        ta.BlendedPath(np.tile(q, (3, 1)), tolerance=0.01),
+    ):
+        for cs in (joint_limits(3), joint_limits(3, jerk=False)):
+            cls = algo.TOPPRA3 if len(cs) == 3 else algo.TOPPRA
+            instance = cls(path, cs)
+            traj = instance.compute_trajectory()
+            assert traj is not None
+            assert instance.problem_data.stationary
+            assert traj.duration == 0
+            qs, qd, qdd, qddd = traj.eval_derivatives(np.array([0.0]))
+            np.testing.assert_array_equal(qs[0], q)
+            assert not qd.any() and not qdd.any() and not qddd.any()
+        held = algo.TOPPRA3(path, joint_limits(3), ta.PlanOptions(duration=0.5)).compute_trajectory()
+        assert held.duration == 0.5
+    result = ta.plan(ta.SplineInterpolator(np.tile(q, (3, 1)), np.linspace(0, 1, 3)), joint_limits(3))
+    assert result.ok and result.data.stationary
+    assert isinstance(result.trajectory, ta.parameterizer.Stationary)
+
+
+@pytest.mark.parametrize("jerk", [False, True])
+def test_constant_custom_path_explains_how_to_request_a_hold(jerk):
+    class Hold(ta.GeometricPath):
+        path_interval = (0.0, 1.0)
+
+        def __call__(self, s, order=0):
+            return np.full(np.shape(s) + (1,), 0.25 if order == 0 else 0.0)
+
+    limits = joint_limits(1, jerk)
+    result = ta.plan(Hold(1), limits)
+    assert result.status == ta.ReturnCode.ERR_INVALID_INPUT
+    assert "is_constant = True" in result.data.message
+    assert "Add a velocity" not in result.data.message
+
+    class DeclaredHold(Hold):
+        is_constant = True
+
+    held = ta.plan(DeclaredHold(1), limits, duration=0.5)
+    assert held.data.stationary and held.data.limits_satisfied
+    assert held.trajectory.duration == 0.5
+    np.testing.assert_array_equal(held.trajectory([0, 0.5]), [[0.25], [0.25]])
+
+
+def test_motion_between_gridpoints_is_not_a_stationary_hold():
+    class Bump(ta.GeometricPath):
+        path_interval = (0.0, 1.0)
+        # A unit excursion in [0, 1/8], flat at every gridpoint and midpoint.
+        curve = np.polynomial.Polynomial([0, 32, -256]) ** 4
+
+        def __call__(self, s, order=0):
+            s = np.asarray(s)
+            return np.where(s < 0.125, self.curve.deriv(order)(s), 0.0)[..., None]
+
+    path = Bump(1)
+    assert path.eval(1 / 16)[0] == pytest.approx(1.0)
+    result = ta.plan(path, joint_limits(1, jerk=False), intervals=4)
+    assert result.status == ta.ReturnCode.ERR_INVALID_INPUT
+    assert result.trajectory is None and not result.data.stationary
+    assert "refine the grid" in result.data.message
+
+
+def test_log_handler_receives_core_messages(caplog):
+    path = random_path(dof=2)
+    infeasible = [
+        constraint.JointVelocity(np.stack([np.full(2, 0.5), np.ones(2)], 1)),
+        constraint.JointAcceleration(np.ones(2)),
+    ]
+    # By default, C++ core warnings bridge to Python's logging.getLogger("vegam").
+    assert ta.get_log_handler() == (ta.python_log_handler, ta.LogLevel.Warning)
+    with caplog.at_level("WARNING", logger="vegam"):
+        result = ta.plan(path, infeasible)
+    assert not result.ok
+    assert any("ERR_FAIL" in rec.message for rec in caplog.records)
+
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="vegam"):
+        assert algo.TOPPRA(path, infeasible).compute_trajectory() is None
+    assert len(caplog.records) == 1
+    assert "ERR_FAIL" in caplog.records[0].message
+
+    # Context manager installs a custom handler and restores the previous one on exit.
+    messages = []
+    with ta.log_handler(lambda level, msg: messages.append((level, msg))):
+        assert ta.get_log_handler()[0] is not ta.python_log_handler
+        result = ta.plan(path, infeasible)
+        assert not result.ok
+        assert any(level == ta.LogLevel.Warning and "ERR_FAIL" in msg for level, msg in messages)
+        count = len(messages)
+        with ta.log_handler(None):
+            assert ta.get_log_handler()[0] is None
+            ta.plan(path, infeasible)
+            assert len(messages) == count
+    assert ta.get_log_handler() == (ta.python_log_handler, ta.LogLevel.Warning)
+
+
+def test_third_order_const_accel_is_available_with_a_warning():
+    line = ta.SplineInterpolator([0, 1], [0, 1])
+    limits = joint_limits(1)
+    default = ta.plan(line, limits)
+    assert default.ok and not default.data.warnings
+    assert isinstance(default.trajectory, ta.Parameterizer)
+    assert isinstance(default.trajectory, ta.parameterizer.QuinticSpline)
+    with pytest.warns(RuntimeWarning, match="ConstAccel.*acceleration jumps"):
+        result = ta.plan(line, limits, intervals=10, parameterizer="ConstAccel")
+    assert result.ok and isinstance(result.trajectory, ta.parameterizer.ConstAccel)
+    assert isinstance(result.trajectory, ta.Parameterizer)
+    assert len(result.data.warnings) == 1
+
+    # Reconstructing from ParameterizationData works directly with path_velocities
+    # or from_squared_velocities(path_velocities_squared).
+    d = default.data
+    rebuilt = ta.parameterizer.QuinticSpline(line, d.gridpoints, d.path_velocities, d.path_accelerations)
+    rebuilt_sq = ta.parameterizer.QuinticSpline.from_squared_velocities(
+        line, d.gridpoints, d.path_velocities_squared, d.path_accelerations
+    )
+    assert rebuilt.duration == pytest.approx(default.trajectory.duration, rel=1e-12)
+    assert rebuilt_sq.duration == pytest.approx(default.trajectory.duration, rel=1e-12)
+    rebuilt_ca = ta.parameterizer.ConstAccel.from_squared_velocities(
+        line, result.data.gridpoints, result.data.path_velocities_squared
+    )
+    assert rebuilt_ca.duration == pytest.approx(result.trajectory.duration, rel=1e-12)
+
+    instance = algo.TOPPRA3(line, limits, ta.PlanOptions(output=ta.OutputType.ConstAccel))
+    with pytest.warns(RuntimeWarning, match="ConstAccel"):
+        assert instance.compute_trajectory() is not None
+    assert len(instance.problem_data.warnings) == 1
+    instance = algo.TOPPRA3(line, limits, ta.PlanOptions(output=ta.OutputType.QuinticSpline))
+    assert instance.compute_trajectory() is not None
+    assert not instance.problem_data.warnings
+
+
+@pytest.mark.parametrize("deviation", [[0, 0.01], [0, 0]])
+def test_fixed_joint_position_bound_applies_between_gridpoints(deviation):
+    # q0 = 4*s*(1-s) reaches 1 inside the only interval. Both endpoints fit.
+    path = ta.PiecewisePolyPath([np.array([[-4.0, 0.0], [4.0, 1.0], [0.0, 0.0]])], [0, 1])
+    smoothing = ta.PathSmoothingOptions()
+    smoothing.upper_bound = [0.5, 1.0]
+    with pytest.raises(ValueError, match="position bounds"):
+        ta.smooth_path(path, deviation, np.linspace(0, 1, 2), smoothing)
+
+    smoothing.upper_bound = [1, 1]
+    smoothed = ta.smooth_path(path, deviation, np.linspace(0, 1, 17), smoothing)
+    ok = ta.plan(smoothed, joint_limits(2, jerk=False), intervals=16)
+    assert ok.ok, ok.data.message
+    assert smoothed(0.5)[0] == pytest.approx(1)
+
+
+def test_fixed_joint_quartic_position_peak_close_to_endpoint():
+    # q(s) = 0.0002*s^2 - s^4 has an interior maximum at s = 0.01.
+    path = ta.PiecewisePolyPath([np.array([[-1.0], [0.0], [0.0002], [0.0], [0.0]])], [0, 1])
+    bounds = ta.PathSmoothingOptions()
+    bounds.lower_bound = [-1e12]
+    bounds.upper_bound = [0]
+    assert path(0.01)[0] == pytest.approx(1e-8)
+    with pytest.raises(ValueError, match="position bounds"):
+        ta.smooth_path(path, [0], samples=np.array([0.0, 1.0]), options=bounds)
+
+
+def test_a_feasible_target_duration_is_reached_on_bisected_gridpoints():
+    # q(s) = s with unit limits: accelerate for 1 s and brake for 1 s, a 2 s
+    # triangular profile that can be stretched to 2.02 s. The switch falls
+    # inside the middle interval of three, which loses time around it
+    # (2.04124 s): the gridpoints are bisected before the target is rejected.
+    line = ta.SplineInterpolator([0, 1], [0, 1])
+    limits = [constraint.JointVelocity([1]), constraint.JointAcceleration([1])]
+    result = ta.plan(line, limits, intervals=3, duration=2.02)
+    assert result.ok, result.data.message
+    assert result.trajectory.duration == pytest.approx(2.02)
+    assert len(result.data.gridpoints) > 4
+    assert "bisected" in result.data.message
+    # A target the limits exclude is still rejected, with the duration
+    # reached on the gridpoints used.
+    result = ta.plan(line, limits, intervals=3, duration=1.9)
+    assert result.status == ta.ReturnCode.ERR_TARGET_DURATION
+    assert "time-optimal duration on" in result.data.message
+    assert result.data.minimum_duration >= 2 * (1 - 1e-9)
+
+
+def test_small_slowdown_does_not_skip_target_duration_refinement():
+    # On 8 intervals, limit enforcement leaves a tiny excess removed by the
+    # small uniform slow-down (~4.60 s), while a finer grid reaches ~4.17 s.
+    # The small slow-down must still check targetMissed() and bisect to hit 4.4 s.
+    waypoints = [
+        [0.69, -0.678, 0.115],
+        [-0.264, -0.57, -0.228],
+        [-0.144, 0.223, 0.473],
+        [-0.969, -0.492, 0.208],
+        [-0.833, 0.996, 0.665],
+    ]
+    path = ta.SplineInterpolator(waypoints, np.linspace(0, 1, len(waypoints)))
+    limits = [
+        constraint.JointVelocity([2] * 3),
+        constraint.JointAcceleration([4] * 3),
+        constraint.JointJerk([20] * 3),
+    ]
+    result = ta.plan(path, limits, intervals=8, duration=4.4)
+    assert result.ok, result.data.message
+    assert result.trajectory.duration == pytest.approx(4.4)
+    assert len(result.data.gridpoints) > 9
+    assert "bisected" in result.data.message
+
+
+def test_silent_option_ignores_and_guards():
+    path = random_path(dof=3, n=4, seed=7)
+    second = joint_limits(3, jerk=False)
+
+    # Conflicting gridpoints and intervals passed together.
+    assert (
+        ta.plan(path, second, gridpoints=np.linspace(0, 1, 11), intervals=20).status == ta.ReturnCode.ERR_INVALID_INPUT
+    )
+    # Keyword overrides clear conflicting fields copied from PlanOptions without mutating options.
+    opts_intervals = ta.PlanOptions(intervals=50)
+    custom_grid = np.linspace(0, 1, 21)
+    overridden_grid = ta.plan(path, second, options=opts_intervals, gridpoints=custom_grid)
+    assert overridden_grid.ok
+    assert opts_intervals.intervals == 50 and len(opts_intervals.gridpoints) == 0
+
+    opts_grid = ta.PlanOptions(gridpoints=custom_grid)
+    overridden_intervals = ta.plan(path, second, options=opts_grid, intervals=40)
+    assert overridden_intervals.ok
+    assert len(opts_grid.gridpoints) == 21 and opts_grid.intervals == 0
+
+    # toppra3 options are ignored whenever TOPPRA solves.
+    t3 = ta.TOPPRA3Options(max_iterations=25)
+    assert ta.plan(path, second, toppra3=t3).ok
+    assert ta.plan(path, second, algorithm="toppra", toppra3=t3).ok
+
+    # Negative smooth_path tolerance rejected.
+    with pytest.raises(ValueError):
+        ta.smooth_path(path, -0.05)
+
+    # Direct algorithm validation as a status.
+    for invalid in (
+        ta.PlanOptions(gridpoints=[0.0]),
+        ta.PlanOptions(gridpoints=np.linspace(0, 1, 11), intervals=20),
+        ta.PlanOptions(intervals=-5),
+        ta.PlanOptions(cycle_time=-0.004),
+    ):
+        rejected = algo.TOPPRA(path, second, invalid)
+        assert rejected.compute_trajectory() is None
+        assert rejected.problem_data.status == ta.ReturnCode.ERR_INVALID_INPUT
+        assert rejected.compute_parameterization().status == ta.ReturnCode.ERR_INVALID_INPUT
+    # The class is the algorithm: options.algorithm is ignored.
+    other = algo.TOPPRA(path, second, ta.PlanOptions(algorithm=ta.PlanOptions.Algorithm.TOPPRA3))
+    assert other.compute_trajectory() is not None
+    instance = algo.TOPPRA(path, second, ta.PlanOptions(cycle_time=0.004))
+    assert instance.core.make_parameterizer() is None
+    traj = instance.compute_trajectory()
+    assert traj is not None and instance.problem_data.status == ta.ReturnCode.OK
+    # A failing target duration keeps the best attempt.
+    too_fast = algo.TOPPRA(path, second, ta.PlanOptions(duration=1e-4, cycle_time=0.01))
+    assert too_fast.compute_trajectory() is None
+    assert too_fast.core.make_parameterizer() is not None
+    assert too_fast.problem_data.status == ta.ReturnCode.ERR_TARGET_DURATION
+
+
+class LogTransportError(RuntimeError):
+    pass
+
+
+def test_a_failing_log_handler_does_not_change_the_planner_status():
+    def fail_to_log(level, message):
+        raise LogTransportError("log transport unavailable")
+
+    line = ta.SplineInterpolator([0, 1], [0, 1])
+    with ta.log_handler(fail_to_log):
+        result = ta.plan(line, [constraint.JointVelocity([1])], intervals=-1)
+    assert result.status == ta.ReturnCode.ERR_INVALID_INPUT
+    assert result.trajectory is None
+
+
+@pytest.mark.parametrize("method", ["pickle", "deepcopy"])
+def test_paths_and_trajectories_round_trip(method):
+    import copy
+    import pickle
+
+    def round_trip(obj):
+        return copy.deepcopy(obj) if method == "deepcopy" else pickle.loads(pickle.dumps(obj))
+
+    paths = [
+        random_path(dof=2),
+        ta.BlendedPath([[0, 0], [1, 0], [1, 1]], 0.1),
+        ta.PiecewisePolyPath.cubic_spline([np.zeros(2), np.ones(2)]),
+    ]
+    for path in paths:
+        clone = round_trip(path)
+        assert type(clone) is type(path)
+        np.testing.assert_array_equal(clone.waypoint_positions, path.waypoint_positions)
+        np.testing.assert_array_equal(clone(path.breakpoints), path(path.breakpoints))
+        if hasattr(path, "waypoints"):
+            np.testing.assert_array_equal(clone.waypoints, path.waypoints)
+            assert not np.shares_memory(clone.waypoints, path.waypoints)
+
+    path = paths[0]
+    trajectories = [ta.plan(path, joint_limits(2, jerk)).trajectory for jerk in (True, False)]
+    trajectories.append(ta.parameterizer.Stationary(ta.SplineInterpolator([1, 1]), 0.25))
+    for trajectory in trajectories:
+        clone = round_trip(trajectory)
+        assert type(clone) is type(trajectory)
+        np.testing.assert_array_equal(clone.times, trajectory.times)
+        times = np.linspace(0, trajectory.duration, 25)
+        np.testing.assert_allclose(clone.eval_derivatives(times), trajectory.eval_derivatives(times))
