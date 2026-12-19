@@ -54,3 +54,35 @@ cup meshes from RoboticManipulation/onrobot_gripper, commit
 
   Copyright (c) 2022 Takuya Kiyokawa, Benedikt Kreis, Patrick Reitz
   Licensed under the MIT License, see examples/mujoco_ur5e/assets/onrobot_vgc10/LICENSE.
+
+References
+
+The following papers describe the TOPP-RA algorithm and related work on
+jerk-constrained time-optimal path parameterization and speed planning:
+
+- Hung Pham and Quang-Cuong Pham, "A New Approach to Time-Optimal Path
+  Parameterization Based on Reachability Analysis," IEEE Transactions on
+  Robotics, vol. 34, no. 3, pp. 645-659, June 2018.
+  https://doi.org/10.1109/TRO.2018.2819195
+
+- Luca Consolini, Marco Locatelli, and Andrea Minari, "A Sequential Algorithm
+  for Jerk Limited Speed Planning," IEEE Transactions on Automation Science
+  and Engineering, vol. 19, no. 4, pp. 3192-3209, October 2022.
+  https://doi.org/10.1109/TASE.2021.3111758
+
+- Huanhuan Huang, Houde Liu, Chongkun Xia, Hongwei Mei, Xuehai Gao, and Bin
+  Liang, "Sampling-Based Time-Optimal Path Parameterization with Jerk
+  Constraints for Robotic Manipulation," SSRN preprint, 2022.
+  https://doi.org/10.2139/ssrn.4223213
+  Published in Robotics and Autonomous Systems, vol. 170, 104530,
+  December 2023. https://doi.org/10.1016/j.robot.2023.104530
+
+- Jee-Eun Lee, Andrew Bylard, Robert Sun, and Luis Sentis, "On the Performance
+  of Jerk-Constrained Time-Optimal Trajectory Planning for Industrial
+  Manipulators," in 2024 IEEE International Conference on Robotics and
+  Automation (ICRA), Yokohama, Japan, May 2024, pp. 9772-9778.
+  https://doi.org/10.1109/ICRA57147.2024.10610437
+
+- Luca Consolini and Marco Locatelli, "Is time-optimal speed planning under
+  jerk constraints a convex problem?" Automatica, vol. 169, 111864,
+  November 2024. https://doi.org/10.1016/j.automatica.2024.111864
