@@ -55,7 +55,7 @@ testpaths = ["tests/python"]
 
 [tool.cibuildwheel]
 build-verbosity = 1
-skip = ["*t-*", "*-win32", "*-win_arm64", "*_i686", "*-musllinux_*"]
+skip = ["*t-*", "*-win32", "*-win_arm64", "*_i686", "*-musllinux_*", "*-macosx_x86_64", "*-macosx_universal2"]
 test-requires = ["pytest"]
 test-command = "pytest {project}/tests/python -q -p no:cacheprovider"
 before-test = "ccache --show-stats"
@@ -69,10 +69,6 @@ environment = { VEGAM_ALLOW_STALE_EXTENSION = "1" }
 [tool.cibuildwheel.linux]
 before-all = ["bash tools/install_ccache.sh /usr/local/bin", "bash tools/install_eigen.sh /opt/eigen"]
 environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache", CMAKE_PREFIX_PATH = "/opt/eigen" }
-
-[[tool.cibuildwheel.overrides]]
-select = "*-macosx_x86_64"
-environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache", MACOSX_DEPLOYMENT_TARGET = "10.15" }
 
 [[tool.cibuildwheel.overrides]]
 select = "*-manylinux_aarch64"

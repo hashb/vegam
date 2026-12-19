@@ -8,7 +8,8 @@ parameterization.
 ### Python
 
 Install the `pyvegam` distribution and import it as `vegam`. The wheel builds
-target Python 3.10+ on Linux, macOS, and Windows.
+target Python 3.10+ on Linux (x86-64 and aarch64), macOS (Apple silicon), and
+Windows (x86-64).
 
 ```bash
 pip install pyvegam
