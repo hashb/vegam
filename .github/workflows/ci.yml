@@ -1,5 +1,9 @@
 name: CI
 
+# The steps install tools and call the scripts in tools/ci (and tools/), which
+# echo every command they run. To reproduce a failing step, run the same
+# script command from the repository root, e.g. `tools/ci/cpp.sh asan`.
+
 on:
   push:
     branches: [main]
@@ -26,17 +30,10 @@ jobs:
       - name: Check package versions against VERSION
         run: |
           python3 tools/check_versions.py
+      - name: Ensure Rust 1.94+
+        run: tools/ci/rust.sh toolchain
       - name: Rust formatting and docs.rs
-        run: |
-          if ! rustc --version | grep -Eq 'rustc (1\.(9[4-9]|[1-9][0-9]{2})|[2-9]\.)'; then
-            rustup update stable --no-self-update
-          fi
-          cargo fmt --check
-          cargo fmt --manifest-path examples/rust_project/Cargo.toml --check
-          # Verify docs.rs builds without CMake, Eigen or network access.
-          DOCS_RS=1 CMAKE=/nonexistent VEGAM_FETCH_DEPENDENCIES=OFF \
-            RUSTDOCFLAGS="-D warnings" \
-            cargo doc --no-deps --target-dir "$RUNNER_TEMP/docs-rs-target"
+        run: tools/ci/rust.sh lint
       - name: Install the linters
         run: |
           python -m pip install clang-format==18.1.8 ruff==0.16.9
@@ -45,14 +42,8 @@ jobs:
         run: ruff check --output-format github .
       - name: clang-format and ruff format
         run: tools/check_format.sh
-      # GCC -Werror is checked on Tests (Linux x86-64); -Werror is PRIVATE to
-      # the library target, so tests and examples do not need to be built here.
       - name: Build library with Clang, warnings as errors
-        run: |
-          cmake -S . -B build-clang -G Ninja -DCMAKE_CXX_COMPILER=clang++-18 \
-            -DVEGAM_WARNINGS_AS_ERRORS=ON -DVEGAM_BUILD_TESTS=OFF -DVEGAM_BUILD_EXAMPLES=OFF \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-          cmake --build build-clang
+        run: tools/ci/cpp.sh clang
       - name: clang-tidy
         run: tools/run_clang_tidy.sh build-clang clang-tidy-18
 
@@ -116,45 +107,19 @@ jobs:
         run: echo "CMAKE_PREFIX_PATH=${{ runner.temp }}/eigen" >> "$GITHUB_ENV"
 
       - name: Build the library, examples and C++ tests
-        run: |
-          cmake -S . -B build -G Ninja -DVEGAM_BUILD_PERFORMANCE_TESTS=ON \
-            -DVEGAM_WARNINGS_AS_ERRORS=${{ matrix.warnings-as-errors || 'OFF' }}
-          cmake --build build -- -k 0
+        run: tools/ci/cpp.sh build -DVEGAM_WARNINGS_AS_ERRORS=${{ matrix.warnings-as-errors || 'OFF' }}
       - name: C++ tests and example
-        run: |
-          ctest --test-dir build -LE performance --output-on-failure --parallel 4
-          ctest --test-dir build -L performance --no-tests=error --output-on-failure
-          ./build/vegam_example
+        run: tools/ci/cpp.sh test
       - name: Ensure Rust 1.94+ (required by Phyz dev-dependencies)
-        run: |
-          if ! rustc --version | grep -Eq 'rustc (1\.(9[4-9]|[1-9][0-9]{2})|[2-9]\.)'; then
-            rustup update stable --no-self-update
-          fi
+        run: tools/ci/rust.sh toolchain
       - name: Check Rust clippy and packaging
         if: runner.os == 'Linux'
-        run: |
-          cargo clippy --release --all-targets -- -D warnings
-          cargo package --target-dir "$RUNNER_TEMP/package-target"
+        run: tools/ci/rust.sh clippy
       - name: Rust bindings and examples
-        run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            # Put MSVC's linker ahead of Git Bash's link.exe.
-            export PATH="$(dirname "$(command -v cl.exe)"):$PATH"
-          fi
-          cargo test --release
-          cargo test --release --example ur5e
-          cargo build --release --examples
-          for source in examples/*.rs; do
-            cargo run --release --example "$(basename "$source" .rs)"
-          done
+        run: tools/ci/rust.sh test
       - name: Standalone Rust project
         if: runner.os == 'Linux'
-        run: |
-          export CARGO_TARGET_DIR="$PWD/target"
-          cd examples/rust_project
-          cargo clippy --release --all-targets -- -D warnings
-          cargo test --release
-          cargo run --release -- "$RUNNER_TEMP/setpoints.csv"
+        run: tools/ci/rust.sh standalone
       - name: Install and verify motion references
         if: matrix.name == 'Linux x86-64'
         run: |
@@ -162,15 +127,12 @@ jobs:
           # Fail this job if an optional reference cannot load.
           python -c "import toppra, ruckig"
       - name: Install and test the Python package
-        run: |
-          # Reuse build/ so pip does not recompile the C++ library.
-          python -m pip install -Cbuild-dir=build .
-          python -m pytest tests/python
+        run: tools/ci/python.sh test
       - name: Type check the Python code (ty)
         if: matrix.name == 'Linux x86-64'
         run: |
           python -m pip install ty==1.5.0
-          tools/check_types.sh --output-format github
+          tools/ci/python.sh types --output-format github
 
   ros2:
     name: ROS 2 jazzy (colcon build and test, example node)
@@ -198,14 +160,10 @@ jobs:
           git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
           "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
           "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
-      - name: Build (Eigen is downloaded)
-        run: |
-          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          emcmake cmake -S . -B build-wasm -DVEGAM_BUILD_WASM=ON \
-            -DVEGAM_BUILD_TESTS=OFF -DVEGAM_BUILD_EXAMPLES=OFF -DVEGAM_INSTALL=OFF
-          cmake --build build-wasm --parallel 4
-      - name: Smoke test under Node.js
-        run: node tests/wasm/smoke.mjs build-wasm/wasm/vegam.js
+      - name: Build (Eigen is downloaded) and smoke test under Node.js
+        run: tools/ci/cpp.sh wasm
+        env:
+          EMSDK: ${{ runner.temp }}/emsdk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: vegam-wasm
@@ -219,15 +177,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Install Eigen
         run: sudo apt-get update && sudo apt-get install -y libeigen3-dev ninja-build
-      - name: Build with sanitizers
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DVEGAM_BUILD_EXAMPLES=OFF -DCMAKE_DISABLE_FIND_PACKAGE_GTest=ON \
-            -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG" \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
-          cmake --build build
-      - name: C++ tests
-        run: ctest --test-dir build --output-on-failure --parallel 4
+      - name: Build and run the C++ tests with sanitizers
+        run: tools/ci/cpp.sh asan
 
   thread-sanitizer:
     name: C++ tests under TSan
@@ -237,14 +188,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Install Eigen
         run: sudo apt-get update && sudo apt-get install -y libeigen3-dev ninja-build
-      - name: Build with ThreadSanitizer
-        run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DVEGAM_BUILD_EXAMPLES=OFF -DCMAKE_DISABLE_FIND_PACKAGE_GTest=ON \
-            -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O1 -g1 -DNDEBUG" \
-            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
-          cmake --build build --target vegam_tsan_tests
-      - name: C++ tests (concurrent solves and log handler)
-        env:
-          TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
-        run: ./build/tests/cpp/vegam_tsan_tests
+      - name: Build and run the concurrency tests with ThreadSanitizer
+        run: tools/ci/cpp.sh tsan

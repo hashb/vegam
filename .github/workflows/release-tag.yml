@@ -44,18 +44,4 @@ jobs:
       - name: Push the tag
         env:
           RELEASE: ${{ inputs.release }}
-        run: |
-          version=${RELEASE#v}
-          # The last line is the commit, also for an annotated tag (v<version>^{}).
-          tagged=$(git ls-remote origin "refs/tags/v$version^{}" "refs/tags/v$version" | awk 'END { print $1 }')
-          if [ "$tagged" = "$GITHUB_SHA" ]; then
-            echo "v$version already tags $GITHUB_SHA"
-            exit 0
-          elif [ -n "$tagged" ]; then
-            echo "::error::The tag v$version already exists on another commit ($tagged)."
-            exit 1
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "v$version" -m "vegam $version" "$GITHUB_SHA"
-          git push origin "refs/tags/v$version"
+        run: tools/ci/release.sh tag "$RELEASE"

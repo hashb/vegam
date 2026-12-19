@@ -43,29 +43,4 @@ jobs:
           RELEASE: ${{ inputs.release }}
           REGISTRY: ${{ inputs.registry }}
           TESTPYPI: ${{ inputs.testpypi }}
-        run: |
-          version=${RELEASE#v}
-          fail() { echo "::error::$1"; exit 1; }
-          [ "$GITHUB_REF" = refs/heads/main ] || fail "Run the release on main, not $GITHUB_REF."
-          [ "$TESTPYPI" = false ] || fail "Choose a release version or Publish to TestPyPI, not both."
-          # The other publishing workflow may have tagged this commit already.
-          # The last line is the commit, also for an annotated tag (v<version>^{}).
-          tagged=$(git ls-remote origin "refs/tags/v$version^{}" "refs/tags/v$version" | awk 'END { print $1 }')
-          if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
-            fail "The tag v$version already exists on another commit ($tagged)."
-          fi
-          case "$REGISTRY" in
-            pypi)
-              code=$(curl -sS -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/pyvegam/$version/json")
-              [ "$code" = 404 ] || fail "pyvegam $version is already on PyPI (HTTP $code)." ;;
-            crates-io)
-              code=$(curl -sS -o /dev/null -w '%{http_code}' -A "vegam release workflow" \
-                "https://crates.io/api/v1/crates/vegam/$version")
-              [ "$code" = 404 ] || fail "vegam $version is already on crates.io (HTTP $code)." ;;
-            *) fail "Unknown registry $REGISTRY." ;;
-          esac
-          # PR runs can test a synthetic merge commit. Require the push to main.
-          passed=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f status=success --jq .total_count)
-          [ "$passed" -gt 0 ] || fail "CI has not passed on $GITHUB_SHA yet. Wait for it to pass on main, then run this again."
-          echo "Ready to release $version from $GITHUB_SHA once the builds pass"
+        run: tools/ci/release.sh check "$RELEASE" "$REGISTRY" "$TESTPYPI"
