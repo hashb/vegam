@@ -87,7 +87,7 @@ html_favicon = "_static/favicon.svg"
 
 # Search and link previews: canonical URLs and sitemap.xml (html_baseurl),
 # and Open Graph and Twitter card tags with a meta description per page.
-html_baseurl = "https://hashb.github.io/vegam-topp3-dev/"
+html_baseurl = "https://hashb.github.io/vegam/"
 sitemap_url_scheme = "{link}"
 ogp_site_url = html_baseurl
 ogp_site_name = "vegam"

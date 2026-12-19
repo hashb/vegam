@@ -1,7 +1,7 @@
 name: Wheels
 
-# Builds the sdist and the wheels of pyvegam, and, when run by hand
-# (Actions > Wheels > Run workflow):
+# Runs only by hand (Actions > Wheels > Run workflow). Builds the sdist and
+# the wheels of pyvegam and:
 # - with "Release version" set (on main): checks that every version number
 #   matches it, that CI passed on this commit, that the PyPI version does not
 #   exist yet and that the tag does not exist or is on this commit, and that

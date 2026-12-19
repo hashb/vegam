@@ -10,11 +10,11 @@
   </h3>
 </div>
 <p align="center">
-  <a href="https://github.com/hashb/vegam-topp3-dev/actions/workflows/ci.yml">
-    <img src="https://github.com/hashb/vegam-topp3-dev/actions/workflows/ci.yml/badge.svg" alt="CI">
+  <a href="https://github.com/hashb/vegam/actions/workflows/ci.yml">
+    <img src="https://github.com/hashb/vegam/actions/workflows/ci.yml/badge.svg" alt="CI">
   </a>
-  <a href="https://hashb.github.io/vegam-topp3-dev/">
-    <img src="https://github.com/hashb/vegam-topp3-dev/actions/workflows/docs.yml/badge.svg" alt="Docs">
+  <a href="https://hashb.github.io/vegam/">
+    <img src="https://github.com/hashb/vegam/actions/workflows/docs.yml/badge.svg" alt="Docs">
   </a>
   <a href="https://pypi.org/project/pyvegam/">
     <img src="https://img.shields.io/pypi/v/pyvegam.svg" alt="PyPI">
@@ -42,7 +42,7 @@ rate) via sequential linear programming (`TOPPRA3`), alongside joint velocity,
 acceleration, and torque limits and Cartesian tool velocity and acceleration
 limits. Its only C++ dependency is Eigen.
 
-Documentation is published at [hashb.github.io/vegam-topp3-dev](https://hashb.github.io/vegam-topp3-dev/).
+Documentation is published at [hashb.github.io/vegam](https://hashb.github.io/vegam/).
 
 
 ## Installation

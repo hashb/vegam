@@ -9,8 +9,7 @@ location, and the enforcement remedies. All diagnostics live in
 
 `vegam.plan` (C++: `vegam::plan`) selects `TOPPRA` or `TOPPRA3` as
 `PlanOptions.algorithm` says (`Auto` by default) and returns a `PlanResult`
-containing the trajectory, the followed path, and the status and diagnostics
-in `data`.
+containing the trajectory, and the status and diagnostics in `data`.
 
 Instantiate `algorithm.TOPPRA` or `algorithm.TOPPRA3` directly when reusing a
 fixed path and constraint set across solves, or inspecting `controllable_sets` /
@@ -40,8 +39,7 @@ cycle time. Create a new solver for other options.
 
 **Create a new solver when constraints or callback state change.** The solver
 stores a read-only tuple of constraints passed at construction, and cannot
-detect mutations to data captured by callbacks. Motor parameters on
-`JointTorque` and `JointTorqueRate` are fixed at construction.
+detect mutations to data captured by callbacks.
 
 The `options` property returns a copy of the options:
 
@@ -58,7 +56,9 @@ slower = algo.TOPPRA3(path, limits, options).compute_trajectory()
 ```
 
 Calling `compute_feasible_sets()` updates `problem_data.feasible_sets` without
-modifying the previous trajectory's velocity profile or status.
+modifying the previous trajectory's velocity profile or status. It returns
+`None` when a feasible set cannot be computed (`ERR_FAIL_FEASIBLE`, which only
+this call reports).
 
 ## Return codes
 
@@ -73,7 +73,7 @@ accept any input; invalid input makes the computation return
 |---|---|---|---|
 | Planning succeeded and enabled checks passed | `OK` | Trajectory | Trajectory |
 | Best attempt still exceeds a limit | `ERR_LIMITS_NOT_SATISFIED` | Best attempt | `None` |
-| Constraints are infeasible along the path | `ERR_FAIL_CONTROLLABLE`, `ERR_FAIL_FORWARD_PASS`, `ERR_FAIL_FEASIBLE` | `None` | `None` |
+| Constraints are infeasible along the path | `ERR_FAIL_CONTROLLABLE`, `ERR_FAIL_FORWARD_PASS` | `None` | `None` |
 | Jerk refinement found no feasible profile | `ERR_FAIL_JERK_REFINEMENT` | `None` | `None` |
 | Requested `duration` is below `minimum_duration` | `ERR_TARGET_DURATION` | Best attempt | `None` |
 | Exception raised by a user callback | `ERR_UNKNOWN` | `None` | `None` |

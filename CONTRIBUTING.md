@@ -60,8 +60,10 @@ pip install '.[test]'
 python -m pytest tests/python
 ```
 
-For the optional reference checks on Linux x86-64 with Python 3.12,
-install `toppra==0.6.11` and `ruckig==0.19.4` before running pytest.
+The `test` extra installs the latest toppra for the reference checks. To
+run them as CI does (Linux x86-64, Python 3.12), install `toppra==0.6.11`
+and `ruckig==0.19.4` before running pytest; without ruckig, its checks are
+skipped.
 If you use an editable install, rebuild the extension after changing C++
 code with `pip install -e . --no-build-isolation`. The test suite checks
 for stale builds. Run `tools/coverage.sh` for C++ and Python coverage.

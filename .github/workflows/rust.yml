@@ -1,7 +1,7 @@
 name: Rust crate
 
-# Packages the vegam crate and builds it from the package, and, when run by
-# hand (Actions > Rust crate > Run workflow) with "Release version" set (on
+# Runs only by hand (Actions > Rust crate > Run workflow). Packages the vegam
+# crate and builds it from the package, and, with "Release version" set (on
 # main): checks that every version number matches it, that CI passed on this
 # commit, that the crates.io version does not exist yet and that the tag does
 # not exist or is on this commit, and that `cargo publish --dry-run` succeeds.

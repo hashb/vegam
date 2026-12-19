@@ -117,8 +117,9 @@ reaches it.
 ### Errors
 
 Invalid arguments to the bindings (wrong array lengths, negative limits)
-throw a JavaScript `Error` with vegam's message. `plan()` never throws: it
-returns `{ ok, status, message, duration, computeTime, trajectory, path,
+throw a JavaScript `Error` with vegam's message. `plan()` reports planning
+failures in its result instead of throwing (only an option of the wrong type
+throws): it returns `{ ok, status, message, duration, computeTime, trajectory,
 maxLimitRatio, limitingConstraint, timeScaling }`, with `status` one of
 the `ReturnCode` names (`"OK"`, `"ERR_INVALID_INPUT"`, ...). On
 `"ERR_LIMITS_NOT_SATISFIED"` and `"ERR_TARGET_DURATION"`, `trajectory` is the
