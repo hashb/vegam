@@ -6,7 +6,7 @@
      with VERSION. -->
 <package format="3">
   <name>vegam</name>
-  <version>0.1.0</version>
+  <version>0.0.2</version>
   <description>
     Fast, jerk-limited time-optimal path parameterization based on TOPP-RA:
     joint velocity, acceleration, jerk, torque and torque-rate limits, and

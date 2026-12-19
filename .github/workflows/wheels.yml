@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: Release version to tag and publish to PyPI, for example 0.1.0 (empty to only build)
+        description: Release version to tag and publish to PyPI
         type: string
         default: ""
       testpypi:

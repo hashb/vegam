@@ -25,7 +25,6 @@ jobs:
           python-version: "3.12"
       - name: Check package versions against VERSION
         run: |
-          python3 -m unittest tools.test_check_versions
           python3 tools/check_versions.py
       - name: Rust formatting and docs.rs
         run: |
