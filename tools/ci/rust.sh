@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # Check, build and test the Rust crate and its examples, as the CI jobs do.
 #
-# Usage: tools/ci/rust.sh COMMAND
+# Usage: tools/ci/rust.sh COMMAND   (after tools/ci/install.sh rust)
 #
-#   toolchain   Update the stable toolchain with rustup if rustc is older
-#               than 1.94 (required by the Phyz dev-dependencies).
 #   lint        Check the formatting of the crate and of
 #               examples/rust_project, and that the docs build as on docs.rs
 #               (no CMake, Eigen or network access; warnings are errors).
@@ -19,13 +17,6 @@
 
 # shellcheck source-path=SCRIPTDIR source=common.sh
 source "$(dirname "$0")/common.sh"
-
-cmd_toolchain() {
-  if ! grep -Eq 'rustc (1\.(9[4-9]|[1-9][0-9]{2})|[2-9]\.)' <<<"$(rustc --version)"; then
-    run rustup update stable --no-self-update
-  fi
-  run rustc --version
-}
 
 cmd_lint() {
   run cargo fmt --check

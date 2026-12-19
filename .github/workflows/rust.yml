@@ -46,10 +46,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: Install Eigen
-        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
-      - name: Ensure Rust 1.94+
-        run: tools/ci/rust.sh toolchain
+      - name: Install Eigen and Rust 1.94+
+        run: tools/ci/install.sh eigen rust
       - name: Package the crate and build it from the package
         run: tools/ci/rust.sh package
 
@@ -74,10 +72,8 @@ jobs:
       id-token: write  # trusted publishing
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: Install Eigen
-        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
-      - name: Ensure Rust 1.94+
-        run: tools/ci/rust.sh toolchain
+      - name: Install Eigen and Rust 1.94+
+        run: tools/ci/install.sh eigen rust
       # Verify (package and build from the package) before getting the
       # token, which expires after 30 minutes, then upload what was verified.
       - name: Package the crate and build it from the package

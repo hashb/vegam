@@ -20,6 +20,7 @@ on:
       - "VERSION"
       - ".github/workflows/docs.yml"
       - "tools/ci/common.sh"
+      - "tools/ci/install.sh"
       - "tools/ci/python.sh"
   pull_request:
     paths:
@@ -34,6 +35,7 @@ on:
       - "VERSION"
       - ".github/workflows/docs.yml"
       - "tools/ci/common.sh"
+      - "tools/ci/install.sh"
       - "tools/ci/python.sh"
   workflow_dispatch:
 
@@ -58,9 +60,7 @@ jobs:
           python-version: "3.12"
       # EGL and Mesa: MuJoCo renders the videos of the diagrams headless.
       - name: Install doxygen, Eigen and EGL
-        run: >-
-          sudo apt-get update && sudo apt-get install -y doxygen libeigen3-dev ninja-build
-          libegl1 libgl1-mesa-dri libegl-mesa0
+        run: tools/ci/install.sh docs
       # Cache the generated MuJoCo videos and diagram data when only docs text changes.
       - name: Cache visualization data
         id: viz-cache

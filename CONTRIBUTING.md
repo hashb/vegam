@@ -77,15 +77,16 @@ methods that take or return `nb::object`.
 
 ## Running CI checks locally
 
-The CI workflows install the tools, then run scripts in `tools/ci/` for
-the build, test and release steps. Each script prints its commands. To
-reproduce a failing step, run the same script command from the repository
-root. Run a script without arguments to list its commands.
+The CI workflows run the scripts in `tools/ci/` for installing, building,
+testing and releasing. Each script prints its commands. To reproduce a
+failing step, run the same script command from the repository root. Run a
+script without arguments to list its commands.
 
 | Script | Commands |
 | --- | --- |
+| `tools/ci/install.sh` | `cpp`, `eigen`, `msvc`, `rust`, `lint`, `pytest`, `references`, `ty`, `docs`, `emscripten`, `ccache` (pinned tool versions) |
 | `tools/ci/cpp.sh` | `build`, `test`, `clang`, `asan`, `tsan`, `wasm` (CMake) |
-| `tools/ci/rust.sh` | `toolchain`, `lint`, `clippy`, `test`, `standalone`, `package` |
+| `tools/ci/rust.sh` | `lint`, `clippy`, `test`, `standalone`, `package` |
 | `tools/ci/python.sh` | `test`, `types`, `sdist`, `docs` |
 | `tools/ci/release.sh` | `check`, `tag` (used by the release workflows) |
 

@@ -61,7 +61,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install Eigen
-        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev
+        run: tools/ci/install.sh eigen
       - name: Build the sdist, and build and test a wheel from it
         run: tools/ci/python.sh sdist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
@@ -103,21 +103,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/eigen
           key: eigen-${{ env.EIGEN_VERSION }}-${{ runner.os }}-${{ runner.arch }}
-      - name: Install Eigen
-        if: runner.os != 'Linux' && steps.eigen-cache.outputs.cache-hit != 'true'
-        run: tools/install_eigen.sh "${{ runner.temp }}/eigen" "${EIGEN_VERSION}"
-      - name: Point CMake to Eigen
+      - name: Install Eigen (from source, or the cache)
         if: runner.os != 'Linux'
-        run: echo "CMAKE_PREFIX_PATH=${{ runner.temp }}/eigen" >> "$GITHUB_ENV"
+        run: tools/ci/install.sh eigen
 
       # ccache (CMAKE_CXX_COMPILER_LAUNCHER in pyproject.toml) on Linux and
       # macOS: on Linux, installed in the build containers (before-all). Not on
       # Windows, where it got no cache hits with MSVC.
       - name: Install ccache
         if: runner.os == 'macOS'
-        run: |
-          tools/install_ccache.sh "${{ runner.temp }}/ccache-bin"
-          echo "${{ runner.temp }}/ccache-bin" >> "$GITHUB_PATH"
+        run: tools/ci/install.sh ccache
       # Ninja with MSVC instead of the Visual Studio generator, which
       # compiles the files of a target one after the other (4 minutes per
       # wheel).
@@ -128,10 +123,7 @@ jobs:
           arch: x64
       - name: Use Ninja and MSVC (not the MinGW g++ on the PATH)
         if: runner.os == 'Windows'
-        run: |
-          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
-          echo "CC=cl" >> "$GITHUB_ENV"
-          echo "CXX=cl" >> "$GITHUB_ENV"
+        run: tools/ci/install.sh msvc
 
       - uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
