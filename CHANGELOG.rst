@@ -2,6 +2,17 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* Build ``vegam`` as a shared library (``BUILD_SHARED_LIBS=ON``) by default for
+  top-level Unix installs, including ROS 2 Debian packages, while keeping
+  static linking for Python wheels, Rust, WebAssembly, Windows, and
+  ``add_subdirectory`` consumers.
+* Default ``VEGAM_BUILD_EXAMPLES`` to ``OFF`` when ``BUILD_TESTING=OFF`` (such
+  as on the ROS build farm).
+* Verify offline ROS 2 C++ tests and ``bloom`` Debian package builds in CI.
+
 0.0.2 (2026-12-20)
 ------------------
 
