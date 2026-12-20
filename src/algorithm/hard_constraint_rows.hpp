@@ -41,7 +41,7 @@ class HardConstraintRows {
       lp_->addRow(col, up.data(), hi);
       lp_->addRow(col, down.data(), -lo);
     }
-    rows_.clear();
+    for (auto& bucket : buckets_) bucket.clear();
     start_ = -1;
   }
 
@@ -56,72 +56,75 @@ class HardConstraintRows {
     addToCurrent(a, rhs);
   }
 
+  // Fast path when the caller has already normalized `a` (max |a_i| = 1) and computed
+  // its midpoint slack and dominant-axis bucket key.
+  void addNormalized(Eigen::Index start, const Coefficients& a, value_type rhs, value_type slack,
+                     int key) {
+    if (start != start_) openGroup(start);
+    auto& bucket = buckets_[static_cast<std::size_t>(key)];
+    if (bucket.empty() || slack < bucket[bestIdx_[static_cast<std::size_t>(key)]].slack)
+      bestIdx_[static_cast<std::size_t>(key)] = bucket.size();
+    bucket.push_back({a, rhs, slack});
+  }
+
   // Emit the last group too, before solving the LP.
   void flush() {
-    if (rows_.empty()) {
-      start_ = -1;
-      return;
-    }
+    if (start_ < 0) return;
     constexpr std::size_t kMaxRefs = 8;
-    const value_type l0 = lo_[0], l1 = lo_[1], l2 = lo_[2], l3 = lo_[3];
-    const value_type h0 = hi_[0], h1 = hi_[1], h2 = hi_[2], h3 = hi_[3];
+    const value_type half0 = half_[0], half1 = half_[1], half2 = half_[2], half3 = half_[3];
     auto impliesLocal = [&](const Row& kept, const Row& row) {
-      const value_type d0 = row.a[0] - kept.a[0];
-      const value_type d1 = row.a[1] - kept.a[1];
-      const value_type d2 = row.a[2] - kept.a[2];
-      const value_type d3 = row.a[3] - kept.a[3];
-      const value_type t0 = d0 * (d0 < 0 ? l0 : h0);
-      const value_type t1 = d1 * (d1 < 0 ? l1 : h1);
-      const value_type t2 = d2 * (d2 < 0 ? l2 : h2);
-      const value_type t3 = d3 * (d3 < 0 ? l3 : h3);
-      const value_type bound = kept.rhs + (t0 + t1) + (t2 + t3);
-      const value_type mag = std::abs(kept.rhs) + std::abs(row.rhs) +
-                             (std::abs(t0) + std::abs(t1)) + (std::abs(t2) + std::abs(t3));
+      const value_type s =
+          std::abs(row.a[0] - kept.a[0]) * half0 + std::abs(row.a[1] - kept.a[1]) * half1 +
+          std::abs(row.a[2] - kept.a[2]) * half2 + std::abs(row.a[3] - kept.a[3]) * half3;
+      const value_type mag =
+          std::abs(kept.rhs) + std::abs(row.rhs) + std::abs(kept.slack) + std::abs(row.slack) + s;
       // Keep near ties, including rows separated only by roundoff.
-      return row.rhs - bound > 1e-8 * (1 + mag);
+      return (row.slack - kept.slack) - s > 1e-8 * (1 + mag);
     };
-    for (auto& bucket : survivors_) bucket.clear();
-    const Eigen::Index n = static_cast<Eigen::Index>(rows_.size());
-    for (Eigen::Index i = 0; i < n; ++i) {
-      const Row& row = rows_[static_cast<std::size_t>(i)];
-      const Eigen::Index b = best_[row.key];
-      if (i == b || impliesLocal(rows_[static_cast<std::size_t>(b)], row)) continue;
-      survivors_[row.key].push_back(i);
-    }
     Row refs[kMaxRefs];
     for (int key = 0; key < 2 * solver::BandedLP::kWidth; ++key) {
-      const Eigen::Index b = best_[key];
-      if (b < 0) continue;
-      const Row& bestRow = rows_[static_cast<std::size_t>(b)];
-      lp_->addRow(start_, bestRow.a.data(), bestRow.rhs);
-      auto& bucket = survivors_[key];
+      auto& bucket = buckets_[static_cast<std::size_t>(key)];
       if (bucket.empty()) continue;
+      const std::size_t b = bestIdx_[static_cast<std::size_t>(key)];
+      const Row bestRow = bucket[b];
+      lp_->addRow(start_, bestRow.a.data(), bestRow.rhs);
       if (bucket.size() == 1) {
-        const Row& row = rows_[static_cast<std::size_t>(bucket[0])];
-        lp_->addRow(start_, row.a.data(), row.rhs);
+        bucket.clear();
         continue;
       }
-      if (bucket.size() <= 24) {
+      // Compact non-dominated candidates (excluding bestRow) in place.
+      std::size_t keepCount = 0;
+      for (std::size_t i = 0; i < bucket.size(); ++i) {
+        if (i == b || impliesLocal(bestRow, bucket[i])) continue;
+        bucket[keepCount++] = bucket[i];
+      }
+      if (keepCount == 0) {
+        bucket.clear();
+        continue;
+      }
+      if (keepCount == 1) {
+        lp_->addRow(start_, bucket[0].a.data(), bucket[0].rhs);
+        bucket.clear();
+        continue;
+      }
+      if (keepCount <= 24) {
         // Inline insertion sort avoids introsort setup for small per-key buckets.
-        for (std::size_t i = 1; i < bucket.size(); ++i) {
-          const Eigen::Index v = bucket[i];
-          const value_type vs = rows_[static_cast<std::size_t>(v)].slack;
+        for (std::size_t i = 1; i < keepCount; ++i) {
+          const Row v = bucket[i];
           std::size_t j = i;
-          while (j > 0 && rows_[static_cast<std::size_t>(bucket[j - 1])].slack > vs) {
+          while (j > 0 && bucket[j - 1].slack > v.slack) {
             bucket[j] = bucket[j - 1];
             --j;
           }
           bucket[j] = v;
         }
       } else {
-        std::sort(bucket.begin(), bucket.end(), [&](Eigen::Index i1, Eigen::Index i2) {
-          return rows_[static_cast<std::size_t>(i1)].slack <
-                 rows_[static_cast<std::size_t>(i2)].slack;
-        });
+        std::sort(bucket.begin(), bucket.begin() + static_cast<std::ptrdiff_t>(keepCount),
+                  [](const Row& r1, const Row& r2) { return r1.slack < r2.slack; });
       }
       std::size_t nRefs = 0;
-      for (Eigen::Index idx : bucket) {
-        const Row& row = rows_[static_cast<std::size_t>(idx)];
+      for (std::size_t i = 0; i < keepCount; ++i) {
+        const Row& row = bucket[i];
         bool dominated = false;
         for (std::size_t r = 0; r < nRefs; ++r) {
           if (impliesLocal(refs[r], row)) {
@@ -133,8 +136,8 @@ class HardConstraintRows {
         lp_->addRow(start_, row.a.data(), row.rhs);
         if (nRefs < kMaxRefs) refs[nRefs++] = row;
       }
+      bucket.clear();
     }
-    rows_.clear();
     start_ = -1;
   }
 
@@ -145,11 +148,12 @@ class HardConstraintRows {
     const Eigen::Index n = lower_.size();
     for (int i = 0; i < solver::BandedLP::kWidth; ++i) {
       const Eigen::Index col = start + i;
-      lo_[i] = col < n ? lower_[col] : 0;
-      hi_[i] = col < n ? upper_[col] : 0;
-      mid_[i] = (lo_[i] + hi_[i]) * 0.5;
+      const value_type lo = col < n ? lower_[col] : 0;
+      const value_type hi = col < n ? upper_[col] : 0;
+      mid_[i] = (lo + hi) * 0.5;
+      half_[i] = (hi - lo) * 0.5;
     }
-    best_.fill(-1);
+    bestIdx_.fill(0);
   }
 
   void addToCurrent(const Coefficients& a, value_type rhs) {
@@ -165,24 +169,23 @@ class HardConstraintRows {
     const value_type slack =
         rhs - (a[0] * mid_[0] + a[1] * mid_[1] + a[2] * mid_[2] + a[3] * mid_[3]);
     const int key = 2 * axis + (a[axis] < 0);
-    if (best_[key] < 0 || slack < rows_[best_[key]].slack)
-      best_[key] = static_cast<Eigen::Index>(rows_.size());
-    rows_.push_back({a, rhs, slack, key});
+    auto& bucket = buckets_[static_cast<std::size_t>(key)];
+    if (bucket.empty() || slack < bucket[bestIdx_[static_cast<std::size_t>(key)]].slack)
+      bestIdx_[static_cast<std::size_t>(key)] = bucket.size();
+    bucket.push_back({a, rhs, slack});
   }
 
   struct Row {
     Coefficients a;
     value_type rhs, slack;
-    int key;
   };
 
   solver::BandedLP* lp_ = nullptr;
   Vector lower_, upper_;
   Eigen::Index start_ = -1;
-  Coefficients lo_{}, hi_{}, mid_{};
-  std::array<Eigen::Index, 2 * solver::BandedLP::kWidth> best_{};
-  std::vector<Row> rows_;
-  std::array<std::vector<Eigen::Index>, 2 * solver::BandedLP::kWidth> survivors_;
+  Coefficients mid_{}, half_{};
+  std::array<std::size_t, 2 * solver::BandedLP::kWidth> bestIdx_{};
+  std::array<std::vector<Row>, 2 * solver::BandedLP::kWidth> buckets_;
 };
 
 }  // namespace vegam::algorithm::detail

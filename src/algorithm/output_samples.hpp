@@ -69,6 +69,11 @@ class OutputSamples {
   std::vector<std::vector<value_type>> m_ratio;
   std::vector<std::optional<bool>> m_physical;
   Vector m_oneQ, m_oneQd, m_oneQdd, m_oneQddd;
+  Vector m_positionsScratch;
+  std::vector<value_type> m_timesScratch;
+  std::vector<value_type> m_peakShare, m_peakTimes, m_peakFractions;
+  std::vector<char> m_peakMiddle;
+  std::vector<Eigen::Index> m_peakIntervals;
   Matrix m_batch;  // limit ratios of one constraint
 };
 

@@ -46,7 +46,8 @@ class ComponentwiseConstraint : public LinearConstraint {
                 Matrix& ratios) const;
 
   Eigen::Index m_count = 0;
-  Vector m_lower, m_upper;  ///< Constant limits (empty when they vary).
+  Vector m_lower, m_upper;        ///< Constant limits (empty when they vary).
+  Vector m_invLower, m_invUpper;  ///< Reciprocals for constant bounds containing zero.
   bool m_excludeZero = false;
   BoundsLimitFn m_limitFn;  ///< Varying limits (empty when constant).
   const char* m_quantity;

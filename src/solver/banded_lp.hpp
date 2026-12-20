@@ -52,12 +52,12 @@ class BandedLP {
   void multiply(const Vector& x, Vector& out) const;
   void multiplyTransposed(const Vector& y, Vector& out) const;
   template <int Band>
-  bool factorNormalMatrixT(const Vector& d);
-  bool factorNormalMatrix(const Vector& d);
+  bool factorNormalMatrixT(const Vector& d, const Vector& tmp, Vector& rhs);
+  bool factorNormalMatrix(const Vector& d, const Vector& tmp, Vector& rhs);
   template <int Band>
   void solveNormalT(Vector& rhs);
   void solveNormal(Vector& rhs);
-  void solveDirection();
+  void fusedCorrectorRhsMultiplyTransposed(value_type smu, Vector& out);
   void improveCentrality(value_type mu, value_type sigma, value_type& ap, value_type& ad);
   // Pad to at least kCostWidth columns so kernels avoid bounds checks.
   Eigen::Index nbInternalVars() const { return m_n > kCostWidth ? m_n : Eigen::Index(kCostWidth); }
@@ -80,8 +80,10 @@ class BandedLP {
   std::vector<Eigen::Index> m_groupBegin, m_next;
   std::vector<value_type> m_a[kWidth];  // SoA rows grouped by start column
   Vector m_b;
-  std::vector<value_type> m_L;  // lower band: (i, i - d) at i * Band + d, diag stores 1 / L_ii
-  std::vector<value_type> m_U;  // upper band: (i, i + d) at i * (Band - 1) + (d - 1)
+  std::vector<value_type>
+      m_L;  // lower band: (i, i - d) at i * Band + d (unit diag; slot 0 scratch)
+  std::vector<value_type> m_invD;  // 1 / D_i for LDL^T factorization
+  std::vector<value_type> m_U;     // upper band: (i, i + d) at i * (Band - 1) + (d - 1)
   Vector m_f, m_x;
   Vector m_s, m_y, m_rp, m_rd, m_dx, m_dy, m_ds, m_tmp, m_scaling, m_z, m_Ax, m_Adx;
   Vector m_ddx, m_Addx;

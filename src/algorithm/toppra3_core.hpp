@@ -77,12 +77,14 @@ class Toppra3Core : public ToppraCore {
   void initializeWarmStart(Vector& xbest, Vector& abest) const;
   ReturnCode runContinuationPhase(RefinementState& st, value_type tolV, value_type tolT);
   ReturnCode runOptimizationPhase(RefinementState& st, value_type tolV, value_type tolT);
-  bool restrictToChanges(const Vector& x, const Vector& a);
+  bool restrictToChanges(const Vector& x, const Vector& a,
+                         value_type* thirdOrderViolation = nullptr);
   bool handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) override;
   value_type duration(const Vector& x, const Vector& a) const;
   value_type objective(const Vector& x, const Vector& a) const;
   value_type modelViolation(const Vector& x, const Vector& a, bool interior,
-                            std::vector<value_type>* perInterval = nullptr) const;
+                            std::vector<value_type>* perInterval = nullptr,
+                            value_type* thirdOrderOnly = nullptr) const;
   value_type velocityHullViolation(const Vector& x, const Vector& a) const;
   value_type velocityHullViolation(Eigen::Index k, value_type v0, value_type v1, value_type a0,
                                    value_type a1, value_type T) const;

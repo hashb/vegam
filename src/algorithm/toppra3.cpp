@@ -537,6 +537,7 @@ struct Toppra3Core::RefinementState {
   Vector xbest, abest, xfeas, afeas;
   Vector xnew, anew;
   value_type Cbest = infty, Vbest = infty, Cfeas = infty;
+  value_type initThirdOrderViolation = -1;
   value_type rho = 0.5;
   int it = 0;
   bool converged = false;
@@ -562,7 +563,9 @@ void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest) const {
 ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tolV,
                                              value_type tolT) {
   // Phase 1: geometrically reduce third-order violation relaxation until feasible.
-  value_type lambda = 1 + modelViolation(st.xbest, st.abest, false);
+  value_type lambda =
+      1 + (st.initThirdOrderViolation >= 0 ? st.initThirdOrderViolation
+                                           : modelViolation(st.xbest, st.abest, false));
   value_type hull = velocityHullViolation(st.xbest, st.abest);
   constexpr value_type kHullTol = 0.02;
   value_type kappa = kContinuationFactor;
@@ -583,9 +586,14 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
     }
     const value_type hullNew = solved ? velocityHullViolation(st.xnew, st.anew) : infty;
-    const value_type R = solved && hullNew <= std::max(tolV, hull) + kHullTol
-                             ? 1 + modelViolation(st.xnew, st.anew, false)
-                             : infty;
+    value_type v3New = infty, vFullNew = infty;
+    if (solved && hullNew <= std::max(tolV, hull) + kHullTol) {
+      if (target == 1.0)
+        vFullNew = modelViolation(st.xnew, st.anew, true, nullptr, &v3New);
+      else
+        v3New = modelViolation(st.xnew, st.anew, false);
+    }
+    const value_type R = std::isfinite(v3New) ? 1 + v3New : infty;
     VEGAM_LOG_DEBUG("SLP continuation it "
                     << st.it << " lambda " << lambda << " target " << target << " R " << R << " T "
                     << (solved ? duration(st.xnew, st.anew) : -1) << " lp its "
@@ -602,7 +610,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       lambda = std::max(1.0, R);
       st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
       if (R <= 1 + tolV) {
-        st.Vbest = modelViolation(st.xnew, st.anew, true);
+        st.Vbest = target == 1.0 ? vFullNew : modelViolation(st.xnew, st.anew, true);
         if (st.Vbest <= tolV) {
           st.Cfeas = C;
           st.xfeas = st.xnew;
@@ -715,7 +723,7 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   initializeWarmStart(st.xbest, st.abest);
   if (allowLocal && m_solveIndex > 0 && m_tuning.local_resolve_window > 0 &&
       m_previousX.size() == st.xbest.size())
-    m_localResolve = restrictToChanges(st.xbest, st.abest);
+    m_localResolve = restrictToChanges(st.xbest, st.abest, &st.initThirdOrderViolation);
   m_regularizationTime = duration(st.xbest, st.abest);
   if (!std::isfinite(m_regularizationTime)) {
     m_messages << "TOPPRA3: initial profile has non-finite duration.\n";
@@ -759,7 +767,8 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   return ReturnCode::OK;
 }
 
-bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a) {
+bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a,
+                                    value_type* thirdOrderViolation) {
   const Eigen::Index N = m_N;
   if (m_previousLimitScale.size() != m_constraints.size() ||
       m_newSampleIntervals.size() != static_cast<std::size_t>(N))
@@ -777,7 +786,7 @@ bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a) {
   // Also free any interval with nonzero model violation (even within tolV) so
   // frozen regions do not trap later solves.
   std::vector<value_type> violations;
-  if (!std::isfinite(modelViolation(x, a, true, &violations))) return false;
+  if (!std::isfinite(modelViolation(x, a, true, &violations, thirdOrderViolation))) return false;
   for (Eigen::Index k = 0; k < N; ++k)
     if (violations[k] > 0) changed[k] = changed[k + 1] = 1;
   const Eigen::Index W = m_tuning.local_resolve_window;
