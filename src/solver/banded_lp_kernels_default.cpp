@@ -104,6 +104,9 @@ bool kernelIsaCompiled(KernelIsa isa) {
 }
 
 const BandedLPKernelOps& kernelOpsFor(KernelIsa isa) {
+  static const KernelIsa kDetected = detectKernelIsa();
+  if (isa == KernelIsa::Avx512 && kDetected != KernelIsa::Avx512) isa = kDetected;
+  if (isa == KernelIsa::Avx2 && kDetected == KernelIsa::Default) isa = KernelIsa::Default;
   switch (isa) {
     case KernelIsa::Avx512:
 #ifdef VEGAM_HAS_X86_AVX512
