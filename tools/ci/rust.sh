@@ -7,9 +7,12 @@
 #               examples/rust_project, and that the docs build as on docs.rs
 #               (no CMake, Eigen or network access; warnings are errors).
 #   clippy      Run clippy on all targets (warnings are errors) and package
-#               the crate.
+#               the crate without verifying (cargo publish --dry-run runs in
+#               rust.yml).
 #   test        Run the tests and the ur5e example's tests, then build and
 #               run every example in examples/.
+#   test-lib    Run the library, integration, and doc tests without building
+#               examples (used on macOS and Windows in CI).
 #   standalone  Lint, test and run the standalone project
 #               examples/rust_project.
 #   package     Package the crate and build it from the package
@@ -27,7 +30,7 @@ cmd_lint() {
 
 cmd_clippy() {
   run cargo clippy --release --all-targets -- -D warnings
-  run cargo package --target-dir "$tmp/package-target"
+  run cargo package --no-verify --target-dir "$tmp/package-target"
 }
 
 cmd_test() {
@@ -42,6 +45,15 @@ cmd_test() {
   for source in examples/*.rs; do
     run cargo run --release --example "$(basename "$source" .rs)"
   done
+}
+
+cmd_test_lib() {
+  if command -v cl.exe >/dev/null; then
+    # Windows: put MSVC's linker ahead of Git Bash's link.exe.
+    PATH="$(dirname "$(command -v cl.exe)"):$PATH"
+  fi
+  run cargo test --lib --tests
+  run cargo test --doc
 }
 
 # Shares target/ with the crate, so the library is not built twice.

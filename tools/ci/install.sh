@@ -24,8 +24,6 @@
 #               rendering) from apt.
 #   emscripten  Emscripten EMSDK_VERSION (default 7.0.5) into $EMSDK
 #               (default: <temporary directory>/emsdk).
-#   ccache      ccache (tools/install_ccache.sh) into
-#               <temporary directory>/ccache-bin, added to the PATH.
 #
 # Several commands can be given at once. In GitHub Actions, the variables and
 # PATH entries that a command sets are also written to GITHUB_ENV and
@@ -153,11 +151,6 @@ cmd_emscripten() {
   run "$dir/emsdk" install "$emsdk_version"
   run "$dir/emsdk" activate "$emsdk_version"
   set_env EMSDK "$dir"
-}
-
-cmd_ccache() {
-  run tools/install_ccache.sh "$tmp/ccache-bin"
-  add_path "$tmp/ccache-bin"
 }
 
 [ $# -gt 0 ] || dispatch

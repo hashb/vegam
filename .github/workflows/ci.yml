@@ -23,15 +23,21 @@ jobs:
     name: Lint (clang-format, clang-tidy, ruff, rustfmt, warnings)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
       - name: Check package versions against VERSION
-        run: |
-          python3 tools/check_versions.py
+        run: python3 tools/check_versions.py
       - name: Install Rust 1.94+, the linters, Clang, Eigen and Ninja
         run: tools/ci/install.sh rust lint
       - name: Rust formatting and docs.rs
@@ -68,6 +74,9 @@ jobs:
         shell: bash
     env:
       EIGEN_VERSION: ${{ matrix.eigen || '3.4.0' }}
+      SCCACHE_GHA_ENABLED: "true"
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
@@ -84,6 +93,9 @@ jobs:
       - name: Use MSVC and Ninja (not the MinGW g++ on the PATH)
         if: runner.os == 'Windows'
         run: tools/ci/install.sh msvc
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
 
       - name: Cache Eigen
         if: runner.os != 'Linux'
@@ -99,16 +111,6 @@ jobs:
         run: tools/ci/cpp.sh build -DVEGAM_WARNINGS_AS_ERRORS=${{ matrix.warnings-as-errors || 'OFF' }}
       - name: C++ tests and example
         run: tools/ci/cpp.sh test
-      - name: Ensure Rust 1.94+ (required by Phyz dev-dependencies)
-        run: tools/ci/install.sh rust
-      - name: Check Rust clippy and packaging
-        if: runner.os == 'Linux'
-        run: tools/ci/rust.sh clippy
-      - name: Rust bindings and examples
-        run: tools/ci/rust.sh test
-      - name: Standalone Rust project
-        if: runner.os == 'Linux'
-        run: tools/ci/rust.sh standalone
       - name: Install and verify motion references
         if: matrix.name == 'Linux x86-64'
         run: tools/ci/install.sh references
@@ -119,6 +121,72 @@ jobs:
         run: |
           tools/ci/install.sh ty
           tools/ci/python.sh types --output-format github
+
+  rust:
+    name: Rust (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64
+            os: ubuntu-latest
+          - name: macOS arm64
+            os: macos-latest
+            eigen: "5.0.1"
+          - name: Windows x86-64
+            os: windows-latest
+            msvc-arch: x64
+    defaults:
+      run:
+        shell: bash
+    env:
+      EIGEN_VERSION: ${{ matrix.eigen || '3.4.0' }}
+      SCCACHE_GHA_ENABLED: "true"
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+      RUSTC_WRAPPER: sccache
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        if: runner.os != 'Linux'
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1
+        with:
+          arch: ${{ matrix.msvc-arch }}
+      - name: Use MSVC and Ninja (not the MinGW g++ on the PATH)
+        if: runner.os == 'Windows'
+        run: tools/ci/install.sh msvc
+      - name: Cache Eigen
+        if: runner.os != 'Linux'
+        id: eigen-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: ${{ runner.temp }}/eigen
+          key: eigen-${{ env.EIGEN_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Eigen and Ninja (Eigen from source, or the cache, off Linux)
+        run: tools/ci/install.sh cpp
+      - name: Ensure Rust 1.94+ (required by Phyz dev-dependencies)
+        run: tools/ci/install.sh rust
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+      - name: Check Rust clippy and packaging
+        if: runner.os == 'Linux'
+        run: tools/ci/rust.sh clippy
+      - name: Rust bindings and examples
+        if: runner.os == 'Linux'
+        run: tools/ci/rust.sh test
+      - name: Standalone Rust project
+        if: runner.os == 'Linux'
+        run: tools/ci/rust.sh standalone
+      - name: Rust library and integration tests
+        if: runner.os != 'Linux'
+        run: tools/ci/rust.sh test-lib
 
   ros2:
     name: ROS 2 jazzy (colcon build and test, example node)
@@ -152,10 +220,17 @@ jobs:
     name: C++ tests under ASan and UBSan
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Install Eigen and Ninja
         run: tools/ci/install.sh cpp
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
       - name: Build and run the C++ tests with sanitizers
         run: tools/ci/cpp.sh asan
 
@@ -163,9 +238,16 @@ jobs:
     name: C++ tests under TSan
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Install Eigen and Ninja
         run: tools/ci/install.sh cpp
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
       - name: Build and run the concurrency tests with ThreadSanitizer
         run: tools/ci/cpp.sh tsan

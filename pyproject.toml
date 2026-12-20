@@ -60,21 +60,13 @@ build-verbosity = 1
 skip = ["*t-*", "*-win32", "*-win_arm64", "*_i686", "*-musllinux_*", "*-macosx_x86_64", "*-macosx_universal2"]
 test-requires = ["pytest"]
 test-command = "pytest {project}/tests/python -q -p no:cacheprovider"
-before-test = "ccache --show-stats"
-environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache" }
+before-test = "sccache --show-stats"
+environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_C_COMPILER_LAUNCHER = "sccache", CMAKE_CXX_COMPILER_LAUNCHER = "sccache" }
 archs = ["native"]
 
-[tool.cibuildwheel.windows]
-before-test = ""
-environment = { VEGAM_ALLOW_STALE_EXTENSION = "1" }
-
 [tool.cibuildwheel.linux]
-before-all = ["bash tools/install_ccache.sh /usr/local/bin", "bash tools/install_eigen.sh /opt/eigen"]
-environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_CXX_COMPILER_LAUNCHER = "ccache", CMAKE_PREFIX_PATH = "/opt/eigen" }
-
-[[tool.cibuildwheel.overrides]]
-select = "*-manylinux_aarch64"
-before-all = ["dnf install -y epel-release", "dnf install -y ccache", "bash tools/install_eigen.sh /opt/eigen"]
+before-all = ["bash tools/install_sccache.sh /usr/local/bin", "bash tools/install_eigen.sh /opt/eigen"]
+environment = { VEGAM_ALLOW_STALE_EXTENSION = "1", CMAKE_C_COMPILER_LAUNCHER = "sccache", CMAKE_CXX_COMPILER_LAUNCHER = "sccache", CMAKE_PREFIX_PATH = "/opt/eigen" }
 
 # Type checking with ty: run tools/check_types.sh after installing pyvegam
 # (CI: Tests (Linux x86-64)).
