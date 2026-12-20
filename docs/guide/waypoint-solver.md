@@ -93,7 +93,7 @@ minimum.
 
 ## Benchmarks
 
-The [waypoint benchmark](https://github.com/hashb/vegam-demos/tree/main/benchmarks#cpp-benchmarks)
+The [waypoint benchmark](https://github.com/hashb/vegam_demos/tree/main/benchmarks#cpp-benchmarks)
 compares `WaypointSolver` and `TOPPRA3` on synthetic waypoint sets, checking
 waypoint error and sampled limit violations. The optional Ruckig comparison
 sends synthetic cases to Ruckig Cloud only when you pass `--cloud`.

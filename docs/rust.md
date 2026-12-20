@@ -20,8 +20,14 @@ need no Python installation, simulator, or graphical display.
 
 ## Using vegam in another project
 
-To use a checkout from another Rust project, add the repository root to that
-project's `Cargo.toml` (adjust the relative path as needed):
+Install the `vegam` crate from crates.io:
+
+```bash
+cargo add vegam
+```
+
+To use a local checkout instead, add the repository root to that project's
+`Cargo.toml` (adjust the relative path as needed):
 
 ```toml
 [dependencies]

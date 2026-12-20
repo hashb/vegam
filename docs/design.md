@@ -161,7 +161,7 @@ $q''$, parameterized by Euclidean arc length along the polyline:
 
 6-DOF random waypoints ($v = 2$, $a = 8$, $j = 80$), mean duration over 6
 paths and median compute time on default gridpoints (pre-PR #7 relative study;
-[blended path benchmark](https://github.com/hashb/vegam-demos/blob/main/benchmarks/benchmark_blended_paths.py)):
+[blended path benchmark](https://github.com/hashb/vegam_demos/blob/main/benchmarks/benchmark_blended_paths.py)):
 
 | Path | 4 waypoints | 8 waypoints | 20 waypoints | 40 waypoints |
 |---|---|---|---|---|
@@ -248,9 +248,9 @@ comparing naive total-limit tightening against static-headroom scaling:
 
 ## Benchmarks
 
-The [benchmark suite](https://github.com/hashb/vegam-demos/tree/main/benchmarks)
+The [benchmark suite](https://github.com/hashb/vegam_demos/tree/main/benchmarks)
 includes build instructions, scripts, and a
-[comparison with toppra Python and C++](https://github.com/hashb/vegam-demos/tree/main/benchmarks/toppra_comparison).
+[comparison with toppra Python and C++](https://github.com/hashb/vegam_demos/tree/main/benchmarks/toppra_comparison).
 
 ### Apple M4 Max (`aarch64`)
 

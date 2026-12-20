@@ -25,7 +25,8 @@ classifiers = [
 ]
 
 [project.urls]
-Documentation = "https://hashb.github.io/vegam/"
+Homepage = "https://vegam.fyi"
+Documentation = "https://docs.vegam.fyi/"
 Source = "https://github.com/hashb/vegam"
 Issues = "https://github.com/hashb/vegam/issues"
 

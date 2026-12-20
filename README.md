@@ -1,8 +1,8 @@
 <div align="center">
   <h1 align="center">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/_static/vegam-logo-dark.svg">
-      <img src="docs/_static/vegam-logo.svg" alt="vegam" height="72">
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hashb/vegam/main/docs/_static/vegam-logo-dark.svg">
+      <img src="https://raw.githubusercontent.com/hashb/vegam/main/docs/_static/vegam-logo.svg" alt="vegam" height="72">
     </picture>
   </h1>
   <h3 align="center">
@@ -16,7 +16,7 @@
   <a href="https://github.com/hashb/vegam/actions/workflows/ci.yml">
     <img src="https://github.com/hashb/vegam/actions/workflows/ci.yml/badge.svg" alt="CI">
   </a>
-  <a href="https://hashb.github.io/vegam/">
+  <a href="https://docs.vegam.fyi/">
     <img src="https://github.com/hashb/vegam/actions/workflows/docs.yml/badge.svg" alt="Docs">
   </a>
   <a href="https://pypi.org/project/pyvegam/">
@@ -45,7 +45,7 @@ rate) via sequential linear programming (`TOPPRA3`), alongside joint velocity,
 acceleration, and torque limits and Cartesian tool velocity and acceleration
 limits. Its only C++ dependency is Eigen.
 
-Documentation is published at [hashb.github.io/vegam](https://hashb.github.io/vegam/).
+Documentation is published at [docs.vegam.fyi](https://docs.vegam.fyi/).
 
 
 ## Installation
@@ -82,8 +82,8 @@ target_link_libraries(my_app PRIVATE vegam::vegam)
 ```
 
 For Rust, the `vegam` crate builds the C++ planner with CMake and links it
-statically; see the [Rust guide](docs/rust.md). For browser and Node.js builds
-via Emscripten, see the [WebAssembly guide](docs/wasm.md).
+statically; see the [Rust guide](https://docs.vegam.fyi/rust.html). For browser and Node.js builds
+via Emscripten, see the [WebAssembly guide](https://docs.vegam.fyi/wasm.html).
 
 
 ## Tutorial
@@ -220,11 +220,11 @@ int main() {
 
 Limits may be symmetric or asymmetric and may vary along the path. The torque
 constraints take an inverse dynamics callback and the tool constraints take
-tool kinematics callbacks; see [Constraints](docs/guide/constraints.md).
+tool kinematics callbacks; see [Constraints](https://docs.vegam.fyi/guide/constraints.html).
 
 ### Examples
 
-The [6-DOF waypoint example](examples/waypoints.py) parameterizes the same
+The [6-DOF waypoint example](https://github.com/hashb/vegam/blob/main/examples/waypoints.py) parameterizes the same
 spline twice: with joint velocity and acceleration limits (`TOPPRA`, ~1.06 s)
 and with an added joint jerk limit (`TOPPRA3`, ~1.19 s).
 
@@ -233,33 +233,33 @@ python -m examples.waypoints   # Python
 cargo run --example waypoints  # Rust
 ```
 
-More runnable scripts are listed in [Examples](docs/examples.md), with
-side-by-side UR5e simulations in the [MuJoCo UR5e gallery](docs/mujoco-examples.md).
-New to path parameterization? Start with [Core concepts](docs/concepts.md) and
-the [5-step Python tutorial](docs/tutorial.md). To migrate from toppra's
-Python API, see [Porting from toppra](docs/porting.md). For the underlying
-theory and papers, see [How vegam works](docs/guide/index.md) and
-[Research references](docs/references.md).
+More runnable scripts are listed in [Examples](https://docs.vegam.fyi/examples.html), with
+side-by-side UR5e simulations in the [MuJoCo UR5e gallery](https://docs.vegam.fyi/mujoco-examples.html).
+New to path parameterization? Start with [Core concepts](https://docs.vegam.fyi/concepts.html) and
+the [5-step Python tutorial](https://docs.vegam.fyi/tutorial.html). To migrate from toppra's
+Python API, see [Porting from toppra](https://docs.vegam.fyi/porting.html). For the underlying
+theory and papers, see [How vegam works](https://docs.vegam.fyi/guide/index.html) and
+[Research references](https://docs.vegam.fyi/references.html).
 
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the C++, Python, and
+See [CONTRIBUTING.md](https://github.com/hashb/vegam/blob/main/CONTRIBUTING.md) for how to run the C++, Python, and
 Rust tests and build the documentation. The standalone benchmarks
-live in [vegam-demos](https://github.com/hashb/vegam-demos/tree/main/benchmarks).
+live in [vegam_demos](https://github.com/hashb/vegam_demos/tree/main/benchmarks).
 
 
 ## License
 
 vegam is licensed under either of
 
-- [Apache License, Version 2.0](LICENSE-APACHE)
-- [MIT License](LICENSE-MIT)
+- [Apache License, Version 2.0](https://github.com/hashb/vegam/blob/main/LICENSE-APACHE)
+- [MIT License](https://github.com/hashb/vegam/blob/main/LICENSE-MIT)
 
 at your option.
 
 Portions are derived from toppra, and some techniques follow ideas from
-intrinsic-core; see [NOTICE](NOTICE) for attribution.
+intrinsic-core; see [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for attribution.
 
 Unless you explicitly state otherwise, any contribution intentionally
 submitted for inclusion in vegam by you, as defined in the Apache-2.0 license,

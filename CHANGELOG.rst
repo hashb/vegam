@@ -2,8 +2,8 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.2 (2026-12-20)
+------------------
 
 * Initial C++17 library (Eigen-only) with Python (``pyvegam``), Rust
   (``vegam``), and WebAssembly (Emscripten) bindings for rest-to-rest

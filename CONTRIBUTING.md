@@ -37,8 +37,8 @@ To run just the planner tests, use
 For timing tests, configure with `-DVEGAM_BUILD_PERFORMANCE_TESTS=ON`,
 rebuild, and run `ctest --test-dir build -L performance`.
 
-The standalone [C++ and Python benchmarks](https://github.com/hashb/vegam-demos/tree/main/benchmarks)
-live in `vegam-demos`. To benchmark this checkout, pass its path as
+The standalone [C++ and Python benchmarks](https://github.com/hashb/vegam_demos/tree/main/benchmarks)
+live in `vegam_demos`. To benchmark this checkout, pass its path as
 `VEGAM_SOURCE_DIR` when configuring the benchmark project.
 
 ## Rust bindings
