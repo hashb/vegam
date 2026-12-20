@@ -148,7 +148,7 @@ From a repository checkout, install vegam along with MuJoCo and the video
 export dependencies:
 
 ```bash
-python -m pip install . "mujoco>=4.1" imageio imageio-ffmpeg "pillow>=10.1"
+uv pip install . "mujoco>=4.1" imageio imageio-ffmpeg "pillow>=10.1"
 ```
 
 Run any scene with `--output` to render an MP4, or omit `--output` to print the

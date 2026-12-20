@@ -1,7 +1,7 @@
 #!/bin/sh
 # Type check the Python package, tests, examples and docs with ty, against the
 # installed pyvegam (settings: [tool.ty] in pyproject.toml).
-# Usage: pip install . ty==1.5.0 && tools/check_types.sh [ty check options]
+# Usage: uv pip install . ty==1.5.0 && tools/check_types.sh [ty check options]
 # PYTHON selects the interpreter that has pyvegam (default: python).
 set -eu
 cd "$(dirname "$0")/.."

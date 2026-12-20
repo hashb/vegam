@@ -1,5 +1,5 @@
 # Documentation build (getting-started.md). The vegam package itself must be
-# installed too (pip install .): the Python reference and the animations import it.
+# installed too (uv pip install .): the Python reference and the animations import it.
 sphinx>=8
 furo>=2024.8.6
 myst-parser>=4

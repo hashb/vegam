@@ -13,7 +13,7 @@ wheels are available for Python 3.10+ on Linux (`x86-64` and `aarch64`), macOS
 (Apple silicon), and Windows (`x86-64`).
 
 ```bash
-pip install pyvegam
+uv pip install pyvegam
 ```
 
 To build from a local repository checkout instead, you only need a C++17
@@ -21,8 +21,6 @@ compiler—CMake, Ninja, Eigen, and nanobind are fetched automatically when not
 installed:
 
 ```bash
-pip install .
-# or, with uv:
 uv pip install .
 ```
 

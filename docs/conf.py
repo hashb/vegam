@@ -1,8 +1,8 @@
 """Sphinx configuration of the vegam documentation.
 
-Build (from the root of the repository, with vegam installed: pip install .)::
+Build (from the root of the repository, with vegam installed: uv pip install .)::
 
-    pip install -r docs/requirements.txt
+    uv pip install -r docs/requirements.txt
     sphinx-build -b html docs docs/_build/html
 
 Before reading the sources, this runs doxygen (C++ reference, rendered by

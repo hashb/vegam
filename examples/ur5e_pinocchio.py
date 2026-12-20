@@ -1,6 +1,6 @@
 """Jerk-limited UR5e path parameterization with Pinocchio dynamics/kinematics callbacks.
 
-pip install pin
+uv pip install pin
 python examples/ur5e_pinocchio.py [--plot] [--torque-scale 0.3]
 """
 

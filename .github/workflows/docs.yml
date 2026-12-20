@@ -58,6 +58,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       # EGL and Mesa: MuJoCo renders the videos of the diagrams headless.
       - name: Install doxygen, Eigen and EGL
         run: tools/ci/install.sh docs

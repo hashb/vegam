@@ -4,7 +4,7 @@
 # Usage: tools/ci/install.sh COMMAND...
 #
 #   cpp         Eigen and Ninja. Linux: both from apt. macOS and Windows:
-#               Ninja from pip unless on the PATH, and `eigen`.
+#               Ninja with uv unless on the PATH, and `eigen`.
 #   eigen       Linux: Eigen from apt. macOS and Windows: Eigen
 #               EIGEN_VERSION (default 3.4.0) built from source into
 #               $EIGEN_PREFIX (default: <temporary directory>/eigen),
@@ -14,12 +14,12 @@
 #               MinGW's g++ or the slower Visual Studio generator.
 #   rust        Update the stable Rust toolchain with rustup if rustc is
 #               older than 1.94 (required by the Phyz dev-dependencies).
-#   lint        clang-format and ruff from pip; clang-18, clang-tidy-18,
+#   lint        clang-format and ruff with uv; clang-18, clang-tidy-18,
 #               Eigen and Ninja from apt.
-#   pytest      pytest and scipy from pip.
-#   references  toppra and ruckig from pip (the reference checks of the
+#   pytest      pytest and scipy with uv.
+#   references  toppra and ruckig with uv (the reference checks of the
 #               Python tests), and check that both import.
-#   ty          ty from pip.
+#   ty          ty with uv.
 #   docs        doxygen, Eigen, Ninja and EGL (for MuJoCo's headless
 #               rendering) from apt.
 #   emscripten  Emscripten EMSDK_VERSION (default 7.0.5) into $EMSDK
@@ -30,7 +30,7 @@
 # Several commands can be given at once. In GitHub Actions, the variables and
 # PATH entries that a command sets are also written to GITHUB_ENV and
 # GITHUB_PATH for the later steps; locally, the script prints them for you to
-# export. pip installs into the python on the PATH (PYTHON overrides it); apt
+# export. uv installs into the python on the PATH (PYTHON overrides it); apt
 # uses sudo when not run as root.
 
 # shellcheck source-path=SCRIPTDIR source=common.sh
@@ -54,8 +54,8 @@ case $os in
   Windows | MINGW* | MSYS* | CYGWIN*) os=Windows ;;
 esac
 
-pip_install() {
-  run "$python" -m pip install "$@"
+uv_pip_install() {
+  run uv pip install --python "$(python_executable "$python")" "$@"
 }
 
 apt_updated=
@@ -94,7 +94,7 @@ cmd_cpp() {
     apt_install libeigen3-dev ninja-build
     return
   fi
-  command -v ninja >/dev/null || pip_install ninja
+  command -v ninja >/dev/null || uv_pip_install ninja
   cmd_eigen
 }
 
@@ -123,22 +123,22 @@ cmd_rust() {
 }
 
 cmd_lint() {
-  pip_install "clang-format==$clang_format_version" "ruff==$ruff_version"
+  uv_pip_install "clang-format==$clang_format_version" "ruff==$ruff_version"
   apt_install libeigen3-dev ninja-build clang-18 clang-tidy-18
 }
 
 cmd_pytest() {
-  pip_install pytest scipy
+  uv_pip_install pytest scipy
 }
 
 cmd_references() {
-  pip_install "toppra==$toppra_version" "ruckig==$ruckig_version"
+  uv_pip_install "toppra==$toppra_version" "ruckig==$ruckig_version"
   # The tests skip a reference that cannot load: fail here instead.
   run "$python" -c "import toppra, ruckig"
 }
 
 cmd_ty() {
-  pip_install "ty==$ty_version"
+  uv_pip_install "ty==$ty_version"
 }
 
 cmd_docs() {

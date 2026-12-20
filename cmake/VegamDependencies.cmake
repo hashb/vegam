@@ -149,7 +149,7 @@ endmacro()
 macro(vegam_find_nanobind)
   find_package(nanobind CONFIG QUIET)
   if(NOT nanobind_FOUND AND NOT CMAKE_DISABLE_FIND_PACKAGE_nanobind)
-    # nanobind installed with pip: ask the interpreter where its CMake files are.
+    # nanobind installed in the Python environment: ask the interpreter where its CMake files are.
     execute_process(COMMAND ${Python_EXECUTABLE} -m nanobind --cmake_dir
       OUTPUT_VARIABLE _vegam_nanobind_dir OUTPUT_STRIP_TRAILING_WHITESPACE
       RESULT_VARIABLE _vegam_nanobind_result ERROR_QUIET)
@@ -159,7 +159,7 @@ macro(vegam_find_nanobind)
   endif()
   if(NOT nanobind_FOUND)
     if(NOT VEGAM_FETCH_DEPENDENCIES)
-      vegam_dependency_missing(nanobind "Install it (pip install nanobind)")
+      vegam_dependency_missing(nanobind "Install it (uv pip install nanobind)")
     endif()
     vegam_fetch_sources(nanobind VEGAM_NANOBIND_URLS ${VEGAM_NANOBIND_SHA256})
     # The extracted nanobind sdist already contains cmake/nanobind-config.cmake.

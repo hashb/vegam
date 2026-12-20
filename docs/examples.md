@@ -2,7 +2,7 @@
 
 Runnable Python scripts progressing from a single joint to torque limits,
 diagnostics, and custom constraints. Run any of them from a repository checkout
-once vegam is installed (`pip install .`):
+once vegam is installed (`uv pip install .`):
 
 ```bash
 python -m examples.one_joint
