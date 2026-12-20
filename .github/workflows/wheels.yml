@@ -106,12 +106,14 @@ jobs:
         if: runner.os != 'Linux'
         run: tools/ci/install.sh eigen
 
-      # ccache (CMAKE_CXX_COMPILER_LAUNCHER in pyproject.toml) on Linux and
-      # macOS: on Linux, installed in the build containers (before-all). Not on
-      # Windows, where it got no cache hits with MSVC.
-      - name: Install ccache
-        if: runner.os == 'macOS'
-        run: tools/ci/install.sh ccache
+      # sccache (CMAKE_C/CXX_COMPILER_LAUNCHER in pyproject.toml) on all
+      # platforms: on Linux, installed in the build containers (before-all);
+      # on macOS and Windows, installed on the host with local disk caching.
+      - name: Install sccache
+        if: runner.os != 'Linux'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
       # Ninja with MSVC instead of the Visual Studio generator, which
       # compiles the files of a target one after the other (4 minutes per
       # wheel).

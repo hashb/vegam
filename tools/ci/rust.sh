@@ -52,7 +52,8 @@ cmd_test_lib() {
     # Windows: put MSVC's linker ahead of Git Bash's link.exe.
     PATH="$(dirname "$(command -v cl.exe)"):$PATH"
   fi
-  run cargo test --lib --tests --doc
+  run cargo test --lib --tests
+  run cargo test --doc
 }
 
 # Shares target/ with the crate, so the library is not built twice.

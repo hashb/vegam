@@ -84,7 +84,7 @@ script without arguments to list its commands.
 
 | Script | Commands |
 | --- | --- |
-| `tools/ci/install.sh` | `cpp`, `eigen`, `msvc`, `rust`, `lint`, `ruff`, `pytest`, `references`, `ty`, `docs`, `emscripten`, `ccache` (pinned tool versions) |
+| `tools/ci/install.sh` | `cpp`, `eigen`, `msvc`, `rust`, `lint`, `ruff`, `pytest`, `references`, `ty`, `docs`, `emscripten` (pinned tool versions) |
 | `tools/ci/cpp.sh` | `build`, `test`, `clang`, `asan`, `tsan`, `wasm` (CMake) |
 | `tools/ci/rust.sh` | `lint`, `clippy`, `test`, `test-lib`, `standalone`, `package` |
 | `tools/ci/python.sh` | `test`, `types`, `sdist`, `docs` |
