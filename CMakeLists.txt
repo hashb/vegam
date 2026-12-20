@@ -1,8 +1,14 @@
 cmake_minimum_required(VERSION 3.18)
+# PROJECT_IS_TOP_LEVEL was introduced in CMake 3.21.
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  set(VEGAM_TOP_LEVEL ON)
+else()
+  set(VEGAM_TOP_LEVEL OFF)
+endif()
 # Release by default with single-configuration generators. Set before
 # project(), which would otherwise make it Debug with MSVC.
 get_property(VEGAM_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR AND NOT VEGAM_MULTI_CONFIG
+if(VEGAM_TOP_LEVEL AND NOT VEGAM_MULTI_CONFIG
    AND NOT CMAKE_BUILD_TYPE AND NOT DEFINED ENV{CMAKE_BUILD_TYPE})
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type")
 endif()
@@ -10,39 +16,25 @@ endif()
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" VEGAM_VERSION LIMIT_COUNT 1)
 project(vegam VERSION ${VEGAM_VERSION} LANGUAGES CXX)
 
-# PROJECT_IS_TOP_LEVEL was introduced in CMake 3.21.
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
-  set(VEGAM_TOP_LEVEL ON)
-else()
-  set(VEGAM_TOP_LEVEL OFF)
-endif()
 include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# Off by default when BUILD_TESTING is off, as in the ROS build farm.
-if(DEFINED BUILD_TESTING AND NOT BUILD_TESTING)
-  set(VEGAM_BUILD_TESTS_DEFAULT OFF)
-  set(VEGAM_BUILD_EXAMPLES_DEFAULT OFF)
-else()
-  set(VEGAM_BUILD_TESTS_DEFAULT ${VEGAM_TOP_LEVEL})
-  set(VEGAM_BUILD_EXAMPLES_DEFAULT ${VEGAM_TOP_LEVEL})
+if(VEGAM_TOP_LEVEL AND UNIX AND NOT EMSCRIPTEN)
+  option(BUILD_SHARED_LIBS "Build shared libraries" ON)
 endif()
-option(VEGAM_BUILD_TESTS "Build the C++ tests" ${VEGAM_BUILD_TESTS_DEFAULT})
-option(VEGAM_BUILD_EXAMPLES "Build the examples" ${VEGAM_BUILD_EXAMPLES_DEFAULT})
+
+# Off by default when BUILD_TESTING is off, as in the ROS build farm.
+set(VEGAM_BUILD_EXTRAS ${VEGAM_TOP_LEVEL})
+if(DEFINED BUILD_TESTING AND NOT BUILD_TESTING)
+  set(VEGAM_BUILD_EXTRAS OFF)
+endif()
+option(VEGAM_BUILD_TESTS "Build the C++ tests" ${VEGAM_BUILD_EXTRAS})
+option(VEGAM_BUILD_EXAMPLES "Build the examples" ${VEGAM_BUILD_EXTRAS})
 option(VEGAM_INSTALL "Install the C++ library and headers" ${VEGAM_TOP_LEVEL})
 option(VEGAM_BUILD_PYTHON "Build the Python bindings" OFF)
-# Shared by default for top-level Unix installs (including ROS / Debian packages),
-# static when embedded as a subproject, for Python/Rust/WASM builds, or on Windows.
-if(VEGAM_TOP_LEVEL AND UNIX AND NOT SKBUILD AND NOT VEGAM_BUILD_PYTHON
-   AND NOT EMSCRIPTEN AND NOT VEGAM_BUILD_WASM)
-  set(VEGAM_SHARED_DEFAULT ON)
-else()
-  set(VEGAM_SHARED_DEFAULT OFF)
-endif()
-option(BUILD_SHARED_LIBS "Build vegam as a shared library" ${VEGAM_SHARED_DEFAULT})
 # The solver kernels are written to vectorize; by default they use the
 # baseline instruction set of the target (SSE2 on x86-64). This compiles the
 # library, and everything linked to it, for the CPU of the build machine
