@@ -78,7 +78,7 @@ jobs:
           CMAKE_BUILD_PARALLEL_LEVEL: 4
           MUJOCO_GL: egl
           VEGAM_DOCS_SKIP_VIZ: ${{ steps.viz-cache.outputs.cache-hit == 'true' && '1' || '0' }}
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5
         if: github.event_name != 'pull_request'
         with:
           path: docs/_build/html
