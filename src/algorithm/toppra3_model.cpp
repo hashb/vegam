@@ -118,18 +118,65 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
   }
   const bool sameS = m_interiorCache->valid && m_interiorCache->s.size() == nInterior &&
                      m_interiorCache->s == sNext;
+  const bool canIncremental = m_interiorCache->valid && m_interiorCache->s.size() == nInterior &&
+                              m_interiorCache->dq.size() == static_cast<std::size_t>(nInterior);
+  bool incrementalPath = false;
   if (!sameS) {
-    m_interiorCache->s.swap(sNext);
-    m_path->evalInto(m_interiorCache->s, 1, m_interiorCache->dq);
-    m_path->evalInto(m_interiorCache->s, 2, m_interiorCache->ddq);
-    m_path->evalInto(m_interiorCache->s, 3, m_interiorCache->dddq);
+    auto& changed = m_interiorCache->changedIdx;
+    changed.clear();
+    if (canIncremental) {
+      for (Eigen::Index i = 0; i < nInterior; ++i)
+        if (m_interiorCache->s[i] != sNext[i]) changed.push_back(i);
+      incrementalPath =
+          !changed.empty() && changed.size() * 2 < static_cast<std::size_t>(nInterior);
+    }
+    if (incrementalPath) {
+      const Eigen::Index nCh = static_cast<Eigen::Index>(changed.size());
+      Vector& sCh = m_interiorCache->sChanged;
+      sCh.resize(nCh);
+      for (Eigen::Index j = 0; j < nCh; ++j) {
+        const Eigen::Index idx = changed[static_cast<std::size_t>(j)];
+        sCh[j] = sNext[idx];
+        m_interiorCache->s[idx] = sNext[idx];
+      }
+      m_path->evalInto(sCh, 1, m_interiorCache->dqChanged);
+      m_path->evalInto(sCh, 2, m_interiorCache->ddqChanged);
+      m_path->evalInto(sCh, 3, m_interiorCache->dddqChanged);
+      for (Eigen::Index j = 0; j < nCh; ++j) {
+        const std::size_t idx = static_cast<std::size_t>(changed[static_cast<std::size_t>(j)]);
+        const std::size_t ju = static_cast<std::size_t>(j);
+        m_interiorCache->dq[idx] = m_interiorCache->dqChanged[ju];
+        m_interiorCache->ddq[idx] = m_interiorCache->ddqChanged[ju];
+        m_interiorCache->dddq[idx] = m_interiorCache->dddqChanged[ju];
+      }
+    } else {
+      m_interiorCache->s.swap(sNext);
+      m_path->evalInto(m_interiorCache->s, 1, m_interiorCache->dq);
+      m_path->evalInto(m_interiorCache->s, 2, m_interiorCache->ddq);
+      m_path->evalInto(m_interiorCache->s, 3, m_interiorCache->dddq);
+    }
     m_interiorCache->valid = true;
-    m_interiorCache->constraintsValid = false;
   }
+  // A jerk-only check can move the samples without evaluating second-order
+  // rows. Only this call knows which positions changed since the last pass.
+  const bool canPatchRows = incrementalPath && m_interiorCache->constraintsValid;
+  if (!sameS) m_interiorCache->constraintsValid = false;
   if (needConstraints && !m_interiorCache->constraintsValid) {
     if (m_interiorCache->hasNonDirect) {
-      const vegam::detail::PathDerivativeCache pathData(
-          *m_path, m_interiorCache->s, &m_interiorCache->dq, &m_interiorCache->ddq);
+      // Variable-F rows can track a frame across the ordered samples (e.g.
+      // ToolAccelerationNorm). Finite differences need one consistent frame.
+      // Direct joint acceleration only updates position-dependent bounds.
+      const auto& evals = m_interiorCache->evals;
+      const auto pointwise = [](const InteriorConstraintEval& ev) {
+        return ev.constantF || ev.directJointAccel;
+      };
+      const bool partial = canPatchRows && std::all_of(evals.begin(), evals.end(), pointwise);
+      const auto& changed = m_interiorCache->changedIdx;
+      const Eigen::Index nEval = partial ? static_cast<Eigen::Index>(changed.size()) : nInterior;
+      const Vector& sEval = partial ? m_interiorCache->sChanged : m_interiorCache->s;
+      const Vectors& dqEval = partial ? m_interiorCache->dqChanged : m_interiorCache->dq;
+      const Vectors& ddqEval = partial ? m_interiorCache->ddqChanged : m_interiorCache->ddq;
+      const vegam::detail::PathDerivativeCache pathData(*m_path, sEval, &dqEval, &ddqEval);
       const vegam::detail::PathDerivativeCacheScope cacheScope(&pathData);
       for (InteriorConstraintEval& ev : m_interiorCache->evals) {
         const ConstraintParams& prm = m_params[ev.paramIdx];
@@ -140,21 +187,22 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
           // are known, so only the limit vector G(s) needs evaluation.
           const auto& acc = static_cast<const constraint::JointAcceleration&>(lc);
           const Eigen::Index dof = m_path->dof();
-          ev.G.resize(static_cast<std::size_t>(nInterior));
-          for (Eigen::Index i = 0; i < nInterior; ++i) {
-            const auto bounds = acc.limitsAt(m_interiorCache->s[i]);
-            Vector& gi = ev.G[static_cast<std::size_t>(i)];
+          if (!partial) ev.G.resize(static_cast<std::size_t>(nInterior));
+          for (Eigen::Index j = 0; j < nEval; ++j) {
+            const Eigen::Index dst = partial ? changed[static_cast<std::size_t>(j)] : j;
+            const auto bounds = acc.limitsAt(sEval[j]);
+            Vector& gi = ev.G[static_cast<std::size_t>(dst)];
             if (gi.size() != 2 * dof) gi.resize(2 * dof);
             gi.head(dof) = bounds.second;
             gi.tail(dof) = -bounds.first;
           }
           continue;
         }
-        vegam::detail::computeRawParams(lc, *m_path, m_interiorCache->s, m_interiorCache->aScratch,
+        vegam::detail::computeRawParams(lc, *m_path, sEval, m_interiorCache->aScratch,
                                         m_interiorCache->bScratch, m_interiorCache->cScratch,
                                         m_interiorCache->FScratch, m_interiorCache->gScratch,
                                         m_interiorCache->uScratch, m_interiorCache->xScratch);
-        const std::size_t nInt = static_cast<std::size_t>(nInterior);
+        const std::size_t nInt = static_cast<std::size_t>(nEval);
         const bool constF = ev.constantF;
         const std::size_t nF = constF ? 1 : nInt;
         if (m_interiorCache->aScratch.size() != nInt || m_interiorCache->bScratch.size() != nInt ||
@@ -162,22 +210,25 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
             m_interiorCache->gScratch.size() != nF)
           throw std::invalid_argument("Constraint " + std::to_string(prm.cid) +
                                       ": wrong number of interior parameters.");
-        ev.Fa.resize(nInterior);
-        ev.Fb.resize(nInterior);
-        ev.Fc.resize(nInterior);
-        ev.G.resize(nInterior);
-        for (Eigen::Index i = 0; i < nInterior; ++i) {
-          const std::size_t fk = constF ? 0 : static_cast<std::size_t>(i);
-          if (!m_interiorCache->aScratch[i].allFinite() ||
-              !m_interiorCache->bScratch[i].allFinite() ||
-              !m_interiorCache->cScratch[i].allFinite() ||
+        if (!partial) {
+          ev.Fa.resize(nInterior);
+          ev.Fb.resize(nInterior);
+          ev.Fc.resize(nInterior);
+          ev.G.resize(nInterior);
+        }
+        for (Eigen::Index j = 0; j < nEval; ++j) {
+          const Eigen::Index dst = partial ? changed[static_cast<std::size_t>(j)] : j;
+          const std::size_t fk = constF ? 0 : static_cast<std::size_t>(j);
+          if (!m_interiorCache->aScratch[j].allFinite() ||
+              !m_interiorCache->bScratch[j].allFinite() ||
+              !m_interiorCache->cScratch[j].allFinite() ||
               !m_interiorCache->FScratch[fk].allFinite() || m_interiorCache->gScratch[fk].hasNaN())
             throw std::invalid_argument("Constraint " + std::to_string(prm.cid) +
                                         ": interior parameter is not finite.");
-          ev.Fa[i].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->aScratch[i];
-          ev.Fb[i].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->bScratch[i];
-          ev.Fc[i].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->cScratch[i];
-          ev.G[i] = m_interiorCache->gScratch[fk];
+          ev.Fa[dst].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->aScratch[j];
+          ev.Fb[dst].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->bScratch[j];
+          ev.Fc[dst].noalias() = m_interiorCache->FScratch[fk] * m_interiorCache->cScratch[j];
+          ev.G[dst] = m_interiorCache->gScratch[fk];
         }
       }
     }
@@ -253,25 +304,27 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
       const value_type dL = sp - sL, dR = sR - sp;
       const value_type kL = k0 + ((sL - g[k]) / D) * (k1 - k0);
       const value_type kR = k0 + ((sR - g[k]) / D) * (k1 - k0);
-      emitFiniteDiffRows(
-          2 * dof, kP, GP, GL, GR, dL > 0, dL, kL, dR > 0, dR, kR,
-          [&](Eigen::Index r, value_type& Fa, value_type& Fb, value_type& FcP) {
-            const Eigen::Index j = r < dof ? r : r - dof;
-            const value_type sgn = r < dof ? 1.0 : -1.0;
-            Fa = sgn * dqP[j];
-            Fb = sgn * ddqP[j];
-            FcP = 0.0;
-          },
-          [&](Eigen::Index r, value_type sK, value_type gL) {
-            const Eigen::Index j = r < dof ? r : r - dof;
-            const value_type sgn = r < dof ? 1.0 : -1.0;
-            return sgn * (dqL[j] * sdd + ddqL[j] * sd2) - tightenedRhs(sK, gL, 0.0);
-          },
-          [&](Eigen::Index r, value_type sK, value_type gR) {
-            const Eigen::Index j = r < dof ? r : r - dof;
-            const value_type sgn = r < dof ? 1.0 : -1.0;
-            return sgn * (dqR[j] * sdd + ddqR[j] * sd2) - tightenedRhs(sK, gR, 0.0);
-          });
+      const bool hasLeftPos = dL > 0, hasRightPos = dR > 0;
+      for (Eigen::Index j = 0; j < dof; ++j) {
+        const value_type dqj = dqP[j], ddqj = ddqP[j];
+        const value_type aP = dqj * sdd + ddqj * sd2;
+        const value_type aL = dqL[j] * sdd + ddqL[j] * sd2;
+        const value_type aR = dqR[j] * sdd + ddqR[j] * sd2;
+        const value_type dsd2 = 2 * ddqj * sd;
+        for (int side = 0; side < 2; ++side) {
+          const Eigen::Index r = side == 0 ? j : j + dof;
+          const value_type Gv = GP[r];
+          if (std::isinf(Gv) && Gv > 0) continue;
+          const value_type sgn = side == 0 ? 1.0 : -1.0;
+          const value_type hP = sgn * aP - tightenedRhs(kP, Gv, 0.0);
+          const bool hasL = hasLeftPos && !(std::isinf(GL[r]) && GL[r] > 0);
+          const bool hasR = hasRightPos && !(std::isinf(GR[r]) && GR[r] > 0);
+          const value_type hL = hasL ? (sgn * aL - tightenedRhs(kL, GL[r], 0.0)) : 0.0;
+          const value_type hR = hasR ? (sgn * aR - tightenedRhs(kR, GR[r], 0.0)) : 0.0;
+          const value_type dhds = deriv3(hasL, dL, hL, hP, hasR, dR, hR);
+          f(hP, sgn * dqj, sgn * dsd2, dhds, std::abs(kP * Gv));
+        }
+      }
       continue;
     }
 
@@ -534,9 +587,11 @@ void Toppra3Core::checkModelRows(const Parameterizer& trajectory, std::size_t ci
 }
 
 value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool interior,
-                                       std::vector<value_type>* perInterval) const {
+                                       std::vector<value_type>* perInterval,
+                                       value_type* thirdOrderOnly) const {
   prepareInteriorCache(x, a, false, interior);
   value_type violation = 0;
+  value_type v3 = 0;
   const bool hasJointJerk = !m_jointJerkConstraints.empty();
   const bool hasGeneral = !m_thirdOrderParams.empty();
   const Eigen::Index dof = m_path->dof();
@@ -545,13 +600,18 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
     violation = std::max(violation, v);
     if (perInterval) (*perInterval)[k] = std::max((*perInterval)[k], v);
   };
+  auto add3 = [&](Eigen::Index k, value_type v) {
+    v3 = std::max(v3, v);
+    add(k, v);
+  };
   for (Eigen::Index k = 0; k < m_N; ++k) {
     const value_type D = m_deltas[k];
     const value_type v0 = std::sqrt(std::max(x[k], 0.0));
     const value_type v1 = std::sqrt(std::max(x[k + 1], 0.0));
     const value_type T = vegam::detail::intervalDuration(D, v0, v1, a[k], a[k + 1]);
     if (!std::isfinite(T) || !(T > 0)) {
-      add(k, infty);
+      add3(k, infty);
+      if (thirdOrderOnly) *thirdOrderOnly = infty;
       if (!perInterval) return infty;
       continue;
     }
@@ -584,11 +644,11 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
           const value_type jhi = m_jhi(k, j), jlo = m_jlo(k, j);
           if (std::isfinite(jhi)) {
             const value_type scale = jhi > 0 ? jhi : std::max<value_type>(std::abs(jhi), 1.0);
-            add(k, (J - jhi) / scale);
+            add3(k, (J - jhi) / scale);
           }
           if (std::isfinite(jlo)) {
             const value_type scale = jlo < 0 ? -jlo : std::max<value_type>(std::abs(jlo), 1.0);
-            add(k, (jlo - J) / scale);
+            add3(k, (jlo - J) / scale);
           }
         }
       }
@@ -599,15 +659,17 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
         const value_type sd2 = sd * sd, sd3 = sd2 * sd, sdsdd = sd * sdd;
         const bool ok = forEachThirdOrderRow(k, lam, 1.0, [&](const ThirdOrderRow& row) {
           const value_type W = row.Fa * sddd + row.Fb * sdsdd + row.Fc * sd3 + row.Fe * sd;
-          add(k, (W - row.R) / row.scale);
+          add3(k, (W - row.R) / row.scale);
         });
         if (!ok) {
-          add(k, infty);
+          add3(k, infty);
+          if (thirdOrderOnly) *thirdOrderOnly = infty;
           if (!perInterval) return infty;
         }
       }
     }
   }
+  if (thirdOrderOnly) *thirdOrderOnly = v3;
   return violation;
 }
 
@@ -620,6 +682,10 @@ struct Toppra3Core::Subproblem {
   detail::HardConstraintRows* hardRows = nullptr;
   bool infeasible = false;
   value_type wj = 0, wa = 0;
+  // Cached fast-path data for the active interval k (when all 4 vars are contiguous free columns).
+  Eigen::Index fastStart = -1;
+  bool fastActive = false;
+  std::array<value_type, 4> fastScale{}, fastMid{}, fastHalf{};
 
   value_type value(Eigen::Index g) const { return (g % 2 == 0) ? xbar[g / 2] : abar[g / 2]; }
 };
@@ -693,6 +759,42 @@ void Toppra3Core::setSubproblemBounds(Subproblem& sp) {
 void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
                                    const std::array<value_type, 4>& c, value_type rhs,
                                    value_type rowScale) {
+  if (sp.fastActive) {
+    const value_type midDot =
+        c[0] * sp.fastMid[0] + c[1] * sp.fastMid[1] + c[2] * sp.fastMid[2] + c[3] * sp.fastMid[3];
+    const value_type halfDot = std::abs(c[0]) * sp.fastHalf[0] + std::abs(c[1]) * sp.fastHalf[1] +
+                               std::abs(c[2]) * sp.fastHalf[2] + std::abs(c[3]) * sp.fastHalf[3];
+    if (midDot + halfDot <= rhs) return;
+    const value_type s0 = c[0] * sp.fastScale[0], s1 = c[1] * sp.fastScale[1],
+                     s2 = c[2] * sp.fastScale[2], s3 = c[3] * sp.fastScale[3];
+    value_type maxabs = std::abs(s0), dom = s0;
+    int axis = 0;
+    if (const value_type a1 = std::abs(s1); a1 > maxabs) {
+      maxabs = a1;
+      dom = s1;
+      axis = 1;
+    }
+    if (const value_type a2 = std::abs(s2); a2 > maxabs) {
+      maxabs = a2;
+      dom = s2;
+      axis = 2;
+    }
+    if (const value_type a3 = std::abs(s3); a3 > maxabs) {
+      maxabs = a3;
+      dom = s3;
+      axis = 3;
+    }
+    if (maxabs == 0) {
+      if (!m_localResolve && rhs < -vegam::detail::kFeasibilitySlack * std::abs(rhs))
+        sp.infeasible = true;
+      return;
+    }
+    const value_type invMax = 1.0 / maxabs;
+    const int key = 2 * axis + (dom < 0);
+    sp.hardRows->addNormalized(sp.fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
+                               rhs * invMax, (rhs - midDot) * invMax, key);
+    return;
+  }
   std::array<value_type, 4> coef{};
   value_type maxabs = 0, maxlhs = 0, minlhs = 0;
   value_type magnitude = std::abs(rhs);
@@ -721,8 +823,9 @@ void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
     return;
   }
   if (maxlhs <= rhs) return;  // redundant within the bounds
-  for (value_type& v : coef) v /= maxabs;
-  const value_type rhsNorm = rhs / maxabs;
+  const value_type invMax = 1.0 / maxabs;
+  for (value_type& v : coef) v *= invMax;
+  const value_type rhsNorm = rhs * invMax;
   if (!sp.params.elastic) {
     sp.hardRows->add(start, coef, rhsNorm);
     return;
@@ -738,8 +841,10 @@ void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
 }
 
 void Toppra3Core::addKnotRows(Subproblem& sp) {
-  for (const KnotRow& row : m_knotRows)
+  for (const KnotRow& row : m_knotRows) {
+    if (m_localResolve && m_colOf[2 * row.k] < 0 && m_colOf[2 * row.k + 1] < 0) continue;
     addSubproblemRow(sp, 2 * row.k, {row.cx, row.ca, 0, 0}, row.rhs, row.scale);
+  }
 }
 
 // Integrating the cubic path velocity gives D = beta T + alpha T^2, where D is
@@ -927,34 +1032,89 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
                                    const IntervalModel& m) {
   const Vector &dq = s.q.dq, &ddq = s.q.ddq, &dddq = s.q.dddq;
   const value_type sd = s.sd, sdd = s.sdd, T = m.T;
+  const value_type sd2 = sd * sd, sd3 = sd2 * sd;
+  const value_type sdsdd3 = 3 * sd * sdd, T3sd2 = 3 * T * sd2, T3 = 3 * T;
+  const value_type relaxM1 = sp.params.relax - 1;
   const std::array<value_type, 4>& g = m.g;
-  for (Eigen::Index j = 0; j < m_path->dof(); ++j) {
-    const value_type P = dddq[j] * sd * sd * sd + 3 * ddq[j] * sd * sdd;
+  std::array<value_type, 4> dsdSdd{};
+  for (int w = 0; w < 4; ++w) dsdSdd[w] = s.dsd[w] * sdd + sd * s.dsdd[w];
+  const Eigen::Index dof = m_path->dof();
+  const bool fast = sp.fastActive;
+  const value_type gDotMid = fast ? (g[0] * sp.fastMid[0] + g[1] * sp.fastMid[1] +
+                                     g[2] * sp.fastMid[2] + g[3] * sp.fastMid[3])
+                                  : 0.0;
+  auto emitFast = [&](const value_type c0, const value_type c1, const value_type c2,
+                      const value_type c3, value_type rhs, value_type midDot) {
+    const value_type halfDot = std::abs(c0) * sp.fastHalf[0] + std::abs(c1) * sp.fastHalf[1] +
+                               std::abs(c2) * sp.fastHalf[2] + std::abs(c3) * sp.fastHalf[3];
+    if (midDot + halfDot <= rhs) return;
+    const value_type s0 = c0 * sp.fastScale[0], s1 = c1 * sp.fastScale[1],
+                     s2 = c2 * sp.fastScale[2], s3 = c3 * sp.fastScale[3];
+    value_type maxabs = std::abs(s0), dom = s0;
+    int axis = 0;
+    if (const value_type a1 = std::abs(s1); a1 > maxabs) {
+      maxabs = a1;
+      dom = s1;
+      axis = 1;
+    }
+    if (const value_type a2 = std::abs(s2); a2 > maxabs) {
+      maxabs = a2;
+      dom = s2;
+      axis = 2;
+    }
+    if (const value_type a3 = std::abs(s3); a3 > maxabs) {
+      maxabs = a3;
+      dom = s3;
+      axis = 3;
+    }
+    if (maxabs == 0) {
+      if (!m_localResolve && rhs < -vegam::detail::kFeasibilitySlack * std::abs(rhs))
+        sp.infeasible = true;
+      return;
+    }
+    const value_type invMax = 1.0 / maxabs;
+    const int key = 2 * axis + (dom < 0);
+    sp.hardRows->addNormalized(sp.fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
+                               rhs * invMax, (rhs - midDot) * invMax, key);
+  };
+  for (Eigen::Index j = 0; j < dof; ++j) {
+    const value_type dqj = dq[j], ddqj = ddq[j], dddqj = dddq[j];
+    const value_type P = dddqj * sd3 + ddqj * sdsdd3;
     // Variation of q' N + T P with the sample position.
-    const value_type dJds = s.Nbar * ddq[j] + T * 3 * dddq[j] * sd * sdd;
+    const value_type dJds = s.Nbar * ddqj + T3 * dddqj * sd * sdd;
+    const value_type cDdd = T3sd2 * dddqj, cDd = T3 * ddqj;
     std::array<value_type, 4> d;
-    value_type cst = dq[j] * s.Nbar + T * P;
+    value_type cst = dqj * s.Nbar + T * P;
     for (int w = 0; w < 4; ++w) {
-      const value_type dP =
-          3 * dddq[j] * sd * sd * s.dsd[w] + 3 * ddq[j] * (s.dsd[w] * sdd + sd * s.dsdd[w]);
-      d[w] = dq[j] * s.dN[w] + T * dP + P * g[w] + dJds * s.ds[w];
+      d[w] = dqj * s.dN[w] + cDdd * s.dsd[w] + cDd * dsdSdd[w] + P * g[w] + dJds * s.ds[w];
       cst -= d[w] * m.zbar[w];
     }
+    const value_type dDotMid = fast ? (d[0] * sp.fastMid[0] + d[1] * sp.fastMid[1] +
+                                       d[2] * sp.fastMid[2] + d[3] * sp.fastMid[3])
+                                    : 0.0;
     const value_type rawHi = m_jhi(k, j), rawLo = m_jlo(k, j);
     if (std::isfinite(rawHi)) {
       const value_type scaleHi = rawHi > 0 ? rawHi : std::max<value_type>(std::abs(rawHi), 1.0);
-      const value_type jhi = rawHi + (sp.params.relax - 1) * scaleHi;
-      addSubproblemRow(sp, 2 * k,
-                       {d[0] - jhi * g[0], d[1] - jhi * g[1], d[2] - jhi * g[2], d[3] - jhi * g[3]},
-                       jhi * m.c0 - cst, std::max(std::abs(jhi), scaleHi) * T);
+      const value_type jhi = rawHi + relaxM1 * scaleHi;
+      if (fast)
+        emitFast(d[0] - jhi * g[0], d[1] - jhi * g[1], d[2] - jhi * g[2], d[3] - jhi * g[3],
+                 jhi * m.c0 - cst, dDotMid - jhi * gDotMid);
+      else
+        addSubproblemRow(
+            sp, 2 * k, {d[0] - jhi * g[0], d[1] - jhi * g[1], d[2] - jhi * g[2], d[3] - jhi * g[3]},
+            jhi * m.c0 - cst, std::max(std::abs(jhi), scaleHi) * T);
     }
     if (std::isfinite(rawLo)) {
       const value_type scaleLo = rawLo < 0 ? -rawLo : std::max<value_type>(std::abs(rawLo), 1.0);
-      const value_type jlo = rawLo - (sp.params.relax - 1) * scaleLo;
-      addSubproblemRow(
-          sp, 2 * k,
-          {-d[0] + jlo * g[0], -d[1] + jlo * g[1], -d[2] + jlo * g[2], -d[3] + jlo * g[3]},
-          -jlo * m.c0 + cst, std::max(std::abs(jlo), scaleLo) * T);
+      const value_type jlo = rawLo - relaxM1 * scaleLo;
+      if (fast)
+        emitFast(-d[0] + jlo * g[0], -d[1] + jlo * g[1], -d[2] + jlo * g[2], -d[3] + jlo * g[3],
+                 -jlo * m.c0 + cst, jlo * gDotMid - dDotMid);
+      else
+        addSubproblemRow(
+            sp, 2 * k,
+            {-d[0] + jlo * g[0], -d[1] + jlo * g[1], -d[2] + jlo * g[2], -d[3] + jlo * g[3]},
+            -jlo * m.c0 + cst, std::max(std::abs(jlo), scaleLo) * T);
     }
   }
 }
@@ -993,11 +1153,11 @@ void Toppra3Core::addThirdOrderRows(Subproblem& sp, Eigen::Index k, const Sample
 void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight) {
   const Eigen::Index N = sp.N;
   auto addVariation = [&](Eigen::Index g0, const std::array<value_type, 6>& c, value_type c0,
-                          value_type w) {
+                          value_type w, int width) {
     std::array<value_type, 6> coef{};
     Eigen::Index start = -1;
     value_type maxabs = 0;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < width; ++i) {
       const Eigen::Index col = g0 + i < 2 * (N + 1) ? m_colOf[g0 + i] : -1;
       if (col < 0 || c[i] == 0) continue;
       if (start < 0) start = col;
@@ -1005,24 +1165,32 @@ void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight)
       maxabs = std::max(maxabs, std::abs(coef[col - start]));
     }
     if (start < 0 || maxabs == 0 || w <= 0) return;
-    for (value_type& v : coef) v /= maxabs;
-    m_lp->addAbsoluteCost(start, coef.data(), -c0 / maxabs, weight * w * maxabs, 6);
+    for (int i = 0; i < width; ++i) coef[i] /= maxabs;
+    m_lp->addAbsoluteCost(start, coef.data(), -c0 / maxabs, weight * w * maxabs, width);
+  };
+  auto intervalFree = [&](Eigen::Index k) {
+    return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
+           m_colOf[2 * k + 3] >= 0;
   };
   for (Eigen::Index k = 0; k < N; ++k) {
+    const bool freeK = !m_localResolve || intervalFree(k);
+    const bool freePrev = !m_localResolve || (k > 0 && intervalFree(k - 1));
+    if (!freeK && !freePrev) continue;
     const std::size_t ku = static_cast<std::size_t>(k);
     const auto& ms = m_pathJerkStart[ku];
-    const auto& me = m_pathJerkEnd[ku];
     if (k > 0) {
       const auto& pe = m_pathJerkEnd[ku - 1];
       addVariation(2 * (k - 1), {-pe[0], -pe[1], ms[0] - pe[2], ms[1] - pe[3], ms[2], ms[3]},
-                   ms[4] - pe[4], sp.wj * m_jerkWeight[k]);
+                   ms[4] - pe[4], sp.wj * m_jerkWeight[k], 6);
     }
+    if (!freeK) continue;
+    const auto& me = m_pathJerkEnd[ku];
     addVariation(2 * k, {me[0] - ms[0], me[1] - ms[1], me[2] - ms[2], me[3] - ms[3], 0, 0},
                  me[4] - ms[4],
-                 sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]));
+                 sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]), 4);
     const auto& mr = m_ripple[ku];
     addVariation(2 * k, {mr[0], mr[1], mr[2], mr[3], 0, 0}, mr[4],
-                 sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8);
+                 sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8, 4);
   }
 }
 
@@ -1064,16 +1232,43 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   setSubproblemBounds(sp);
 
   m_lp->reset(sp.ncols);
-  detail::HardConstraintRows hardRows(*m_lp, m_lb, m_ub, m_scale);
+  auto& hardRows = m_interiorCache->hardRows;
+  hardRows.reset(*m_lp, m_lb, m_ub, m_scale);
   sp.hardRows = &hardRows;
   m_elasticRows.clear();
   addKnotRows(sp);
   m_f.setZero(sp.ncols);
   const bool hasJointJerk = !m_jointJerkConstraints.empty();
   const bool hasGeneral = !m_thirdOrderParams.empty();
+  auto intervalFree = [&](Eigen::Index k) {
+    return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
+           m_colOf[2 * k + 3] >= 0;
+  };
   for (Eigen::Index k = 0; k < N; ++k) {
+    sp.fastActive = false;
+    if (m_localResolve && !intervalFree(k)) {
+      if (regularize && ((k > 0 && intervalFree(k - 1)) || (k + 1 < N && intervalFree(k + 1)))) {
+        const IntervalModel m = linearizeInterval(sp, k);
+        setPathJerkModels(k, m);
+      }
+      continue;
+    }
     const IntervalModel m = linearizeInterval(sp, k);
     if (regularize) setPathJerkModels(k, m);
+    if (!sp.params.elastic) {
+      const Eigen::Index c0 = m_colOf[2 * k];
+      if (c0 >= 0 && m_colOf[2 * k + 1] == c0 + 1 && m_colOf[2 * k + 2] == c0 + 2 &&
+          m_colOf[2 * k + 3] == c0 + 3) {
+        sp.fastActive = true;
+        sp.fastStart = c0;
+        for (int w = 0; w < 4; ++w) {
+          const value_type lb = m_lb[c0 + w], ub = m_ub[c0 + w];
+          sp.fastScale[w] = m_scale[c0 + w];
+          sp.fastMid[w] = 0.5 * (lb + ub);
+          sp.fastHalf[w] = 0.5 * (ub - lb);
+        }
+      }
+    }
     addVelocityHullRows(sp, k, m);
     for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p) {
       const SampleModel s = sampleModel(k, p, m);
@@ -1082,6 +1277,7 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
       if (hasGeneral) addThirdOrderRows(sp, k, s, m);
     }
   }
+  sp.fastActive = false;
   hardRows.flush();
   if (sp.infeasible) {
     VEGAM_LOG_DEBUG("TOPPRA3: trivially infeasible row");
@@ -1100,9 +1296,19 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
     const Eigen::Index col = m_colOf[g];
     if (col >= 0) m_z[col] = std::min(std::max(sp.value(g), m_lb[col]), m_ub[col]) / m_scale[col];
   }
-  ++m_lpSolves;
-  if (m_localResolve) ++m_localLpSolves;
-  const solver::BandedLP::Status status = m_lp->solve(m_f, m_z);
+  m_lp->options().tolerance = params.lpTolerance;
+  m_lp->options().abort_on_divergence = m_localResolve;
+  auto runLP = [&](int maxCorrectors) {
+    ++m_lpSolves;
+    if (m_localResolve) ++m_localLpSolves;
+    m_lp->options().max_correctors = maxCorrectors;
+    return m_lp->solve(m_f, m_z);
+  };
+  solver::BandedLP::Status status = runLP(0);
+  if (status == solver::BandedLP::Status::MaxIterations) {
+    // Retry once with Gondzio centrality correctors on degenerate subproblems.
+    status = runLP(2);
+  }
   if (status != solver::BandedLP::Status::Optimal) {
     VEGAM_LOG_DEBUG("BandedLP failed with status " << static_cast<int>(status) << " after "
                                                    << m_lp->iterations() << " iterations");

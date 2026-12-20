@@ -64,25 +64,37 @@ class Toppra3Core : public ToppraCore {
   value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
   Vector defaultGridpoints() const override { return proposeGridpoints(*m_path); }
   Vector refineGridpoints(const Vector& gridpoints) const override;
+  Vector refineForwardGrid() const override;
   bool constantAccelerationOutput() const override {
     return m_outputType == OutputType::ConstAccel;
   }
   int requiredPathContinuity() const override { return hasThirdOrderConstraints() ? 2 : 1; }
+  value_type velocityDipThreshold() const override {
+    // A velocity-only warm start can lift a coarse-grid stop slightly above
+    // zero. Still try bisection below about 3% of both neighboring speeds.
+    return hasThirdOrderConstraints() ? 1e-3 : ToppraCore::velocityDipThreshold();
+  }
+  std::vector<Eigen::Index> liftedVelocityStops() const override;
   bool boundVelocityBetweenGridpoints() const override {
     return hasThirdOrderConstraints() || ToppraCore::boundVelocityBetweenGridpoints();
   }
   ReturnCode refine() override;
   ReturnCode refineImpl(bool allowLocal);
   struct RefinementState;
-  void initializeWarmStart(Vector& xbest, Vector& abest) const;
+  void initializeWarmStart(Vector& xbest, Vector& abest,
+                           std::vector<value_type>* initViolations = nullptr,
+                           value_type* initThirdOrderViolation = nullptr);
   ReturnCode runContinuationPhase(RefinementState& st, value_type tolV, value_type tolT);
   ReturnCode runOptimizationPhase(RefinementState& st, value_type tolV, value_type tolT);
-  bool restrictToChanges(const Vector& x, const Vector& a);
+  bool restrictToChanges(const Vector& x, const Vector& a,
+                         value_type* thirdOrderViolation = nullptr,
+                         const std::vector<value_type>* precomputedViolations = nullptr);
   bool handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) override;
   value_type duration(const Vector& x, const Vector& a) const;
   value_type objective(const Vector& x, const Vector& a) const;
   value_type modelViolation(const Vector& x, const Vector& a, bool interior,
-                            std::vector<value_type>* perInterval = nullptr) const;
+                            std::vector<value_type>* perInterval = nullptr,
+                            value_type* thirdOrderOnly = nullptr) const;
   value_type velocityHullViolation(const Vector& x, const Vector& a) const;
   value_type velocityHullViolation(Eigen::Index k, value_type v0, value_type v1, value_type a0,
                                    value_type a1, value_type T) const;
@@ -160,6 +172,7 @@ class Toppra3Core : public ToppraCore {
   value_type m_regularizationTime = 1;
   Vector m_jerkWeight, m_accelWeight;
   Vector m_previousX, m_previousA;
+  std::vector<Eigen::Index> m_liftedStops;
   std::vector<Vector> m_previousLimitScale;
   std::vector<char> m_newSampleIntervals;
   bool m_localResolve = false;

@@ -87,7 +87,7 @@ def test_plan_reports_invalid_input_as_a_status():
 def test_failures_carry_the_diagnostics_and_the_best_attempt():
     path = random_path(seed=3, n=6)
     enforcement = ta.LimitEnforcementOptions()
-    enforcement.max_iterations = 2
+    enforcement.max_iterations = 1
     enforcement.grid_refinements = 0
     enforcement.uniform_slowdown = False
     result = ta.plan(path, joint_limits(6), intervals=6, enforcement=enforcement)
@@ -105,7 +105,7 @@ def test_failures_carry_the_diagnostics_and_the_best_attempt():
         joint_limits(6),
         ta.PlanOptions(
             gridpoints=np.linspace(0, 1, 7),
-            enforcement=ta.LimitEnforcementOptions(max_iterations=2, grid_refinements=0, uniform_slowdown=False),
+            enforcement=ta.LimitEnforcementOptions(max_iterations=1, grid_refinements=0, uniform_slowdown=False),
         ),
     )
     assert instance.compute_trajectory() is None
@@ -121,7 +121,7 @@ def test_failures_carry_the_diagnostics_and_the_best_attempt():
 
 def test_slowdown_is_reported():
     path = random_path(seed=3, n=6)
-    enforcement = ta.LimitEnforcementOptions(max_iterations=2, grid_refinements=0)
+    enforcement = ta.LimitEnforcementOptions(max_iterations=1, grid_refinements=0)
     result = ta.plan(path, joint_limits(6), intervals=6, enforcement=enforcement)
     assert result.ok
     assert result.data.time_scaling > 1
@@ -313,9 +313,10 @@ def test_a_feasible_target_duration_is_reached_on_bisected_gridpoints():
 
 
 def test_small_slowdown_does_not_skip_target_duration_refinement():
-    # On 8 intervals, limit enforcement leaves a tiny excess removed by the
-    # small uniform slow-down (~4.60 s), while a finer grid reaches ~4.17 s.
-    # The small slow-down must still check targetMissed() and bisect to hit 4.4 s.
+    # With 3 enforcement iterations on 8 intervals, limit enforcement leaves a
+    # tiny excess removed by a small uniform slow-down (~4.2206 s, factor
+    # ~1.00008), while a finer grid hits 4.2 s. The small slow-down must still
+    # check targetMissed() and bisect to hit 4.2 s.
     waypoints = [
         [0.69, -0.678, 0.115],
         [-0.264, -0.57, -0.228],
@@ -329,9 +330,15 @@ def test_small_slowdown_does_not_skip_target_duration_refinement():
         constraint.JointAcceleration([4] * 3),
         constraint.JointJerk([20] * 3),
     ]
-    result = ta.plan(path, limits, intervals=8, duration=4.4)
+    result = ta.plan(
+        path,
+        limits,
+        intervals=8,
+        duration=4.2,
+        enforcement=ta.LimitEnforcementOptions(max_iterations=3),
+    )
     assert result.ok, result.data.message
-    assert result.trajectory.duration == pytest.approx(4.4)
+    assert result.trajectory.duration == pytest.approx(4.2)
     assert len(result.data.gridpoints) > 9
     assert "bisected" in result.data.message
 

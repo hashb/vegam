@@ -106,7 +106,8 @@ void Toppra3Core::setTOPPRA3Options(const TOPPRA3Options& options) {
   }
 }
 
-void Toppra3Core::evaluateThirdOrderConstraints(const detail::PathDerivativeCache& pathData) {
+void Toppra3Core::evaluateThirdOrderConstraints(
+    const vegam::detail::PathDerivativeCache& pathData) {
   m_thirdOrderParams.clear();
   m_hasLinearThirdOrder = false;
   if (hasThirdOrderConstraints()) {
@@ -312,7 +313,7 @@ void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
       x[i] = cap;
     }
   }
-  a = detail::computePathAccelerations(g, x, m_options.zero_end_acceleration);
+  a = vegam::detail::computePathAccelerations(g, x, m_options.zero_end_acceleration);
 }
 
 ReturnCode Toppra3Core::refine() {
@@ -536,32 +537,93 @@ struct Toppra3Core::RefinementState {
   Vector xbest, abest, xfeas, afeas;
   Vector xnew, anew;
   value_type Cbest = infty, Vbest = infty, Cfeas = infty;
+  value_type initThirdOrderViolation = -1;
   value_type rho = 0.5;
   int it = 0;
   bool converged = false;
 };
 
-void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest) const {
+void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest,
+                                      std::vector<value_type>* initViolations,
+                                      value_type* initThirdOrderViolation) {
   const Eigen::Index N = m_N;
+  m_liftedStops.clear();
+  if (initViolations) initViolations->clear();
+  if (initThirdOrderViolation) *initThirdOrderViolation = -1;
   xbest = m_data.path_velocities_squared;
   if (m_solveIndex > 0 && m_previousX.size() == xbest.size()) {
-    // Clamp previous solution below the newly recomputed second-order profile.
-    xbest = xbest.cwiseMin(m_previousX);
-    abest = m_previousA;
+    // Compare clamping the previous solution to the recomputed second-order
+    // profile against clamping only to updated velocity upper bounds; pick
+    // whichever starts closer to feasibility so tightening does not inject
+    // artificial jerk spikes at conservative second-order drops.
+    Vector xClamp = xbest.cwiseMin(m_previousX);
+    Vector aClamp = m_previousA;
     std::vector<char> dropped(N + 1, 0);
-    for (Eigen::Index k = 0; k <= N; ++k) dropped[k] = xbest[k] < kVelocityDrop * m_previousX[k];
-    detail::limitPathAccelerations(m_data.gridpoints, xbest, abest, dropped);
+    bool anyDropped = false;
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      dropped[k] = xClamp[k] < kVelocityDrop * m_previousX[k];
+      anyDropped = anyDropped || dropped[k];
+    }
+    vegam::detail::limitPathAccelerations(m_data.gridpoints, xClamp, aClamp, dropped);
+    if (m_colOf[1] < 0) aClamp[0] = 0;
+    if (m_colOf[2 * N + 1] < 0) aClamp[N] = 0;
+
+    Vector xVel = m_previousX.cwiseMin(m_xUpperAtGridpoints);
+    if ((xVel - xClamp).cwiseAbs().maxCoeff() == 0) {
+      xbest = std::move(xClamp);
+      abest = std::move(aClamp);
+    } else {
+      Vector aVel = m_previousA;
+      for (Eigen::Index k = 0; k <= N; ++k) dropped[k] = xVel[k] < kVelocityDrop * m_previousX[k];
+      vegam::detail::limitPathAccelerations(m_data.gridpoints, xVel, aVel, dropped);
+      if (m_colOf[1] < 0) aVel[0] = 0;
+      if (m_colOf[2 * N + 1] < 0) aVel[N] = 0;
+      std::vector<value_type> velViol;
+      value_type velV3 = -1;
+      const value_type vVel = modelViolation(xVel, aVel, true, &velViol, &velV3);
+      bool useVel = std::isfinite(vVel);
+      if (useVel && (anyDropped || !(vVel <= 0.25))) {
+        std::vector<value_type> clampViol;
+        value_type clampV3 = -1;
+        const value_type vClamp = modelViolation(xClamp, aClamp, true, &clampViol, &clampV3);
+        if (vClamp < vVel) {
+          useVel = false;
+          if (initViolations) *initViolations = std::move(clampViol);
+          if (initThirdOrderViolation) *initThirdOrderViolation = clampV3;
+        }
+      }
+      if (useVel) {
+        // The velocity-only start can hide a stop in the forward profile.
+        // Keep its location for a possible local split after verification.
+        if (anyDropped) {
+          const value_type stop = ToppraCore::velocityDipThreshold();
+          for (Eigen::Index k = 1; k < N; ++k) {
+            const value_type around = std::min(xClamp[k - 1], xClamp[k + 1]);
+            if (xClamp[k] <= stop * around && xVel[k] > xClamp[k]) m_liftedStops.push_back(k);
+          }
+        }
+        xbest = std::move(xVel);
+        abest = std::move(aVel);
+        if (initViolations) *initViolations = std::move(velViol);
+        if (initThirdOrderViolation) *initThirdOrderViolation = velV3;
+      } else {
+        xbest = std::move(xClamp);
+        abest = std::move(aClamp);
+      }
+    }
   } else {
     initialPoint(xbest, abest);
+    if (m_colOf[1] < 0) abest[0] = 0;
+    if (m_colOf[2 * N + 1] < 0) abest[N] = 0;
   }
-  if (m_colOf[1] < 0) abest[0] = 0;
-  if (m_colOf[2 * N + 1] < 0) abest[N] = 0;
 }
 
 ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tolV,
                                              value_type tolT) {
   // Phase 1: geometrically reduce third-order violation relaxation until feasible.
-  value_type lambda = 1 + modelViolation(st.xbest, st.abest, false);
+  value_type lambda =
+      1 + (st.initThirdOrderViolation >= 0 ? st.initThirdOrderViolation
+                                           : modelViolation(st.xbest, st.abest, false));
   value_type hull = velocityHullViolation(st.xbest, st.abest);
   constexpr value_type kHullTol = 0.02;
   value_type kappa = kContinuationFactor;
@@ -570,8 +632,16 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     const value_type target = std::max(1.0, lambda / kappa);
     // Cubic jerk scales as sd^3 (x ~ ratio^(-2/3)); linear terms as sd (x ~ ratio^(-2)).
     const value_type shrinkExp = m_hasLinearThirdOrder ? -2.0 : -2.0 / 3.0;
-    const value_type rho1 = std::max(st.rho, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
-    SubproblemParams params{rho1, target, /*aFloor=*/1.0};
+    // On a grid split before the first jerk solve, large steps can repeatedly
+    // overshoot at the newly resolved turns. Near feasibility, keep the
+    // quadratic linearization error on the scale of the remaining violation.
+    const value_type radius = m_adaptedGrid.size() > 0 && m_enforcementSolves == 0 && target == 1
+                                  ? std::min(st.rho, kTrustRegion * std::sqrt(lambda - 1))
+                                  : st.rho;
+    const value_type rho1 = std::max(radius, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
+    const value_type lpTol = target > 1.0 ? 1e-5 : 1e-6;
+    SubproblemParams params{rho1, target, /*aFloor=*/1.0, /*interiorKeep=*/1.0, /*elastic=*/false,
+                            lpTol};
     bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
     // On a local re-solve, fall back to full-path solve rather than elastic.
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
@@ -580,9 +650,14 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
     }
     const value_type hullNew = solved ? velocityHullViolation(st.xnew, st.anew) : infty;
-    const value_type R = solved && hullNew <= std::max(tolV, hull) + kHullTol
-                             ? 1 + modelViolation(st.xnew, st.anew, false)
-                             : infty;
+    value_type v3New = infty, vFullNew = infty;
+    if (solved && hullNew <= std::max(tolV, hull) + kHullTol) {
+      if (target == 1.0)
+        vFullNew = modelViolation(st.xnew, st.anew, true, nullptr, &v3New);
+      else
+        v3New = modelViolation(st.xnew, st.anew, false);
+    }
+    const value_type R = std::isfinite(v3New) ? 1 + v3New : infty;
     VEGAM_LOG_DEBUG("SLP continuation it "
                     << st.it << " lambda " << lambda << " target " << target << " R " << R << " T "
                     << (solved ? duration(st.xnew, st.anew) : -1) << " lp its "
@@ -599,7 +674,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       lambda = std::max(1.0, R);
       st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
       if (R <= 1 + tolV) {
-        st.Vbest = modelViolation(st.xnew, st.anew, true);
+        st.Vbest = target == 1.0 ? vFullNew : modelViolation(st.xnew, st.anew, true);
         if (st.Vbest <= tolV) {
           st.Cfeas = C;
           st.xfeas = st.xnew;
@@ -628,30 +703,59 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   auto merit = [&](value_type C, value_type V) { return C * (1 + kMu * std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
   st.rho = std::min(std::max(st.rho, kTrustRegion), kMaxTrustRegion);
+  const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   bool first = st.Cbest == infty;
+  value_type prevC = st.Cbest;
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
-    bool solved =
-        solveSubproblem(st.xbest, st.abest, SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5},
-                        st.xnew, st.anew);
+    const bool nearConv =
+        !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
+    const value_type lpTol = intermediate ? 1e-6 : (nearConv ? 1e-8 : 1e-7);
+    bool solved = solveSubproblem(
+        st.xbest, st.abest,
+        SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5, /*interiorKeep=*/1.0,
+                         /*elastic=*/false, lpTol},
+        st.xnew, st.anew);
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
     if (!solved)
       solved = solveSubproblem(
           st.xbest, st.abest,
-          SubproblemParams{st.rho, /*relax=*/1 + tolV, /*aFloor=*/0.5, /*interiorKeep=*/0.5},
+          SubproblemParams{st.rho, /*relax=*/1 + tolV, /*aFloor=*/0.5, /*interiorKeep=*/0.5,
+                           /*elastic=*/false, std::min<value_type>(lpTol, 1e-7)},
           st.xnew, st.anew);
     if (!solved)
       solved = solveSubproblem(
           st.xbest, st.abest,
           SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5, /*interiorKeep=*/1.0,
-                           /*elastic=*/true},
+                           /*elastic=*/true, std::min<value_type>(lpTol, 1e-7)},
           st.xnew, st.anew);
     if (!solved) {
       st.rho *= 0.5;
       if (st.rho < kMinTrustRegion) break;
       continue;
     }
-    const value_type C = objective(st.xnew, st.anew);
-    const value_type V = modelViolation(st.xnew, st.anew, true);
+    value_type C = objective(st.xnew, st.anew);
+    value_type V = modelViolation(st.xnew, st.anew, true);
+    bool backtracked = false;
+    // Near convergence, test shorter steps along an otherwise rejected improving
+    // LP direction before paying for another solve at a smaller trust radius.
+    if (!first && st.Vbest <= tolV && V > tolV && C < st.Cbest && st.Cbest - C < tolT * st.Cbest &&
+        merit(C, V) >= merit(st.Cbest, st.Vbest)) {
+      const Vector dx = st.xnew - st.xbest, da = st.anew - st.abest;
+      for (value_type alpha = 0.5; alpha >= 1.0 / 32; alpha *= 0.5) {
+        Vector x = st.xbest + alpha * dx, a = st.abest + alpha * da;
+        const value_type cost = objective(x, a);
+        if (!(cost < st.Cbest)) continue;
+        const value_type v = modelViolation(x, a, true);
+        if (!(v <= tolV)) continue;
+        st.xnew = std::move(x);
+        st.anew = std::move(a);
+        C = cost;
+        V = v;
+        st.rho *= alpha;
+        backtracked = true;
+        break;
+      }
+    }
     VEGAM_LOG_DEBUG("SLP it " << st.it << " rho " << st.rho << " cost " << C << " V " << V
                               << " Cbest " << st.Cbest << " Vbest " << st.Vbest << " lp its "
                               << m_lp->iterations() << " rows " << m_lp->nbRows());
@@ -664,11 +768,12 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
     st.converged = !first && V <= tolV && std::abs(st.Cbest - C) < tolT * st.Cbest;
     if (m_solveIndex > 0 && V <= tolV) st.converged = true;
     if (better) {
+      prevC = st.Cbest;
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;
       st.Vbest = V;
-      if (V <= 0.25 * tolV) st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
+      if (!backtracked && V <= 0.25 * tolV) st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
       first = false;
     } else {
       // Shrink below actual step taken to avoid repeating the same iterate.
@@ -691,7 +796,7 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   m_localResolve = false;
   const Eigen::Index N = m_N;
   if (!hasThirdOrderConstraints()) {
-    m_data.path_accelerations = detail::computePathAccelerations(
+    m_data.path_accelerations = vegam::detail::computePathAccelerations(
         m_data.gridpoints, m_data.path_velocities_squared, m_options.zero_end_acceleration);
     return ReturnCode::OK;
   }
@@ -700,10 +805,13 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
 
   RefinementState st;
   st.rho = kTrustRegion;
-  initializeWarmStart(st.xbest, st.abest);
+  std::vector<value_type> initViolations;
+  initializeWarmStart(st.xbest, st.abest, &initViolations, &st.initThirdOrderViolation);
   if (allowLocal && m_solveIndex > 0 && m_tuning.local_resolve_window > 0 &&
       m_previousX.size() == st.xbest.size())
-    m_localResolve = restrictToChanges(st.xbest, st.abest);
+    m_localResolve = restrictToChanges(
+        st.xbest, st.abest, &st.initThirdOrderViolation,
+        initViolations.size() == static_cast<std::size_t>(N) ? &initViolations : nullptr);
   m_regularizationTime = duration(st.xbest, st.abest);
   if (!std::isfinite(m_regularizationTime)) {
     m_messages << "TOPPRA3: initial profile has non-finite duration.\n";
@@ -747,7 +855,9 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   return ReturnCode::OK;
 }
 
-bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a) {
+bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a,
+                                    value_type* thirdOrderViolation,
+                                    const std::vector<value_type>* precomputedViolations) {
   const Eigen::Index N = m_N;
   if (m_previousLimitScale.size() != m_constraints.size() ||
       m_newSampleIntervals.size() != static_cast<std::size_t>(N))
@@ -764,10 +874,15 @@ bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a) {
     if (m_newSampleIntervals[k]) changed[k] = changed[k + 1] = 1;
   // Also free any interval with nonzero model violation (even within tolV) so
   // frozen regions do not trap later solves.
-  std::vector<value_type> violations;
-  if (!std::isfinite(modelViolation(x, a, true, &violations))) return false;
+  std::vector<value_type> violationsStorage;
+  const std::vector<value_type>* violations = precomputedViolations;
+  if (!violations) {
+    if (!std::isfinite(modelViolation(x, a, true, &violationsStorage, thirdOrderViolation)))
+      return false;
+    violations = &violationsStorage;
+  }
   for (Eigen::Index k = 0; k < N; ++k)
-    if (violations[k] > 0) changed[k] = changed[k + 1] = 1;
+    if ((*violations)[k] > 0) changed[k] = changed[k + 1] = 1;
   const Eigen::Index W = m_tuning.local_resolve_window;
   std::vector<char> keep(N + 1, 0);
   Eigen::Index next = 0;

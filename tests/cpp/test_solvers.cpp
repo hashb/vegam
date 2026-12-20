@@ -410,6 +410,41 @@ TEST(Solvers, BandedLPRejectsInfeasibilityRegardlessOfOtherRowScales) {
   EXPECT_NE(lp.solve(objective, point), solver::BandedLP::Status::Optimal);
 }
 
+TEST(Solvers, BandedLPFeasibilityRejectsNonfiniteRows) {
+  using LP = solver::BandedLP;
+  LP lp;
+  LP::WarmStart warm;
+  lp.reset(1);
+  const double unit[4] = {1, 0, 0, 0};
+  lp.addRow(0, unit, 1);
+  Vector x = Vector::Constant(1, std::numeric_limits<double>::quiet_NaN());
+  EXPECT_EQ(lp.solve(Vector::Zero(1), x, &warm), LP::Status::NumericalFailure);
+  EXPECT_FALSE(warm.valid());
+
+  // Finite inputs can also overflow during A*x, cancelling to NaN.
+  lp.reset(2);
+  const double huge[4] = {1e308, -1e308, 0, 0};
+  lp.addRow(0, huge, -1);
+  x = Vector::Constant(2, 2);
+  EXPECT_EQ(lp.solve(Vector::Zero(2), x, &warm), LP::Status::NumericalFailure);
+  EXPECT_FALSE(warm.valid());
+
+  // NaN right-hand side and NaN row coefficients must also fail.
+  const double qnan = std::numeric_limits<double>::quiet_NaN();
+  lp.reset(1);
+  lp.addRow(0, unit, qnan);
+  x = Vector::Zero(1);
+  EXPECT_EQ(lp.solve(Vector::Zero(1), x, &warm), LP::Status::NumericalFailure);
+  EXPECT_FALSE(warm.valid());
+
+  lp.reset(1);
+  const double nanCoef[4] = {qnan, 0, 0, 0};
+  lp.addRow(0, nanCoef, 1);
+  x = Vector::Zero(1);
+  EXPECT_EQ(lp.solve(Vector::Zero(1), x, &warm), LP::Status::NumericalFailure);
+  EXPECT_FALSE(warm.valid());
+}
+
 TEST(Solvers, LP2DKeepsBindingRowInsideLargeBox) {
   // x <= 1e12 binds halfway across the finite box. Both choices of units
   // must yield the same answer in the caller's coordinates.
@@ -589,4 +624,97 @@ TEST(Solvers, BandedLPGondzioCorrectorsReduceIterationsOnDegenerateProblems) {
     EXPECT_NEAR(x[1], 0.5, 1e-6);
     EXPECT_NEAR(x[2], 0.0, 1e-6);
   }
+}
+
+TEST(Solvers, BandedLPNativeBoundsMatchExplicitRows) {
+  std::mt19937 gen(101);
+  std::normal_distribution<double> nd;
+  for (int n : {1, 3, 6, 15}) {
+    solver::BandedLP lpRows, lpBounds;
+    lpRows.reset(n);
+    lpBounds.reset(n);
+    Vector lb(n), ub(n);
+    for (int j = 0; j < n; ++j) {
+      lb[j] = -1.0 + 0.1 * (j % 3);
+      ub[j] = lb[j] + 1.5 + 0.2 * (j % 4);
+      const double up[4] = {1, 0, 0, 0}, lo[4] = {-1, 0, 0, 0};
+      lpRows.addRow(j, up, ub[j]);
+      lpRows.addRow(j, lo, -lb[j]);
+    }
+    lpBounds.setVariableBounds(lb, ub);
+    const Vector mid = 0.5 * (lb + ub);
+    for (int r = 0; r < 3 * n; ++r) {
+      const Eigen::Index start = static_cast<int>(gen() % n);
+      std::array<double, 4> c{nd(gen), nd(gen), nd(gen), nd(gen)};
+      double atMid = 0;
+      for (int w = 0; w < solver::BandedLP::kWidth; ++w) {
+        if (start + w >= n) c[w] = 0;
+        if (start + w < n) atMid += c[w] * mid[start + w];
+      }
+      const double rhs = atMid + 0.2 + std::abs(nd(gen));
+      lpRows.addRow(start, c.data(), rhs);
+      lpBounds.addRow(start, c.data(), rhs);
+    }
+    if (n >= 6) {
+      const double c6[6] = {0.5, -0.3, 0.2, -0.4, 0.1, 0.3};
+      lpRows.addAbsoluteCost(0, c6, 0.2, 1.5, 6);
+      lpBounds.addAbsoluteCost(0, c6, 0.2, 1.5, 6);
+    }
+    Vector f(n);
+    for (int j = 0; j < n; ++j) f[j] = nd(gen);
+    Vector xRows = mid, xBounds = mid;
+    ASSERT_EQ(lpRows.solve(f, xRows), solver::BandedLP::Status::Optimal);
+    ASSERT_EQ(lpBounds.solve(f, xBounds), solver::BandedLP::Status::Optimal);
+    EXPECT_TRUE(xBounds.isApprox(xRows, 1e-7));
+    EXPECT_EQ(lpBounds.iterations(), lpRows.iterations());
+  }
+  solver::BandedLP bad;
+  bad.reset(2);
+  Vector lb(2), ub(2);
+  lb << 1.0, 0.0;
+  ub << 0.5, 1.0;
+  EXPECT_THROW(bad.setVariableBounds(lb, ub), std::invalid_argument);
+  EXPECT_THROW(bad.setVariableBounds(Vector::Zero(1), Vector::Ones(1)), std::invalid_argument);
+}
+
+TEST(Solvers, BandedLPAbortsDivergingSolveWhenEnabled) {
+  // Strongly infeasible LP: x >= 1 and x <= -1 with tight objective.
+  solver::BandedLP lp;
+  lp.reset(2);
+  const double pos[4] = {1, 0, 0, 0};
+  const double neg[4] = {-1, 0, 0, 0};
+  lp.addRow(0, pos, -1.0);
+  lp.addRow(0, neg, -1.0);
+  lp.addRow(1, pos, -1.0);
+  lp.addRow(1, neg, -1.0);
+  const Vector f = Vector::Constant(2, 1.0);
+
+  Vector xDefault = Vector::Zero(2);
+  lp.options().tolerance = 1e-6;
+  lp.options().max_correctors = 0;
+  lp.options().abort_on_divergence = false;
+  EXPECT_EQ(lp.solve(f, xDefault), solver::BandedLP::Status::NumericalFailure);
+  const int defaultIters = lp.iterations();
+  EXPECT_GT(defaultIters, 6);
+
+  Vector xAbort = Vector::Zero(2);
+  lp.options().abort_on_divergence = true;
+  EXPECT_EQ(lp.solve(f, xAbort), solver::BandedLP::Status::NumericalFailure);
+  EXPECT_GE(lp.iterations(), 6);
+  EXPECT_LT(lp.iterations(), defaultIters);
+
+  // Feasible LP must still converge to the same optimum when enabled.
+  solver::BandedLP feasible;
+  feasible.reset(2);
+  feasible.addRow(0, pos, 2.0);
+  feasible.addRow(0, neg, 0.0);
+  feasible.addRow(1, pos, 3.0);
+  feasible.addRow(1, neg, 0.0);
+  Vector xRef = Vector::Ones(2), xOpt = Vector::Ones(2);
+  feasible.options().tolerance = 1e-8;
+  feasible.options().abort_on_divergence = false;
+  ASSERT_EQ(feasible.solve(-f, xRef), solver::BandedLP::Status::Optimal);
+  feasible.options().abort_on_divergence = true;
+  ASSERT_EQ(feasible.solve(-f, xOpt), solver::BandedLP::Status::Optimal);
+  EXPECT_TRUE(xOpt.isApprox(xRef, 1e-7));
 }

@@ -43,7 +43,7 @@ class QuinticSpline : public Parameterizer {
                       value_type& sddd) const;
 
   Vector m_as;
-  Matrix m_coeffs;  // (N, 6) ascending powers of (t - t_k)
+  Eigen::Matrix<value_type, Eigen::Dynamic, 6, Eigen::RowMajor> m_coeffs;  // (N, 6) ascending t^i
 };
 
 }  // namespace parameterizer

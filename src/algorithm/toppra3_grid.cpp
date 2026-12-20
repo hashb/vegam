@@ -189,6 +189,53 @@ Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPe
   return Eigen::Map<const Vector>(gridpoints.data(), gridpoints.size());
 }
 
+std::vector<Eigen::Index> Toppra3Core::liftedVelocityStops() const {
+  // Only revisit a lifted stop if the final speed is still below 10% of
+  // both neighbors. An ordinary slow turn does not need another jerk solve.
+  const Vector& x = m_data.path_velocities_squared;
+  std::vector<Eigen::Index> stops;
+  for (Eigen::Index k : m_liftedStops)
+    if (x[k] < 0.01 * std::min(x[k - 1], x[k + 1])) stops.push_back(k);
+  return stops;
+}
+
+Vector Toppra3Core::refineForwardGrid() const {
+  // Smoothing a polyline can insert extra spline knots inside the requested
+  // grid. Bisecting the original cells can then land on knots already in the
+  // solve, repeating the entire jerk optimization with little new resolution.
+  if (!hasThirdOrderConstraints()) return {};
+  const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get());
+  if (!pp) return {};
+  const auto& knots = pp->breakpoints();
+  const auto n = static_cast<Eigen::Index>(knots.size());
+  if (n <= m_baseGrid.size() || n > m_activeGrid.size()) return {};
+  const auto stops = findVelocityDips(ToppraCore::velocityDipThreshold());
+  if (stops.empty()) return {};
+  // Only use the knots as the refinement grid if they preserve every input
+  // point and none was skipped when merging closely spaced breakpoints.
+  if (!std::includes(knots.begin(), knots.end(), m_baseGrid.data(),
+                     m_baseGrid.data() + m_baseGrid.size()))
+    return {};
+  const Eigen::Map<const Vector> grid(knots.data(), n);
+  // refineGridpoints adds the same number of geometric samples at each end.
+  const Eigen::Index offset = (m_activeGrid.size() - n) / 2;
+  if (m_activeGrid.segment(offset + 1, n - 2) != grid.segment(1, n - 2)) return {};
+
+  // A hard stop in the cheap forward pass predicts a poorly resolved turn.
+  // Split its jerk neighborhood before running the first third-order solve.
+  std::vector<char> marked;
+  const Eigen::Index radius = std::max(1, m_tuning.jerk_window);
+  for (Eigen::Index k : stops) {
+    const Eigen::Index i = k - offset;
+    if (i <= 0 || i >= n - 1 || m_data.controllable_sets(k, 1) <= 0) continue;
+    if (marked.empty()) marked.assign(n - 1, 0);
+    std::fill(marked.begin() + std::max<Eigen::Index>(0, i - radius),
+              marked.begin() + std::min(n - 1, i + radius), 1);
+  }
+  if (marked.empty()) return {};
+  return bisectGrid(grid, std::move(marked));
+}
+
 Vector Toppra3Core::refineGridpoints(const Vector& input) const {
   // Merge piecewise polynomial breakpoints into the grid (snapping nearby
   // interior gridpoints within kBreakpointSpacing to avoid sliver intervals),

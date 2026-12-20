@@ -1,3 +1,4 @@
+#include <cmath>
 #include <vegam/constraint/componentwise.hpp>
 #include <stdexcept>
 #include <string>
@@ -24,6 +25,20 @@ ComponentwiseConstraint::ComponentwiseConstraint(const Limits& limits, const cha
   normalizeSignedZero(m_lower);
   normalizeSignedZero(m_upper);
   m_excludeZero = limitsExcludeZero(m_lower, m_upper);
+  if (!m_excludeZero) {
+    // A subnormal bound can have an infinite reciprocal even when the ratio
+    // is finite. Leave the cache empty to use direct division for this box.
+    for (Eigen::Index j = 0; j < m_count; ++j)
+      if (std::fpclassify(m_lower[j]) == FP_SUBNORMAL ||
+          std::fpclassify(m_upper[j]) == FP_SUBNORMAL)
+        return;
+    m_invLower.resize(m_count);
+    m_invUpper.resize(m_count);
+    for (Eigen::Index j = 0; j < m_count; ++j) {
+      m_invLower[j] = m_lower[j] < 0 ? 1.0 / m_lower[j] : -infty;
+      m_invUpper[j] = m_upper[j] > 0 ? 1.0 / m_upper[j] : infty;
+    }
+  }
 }
 
 std::pair<Vector, Vector> ComponentwiseConstraint::limitsAt(value_type s) const {
@@ -41,6 +56,20 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
     throw std::invalid_argument("Limit ratios: sample counts of s and the values must match.");
   ratios.resize(values.rows(), n);
   if (!m_limitFn) {
+    if (m_invLower.size() != 0 && values.rows() == m_count) {
+      const value_type* invL = m_invLower.data();
+      const value_type* invU = m_invUpper.data();
+      const Eigen::Index m = m_count;
+      for (Eigen::Index i = 0; i < n; ++i) {
+        const value_type* vcol = values.col(i).data();
+        value_type* rcol = ratios.col(i).data();
+        for (Eigen::Index j = 0; j < m; ++j) {
+          const value_type v = vcol[j];
+          rcol[j] = v > 0 ? v * invU[j] : (v < 0 ? v * invL[j] : v);
+        }
+      }
+      return;
+    }
     for (Eigen::Index i = 0; i < n; ++i)
       boxRatios(values.col(i), m_lower, m_upper, m_excludeZero, ratios.col(i));
     return;

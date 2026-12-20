@@ -22,7 +22,8 @@ TEST(HardConstraintRows, DropsOnlyRowsImpliedThroughoutScaledBox) {
   rows.add(2, {-1, 0, 0, 0}, -2.5);
   rows.add(2, {-1, 0, 0, 0}, -2.5 + 1e-13);
   rows.flush();
-  EXPECT_EQ(lp.nbRows(), 6 + 4);
+  EXPECT_TRUE(lp.hasVariableBounds());
+  EXPECT_EQ(lp.nbRows(), 4);
 
   Vector point, objective(3);
   objective << -1, 0.1, 1;

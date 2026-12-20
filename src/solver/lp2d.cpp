@@ -70,7 +70,8 @@ bool LP2D::solveValidated(const Eigen::Vector2d& c_in, const Eigen::Ref<const Ro
     const value_type amax =
         std::max(a0 * low[0], a0 * high[0]) + std::max(a1 * low[1], a1 * high[1]);
     if (amax <= b) return true;
-    const value_type n = std::hypot(a0, a1);
+    const value_type sq = a0 * a0 + a1 * a1;
+    const value_type n = (sq > 1e-300 && sq < 1e300) ? std::sqrt(sq) : std::hypot(a0, a1);
     if (n < std::numeric_limits<value_type>::min()) return b >= 0;
     const value_type bn = b / n;
     if (!std::isfinite(bn)) return bn > 0;

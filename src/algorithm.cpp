@@ -44,13 +44,28 @@ constexpr value_type kPathJumpTolerance = 1e-6;
 constexpr value_type kHeadroomRefinement = 0.5;
 constexpr value_type kSmallSlowdown = 1 + 1e-3;
 constexpr int kSolvesBeforeSlowdown = 4;
-constexpr value_type kVelocityDip = 1e-6;
 constexpr value_type kTargetRefinementGap = 0.1;
 constexpr value_type kAdaptiveGradingRatio = 2.2;  // 2:1 grading with slack for non-uniform grids
 constexpr value_type kDurationTolerance = 1e-9;
 
 bool targetShorterThan(value_type target, value_type duration) {
   return target > 0 && target < duration * (1 - kDurationTolerance);
+}
+
+bool keepFirstAttempt(const ParameterizationData& first, const ParameterizationData& retry) {
+  if (retry.status == ReturnCode::OK || retry.status == ReturnCode::ERR_UNKNOWN ||
+      retry.status == ReturnCode::ERR_INVALID_INPUT)
+    return false;
+  // A target miss still has a verified trajectory. Prefer it to an unchecked
+  // or violating result, and keep the shorter trajectory if both miss.
+  if (first.status == ReturnCode::ERR_TARGET_DURATION)
+    return retry.status != ReturnCode::ERR_TARGET_DURATION ||
+           first.minimum_duration <= retry.minimum_duration;
+  if (first.status == ReturnCode::ERR_LIMITS_NOT_SATISFIED)
+    return retry.status != ReturnCode::ERR_TARGET_DURATION &&
+           (retry.status != ReturnCode::ERR_LIMITS_NOT_SATISFIED ||
+            first.max_limit_ratio.value_or(infty) <= retry.max_limit_ratio.value_or(infty));
+  return false;
 }
 
 value_type weightedQuantile(std::vector<std::pair<value_type, value_type>>& vw,
@@ -395,7 +410,7 @@ void detail::AlgorithmCore::initialize() {
   m_initialized = true;
 }
 
-ReturnCode detail::AlgorithmCore::solveOnce() {
+ReturnCode detail::AlgorithmCore::solveSecondOrder() {
   compileStages();
   m_failedStage = -1;
   m_startVelocityInfeasible = false;
@@ -439,7 +454,7 @@ ReturnCode detail::AlgorithmCore::solveOnce() {
     m_data.failure_position = m_data.gridpoints[i];
     return ReturnCode::ERR_FAIL_CONTROLLABLE;
   }
-  return refine();
+  return ReturnCode::OK;
 }
 
 Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, double maxErrThreshold,
@@ -454,19 +469,34 @@ Vector detail::AlgorithmCore::defaultGridpoints() const { return proposeGridpoin
 
 void detail::AlgorithmCore::restoreSolution(ParameterizationData data) { m_data = std::move(data); }
 
-ReturnCode detail::AlgorithmCore::enforceLimits() {
+ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
   for (Vector& s : m_limitScale) s.setOnes();
   const bool enforce = limitsEnforced();
   const int iterations = enforce ? m_enforcement.max_iterations : 1;
+  m_data.max_limit_ratio.reset();
+  m_data.limits_satisfied = false;
+  m_solveIndex = 0;
+  ReturnCode rc = solveSecondOrder();
+  if (rc != ReturnCode::OK) return rc;
+  if (refineForward && enforce && m_enforcement.grid_refinements > 0) {
+    Vector grid = refineForwardGrid();
+    if (grid.size() > 0) {
+      ++m_gridRefinement;
+      useAdaptedGrid(std::move(grid));
+      m_messages << "The forward pass stopped inside a spline. Nearby intervals were bisected "
+                    "before jerk refinement.\n";
+      rc = solveSecondOrder();
+      if (rc != ReturnCode::OK) return rc;
+    }
+  }
   std::optional<ParameterizationData> best;
   std::vector<char> best_violated(m_N, 0), significant_violated(m_N, 0);
   value_type best_ratio = infty;
-  m_data.max_limit_ratio.reset();
-  m_data.limits_satisfied = false;
   m_violatedIntervals.assign(m_N, 0);
   for (int it = 0; it < iterations; ++it) {
     m_solveIndex = it;
-    const ReturnCode rc = solveOnce();
+    if (it > 0) rc = solveSecondOrder();
+    if (rc == ReturnCode::OK) rc = refine();
     if (rc != ReturnCode::OK) {
       if (!best) return rc;
       m_messages << "Solve " << it + 1
@@ -541,22 +571,27 @@ Vector detail::AlgorithmCore::adaptBaseGrid(const std::vector<char>& markData, b
     }
     if (!any) markBase.assign(M, 1);
   }
+  return bisectGrid(m_baseGrid, std::move(markBase), bisectedCount);
+}
+
+Vector detail::AlgorithmCore::bisectGrid(const Eigen::Ref<const Vector>& grid,
+                                         std::vector<char> marked, Eigen::Index* bisectedCount) {
+  const Eigen::Index M = grid.size() - 1;
   // Propagate 2:1 grading outward from marked cells.
   std::vector<Eigen::Index> queue;
   queue.reserve(static_cast<std::size_t>(M));
   for (Eigen::Index j = 0; j < M; ++j)
-    if (markBase[j]) queue.push_back(j);
+    if (marked[j]) queue.push_back(j);
   for (std::size_t head = 0; head < queue.size(); ++head) {
     const Eigen::Index j = queue[head];
-    const value_type hChild = 0.5 * (m_baseGrid[j + 1] - m_baseGrid[j]);
-    if (j > 0 && !markBase[j - 1] &&
-        (m_baseGrid[j] - m_baseGrid[j - 1]) > kAdaptiveGradingRatio * hChild) {
-      markBase[j - 1] = 1;
+    const value_type hChild = 0.5 * (grid[j + 1] - grid[j]);
+    if (j > 0 && !marked[j - 1] && (grid[j] - grid[j - 1]) > kAdaptiveGradingRatio * hChild) {
+      marked[j - 1] = 1;
       queue.push_back(j - 1);
     }
-    if (j + 1 < M && !markBase[j + 1] &&
-        (m_baseGrid[j + 2] - m_baseGrid[j + 1]) > kAdaptiveGradingRatio * hChild) {
-      markBase[j + 1] = 1;
+    if (j + 1 < M && !marked[j + 1] &&
+        (grid[j + 2] - grid[j + 1]) > kAdaptiveGradingRatio * hChild) {
+      marked[j + 1] = 1;
       queue.push_back(j + 1);
     }
   }
@@ -564,16 +599,16 @@ Vector detail::AlgorithmCore::adaptBaseGrid(const std::vector<char>& markData, b
   std::vector<value_type> out;
   out.reserve(static_cast<std::size_t>(M + 1) + queue.size());
   for (Eigen::Index j = 0; j < M; ++j) {
-    out.push_back(m_baseGrid[j]);
-    if (markBase[j]) {
-      const value_type mid = 0.5 * (m_baseGrid[j] + m_baseGrid[j + 1]);
-      if (mid > m_baseGrid[j] && mid < m_baseGrid[j + 1]) {
+    out.push_back(grid[j]);
+    if (marked[j]) {
+      const value_type mid = 0.5 * (grid[j] + grid[j + 1]);
+      if (mid > grid[j] && mid < grid[j + 1]) {
         out.push_back(mid);
         ++count;
       }
     }
   }
-  out.push_back(m_baseGrid[M]);
+  out.push_back(grid[M]);
   if (bisectedCount) *bisectedCount = count;
   return Eigen::Map<const Vector>(out.data(), out.size());
 }
@@ -684,12 +719,12 @@ bool detail::AlgorithmCore::hasLostHeadroom() const {
   return false;
 }
 
-std::vector<Eigen::Index> detail::AlgorithmCore::findVelocityDips() const {
+std::vector<Eigen::Index> detail::AlgorithmCore::findVelocityDips(value_type threshold) const {
   const Vector& x = m_data.path_velocities_squared;
   std::vector<Eigen::Index> dips;
   for (Eigen::Index i = 1; i + 1 < x.size(); ++i) {
     const value_type around = std::min(x[i - 1], x[i + 1]);
-    if (around > 0 && x[i] <= kVelocityDip * around) dips.push_back(i);
+    if (around > 0 && x[i] <= threshold * around) dips.push_back(i);
   }
   return dips;
 }
@@ -751,14 +786,30 @@ bool detail::AlgorithmCore::markIntervalsForRefinement(ReturnCode rc,
 }
 
 ReturnCode detail::AlgorithmCore::computeImpl() {
-  m_data.time_scaling = 1;
-  m_data.minimum_duration.reset();
   m_enforcementSolves = 0;
-  ReturnCode rc = enforceLimits();
-  value_type targetGain = infty;
-  while (m_gridRefinement < m_enforcement.grid_refinements)
-    if (!refineGridOnce(rc, targetGain)) break;
-  return finishComputation(rc);
+  m_data.time_scaling = 1;
+  const ReturnCode initial = enforceLimits(true);
+  const bool splitEarly = m_gridRefinement > 0;
+  const ReturnCode rc = finishComputation(initial);
+  const bool positionDependent =
+      std::any_of(m_constraints.begin(), m_constraints.end(),
+                  [](const LinearConstraintPtr& c) { return c->isPositionDependent(); });
+  if (!splitEarly || positionDependent || rc == ReturnCode::OK || rc == ReturnCode::ERR_UNKNOWN ||
+      rc == ReturnCode::ERR_INVALID_INPUT)
+    return rc;
+
+  // A predicted stop can disappear during jerk refinement. Retry the input
+  // grid with the remaining bisection budget, retaining the best attempt.
+  auto first = std::move(m_data);
+  auto grid = std::move(m_adaptedGrid);
+  auto messages = std::move(m_messages);
+  m_data = {};
+  resetDiagnostics();
+  useAdaptedGrid({});
+  finishComputation(enforceLimits());
+  if (keepFirstAttempt(first, m_data))
+    restoreGridSolution(std::move(first), std::move(grid), std::move(messages));
+  return m_data.status;
 }
 
 struct detail::AlgorithmCore::CoarseSolution {
@@ -768,6 +819,7 @@ struct detail::AlgorithmCore::CoarseSolution {
   bool satisfied;
   value_type duration;
   std::vector<Eigen::Index> dips;
+  bool liftedStops;
   detail::MessageLog messages;
 };
 
@@ -779,13 +831,10 @@ bool detail::AlgorithmCore::targetMissed(value_type targetGain) const {
   return gap <= std::min(kTargetRefinementGap * duration, targetGain);
 }
 
-bool detail::AlgorithmCore::gridTooCoarse(ReturnCode rc, value_type targetGain) const {
-  if (rc != ReturnCode::OK)
-    return rc == ReturnCode::ERR_FAIL_CONTROLLABLE || rc == ReturnCode::ERR_FAIL_JERK_REFINEMENT ||
-           (rc == ReturnCode::ERR_FAIL_FORWARD_PASS && !m_startVelocityInfeasible);
-  if (!limitsEnforced()) return false;
-  if (!m_data.limits_satisfied) return true;
-  return hasLostHeadroom() || !findVelocityDips().empty() || targetMissed(targetGain);
+bool detail::AlgorithmCore::canRefineGrid(ReturnCode rc) const {
+  if (rc == ReturnCode::OK) return limitsEnforced();
+  return rc == ReturnCode::ERR_FAIL_CONTROLLABLE || rc == ReturnCode::ERR_FAIL_JERK_REFINEMENT ||
+         (rc == ReturnCode::ERR_FAIL_FORWARD_PASS && !m_startVelocityInfeasible);
 }
 
 void detail::AlgorithmCore::useAdaptedGrid(Vector grid) {
@@ -795,11 +844,11 @@ void detail::AlgorithmCore::useAdaptedGrid(Vector grid) {
   initialize();
 }
 
-void detail::AlgorithmCore::restoreCoarse(const CoarseSolution& coarse) {
-  m_messages = coarse.messages;
-  --m_gridRefinement;
-  useAdaptedGrid(coarse.adaptedGrid);
-  restoreSolution(coarse.data);
+void detail::AlgorithmCore::restoreGridSolution(ParameterizationData data, Vector grid,
+                                                MessageLog messages) {
+  m_messages = std::move(messages);
+  useAdaptedGrid(std::move(grid));
+  restoreSolution(std::move(data));
   compileStages();
 }
 
@@ -822,7 +871,7 @@ bool detail::AlgorithmCore::bisectMarkedIntervals(const std::vector<char>& markD
       useAdaptedGrid(std::move(nextGrid));
     }
     if (m_data.gridpoints.size() <= coarseSize) {
-      restoreCoarse(coarse);
+      restoreGridSolution(coarse.data, coarse.adaptedGrid, coarse.messages);
       return false;
     }
   }
@@ -838,8 +887,12 @@ bool detail::AlgorithmCore::refinementIsBetter(ReturnCode refined, value_type re
     const value_type coarseRatio = coarse.data.max_limit_ratio.value_or(infty);
     return std::isfinite(refinedRatio) && refinedRatio <= coarseRatio;
   }
-  return m_data.limits_satisfied &&
-         (refinedDuration < coarse.duration || findVelocityDips().size() < coarse.dips.size());
+  if (!m_data.limits_satisfied) return false;
+  if (refinedDuration < coarse.duration) return true;
+  // Removing a dip must not produce a slower trajectory that misses the target.
+  if (targetShorterThan(m_targetDuration, refinedDuration)) return false;
+  return !coarse.liftedStops && !coarse.dips.empty() &&
+         findVelocityDips().size() < coarse.dips.size();
 }
 
 void detail::AlgorithmCore::explainRefinement(const CoarseSolution& coarse,
@@ -858,6 +911,9 @@ void detail::AlgorithmCore::explainRefinement(const CoarseSolution& coarse,
                << ") is shorter than the time-optimal duration on " << intervals
                << " gridpoint intervals (" << coarse.duration << "); they were bisected ("
                << bisected << " intervals).\n";
+  } else if (coarse.liftedStops) {
+    m_messages << "The path velocity remained near zero after warm starting. " << bisected
+               << " nearby intervals were bisected.\n";
   } else if (coarseDips > 0) {
     m_messages << "The path velocity dropped to zero at " << coarseDips << " gridpoint"
                << (coarseDips > 1 ? "s" : "") << " on " << intervals
@@ -873,26 +929,33 @@ void detail::AlgorithmCore::explainRefinement(const CoarseSolution& coarse,
 }
 
 bool detail::AlgorithmCore::refineGridOnce(ReturnCode& rc, value_type& targetGain) {
-  const bool enforce = limitsEnforced();
+  if (!canRefineGrid(rc)) return false;
   bool slowed = false;
   detail::MessageLog messagesBeforeSlowdown;
-  if (rc == ReturnCode::OK && enforce && !m_data.limits_satisfied &&
-      m_enforcement.uniform_slowdown) {
+  if (rc == ReturnCode::OK && !m_data.limits_satisfied && m_enforcement.uniform_slowdown) {
     messagesBeforeSlowdown = m_messages;
     slowed = slowDownAndRecord(kSmallSlowdown);
   }
-  if (!gridTooCoarse(rc, targetGain)) return false;
-
   const bool satisfied = rc == ReturnCode::OK && m_data.limits_satisfied;
+  auto dips = satisfied ? findVelocityDips() : std::vector<Eigen::Index>();
+  const bool resolved = satisfied && dips.empty() && !hasLostHeadroom();
+  const bool forTarget = resolved && targetMissed(targetGain);
+  bool liftedStops = false;
+  if (resolved && !forTarget) {
+    // Only try a lifted stop after resolving deeper dips. Accept this
+    // speculative split only if it produces a faster verified trajectory.
+    dips = liftedVelocityStops();
+    if (dips.empty()) return false;
+    liftedStops = true;
+  }
   const CoarseSolution coarse{m_data,
                               m_adaptedGrid,
                               m_data.gridpoints.size() - 1,
                               satisfied,
                               satisfied ? currentDuration() : 0,
-                              satisfied ? findVelocityDips() : std::vector<Eigen::Index>(),
+                              std::move(dips),
+                              liftedStops,
                               m_messages};
-  const bool forTarget =
-      satisfied && !hasLostHeadroom() && coarse.dips.empty() && targetMissed(targetGain);
   std::vector<char> markData;
   const bool globalBisect = markIntervalsForRefinement(rc, coarse.dips, forTarget, markData);
   Eigen::Index bisected = 0;
@@ -917,7 +980,7 @@ bool detail::AlgorithmCore::refineGridOnce(ReturnCode& rc, value_type& targetGai
   const value_type refinedDuration =
       coarse.satisfied && refined == ReturnCode::OK ? currentDuration() : infty;
   if (!refinementIsBetter(refined, refinedDuration, coarse)) {
-    restoreCoarse(coarse);
+    restoreGridSolution(coarse.data, coarse.adaptedGrid, coarse.messages);
     return false;
   }
   explainRefinement(coarse, refinedDuration, bisected, forTarget, targetGain);
@@ -925,6 +988,10 @@ bool detail::AlgorithmCore::refineGridOnce(ReturnCode& rc, value_type& targetGai
 }
 
 ReturnCode detail::AlgorithmCore::finishComputation(ReturnCode rc) {
+  value_type targetGain = infty;
+  while (m_gridRefinement < m_enforcement.grid_refinements)
+    if (!refineGridOnce(rc, targetGain)) break;
+
   if (rc != ReturnCode::OK) {
     m_data.status = rc;
     return rc;

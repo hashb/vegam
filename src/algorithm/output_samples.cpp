@@ -125,9 +125,10 @@ Vector OutputSamples::baseTimes(const Parameterizer& traj, const Vector& gridpoi
   std::vector<Eigen::Index> firstPiece;
   breakpointKinks(traj, gridpoints, path, kinks, firstPiece);
 
-  std::vector<value_type> tv;
+  std::vector<value_type>& tv = m_timesScratch;
   std::vector<value_type>& frac = m_frac;
   std::vector<Eigen::Index>& seg = m_seg;
+  tv.clear();
   frac.clear();
   seg.clear();
   tv.reserve(2 * N * (M + 1));
@@ -159,12 +160,12 @@ Vector OutputSamples::baseTimes(const Parameterizer& traj, const Vector& gridpoi
 void OutputSamples::append(const Parameterizer& traj, const Vector& times) {
   const Eigen::Index first = m_count, count = times.size();
   reserve(first + count, traj.configSize(), traj.dof());
-  Vector positions;
   traj.evalDerivatives(times, m_q.middleCols(first, count), m_qd.middleCols(first, count),
-                       m_qdd.middleCols(first, count), m_qddd.middleCols(first, count), &positions);
+                       m_qdd.middleCols(first, count), m_qddd.middleCols(first, count),
+                       &m_positionsScratch);
   m_count += count;
   m_s.resize(m_count);
-  std::copy_n(positions.data(), count, m_s.begin() + first);
+  std::copy_n(m_positionsScratch.data(), count, m_s.begin() + first);
 }
 
 // Fits a parabola through three consecutive smooth samples per bounded
@@ -172,18 +173,28 @@ void OutputSamples::append(const Parameterizer& traj, const Vector& times) {
 class OutputSamples::PeakSearch {
  public:
   PeakSearch(const std::vector<Eigen::Index>& seg, const std::vector<value_type>& frac,
-             const Vector& gridTimes, value_type tol)
-      : m_seg(seg),
+             const Vector& gridTimes, value_type tol, std::vector<value_type>& share,
+             std::vector<char>& middle, std::vector<value_type>& timesOut,
+             std::vector<value_type>& fractionsOut, std::vector<Eigen::Index>& intervalsOut)
+      : times(timesOut),
+        fractions(fractionsOut),
+        intervals(intervalsOut),
+        m_seg(seg),
         m_frac(frac),
         m_times(gridTimes),
         m_tol(tol),
         m_n0(frac.size()),
-        m_share(m_n0, -1),
-        m_middle(m_n0, 0) {
+        m_share(share),
+        m_middle(middle) {
     // Upper bound on a parabola's overshoot above max(a, b, c) as a fraction of
     // (max - min): 1/8 for uniform spacing (padded to 1/7 for safety), 1/3 when
     // adjacent step ratio h1/h0 is in [0.5, 2]. Used to skip triples far below 1.
     const std::size_t n0 = m_n0;
+    m_share.assign(n0, -1);
+    m_middle.assign(n0, 0);
+    times.clear();
+    fractions.clear();
+    intervals.clear();
     auto spacing = [&](std::size_t t) {
       return t >= 1 && t < n0 && seg[t - 1] == seg[t] && frac[t] - frac[t - 1] >= 1e-7
                  ? frac[t] - frac[t - 1]
@@ -203,37 +214,44 @@ class OutputSamples::PeakSearch {
 
   void find(std::size_t t, const value_type* rm, const value_type* r0, const value_type* rp,
             std::size_t nk) {
-    const std::vector<value_type>& frac = m_frac;
-    const std::vector<value_type>& share = m_share;
+    const value_type shareT = m_share[t];
     const value_type tol = m_tol;
-    const value_type least = m_middle[t] ? 1 / (1 + share[t]) : -infty;
+    const value_type least = m_middle[t] ? 1 / (1 + shareT) : -infty;
+    const value_type fracT = m_frac[t];
+    const value_type h0 = fracT - m_frac[t - 1], h1 = m_frac[t + 1] - fracT;
+    const value_type invSumH = 1.0 / (h0 + h1);
+    const bool first = t < 2 || m_share[t - 1] < 0, last = t + 2 >= m_n0 || m_share[t + 1] < 0;
+    const value_type loX = first ? -h0 : -0.5 * h0;
+    const value_type hiX = last ? h1 : 0.5 * h1;
+    const value_type peakFloor = 1 + 0.5 * tol;
+    const value_type riseFloor = 0.1 * tol;
+    const Eigen::Index interval = m_seg[t];
+    const value_type t0 = m_times[interval];
+    const value_type dt = m_times[interval + 1] - t0;
     for (std::size_t k = 0; k < nk; ++k) {
       const value_type b = r0[k];
       if (b <= least) continue;
       const value_type a = rm[k], c = rp[k];
       const value_type top = std::max({a, b, c});
-      if (top + share[t] * (top - std::min({a, b, c})) <= 1) continue;
-      const value_type h0 = frac[t] - frac[t - 1], h1 = frac[t + 1] - frac[t];
+      if (top + shareT * (top - std::min({a, b, c})) <= 1) continue;
       const value_type d0 = (b - a) / h0, d1 = (c - b) / h1;
       if (!(d1 < d0)) continue;
       if (!(a >= 0 && b >= 0 && c >= 0) || !std::isfinite(a + b + c)) continue;
-      const value_type curvature = (d1 - d0) / (h0 + h1);
-      const value_type slope = (d0 * h1 + d1 * h0) / (h0 + h1);
+      const value_type curvature = (d1 - d0) * invSumH;
+      const value_type slope = (d0 * h1 + d1 * h0) * invSumH;
       const value_type x = -slope / (2 * curvature);
-      const bool first = t < 2 || share[t - 1] < 0, last = t + 2 >= m_n0 || share[t + 1] < 0;
-      if (x < (first ? -h0 : -0.5 * h0) || x > (last ? h1 : 0.5 * h1)) continue;
+      if (x < loX || x > hiX) continue;
       const value_type peak = b + 0.5 * slope * x;
-      if (peak <= 1 + 0.5 * tol || peak - top <= 0.1 * tol) continue;
-      const Eigen::Index interval = m_seg[t];
-      times.push_back(m_times[interval] +
-                      (m_times[interval + 1] - m_times[interval]) * (frac[t] + x));
-      fractions.push_back(frac[t] + x);
+      if (peak <= peakFloor || peak - top <= riseFloor) continue;
+      times.push_back(t0 + dt * (fracT + x));
+      fractions.push_back(fracT + x);
       intervals.push_back(interval);
     }
   }
 
-  std::vector<value_type> times, fractions;
-  std::vector<Eigen::Index> intervals;
+  std::vector<value_type>& times;
+  std::vector<value_type>& fractions;
+  std::vector<Eigen::Index>& intervals;
 
  private:
   const std::vector<Eigen::Index>& m_seg;
@@ -241,8 +259,8 @@ class OutputSamples::PeakSearch {
   const Vector& m_times;
   value_type m_tol;
   std::size_t m_n0;
-  std::vector<value_type> m_share;
-  std::vector<char> m_middle;
+  std::vector<value_type>& m_share;
+  std::vector<char>& m_middle;
 };
 
 void OutputSamples::checkAvailability(std::size_t constraint, bool physical) {
@@ -267,24 +285,32 @@ void OutputSamples::evaluateRatios(const LinearConstraintPtrs& constraints, std:
     constraints[c]->limitRatios(Eigen::Map<const Vector>(m_s.data() + first, count),
                                 m_q.middleCols(e0, count), m_qd.middleCols(e0, count),
                                 m_qdd.middleCols(e0, count), m_qddd.middleCols(e0, count), batch);
-    const bool physical = hasPhysicalRatios(batch, count);
-    checkAvailability(c, physical);
-    if (!physical) continue;
+    if (batch.cols() != count || batch.rows() == 0) {
+      hasPhysicalRatios(batch, count);
+      continue;
+    }
     const std::size_t nr = static_cast<std::size_t>(batch.rows());
+    bool anyNeg = false;
     for (std::size_t t = first; t < n; ++t) {
       const Eigen::Index col = static_cast<Eigen::Index>(t) - e0;
       const value_type* each = batch.col(col).data();
       // Propagate NaN via `sum` (elements are never -inf).
       value_type v = each[0], sum = v;
+      if (each[0] < 0) anyNeg = true;
       for (std::size_t k = 1; k < nr; ++k) {
-        sum += each[k];
-        v = each[k] > v ? each[k] : v;
+        const value_type ek = each[k];
+        if (ek < 0) anyNeg = true;
+        sum += ek;
+        v = ek > v ? ek : v;
       }
       if (std::isnan(sum)) v = sum;
       r[t] = v;
       if (peaks && t >= first + 2 && peaks->mayPeak(t - 1, std::max({r[t - 2], r[t - 1], v})))
         peaks->find(t - 1, batch.col(col - 2).data(), batch.col(col - 1).data(), each, nr);
     }
+    const bool physical = anyNeg ? hasPhysicalRatios(batch, count) : true;
+    checkAvailability(c, physical);
+    if (!physical) std::fill(r.begin() + static_cast<std::ptrdiff_t>(first), r.end(), -1.0);
   }
 }
 
@@ -294,7 +320,8 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   m_count = 0;
   append(traj, baseTimes(traj, gridpoints, path, kSamplesPerSegment));
   const std::size_t n0 = m_frac.size();
-  PeakSearch peaks(m_seg, m_frac, traj.times(), options.tolerance);
+  PeakSearch peaks(m_seg, m_frac, traj.times(), options.tolerance, m_peakShare, m_peakMiddle,
+                   m_peakTimes, m_peakFractions, m_peakIntervals);
 
   m_ratio.resize(constraints.size());
   for (auto& r : m_ratio) r.clear();
