@@ -2,8 +2,8 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.3 (2026-12-21)
+------------------
 
 * Build ``vegam`` as a shared library (``BUILD_SHARED_LIBS=ON``) by default for
   top-level Unix installs, including ROS 2 Debian packages, while keeping
@@ -11,7 +11,12 @@ Forthcoming
   ``add_subdirectory`` consumers.
 * Default ``VEGAM_BUILD_EXAMPLES`` to ``OFF`` when ``BUILD_TESTING=OFF`` (such
   as on the ROS build farm).
-* Verify offline ROS 2 C++ tests and ``bloom`` Debian package builds in CI.
+* Verify offline ROS 2 C++ tests and ``bloom`` Debian package builds in CI
+  (``tools/ros2_ci.sh --deb``) and document ROS 2 build farm releases in
+  ``CONTRIBUTING.md``.
+* Speed up CI and wheel builds by splitting Rust into a parallel matrix job,
+  trimming redundant Rust example builds off Linux, and standardizing on
+  ``sccache`` (``tools/install_sccache.sh``) in place of ``ccache``.
 
 0.0.2 (2026-12-20)
 ------------------
