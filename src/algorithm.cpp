@@ -791,7 +791,12 @@ ReturnCode detail::AlgorithmCore::computeImpl() {
   const ReturnCode initial = enforceLimits(true);
   const bool splitEarly = m_gridRefinement > 0;
   const ReturnCode rc = finishComputation(initial);
-  if (!splitEarly || rc == ReturnCode::OK) return rc;
+  const bool positionDependent =
+      std::any_of(m_constraints.begin(), m_constraints.end(),
+                  [](const LinearConstraintPtr& c) { return c->isPositionDependent(); });
+  if (!splitEarly || positionDependent || rc == ReturnCode::OK || rc == ReturnCode::ERR_UNKNOWN ||
+      rc == ReturnCode::ERR_INVALID_INPUT)
+    return rc;
 
   // A predicted stop can disappear during jerk refinement. Retry the input
   // grid with the remaining bisection budget, retaining the best attempt.
@@ -884,10 +889,8 @@ bool detail::AlgorithmCore::refinementIsBetter(ReturnCode refined, value_type re
   }
   if (!m_data.limits_satisfied) return false;
   if (refinedDuration < coarse.duration) return true;
-  // Removing a dip must not turn an attainable duration into a target miss.
-  if (targetShorterThan(m_targetDuration, refinedDuration) &&
-      !targetShorterThan(m_targetDuration, coarse.duration))
-    return false;
+  // Removing a dip must not produce a slower trajectory that misses the target.
+  if (targetShorterThan(m_targetDuration, refinedDuration)) return false;
   return !coarse.liftedStops && !coarse.dips.empty() &&
          findVelocityDips().size() < coarse.dips.size();
 }

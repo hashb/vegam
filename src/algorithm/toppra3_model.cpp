@@ -1296,16 +1296,18 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
     const Eigen::Index col = m_colOf[g];
     if (col >= 0) m_z[col] = std::min(std::max(sp.value(g), m_lb[col]), m_ub[col]) / m_scale[col];
   }
-  ++m_lpSolves;
-  if (m_localResolve) ++m_localLpSolves;
   m_lp->options().tolerance = params.lpTolerance;
-  m_lp->options().max_correctors = 0;
   m_lp->options().abort_on_divergence = m_localResolve;
-  solver::BandedLP::Status status = m_lp->solve(m_f, m_z);
+  auto runLP = [&](int maxCorrectors) {
+    ++m_lpSolves;
+    if (m_localResolve) ++m_localLpSolves;
+    m_lp->options().max_correctors = maxCorrectors;
+    return m_lp->solve(m_f, m_z);
+  };
+  solver::BandedLP::Status status = runLP(0);
   if (status == solver::BandedLP::Status::MaxIterations) {
     // Retry once with Gondzio centrality correctors on degenerate subproblems.
-    m_lp->options().max_correctors = 2;
-    status = m_lp->solve(m_f, m_z);
+    status = runLP(2);
   }
   if (status != solver::BandedLP::Status::Optimal) {
     VEGAM_LOG_DEBUG("BandedLP failed with status " << static_cast<int>(status) << " after "

@@ -11,6 +11,8 @@
 #include <random>
 
 #include "algorithm/toppra3_core.hpp"
+#include "algorithm/toppra3_types.hpp"
+#include "solver/banded_lp.hpp"
 #include "solver/lp2d.hpp"
 
 using namespace vegam;
@@ -1271,6 +1273,142 @@ TEST(Robustness, Toppra3SharesGridBudgetAcrossForwardGridRetry) {
   solver.configure(options);
   ASSERT_EQ(solver.computePathParameterization(), ReturnCode::ERR_TARGET_DURATION);
   EXPECT_EQ(solver.refinedGrids, 1);
+}
+
+TEST(Robustness, Toppra3RetryDoesNotDropPositionDependentCap) {
+  // Position-dependent cap placed at a midpoint introduced by refineForwardGrid().
+  // Retrying on the coarser input grid must not silently drop the cap.
+  Vectors waypoints;
+  for (double q : {-0.99, 0.9, -0.28, -0.36, -0.5, -0.61, -0.5, 0.13, 0.52})
+    waypoints.push_back(Vector::Constant(1, q));
+  const auto path = splinePath(waypoints);
+  const auto velLimits = constraint::Limits(Vector::Constant(1, 2.0)).scaled([](double s) {
+    return std::abs(s - 0.3125) < 0.001 ? 0.01 : 1.0;
+  });
+  LinearConstraintPtrs cs{std::make_shared<constraint::JointVelocity>(velLimits),
+                          std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0)),
+                          std::make_shared<constraint::JointJerk>(Vector::Constant(1, 40.0))};
+  PlanOptions options = withIntervals(4);
+  options.enforcement.grid_refinements = 1;
+  options.duration = 9.3;
+  const auto result = plan(path, cs, options);
+  EXPECT_NE(result.status(), ReturnCode::OK);
+  EXPECT_EQ(result.status(), ReturnCode::ERR_TARGET_DURATION);
+  ASSERT_TRUE(result.trajectory);
+  const Vector times = result.trajectory->timesAtPathPositions(Vector::Constant(1, 0.3125));
+  EXPECT_LE(result.trajectory->evalSingle(times[0], 1).cwiseAbs().maxCoeff(), 0.021);
+}
+
+TEST(Robustness, Toppra3RetryDoesNotSuppressNonfiniteConstraintError) {
+  class NarrowNaNConstraint : public LinearConstraint {
+   public:
+    NarrowNaNConstraint() : LinearConstraint(0, 0, true, false, false) {}
+    void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>&,
+                     const Eigen::Ref<const Matrix>&, const Eigen::Ref<const Matrix>&,
+                     const Eigen::Ref<const Matrix>&, Matrix& ratios) const override {
+      ratios.setConstant(1, s.size(), 0.5);
+      for (Eigen::Index i = 0; i < s.size(); ++i)
+        if (std::abs(s[i] - 0.3125) < 0.001)
+          ratios(0, i) = std::numeric_limits<value_type>::quiet_NaN();
+    }
+
+   protected:
+    void computeParamsImpl(const GeometricPath&, const Vector&, Vectors&, Vectors&, Vectors&,
+                           Matrices&, Vectors&, Bounds&, Bounds&) const override {}
+  };
+  Vectors waypoints;
+  for (double q : {-0.99, 0.9, -0.28, -0.36, -0.5, -0.61, -0.5, 0.13, 0.52})
+    waypoints.push_back(Vector::Constant(1, q));
+  const auto path = splinePath(waypoints);
+  LinearConstraintPtrs cs{std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 2.0)),
+                          std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0)),
+                          std::make_shared<constraint::JointJerk>(Vector::Constant(1, 40.0)),
+                          std::make_shared<NarrowNaNConstraint>()};
+  PlanOptions options = withIntervals(4);
+  options.enforcement.grid_refinements = 1;
+  options.duration = 9.3;
+  const auto result = plan(path, cs, options);
+  EXPECT_EQ(result.status(), ReturnCode::ERR_UNKNOWN);
+}
+
+TEST(Robustness, Toppra3KeepsShorterTrajectoryWhenBothGridsMissTarget) {
+  Vectors waypoints;
+  for (double q : {-0.98, 0.39, -0.3, 0.55, 0.85}) waypoints.push_back(Vector::Constant(1, q));
+  const auto path = splinePath(waypoints);
+  const Vector v = Vector::Constant(1, 2), a = Vector::Constant(1, 5), j = Vector::Constant(1, 40);
+  PlanOptions options = withIntervals(4);
+  options.duration = 3.0;
+  const auto result = plan(path, limits(v, a, j), options);
+  EXPECT_EQ(result.status(), ReturnCode::ERR_TARGET_DURATION);
+  ASSERT_TRUE(result.data.minimum_duration.has_value());
+  EXPECT_LT(*result.data.minimum_duration, 3.5);
+  ASSERT_TRUE(result.trajectory);
+  EXPECT_NEAR(result.trajectory->duration(), *result.data.minimum_duration, 1e-9);
+  EXPECT_LE(worstRatio(*result.trajectory, v, a, j), 1.001);
+}
+
+TEST(Robustness, Toppra3TracksRoundoffHiddenForwardStop) {
+  struct StopModel : algorithm::Toppra3Core {
+    StopModel()
+        : Toppra3Core(
+              splinePath({Vector::Constant(1, 0.0), Vector::Constant(1, 1.0)}),
+              limits(Vector::Constant(1, 2), Vector::Constant(1, 5), Vector::Constant(1, 40))) {
+      setEndpointRefinement(0);
+      setIntervals(4);
+      initialize();
+    }
+    using Toppra3Core::initializeWarmStart;
+    using Toppra3Core::m_data;
+    using Toppra3Core::m_liftedStops;
+    using Toppra3Core::m_N;
+    using Toppra3Core::m_previousA;
+    using Toppra3Core::m_previousX;
+    using Toppra3Core::m_solveIndex;
+    using Toppra3Core::m_xUpperAtGridpoints;
+    using Toppra3Core::prepareRefinementModel;
+  };
+  StopModel model;
+  ASSERT_EQ(model.prepareRefinementModel(), ReturnCode::OK);
+  const Eigen::Index N1 = model.m_N + 1;
+  const Eigen::Index k = model.m_N / 2;
+  model.m_solveIndex = 1;
+  model.m_previousX = Vector::Ones(N1);
+  model.m_previousA = Vector::Zero(N1);
+  model.m_xUpperAtGridpoints = Vector::Constant(N1, 4.0);
+  model.m_data.path_velocities_squared = Vector::Ones(N1);
+  model.m_data.path_velocities_squared[k] = 1e-16;
+  Vector xbest, abest;
+  model.initializeWarmStart(xbest, abest);
+  EXPECT_NE(std::find(model.m_liftedStops.begin(), model.m_liftedStops.end(), k),
+            model.m_liftedStops.end());
+}
+
+TEST(Robustness, Toppra3LpCountersIncludeMaxIterationsRetry) {
+  struct RetryCounterModel : algorithm::Toppra3Core {
+    RetryCounterModel()
+        : Toppra3Core(
+              splinePath({Vector::Constant(1, 0.0), Vector::Constant(1, 1.0)}),
+              limits(Vector::Constant(1, 2), Vector::Constant(1, 5), Vector::Constant(1, 40))) {
+      setEndpointRefinement(0);
+      setIntervals(10);
+      initialize();
+    }
+    using Toppra3Core::m_lp;
+    using Toppra3Core::m_N;
+    using Toppra3Core::prepareRefinementModel;
+    using Toppra3Core::solveSubproblem;
+    using Toppra3Core::SubproblemParams;
+  };
+  RetryCounterModel model;
+  ASSERT_EQ(model.prepareRefinementModel(), ReturnCode::OK);
+  Vector x = Vector::Ones(model.m_N + 1), a = Vector::Zero(model.m_N + 1), xn, an;
+  x[0] = 0;
+  x[model.m_N] = 0;
+  model.m_lp->options().max_iterations = 1;
+  (void)model.solveSubproblem(
+      x, a, RetryCounterModel::SubproblemParams{0.5, 1.0, 0.5, 1.0, /*elastic=*/false, 1e-9}, xn,
+      an);
+  EXPECT_EQ(model.lpSolves(), 2u);
 }
 
 TEST(Robustness, Toppra3RefinesNearStopsAfterWarmStarting) {

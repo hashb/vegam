@@ -595,9 +595,13 @@ void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest,
       if (useVel) {
         // The velocity-only start can hide a stop in the forward profile.
         // Keep its location for a possible local split after verification.
-        if (anyDropped)
-          for (Eigen::Index k = 1; k < N; ++k)
-            if (xClamp[k] == 0 && xVel[k] > 0) m_liftedStops.push_back(k);
+        if (anyDropped) {
+          const value_type stop = ToppraCore::velocityDipThreshold();
+          for (Eigen::Index k = 1; k < N; ++k) {
+            const value_type around = std::min(xClamp[k - 1], xClamp[k + 1]);
+            if (xClamp[k] <= stop * around && xVel[k] > xClamp[k]) m_liftedStops.push_back(k);
+          }
+        }
         xbest = std::move(xVel);
         abest = std::move(aVel);
         if (initViolations) *initViolations = std::move(velViol);
