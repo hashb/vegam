@@ -25,6 +25,9 @@ class BandedLP {
 
   void reset(Eigen::Index n);
 
+  /// Set native variable box bounds `lb[j] <= x[j] <= ub[j]` for `0 <= j < n`.
+  void setVariableBounds(const Vector& lb, const Vector& ub);
+
   /// Add `sum_{w < kWidth} coefs[w] * x[start + w] <= rhs` (out-of-range entries must be 0).
   void addRow(Eigen::Index start, const value_type* coefs, value_type rhs);
 
@@ -34,6 +37,7 @@ class BandedLP {
 
   Eigen::Index nbRows() const { return static_cast<Eigen::Index>(m_rows.size()); }
   Eigen::Index nbAbsoluteCosts() const { return static_cast<Eigen::Index>(m_absCosts.size()); }
+  bool hasVariableBounds() const { return m_hasBounds; }
 
   struct WarmStart {
     Vector x, s, y;
@@ -73,9 +77,12 @@ class BandedLP {
     Eigen::Index start;
     std::array<value_type, kCostWidth> coef;
     value_type target, weight;
+    int width;
   };
   std::vector<Row> m_rows;
   std::vector<AbsoluteCost> m_absCosts;
+  Vector m_lb, m_ub;
+  bool m_hasBounds = false;
   std::vector<value_type> m_absInvDiag, m_absOff, m_absRatio;
   std::vector<Eigen::Index> m_groupBegin, m_next;
   std::vector<value_type> m_a[kWidth];  // SoA rows grouped by start column

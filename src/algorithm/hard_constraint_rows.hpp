@@ -31,16 +31,12 @@ class HardConstraintRows {
     const Eigen::Index n = scale.size();
     lower_.resize(n);
     upper_.resize(n);
-    const Coefficients up{1, 0, 0, 0}, down{-1, 0, 0, 0};
     for (Eigen::Index col = 0; col < n; ++col) {
       const value_type invS = 1.0 / scale[col];
-      const value_type lo = lower[col] * invS;
-      const value_type hi = upper[col] * invS;
-      lower_[col] = lo;
-      upper_[col] = hi;
-      lp_->addRow(col, up.data(), hi);
-      lp_->addRow(col, down.data(), -lo);
+      lower_[col] = lower[col] * invS;
+      upper_[col] = upper[col] * invS;
     }
+    lp_->setVariableBounds(lower_, upper_);
     for (auto& bucket : buckets_) bucket.clear();
     start_ = -1;
   }
@@ -62,8 +58,18 @@ class HardConstraintRows {
                      int key) {
     if (start != start_) openGroup(start);
     auto& bucket = buckets_[static_cast<std::size_t>(key)];
-    if (bucket.empty() || slack < bucket[bestIdx_[static_cast<std::size_t>(key)]].slack)
+    if (bucket.empty()) {
+      bestIdx_[static_cast<std::size_t>(key)] = 0;
+      bucket.push_back({a, rhs, slack});
+      return;
+    }
+    const Row& best = bucket[bestIdx_[static_cast<std::size_t>(key)]];
+    if (slack < best.slack) {
       bestIdx_[static_cast<std::size_t>(key)] = bucket.size();
+      bucket.push_back({a, rhs, slack});
+      return;
+    }
+    if (implies(best, a, rhs, slack)) return;
     bucket.push_back({a, rhs, slack});
   }
 
@@ -156,6 +162,20 @@ class HardConstraintRows {
     bestIdx_.fill(0);
   }
 
+  struct Row {
+    Coefficients a;
+    value_type rhs, slack;
+  };
+
+  bool implies(const Row& kept, const Coefficients& a, value_type rhs, value_type slack) const {
+    const value_type s =
+        std::abs(a[0] - kept.a[0]) * half_[0] + std::abs(a[1] - kept.a[1]) * half_[1] +
+        std::abs(a[2] - kept.a[2]) * half_[2] + std::abs(a[3] - kept.a[3]) * half_[3];
+    const value_type mag =
+        std::abs(kept.rhs) + std::abs(rhs) + std::abs(kept.slack) + std::abs(slack) + s;
+    return (slack - kept.slack) - s > 1e-8 * (1 + mag);
+  }
+
   void addToCurrent(const Coefficients& a, value_type rhs) {
     int axis = 0;
     value_type maxa = std::abs(a[0]);
@@ -170,15 +190,20 @@ class HardConstraintRows {
         rhs - (a[0] * mid_[0] + a[1] * mid_[1] + a[2] * mid_[2] + a[3] * mid_[3]);
     const int key = 2 * axis + (a[axis] < 0);
     auto& bucket = buckets_[static_cast<std::size_t>(key)];
-    if (bucket.empty() || slack < bucket[bestIdx_[static_cast<std::size_t>(key)]].slack)
+    if (bucket.empty()) {
+      bestIdx_[static_cast<std::size_t>(key)] = 0;
+      bucket.push_back({a, rhs, slack});
+      return;
+    }
+    const Row& best = bucket[bestIdx_[static_cast<std::size_t>(key)]];
+    if (slack < best.slack) {
       bestIdx_[static_cast<std::size_t>(key)] = bucket.size();
+      bucket.push_back({a, rhs, slack});
+      return;
+    }
+    if (implies(best, a, rhs, slack)) return;
     bucket.push_back({a, rhs, slack});
   }
-
-  struct Row {
-    Coefficients a;
-    value_type rhs, slack;
-  };
 
   solver::BandedLP* lp_ = nullptr;
   Vector lower_, upper_;

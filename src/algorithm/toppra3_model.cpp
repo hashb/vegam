@@ -1136,11 +1136,11 @@ void Toppra3Core::addThirdOrderRows(Subproblem& sp, Eigen::Index k, const Sample
 void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight) {
   const Eigen::Index N = sp.N;
   auto addVariation = [&](Eigen::Index g0, const std::array<value_type, 6>& c, value_type c0,
-                          value_type w) {
+                          value_type w, int width) {
     std::array<value_type, 6> coef{};
     Eigen::Index start = -1;
     value_type maxabs = 0;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < width; ++i) {
       const Eigen::Index col = g0 + i < 2 * (N + 1) ? m_colOf[g0 + i] : -1;
       if (col < 0 || c[i] == 0) continue;
       if (start < 0) start = col;
@@ -1148,8 +1148,8 @@ void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight)
       maxabs = std::max(maxabs, std::abs(coef[col - start]));
     }
     if (start < 0 || maxabs == 0 || w <= 0) return;
-    for (value_type& v : coef) v /= maxabs;
-    m_lp->addAbsoluteCost(start, coef.data(), -c0 / maxabs, weight * w * maxabs, 6);
+    for (int i = 0; i < width; ++i) coef[i] /= maxabs;
+    m_lp->addAbsoluteCost(start, coef.data(), -c0 / maxabs, weight * w * maxabs, width);
   };
   auto intervalFree = [&](Eigen::Index k) {
     return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
@@ -1164,16 +1164,16 @@ void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight)
     if (k > 0) {
       const auto& pe = m_pathJerkEnd[ku - 1];
       addVariation(2 * (k - 1), {-pe[0], -pe[1], ms[0] - pe[2], ms[1] - pe[3], ms[2], ms[3]},
-                   ms[4] - pe[4], sp.wj * m_jerkWeight[k]);
+                   ms[4] - pe[4], sp.wj * m_jerkWeight[k], 6);
     }
     if (!freeK) continue;
     const auto& me = m_pathJerkEnd[ku];
     addVariation(2 * k, {me[0] - ms[0], me[1] - ms[1], me[2] - ms[2], me[3] - ms[3], 0, 0},
                  me[4] - ms[4],
-                 sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]));
+                 sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]), 4);
     const auto& mr = m_ripple[ku];
     addVariation(2 * k, {mr[0], mr[1], mr[2], mr[3], 0, 0}, mr[4],
-                 sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8);
+                 sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8, 4);
   }
 }
 

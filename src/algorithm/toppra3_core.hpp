@@ -74,11 +74,14 @@ class Toppra3Core : public ToppraCore {
   ReturnCode refine() override;
   ReturnCode refineImpl(bool allowLocal);
   struct RefinementState;
-  void initializeWarmStart(Vector& xbest, Vector& abest) const;
+  void initializeWarmStart(Vector& xbest, Vector& abest,
+                           std::vector<value_type>* initViolations = nullptr,
+                           value_type* initThirdOrderViolation = nullptr) const;
   ReturnCode runContinuationPhase(RefinementState& st, value_type tolV, value_type tolT);
   ReturnCode runOptimizationPhase(RefinementState& st, value_type tolV, value_type tolT);
   bool restrictToChanges(const Vector& x, const Vector& a,
-                         value_type* thirdOrderViolation = nullptr);
+                         value_type* thirdOrderViolation = nullptr,
+                         const std::vector<value_type>* precomputedViolations = nullptr);
   bool handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) override;
   value_type duration(const Vector& x, const Vector& a) const;
   value_type objective(const Vector& x, const Vector& a) const;

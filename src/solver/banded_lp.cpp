@@ -92,11 +92,13 @@ inline void preparePredictorLoop(Eigen::Index m, const value_type* VEGAM_RESTRIC
 
 inline void affineStepLoop(Eigen::Index m, const value_type* VEGAM_RESTRICT Adxd,
                            const value_type* VEGAM_RESTRICT rpd,
-                           const value_type* VEGAM_RESTRICT Dd, const value_type* VEGAM_RESTRICT sd,
-                           const value_type* VEGAM_RESTRICT yd, value_type* VEGAM_RESTRICT dyd,
-                           value_type* VEGAM_RESTRICT dsd, value_type& ap_aff, value_type& ad_aff,
-                           value_type& S1, value_type& S2, value_type& S3) {
-  Lanes ap_l(infty), ad_l(infty), S1_l(0), S2_l(0), S3_l(0);
+                           const value_type* VEGAM_RESTRICT sd, const value_type* VEGAM_RESTRICT yd,
+                           value_type* VEGAM_RESTRICT dyd, value_type* VEGAM_RESTRICT dsd,
+                           value_type& ap_aff, value_type& ad_aff, value_type& S1, value_type& S2,
+                           value_type& S3) {
+  // Single division q = (Adx + rp) / s gives ds = -axr, dy = y * (q - 1),
+  // ap_aff = min(1, 1 / max(1, max q)), ad_aff = min(1, 1 / (1 - min(0, min q))).
+  Lanes qmax_l(1.0), qmin_l(0.0), S1_l(0), S2_l(0), S3_l(0);
   Eigen::Index i = 0;
   for (; i + kLanes <= m; i += kLanes) {
 #pragma omp simd
@@ -104,13 +106,13 @@ inline void affineStepLoop(Eigen::Index m, const value_type* VEGAM_RESTRICT Adxd
       const Eigen::Index k = i + l;
       const value_type axr = Adxd[k] + rpd[k];
       const value_type si = sd[k], yi = yd[k];
-      const value_type dy = Dd[k] * axr - yi;
-      // A dx + ds = -rp in both Newton systems; avoids division by y and cancellation.
+      const value_type q = axr / si;
+      const value_type dy = yi * (q - 1.0);
       const value_type ds = -axr;
       dyd[k] = dy;
       dsd[k] = ds;
-      ap_l[l] = std::min(ap_l[l], stepBound(si, ds));
-      ad_l[l] = std::min(ad_l[l], stepBound(yi, dy));
+      qmax_l[l] = std::max(qmax_l[l], q);
+      qmin_l[l] = std::min(qmin_l[l], q);
       S1_l[l] += ds * yi;
       S2_l[l] += si * dy;
       S3_l[l] += ds * dy;
@@ -119,18 +121,21 @@ inline void affineStepLoop(Eigen::Index m, const value_type* VEGAM_RESTRICT Adxd
   for (; i < m; ++i) {
     const value_type axr = Adxd[i] + rpd[i];
     const value_type si = sd[i], yi = yd[i];
-    const value_type dy = Dd[i] * axr - yi;
+    const value_type q = axr / si;
+    const value_type dy = yi * (q - 1.0);
     const value_type ds = -axr;
     dyd[i] = dy;
     dsd[i] = ds;
-    ap_l[0] = std::min(ap_l[0], stepBound(si, ds));
-    ad_l[0] = std::min(ad_l[0], stepBound(yi, dy));
+    qmax_l[0] = std::max(qmax_l[0], q);
+    qmin_l[0] = std::min(qmin_l[0], q);
     S1_l[0] += ds * yi;
     S2_l[0] += si * dy;
     S3_l[0] += ds * dy;
   }
-  ap_aff = std::min(1.0, ap_l.min());
-  ad_aff = std::min(1.0, ad_l.min());
+  const value_type qmax = qmax_l.max();
+  const value_type qmin = qmin_l.min();
+  ap_aff = qmax > 1.0 ? 1.0 / qmax : 1.0;
+  ad_aff = qmin < 0.0 ? 1.0 / (1.0 - qmin) : 1.0;
   S1 = S1_l.sum();
   S2 = S2_l.sum();
   S3 = S3_l.sum();
@@ -269,6 +274,16 @@ void BandedLP::reset(Eigen::Index n) {
   m_n = n;
   m_rows.clear();
   m_absCosts.clear();
+  m_hasBounds = false;
+}
+
+void BandedLP::setVariableBounds(const Vector& lb, const Vector& ub) {
+  if (lb.size() != m_n || ub.size() != m_n || !lb.allFinite() || !ub.allFinite() ||
+      !(lb.array() <= ub.array()).all())
+    throw std::invalid_argument("BandedLP: invalid variable bounds.");
+  m_lb = lb;
+  m_ub = ub;
+  m_hasBounds = m_n > 0;
 }
 
 void BandedLP::addAbsoluteCost(Eigen::Index start, const value_type* coefs, value_type target,
@@ -280,7 +295,7 @@ void BandedLP::addAbsoluteCost(Eigen::Index start, const value_type* coefs, valu
   const Eigen::Index nn = nbInternalVars();
   const Eigen::Index s = std::min(start, nn - B);
   const Eigen::Index offset = start - s;
-  AbsoluteCost cost{s, {}, target, weight};
+  AbsoluteCost cost{s, {}, target, weight, B};
   for (int w = 0; w < B; ++w) {
     const Eigen::Index src = w - offset;
     const value_type c = (src >= 0 && src < width) ? coefs[src] : 0.0;
@@ -288,6 +303,7 @@ void BandedLP::addAbsoluteCost(Eigen::Index start, const value_type* coefs, valu
       throw std::invalid_argument("BandedLP: non-finite absolute-value cost coefficient.");
     cost.coef[w] = c;
   }
+  cost.width = (cost.coef[4] == 0 && cost.coef[5] == 0) ? W : B;
   m_absCosts.push_back(cost);
 }
 
@@ -391,13 +407,15 @@ void BandedLP::groupRows() {
   const Eigen::Index nn = nbInternalVars();
   const Eigen::Index m = nbRows();
   const Eigen::Index K = nbAbsoluteCosts();
+  const Eigen::Index mBase = m + 2 * K;
+  const Eigen::Index mTotal = mBase + (m_hasBounds ? 2 * m_n : 0);
   const Eigen::Index groups = nn - W + 1;
   m_groupBegin.assign(groups + 1, 0);
   for (const Row& row : m_rows) ++m_groupBegin[row.start + 1];
   for (Eigen::Index g = 0; g < groups; ++g) m_groupBegin[g + 1] += m_groupBegin[g];
   m_next.assign(m_groupBegin.begin(), m_groupBegin.end() - 1);
   for (int w = 0; w < W; ++w) m_a[w].resize(m);
-  m_b.resize(m + 2 * K);
+  m_b.resize(mTotal);
   for (const Row& row : m_rows) {
     const Eigen::Index dst = m_next[row.start]++;
     for (int w = 0; w < W; ++w) m_a[w][dst] = row.coef[w];
@@ -408,13 +426,24 @@ void BandedLP::groupRows() {
     m_b[m + 2 * k] = m_absCosts[k].target;
     m_b[m + 2 * k + 1] = -m_absCosts[k].target;
   }
+  if (m_hasBounds) {
+    value_type* bd = m_b.data() + mBase;
+    const value_type* lbd = m_lb.data();
+    const value_type* ubd = m_ub.data();
+#pragma omp simd
+    for (Eigen::Index j = 0; j < m_n; ++j) {
+      bd[j] = ubd[j];
+      bd[m_n + j] = -lbd[j];
+    }
+  }
 }
 
 void BandedLP::multiply(const Vector& x, Vector& out) const {
   const Eigen::Index m = nbRows();
   const Eigen::Index K = nbAbsoluteCosts();
+  const Eigen::Index mBase = m + 2 * K;
   const Eigen::Index nn = nbInternalVars();
-  out.resize(m + 2 * K);
+  out.resize(mBase + (m_hasBounds ? 2 * m_n : 0));
   const value_type *a0 = m_a[0].data(), *a1 = m_a[1].data(), *a2 = m_a[2].data(),
                    *a3 = m_a[3].data();
   const value_type* xd = x.data();
@@ -425,13 +454,26 @@ void BandedLP::multiply(const Vector& x, Vector& out) const {
     if (r0 != r1) multiplyGroups(a0, a1, a2, a3, xd, o, s, r0, r1);
   }
   for (Eigen::Index k = 0; k < K; ++k) {
-    const value_type* c = m_absCosts[k].coef.data();
-    const value_type* xs = xd + m_absCosts[k].start;
+    const AbsoluteCost& ac = m_absCosts[k];
+    const value_type* c = ac.coef.data();
+    const value_type* xs = xd + ac.start;
     value_type v = 0;
-    for (int w = 0; w < B; ++w) v += c[w] * xs[w];
+    if (ac.width == W)
+      v = c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2] + c[3] * xs[3];
+    else
+      v = (c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2]) +
+          (c[3] * xs[3] + c[4] * xs[4] + c[5] * xs[5]);
     const value_type t = xd[nn + k];
     o[m + 2 * k] = v - t;
     o[m + 2 * k + 1] = -v - t;
+  }
+  if (m_hasBounds) {
+    value_type* ob = o + mBase;
+#pragma omp simd
+    for (Eigen::Index j = 0; j < m_n; ++j) {
+      ob[j] = xd[j];
+      ob[m_n + j] = -xd[j];
+    }
   }
 }
 
@@ -439,6 +481,7 @@ void BandedLP::multiplyTransposed(const Vector& y, Vector& out) const {
   const Eigen::Index nn = nbInternalVars();
   const Eigen::Index m = nbRows();
   const Eigen::Index K = nbAbsoluteCosts();
+  const Eigen::Index mBase = m + 2 * K;
   out.setZero(nn + K);
   const value_type *a0 = m_a[0].data(), *a1 = m_a[1].data(), *a2 = m_a[2].data(),
                    *a3 = m_a[3].data();
@@ -450,12 +493,22 @@ void BandedLP::multiplyTransposed(const Vector& y, Vector& out) const {
     if (r0 != r1) multiplyTransposedGroup(a0, a1, a2, a3, yd, o, s, r0, r1);
   }
   for (Eigen::Index k = 0; k < K; ++k) {
-    const value_type* c = m_absCosts[k].coef.data();
-    value_type* os = o + m_absCosts[k].start;
+    const AbsoluteCost& ac = m_absCosts[k];
+    const value_type* c = ac.coef.data();
+    value_type* os = o + ac.start;
     const value_type y1 = yd[m + 2 * k], y2 = yd[m + 2 * k + 1];
     const value_type diff = y1 - y2;
-    for (int w = 0; w < B; ++w) os[w] += c[w] * diff;
+    if (ac.width == W) {
+      for (int w = 0; w < W; ++w) os[w] += c[w] * diff;
+    } else {
+      for (int w = 0; w < B; ++w) os[w] += c[w] * diff;
+    }
     o[nn + k] = -(y1 + y2);
+  }
+  if (m_hasBounds) {
+    const value_type* yb = yd + mBase;
+#pragma omp simd
+    for (Eigen::Index j = 0; j < m_n; ++j) o[j] += yb[j] - yb[m_n + j];
   }
 }
 
@@ -493,19 +546,39 @@ bool BandedLP::factorNormalMatrixT(const Vector& d, const Vector& tmp, Vector& r
       m_absOff[k] = off;
       m_absRatio[k] = off * invSum;
       const value_type weight = 4 * d1 * (d2 * invSum);
-      const value_type* c = m_absCosts[k].coef.data();
-      const Eigen::Index st = m_absCosts[k].start;
+      const AbsoluteCost& ac = m_absCosts[k];
+      const value_type* c = ac.coef.data();
+      const Eigen::Index st = ac.start;
       value_type* L = m_L.data() + st * B;
       const value_type t1 = tmpd[m + 2 * k], t2 = tmpd[m + 2 * k + 1];
       const value_type diff = t1 - t2;
       value_type* rk = rhss + st;
-      for (int i = 0; i < B; ++i) {
-        rk[i] += c[i] * diff;
-        if (c[i] == 0) continue;
-        const value_type wi = weight * c[i];
-        for (int j = 0; j <= i; ++j) L[i * B + (i - j)] += wi * c[j];
+      if (ac.width == W) {
+        for (int i = 0; i < W; ++i) {
+          rk[i] += c[i] * diff;
+          if (c[i] == 0) continue;
+          const value_type wi = weight * c[i];
+          for (int j = 0; j <= i; ++j) L[i * B + (i - j)] += wi * c[j];
+        }
+      } else {
+        for (int i = 0; i < B; ++i) {
+          rk[i] += c[i] * diff;
+          if (c[i] == 0) continue;
+          const value_type wi = weight * c[i];
+          for (int j = 0; j <= i; ++j) L[i * B + (i - j)] += wi * c[j];
+        }
       }
       rhss[nn + k] = -(t1 + t2);
+    }
+  }
+  if (m_hasBounds) {
+    const Eigen::Index mBase = nbRows() + 2 * nbAbsoluteCosts();
+    const value_type* db = dd + mBase;
+    const value_type* tb = tmpd + mBase;
+#pragma omp simd
+    for (Eigen::Index j = 0; j < m_n; ++j) {
+      Ld[j * Band] += db[j] + db[m_n + j];
+      rhss[j] += tb[j] - tb[m_n + j];
     }
   }
   value_type max_diag = 0;
@@ -603,10 +676,15 @@ void BandedLP::solveNormalT(Vector& rhs) {
     // Block elimination of the auxiliary variables of the absolute-value
     // costs (see factorNormalMatrix).
     for (Eigen::Index k = 0; k < K; ++k) {
-      const value_type* c = m_absCosts[k].coef.data();
-      value_type* rk = r + m_absCosts[k].start;
+      const AbsoluteCost& ac = m_absCosts[k];
+      const value_type* c = ac.coef.data();
+      value_type* rk = r + ac.start;
       const value_type g = m_absRatio[k] * r[nn + k];
-      for (int w = 0; w < B; ++w) rk[w] -= g * c[w];
+      if (ac.width == W) {
+        for (int w = 0; w < W; ++w) rk[w] -= g * c[w];
+      } else {
+        for (int w = 0; w < B; ++w) rk[w] -= g * c[w];
+      }
     }
   }
   constexpr int Sub = Band - 1;
@@ -683,10 +761,15 @@ void BandedLP::solveNormalT(Vector& rhs) {
   if constexpr (Band == B) {
     const Eigen::Index K = nbAbsoluteCosts();
     for (Eigen::Index k = 0; k < K; ++k) {
-      const value_type* c = m_absCosts[k].coef.data();
-      const value_type* xs = r + m_absCosts[k].start;
+      const AbsoluteCost& ac = m_absCosts[k];
+      const value_type* c = ac.coef.data();
+      const value_type* xs = r + ac.start;
       value_type v = 0;
-      for (int w = 0; w < B; ++w) v += c[w] * xs[w];
+      if (ac.width == W)
+        v = c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2] + c[3] * xs[3];
+      else
+        v = (c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2]) +
+            (c[3] * xs[3] + c[4] * xs[4] + c[5] * xs[5]);
       r[nn + k] = (r[nn + k] - m_absOff[k] * v) * m_absInvDiag[k];
     }
   }
@@ -720,8 +803,9 @@ void BandedLP::fusedCorrectorRhsMultiplyTransposed(value_type smu, Vector& out) 
       fusedCorrectorRhsGroup(a0, a1, a2, a3, dsd, dyd, sd, yd, tmpd, zd, o, smu, s, r0, r1);
   }
   for (Eigen::Index k = 0; k < K; ++k) {
-    const value_type* c = m_absCosts[k].coef.data();
-    value_type* os = o + m_absCosts[k].start;
+    const AbsoluteCost& ac = m_absCosts[k];
+    const value_type* c = ac.coef.data();
+    value_type* os = o + ac.start;
     const Eigen::Index i1 = m + 2 * k, i2 = i1 + 1;
     const value_type c1 = (dsd[i1] * dyd[i1] - smu) / sd[i1];
     const value_type c2 = (dsd[i2] * dyd[i2] - smu) / sd[i2];
@@ -729,8 +813,24 @@ void BandedLP::fusedCorrectorRhsMultiplyTransposed(value_type smu, Vector& out) 
     zd[i2] = yd[i2] + c2;
     const value_type tm1 = tmpd[i1] - c1, tm2 = tmpd[i2] - c2;
     const value_type diff = tm1 - tm2;
-    for (int w = 0; w < B; ++w) os[w] += c[w] * diff;
+    if (ac.width == W) {
+      for (int w = 0; w < W; ++w) os[w] += c[w] * diff;
+    } else {
+      for (int w = 0; w < B; ++w) os[w] += c[w] * diff;
+    }
     o[nn + k] = -(tm1 + tm2);
+  }
+  if (m_hasBounds) {
+    const Eigen::Index mBase = m + 2 * K;
+#pragma omp simd
+    for (Eigen::Index j = 0; j < m_n; ++j) {
+      const Eigen::Index iu = mBase + j, il = iu + m_n;
+      const value_type cu = (dsd[iu] * dyd[iu] - smu) / sd[iu];
+      const value_type cl = (dsd[il] * dyd[il] - smu) / sd[il];
+      zd[iu] = yd[iu] + cu;
+      zd[il] = yd[il] + cl;
+      o[j] += (tmpd[iu] - cu) - (tmpd[il] - cl);
+    }
   }
 }
 
@@ -784,7 +884,7 @@ void BandedLP::improveCentrality(value_type mu, value_type sigma, value_type& ap
 
 BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* warm) {
   const Eigen::Index K = nbAbsoluteCosts();
-  const Eigen::Index m = nbRows() + 2 * K;
+  const Eigen::Index m = nbRows() + 2 * K + (m_hasBounds ? 2 * m_n : 0);
   m_iterations = 0;
   if (m_n == 0) return Status::Optimal;
   if (m == 0) return Status::NumericalFailure;
@@ -843,10 +943,16 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
     }
   } else {
     m_s = (b - m_Ax).cwiseMax(1e-2);
-    m_y.setOnes(m);
+    m_y.resize(m);
+    const Eigen::Index mRows = nbRows();
+    const Eigen::Index mBase = mRows + 2 * K;
+    for (Eigen::Index i = 0; i < mRows; ++i)
+      m_y[i] = std::min<value_type>(1.0, std::max<value_type>(1e-3, 0.1 / m_s[i]));
+    for (Eigen::Index i = mBase; i < m; ++i)
+      m_y[i] = std::min<value_type>(1.0, std::max<value_type>(1e-3, 0.1 / m_s[i]));
     // Start with y1 = y2 = w / 2 so y1 + y2 = w holds from iteration 0.
     for (Eigen::Index k = 0; k < K; ++k)
-      m_y[nbRows() + 2 * k] = m_y[nbRows() + 2 * k + 1] = 0.5 * m_absCosts[k].weight;
+      m_y[mRows + 2 * k] = m_y[mRows + 2 * k + 1] = 0.5 * m_absCosts[k].weight;
   }
   const value_type bnorm = b.cwiseAbs().maxCoeff();
   const value_type fnorm = f.cwiseAbs().maxCoeff();
@@ -956,7 +1062,7 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
     }
     multiply(m_dx, m_Adx);
     value_type ap_aff, ad_aff, S1, S2, S3;
-    affineStepLoop(m, m_Adx.data(), rpd, Dd, sd, yd, dyd, dsd, ap_aff, ad_aff, S1, S2, S3);
+    affineStepLoop(m, m_Adx.data(), rpd, sd, yd, dyd, dsd, ap_aff, ad_aff, S1, S2, S3);
     const value_type mu_aff = (gap + ap_aff * S1 + ad_aff * S2 + ap_aff * ad_aff * S3) / m;
     const value_type mu_ratio = mu > 0 ? std::min(1.0, std::max(0.0, mu_aff / mu)) : 0.0;
     const value_type sigma = mu_ratio * mu_ratio * mu_ratio;
