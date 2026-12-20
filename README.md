@@ -55,14 +55,14 @@ Python 3.10+ on Linux (x86-64 and aarch64), macOS (Apple silicon), and Windows
 (x86-64).
 
 ```bash
-pip install pyvegam
+uv pip install pyvegam
 ```
 
 To build the Python module from a checkout, you need only a C++17 compiler;
 CMake, Ninja, Eigen, and nanobind are downloaded when they are not installed.
 
 ```bash
-pip install .
+uv pip install .
 ```
 
 To build the C++ library and tests with CMake, run

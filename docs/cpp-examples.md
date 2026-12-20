@@ -54,7 +54,7 @@ Pinocchio and layer three constraint sets:
 
 ### Python
 
-Install Pinocchio (`pip install pin`) and run
+Install Pinocchio (`uv pip install pin`) and run
 `python examples/ur5e_pinocchio.py` (pass `--plot` to display the normalized
 limit curves):
 

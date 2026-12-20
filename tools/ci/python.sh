@@ -19,10 +19,11 @@
 # shellcheck source-path=SCRIPTDIR source=common.sh
 source "$(dirname "$0")/common.sh"
 
-python=${PYTHON:-python}
+python=${PYTHON:-$(command -v python || command -v python3 || echo python)}
 
 cmd_test() {
-  run "$python" -m pip install -Cbuild-dir="${BUILD_DIR:-build}" .
+  run uv pip install --python "$(python_executable "$python")" --reinstall-package pyvegam \
+    -Cbuild-dir="${BUILD_DIR:-build}" .
   run "$python" -m pytest tests/python
 }
 
@@ -31,25 +32,26 @@ cmd_types() {
 }
 
 cmd_sdist() {
+  local py
+  py=$(python_executable "$python")
   rm -f dist/pyvegam-*.tar.gz
-  if command -v pipx >/dev/null; then
-    run pipx run build --sdist
-  else
-    run "$python" -m build --sdist
-  fi
+  run uv build --sdist --python "$py"
   local sdist venv=$tmp/sdist-venv
   sdist=$(echo dist/pyvegam-*.tar.gz)
   rm -rf "$venv" "$tmp"/pyvegam-*/
-  run "$python" -m venv "$venv"
-  run "$venv/bin/pip" install "$sdist" pytest scipy
+  run uv venv --python "$py" "$venv"
+  local venv_python=$venv/bin/python
+  [ -x "$venv_python" ] || venv_python=$venv/Scripts/python.exe
+  run uv pip install --python "$venv_python" --reinstall-package pyvegam "$sdist" pytest scipy
   run tar xzf "$sdist" -C "$tmp"
   # From outside the checkout, so that the tests import the installed package.
-  (cd "$tmp" && run env VEGAM_ALLOW_STALE_EXTENSION=1 "$venv/bin/python" -m pytest \
+  (cd "$tmp" && run env VEGAM_ALLOW_STALE_EXTENSION=1 "$venv_python" -m pytest \
     "$tmp/$(basename "$sdist" .tar.gz)/tests/python" -q -p no:cacheprovider)
 }
 
 cmd_docs() {
-  run "$python" -m pip install . -r docs/requirements.txt
+  run uv pip install --python "$(python_executable "$python")" --reinstall-package pyvegam \
+    . -r docs/requirements.txt
   run "$python" -m sphinx -W --keep-going -b html docs docs/_build/html
 }
 

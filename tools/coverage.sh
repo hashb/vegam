@@ -2,7 +2,7 @@
 # Line coverage of the C++ library (src, include, bindings) by the C++ and
 # Python tests, and of the Python package by the Python tests.
 # Usage: tools/coverage.sh [OUTPUT_DIR]   (default: coverage)
-# Needs CMake, Ninja, GCC and, in the active Python environment, gcovr,
+# Needs CMake, Ninja, GCC, uv and, in the active Python environment, gcovr,
 # pytest, pytest-cov, scipy, nanobind and scikit-build-core. Installs the
 # Python package (built with coverage) into that environment. Writes the
 # reports to OUTPUT_DIR: cpp/index.html, cpp.xml, python/index.html and
@@ -20,8 +20,9 @@ find "$build" -name '*.gcda' -delete
 ctest --test-dir "$build/cpp" --output-on-failure --parallel 4
 
 # The installed extension writes its counts next to its objects in $build/python.
-CXX=g++ python -m pip install "$root" --no-build-isolation --quiet -Cbuild-dir="$build/python" \
-  -Ccmake.build-type=Debug -Ccmake.define.CMAKE_CXX_FLAGS=--coverage
+python_exe=$(python -c 'import sys; sys.stdout.write(sys.executable)')
+CXX=g++ uv pip install --python "$python_exe" "$root" --no-build-isolation --reinstall-package pyvegam \
+  --quiet -Cbuild-dir="$build/python" -Ccmake.build-type=Debug -Ccmake.define.CMAKE_CXX_FLAGS=--coverage
 (cd "$root" && python -m pytest tests/python -q -p no:cacheprovider --cov=vegam \
   --cov-report=html:"$out/python" --cov-report=xml:"$out/python.xml" --cov-report=term)
 

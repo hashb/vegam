@@ -1,9 +1,9 @@
 """Refuse to test a stale build of the C++ core.
 
-An editable install (``pip install -e .``) imports the extension that was
+An editable install (``uv pip install -e .``) imports the extension that was
 built at install time: after a change to the C++ sources, the Python tests
 would silently test the previous code. Rebuild it with
-``pip install -e . --no-build-isolation`` (or install with
+``uv pip install -e . --no-build-isolation`` (or install with
 ``-Ceditable.rebuild=true`` to rebuild on import), or set
 ``VEGAM_ALLOW_STALE_EXTENSION=1`` to test it anyway.
 """
@@ -29,15 +29,32 @@ def _newest_source():
     return newest
 
 
+def _extension_timestamp(extension: pathlib.Path) -> float:
+    """Return when ``extension`` was built or installed.
+
+    uv deduplicates identical wheel files in its cache and preserves their
+    original mtime when installing them into site-packages, so a fresh install
+    whose compiled binary matches a cached build can carry an older mtime on
+    the extension than a newly checked-out source tree. ``RECORD`` in the
+    sibling ``pyvegam-*.dist-info`` directory is written on every install, so
+    taking the newer of the two catches stale builds without false positives
+    under uv.
+    """
+    mtime = extension.stat().st_mtime
+    for record in extension.parent.parent.glob("pyvegam-*.dist-info/RECORD"):
+        mtime = max(mtime, record.stat().st_mtime)
+    return mtime
+
+
 def pytest_configure(config):
     if os.environ.get("VEGAM_ALLOW_STALE_EXTENSION"):
         return
     extension = pathlib.Path(_core.__file__)
     newest = _newest_source() if (_ROOT / "src").is_dir() else None
-    if newest is not None and newest.stat().st_mtime > extension.stat().st_mtime + 1:
+    if newest is not None and newest.stat().st_mtime > _extension_timestamp(extension) + 1:
         raise pytest.UsageError(
             f"The vegam extension {extension} is older than {newest.relative_to(_ROOT)}: rebuild it with "
-            "`pip install -e . --no-build-isolation` (or set "
+            "`uv pip install -e . --no-build-isolation` (or set "
             "VEGAM_ALLOW_STALE_EXTENSION=1 to test it anyway)."
         )
 

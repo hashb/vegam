@@ -55,6 +55,7 @@ VEGAM_BUILD_EXAMPLES = "OFF"
 testpaths = ["tests/python"]
 
 [tool.cibuildwheel]
+build-frontend = "uv"
 build-verbosity = 1
 skip = ["*t-*", "*-win32", "*-win_arm64", "*_i686", "*-musllinux_*", "*-macosx_x86_64", "*-macosx_universal2"]
 test-requires = ["pytest"]
@@ -104,3 +105,20 @@ ignore = ["E731"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["vegam"]
+
+[tool.uv]
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "VERSION" },
+  { file = "CMakeLists.txt" },
+  { file = "cmake/*.cmake" },
+  { file = "cmake/*.in" },
+  { file = "include/**/*.hpp" },
+  { file = "src/**/*.cpp" },
+  { file = "src/**/*.hpp" },
+  { file = "bindings/python/**/*.cpp" },
+  { file = "bindings/python/**/*.hpp" },
+  { file = "bindings/python/stubgen_patterns.txt" },
+  { file = "python/**/*.py" },
+  { file = "python/vegam/py.typed" },
+]
