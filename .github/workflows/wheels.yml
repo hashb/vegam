@@ -141,6 +141,7 @@ jobs:
       contents: write
     with:
       release: ${{ inputs.release }}
+    secrets: inherit
 
   publish:
     name: Publish to ${{ inputs.release && 'PyPI' || 'TestPyPI' }}
