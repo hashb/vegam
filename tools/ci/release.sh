@@ -7,13 +7,24 @@
 #
 #   check VERSION REGISTRY [TESTPYPI]
 #       Check that VERSION can be released from this commit to REGISTRY
-#       (pypi or crates-io): the run is on main, TESTPYPI is not true, the
-#       tag v<VERSION> does not exist or is on this commit, the registry does
-#       not have VERSION, and CI passed on the push of this commit to main
-#       (with gh, which needs GH_TOKEN).
+#       (pypi, crates-io, or github-release): the run is on main, TESTPYPI is
+#       not true, the tag v<VERSION> does not exist or is on this commit, the
+#       registry does not have VERSION (skipped for github-release, since
+#       wheels.yml and deb.yml upload to the same release), and CI passed on
+#       the push of this commit to main (with gh, which needs GH_TOKEN).
 #   tag VERSION
 #       Push the annotated tag v<VERSION> on this commit, or do nothing if it
 #       already tags this commit.
+#   github-release VERSION FILE...
+#       Create the GitHub release v<VERSION> from the existing tag (with
+#       generated notes) if it does not exist yet, and upload FILE... to it
+#       (replacing existing assets with the same name). Requires GH_TOKEN.
+#   trigger
+#       Validate inputs and release prerequisites upfront, then dispatch the
+#       selected workflows (wheels.yml, deb.yml, rust.yml) on GITHUB_REF_NAME
+#       using gh workflow run. Reads RELEASE, TESTPYPI, GITHUB_RELEASE_ONLY,
+#       RUN_WHEELS, RUN_DEB, RUN_RUST, GITHUB_REPOSITORY, GITHUB_REF_NAME, and
+#       GITHUB_STEP_SUMMARY. Requires GH_TOKEN with actions: write.
 #
 # VERSION may start with v.
 
@@ -48,6 +59,7 @@ cmd_check() {
       code=$(curl -sS -o /dev/null -w '%{http_code}' -A "vegam release workflow" \
         "https://crates.io/api/v1/crates/vegam/$version")
       [ "$code" = 404 ] || fail "vegam $version is already on crates.io (HTTP $code)." ;;
+    github-release) ;;
     *) fail "Unknown registry $registry." ;;
   esac
   # PR runs can test a synthetic merge commit. Require the push to main.
@@ -74,6 +86,116 @@ cmd_tag() {
     -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
     tag -a "v$version" -m "vegam $version" "$GITHUB_SHA"
   run git push origin "refs/tags/v$version"
+}
+
+cmd_github_release() {
+  local version=${1:?usage: release.sh github-release VERSION FILE...}
+  shift
+  [ $# -gt 0 ] || fail "Pass at least one file to upload."
+  version=${version#v}
+  local tag="v$version"
+  if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+    # wheels.yml and deb.yml can reach this step concurrently; tolerate a
+    # create race if the other workflow created the release first.
+    if ! run gh release create "$tag" \
+      --repo "$GITHUB_REPOSITORY" \
+      --verify-tag \
+      --title "vegam $version" \
+      --generate-notes; then
+      gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+        fail "Failed to create GitHub release $tag."
+    fi
+  fi
+  run gh release upload "$tag" "$@" --repo "$GITHUB_REPOSITORY" --clobber
+}
+
+cmd_trigger() {
+  local release=${RELEASE:-}
+  local testpypi=${TESTPYPI:-false}
+  local github_release_only=${GITHUB_RELEASE_ONLY:-false}
+  local run_wheels=${RUN_WHEELS:-true}
+  local run_deb=${RUN_DEB:-true}
+  local run_rust=${RUN_RUST:-true}
+  local ref=${GITHUB_REF_NAME:-main}
+
+  if [ "$run_wheels" != true ] && [ "$run_deb" != true ] && [ "$run_rust" != true ]; then
+    fail "Select at least one workflow (wheels, deb, or rust)."
+  fi
+  if [ "$github_release_only" = true ]; then
+    if [ -z "$release" ] || [ "$testpypi" = true ] || [ "$run_wheels" != true ]; then
+      fail "github_release_only requires release to be set, testpypi to be false, and wheels to be selected."
+    fi
+  fi
+  if [ "$testpypi" = true ]; then
+    if [ -n "$release" ] || [ "$run_wheels" != true ]; then
+      fail "testpypi requires release to be empty (dry run) and wheels to be selected."
+    fi
+  fi
+
+  run python3 tools/check_versions.py ${release:+--release "$release"}
+
+  if [ -n "$release" ]; then
+    if [ "$run_wheels" = true ]; then
+      if [ "$github_release_only" = true ]; then
+        cmd_check "$release" github-release false
+      else
+        cmd_check "$release" pypi false
+      fi
+    fi
+    if [ "$run_rust" = true ]; then
+      cmd_check "$release" crates-io false
+    fi
+    if [ "$run_deb" = true ] && [ "$run_wheels" != true ] && [ "$run_rust" != true ]; then
+      cmd_check "$release" github-release false
+    fi
+  fi
+
+  local started_at
+  started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  local -a dispatched=()
+
+  if [ "$run_wheels" = true ]; then
+    run gh workflow run wheels.yml --repo "$GITHUB_REPOSITORY" --ref "$ref" \
+      -f "release=$release" \
+      -f "testpypi=$testpypi" \
+      -f "github_release_only=$github_release_only"
+    dispatched+=("wheels.yml|Wheels")
+  fi
+  if [ "$run_deb" = true ]; then
+    run gh workflow run deb.yml --repo "$GITHUB_REPOSITORY" --ref "$ref" \
+      -f "release=$release"
+    dispatched+=("deb.yml|Debian packages")
+  fi
+  if [ "$run_rust" = true ]; then
+    run gh workflow run rust.yml --repo "$GITHUB_REPOSITORY" --ref "$ref" \
+      -f "release=$release"
+    dispatched+=("rust.yml|Rust crate")
+  fi
+
+  sleep 3
+
+  local summary="" entry wf label url
+  if [ -n "$release" ]; then
+    summary="### Dispatched release v${release#v} on \`$ref\`"$'\n\n'
+  else
+    summary="### Dispatched dry run on \`$ref\`"$'\n\n'
+  fi
+  for entry in "${dispatched[@]}"; do
+    wf=${entry%%|*}
+    label=${entry#*|}
+    url=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$wf" --branch "$ref" \
+      --event workflow_dispatch --created ">=$started_at" --limit 1 \
+      --json url --jq '.[0].url // empty' 2>/dev/null || true)
+    if [ -z "$url" ]; then
+      url="https://github.com/$GITHUB_REPOSITORY/actions/workflows/$wf"
+    fi
+    summary+="- [${label}](${url}) (\`${wf}\`)"$'\n'
+  done
+
+  printf '%s' "$summary"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf '%s' "$summary" >>"$GITHUB_STEP_SUMMARY"
+  fi
 }
 
 dispatch ${1+"$@"}

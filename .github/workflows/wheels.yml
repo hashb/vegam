@@ -4,13 +4,17 @@ name: Wheels
 # the wheels of pyvegam and:
 # - with "Release version" set (on main): checks that every version number
 #   matches it, that CI passed on this commit, that the PyPI version does not
-#   exist yet and that the tag does not exist or is on this commit, and that
-#   the wheels and the sdist build. Only then does it push the tag v<version>
-#   (unless rust.yml already did) and publish to PyPI (after approval in the
-#   pypi environment);
+#   exist yet (unless "Publish to GitHub Release only" is checked) and that the
+#   tag does not exist or is on this commit, and that the wheels and the sdist
+#   build. Only then does it push the tag v<version> (unless deb.yml or
+#   rust.yml already did), publish to PyPI (after approval in the pypi
+#   environment, unless "Publish to GitHub Release only" is checked), and upload
+#   the sdist and wheels to the GitHub Release v<version> (creating it if
+#   needed);
 # - with "Publish to TestPyPI" checked, publishes to TestPyPI;
 # - otherwise only builds them.
-# The Rust crate is published by rust.yml; both use release-checks.yml and
+# Debian packages are published to the GitHub Release by deb.yml, and the Rust
+# crate is published by rust.yml; all three use release-checks.yml and
 # release-tag.yml. Pushing a tag does not publish anything: see "Releasing"
 # in CONTRIBUTING.md.
 #
@@ -21,11 +25,15 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: Release version to tag and publish to PyPI
+        description: Release version to tag and publish to PyPI and GitHub Release
         type: string
         default: ""
       testpypi:
         description: Publish to TestPyPI
+        type: boolean
+        default: false
+      github_release_only:
+        description: Publish to GitHub Release only (skip PyPI)
         type: boolean
         default: false
 
@@ -48,8 +56,9 @@ jobs:
       actions: read  # CI runs of this commit
     with:
       release: ${{ inputs.release }}
-      registry: pypi
+      registry: ${{ inputs.github_release_only && 'github-release' || 'pypi' }}
       testpypi: ${{ inputs.testpypi }}
+      github_release_only: ${{ inputs.github_release_only }}
 
   sdist:
     name: Source distribution
@@ -150,7 +159,8 @@ jobs:
     needs: [sdist, wheels, tag]
     # tag is skipped when only publishing to TestPyPI.
     if: >-
-      !cancelled() && needs.sdist.result == 'success' && needs.wheels.result == 'success' &&
+      !cancelled() && !inputs.github_release_only &&
+      needs.sdist.result == 'success' && needs.wheels.result == 'success' &&
       (needs.tag.result == 'success' || (inputs.release == '' && inputs.testpypi))
     runs-on: ubuntu-latest
     environment:
@@ -173,3 +183,29 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # release/v1
         with:
           repository-url: https://test.pypi.org/legacy/
+
+  github-release:
+    name: Publish to GitHub Release
+    needs: [sdist, wheels, tag, publish]
+    if: >-
+      !cancelled() && inputs.release != '' &&
+      needs.sdist.result == 'success' && needs.wheels.result == 'success' &&
+      needs.tag.result == 'success' &&
+      (needs.publish.result == 'success' ||
+        (inputs.github_release_only && needs.publish.result == 'skipped'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - name: Upload sdist and wheels to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: tools/ci/release.sh github-release "$RELEASE" dist/*

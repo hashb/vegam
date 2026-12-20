@@ -1,7 +1,7 @@
 name: Release checks
 
-# Called by wheels.yml and rust.yml before they build. Checks every version
-# number against VERSION and, for a release, that it can be tagged and
+# Called by wheels.yml, deb.yml, and rust.yml before they build. Checks every
+# version number against VERSION and, for a release, that it can be tagged and
 # published to the caller's registry. See "Releasing" in CONTRIBUTING.md.
 
 on:
@@ -12,11 +12,15 @@ on:
         type: string
         default: ""
       registry:
-        description: Registry the caller publishes to (pypi or crates-io)
+        description: Registry the caller publishes to (pypi, crates-io, or github-release)
         type: string
         required: true
       testpypi:
         description: The caller publishes to TestPyPI (wheels.yml only)
+        type: boolean
+        default: false
+      github_release_only:
+        description: Skip PyPI and publish only to GitHub Release (wheels.yml only)
         type: boolean
         default: false
 
@@ -31,6 +35,11 @@ jobs:
       contents: read
       actions: read  # CI runs of this commit
     steps:
+      - name: Check workflow inputs
+        if: inputs.github_release_only && (inputs.release == '' || inputs.testpypi)
+        run: |
+          echo "::error::github_release_only requires a release version and cannot be combined with TestPyPI." >&2
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
       - name: Check every version number against VERSION${{ inputs.release && ' and the release' || '' }}
         env:

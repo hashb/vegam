@@ -1,0 +1,36 @@
+# CPack configuration for Debian packages of the plain C++ library.
+
+set(CPACK_PACKAGE_NAME "vegam")
+set(CPACK_PACKAGE_VENDOR "Chenna Kautilya")
+set(CPACK_PACKAGE_CONTACT "Chenna Kautilya <chenna@outlook.com>")
+set(CPACK_PACKAGE_HOMEPAGE_URL "https://vegam.fyi")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_VERSION_MAJOR "${PROJECT_VERSION_MAJOR}")
+set(CPACK_PACKAGE_VERSION_MINOR "${PROJECT_VERSION_MINOR}")
+set(CPACK_PACKAGE_VERSION_PATCH "${PROJECT_VERSION_PATCH}")
+set(CPACK_STRIP_FILES ON)
+set(CPACK_PACKAGING_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
+
+set(_vegam_summary "Time-optimal path parameterization (TOPP) C++17 library for robots")
+set(_vegam_description
+  "vegam computes rest-to-rest time parameterizations of geometric robot paths\nsubject to joint, Cartesian tool, and torque constraints up to third order\n(jerk and torque rate), plus custom linear constraints.")
+if(VEGAM_MARCH)
+  string(APPEND _vegam_summary " (${VEGAM_MARCH})")
+  string(APPEND _vegam_description "\n\nBuilt with -march=${VEGAM_MARCH}.")
+endif()
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${_vegam_summary}")
+set(CPACK_PACKAGE_DESCRIPTION "${_vegam_description}")
+
+set(CPACK_DEBIAN_PACKAGE_NAME "vegam")
+set(CPACK_DEBIAN_PACKAGE_SECTION "libdevel")
+set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_DEBIAN_PACKAGE_GENERATE_SHLIBS ON)
+set(CPACK_DEBIAN_PACKAGE_PROVIDES "libvegam-dev")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${PROJECT_SOURCE_DIR}/cmake/deb/triggers")
+if(NOT VEGAM_EIGEN_BUNDLED)
+  set(CPACK_DEBIAN_PACKAGE_DEPENDS "libeigen3-dev (>= 3.4)")
+endif()
+set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
+
+include(CPack)

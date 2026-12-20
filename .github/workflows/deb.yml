@@ -1,0 +1,109 @@
+name: Debian packages
+
+# Runs only by hand (Actions > Debian packages > Run workflow). Builds and
+# tests Ubuntu 24.04 (noble) plain C++ .deb packages of vegam for x86_64,
+# x86_64-v3 (-march=x86-64-v3), and aarch64, and:
+# - with "Release version" set (on main): checks that every version number
+#   matches it, that CI passed on this commit, and that the tag does not exist
+#   or is on this commit. Only then does it push the tag v<version> (unless
+#   wheels.yml or rust.yml already did) and upload the .deb files to the GitHub
+#   Release v<version> (creating it if needed);
+# - otherwise only builds and tests them.
+# Python wheels are published by wheels.yml and the Rust crate by rust.yml; all
+# three use release-checks.yml and release-tag.yml. Pushing a tag does not
+# publish anything: see "Releasing" in CONTRIBUTING.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release version to tag and publish .deb packages to GitHub Release
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deb-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Release checks
+    uses: ./.github/workflows/release-checks.yml
+    permissions:
+      contents: read
+      actions: read  # CI runs of this commit
+    with:
+      release: ${{ inputs.release }}
+      registry: github-release
+
+  deb:
+    name: Debian package (${{ matrix.name }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 24.04 x86-64
+            os: ubuntu-24.04
+            arch: x86_64
+          - name: Ubuntu 24.04 x86-64-v3
+            os: ubuntu-24.04
+            arch: x86_64-v3
+          - name: Ubuntu 24.04 aarch64
+            os: ubuntu-24.04-arm
+            arch: aarch64
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
+      - name: Install Debian packaging build tools and dependencies
+        run: tools/ci/install.sh deb
+      - name: Build, test, and package vegam (${{ matrix.arch }})
+        run: tools/ci/deb.sh build "${{ matrix.arch }}"
+      - name: Install and test the .deb with examples/cpp_project
+        run: tools/ci/deb.sh test dist/*.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/*.deb
+
+  tag:
+    name: Release tag
+    needs: deb
+    if: inputs.release != ''
+    uses: ./.github/workflows/release-tag.yml
+    permissions:
+      contents: write
+    with:
+      release: ${{ inputs.release }}
+    secrets: inherit
+
+  publish:
+    name: Publish to GitHub Release
+    needs: [deb, tag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          pattern: deb-*
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - name: Upload .deb packages to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+        run: tools/ci/release.sh github-release "$RELEASE" dist/*.deb

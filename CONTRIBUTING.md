@@ -84,11 +84,12 @@ script without arguments to list its commands.
 
 | Script | Commands |
 | --- | --- |
-| `tools/ci/install.sh` | `cpp`, `eigen`, `msvc`, `rust`, `lint`, `pytest`, `references`, `ty`, `docs`, `emscripten` (pinned tool versions) |
+| `tools/ci/install.sh` | `cpp`, `eigen`, `msvc`, `rust`, `lint`, `pytest`, `references`, `ty`, `docs`, `deb`, `emscripten` (pinned tool versions) |
 | `tools/ci/cpp.sh` | `build`, `test`, `clang`, `asan`, `tsan`, `wasm` (CMake) |
+| `tools/ci/deb.sh` | `build`, `test` (Ubuntu `.deb` packaging with CPack) |
 | `tools/ci/rust.sh` | `lint`, `clippy`, `test`, `test-lib`, `standalone`, `package` |
 | `tools/ci/python.sh` | `test`, `types`, `sdist`, `docs` |
-| `tools/ci/release.sh` | `check`, `tag` (used by the release workflows) |
+| `tools/ci/release.sh` | `check`, `tag`, `github-release`, `trigger` (used by the release workflows) |
 
 For example, `tools/ci/cpp.sh asan` builds and runs the C++ tests under
 ASan and UBSan in `build-asan/`. Lint uses `tools/check_format.sh` and
@@ -126,15 +127,21 @@ cannot be subclassed, and the C++ ABI may change in minor releases.
 
 ## Releasing
 
-Python wheels and the Rust crate are released by two workflows, **Wheels**
-(`wheels.yml`, PyPI) and **Rust crate** (`rust.yml`, crates.io). Both call
-`release-checks.yml`, which checks the version numbers and that the release
-can be tagged and published, and `release-tag.yml`, which pushes the
-`v<version>` tag. Tags are never created by hand: a workflow creates the tag
-only after its checks and builds pass, so a broken commit cannot use up a
-version number. Whichever workflow gets there first pushes the tag; the
-other finds it on the same commit and goes on. Pushing a tag yourself
-publishes nothing.
+Python wheels, Debian packages, and the Rust crate are released by three
+workflows: **Wheels** (`wheels.yml`, PyPI and GitHub Release), **Debian
+packages** (`deb.yml`, Ubuntu 24.04 `x86_64`, `x86_64-v3`, and `aarch64` `.deb`
+files on GitHub Release), and **Rust crate** (`rust.yml`, crates.io). **Release**
+(`release.yml`) is a single entry point that validates prerequisites upfront and
+dispatches the selected workflows via `gh workflow run`, while letting each
+workflow keep its own Trusted Publishing identity and environment approvals.
+All three release workflows call `release-checks.yml`, which checks the
+version numbers and that the release can be tagged and published, and
+`release-tag.yml`, which pushes the `v<version>` tag. Tags are never created by
+hand: a workflow creates the tag only after its checks and builds pass, so a
+broken commit cannot use up a version number. Whichever workflow gets there
+first pushes the tag; the others find it on the same commit and go on. Pushing a
+tag yourself publishes nothing. Any of the three workflows can also still be run
+or retried individually.
 
 Set up trusted publishing for `pyvegam` on PyPI and TestPyPI using the
 GitHub repository `hashb/vegam` and the workflow `wheels.yml`. Use the
@@ -150,18 +157,32 @@ them deploy from `main`, where releases run.
    in place of `Forthcoming`. Run
    `python3 tools/check_versions.py --release <version>`, merge to `main`
    and wait for CI to pass.
-2. Run **Wheels** on `main` with **Publish to TestPyPI** selected. Check
-   that the uploaded version installs and imports as `vegam` in a clean
-   environment.
-3. Run **Wheels** and **Rust crate** on `main` with **Release version** set
-   to `<version>`. Each checks that every version matches and CI passed on
-   the push of that commit to `main`, that its registry (PyPI or crates.io)
-   does not have the version yet, and that the tag does not exist or is on
-   this commit. **Wheels** builds the sdist and all wheels; **Rust crate**
-   runs `cargo publish --dry-run`. Each then pushes the tag if it does not
-   exist yet and, after approval, publishes `pyvegam` to PyPI or `vegam` to
-   crates.io.
-4. Create the GitHub release from the existing tag.
+2. Run **Release** (`release.yml`) on `main` with **Release version** empty and
+   **Publish wheels to TestPyPI** selected (or run **Wheels**, **Debian
+   packages**, and **Rust crate** individually). Check that the uploaded
+   TestPyPI version installs and imports as `vegam` in a clean environment and
+   that all builds succeed.
+3. Run **Release** (`release.yml`) on `main` with **Release version** set to
+   `<version>` (or run **Wheels**, **Debian packages**, and **Rust crate**
+   individually). **Release** fails fast if any version, CI, tag, PyPI, or
+   crates.io check fails, then dispatches the selected workflows (with
+   checkboxes to select or retry individual targets). Each checks that every
+   version matches and CI passed on the push of that commit to `main`, that its
+   registry (PyPI or crates.io, skipped for GitHub Release uploads) does not
+   have the version yet, and that the tag does not exist or is on this commit.
+   **Wheels** builds the sdist and all wheels; **Debian packages** builds and
+   tests the Ubuntu 24.04 `.deb` files for `x86_64`, `x86_64-v3`, and
+   `aarch64`; **Rust crate** runs `cargo publish --dry-run`. Each then pushes
+   the tag if it does not exist yet. After approval, **Wheels** publishes
+   `pyvegam` to PyPI and uploads the sdist and wheels to the GitHub Release
+   `v<version>` (creating it with generated notes if needed); **Debian
+   packages** uploads the `.deb` files to that same GitHub Release; and **Rust
+   crate** publishes `vegam` to crates.io. To upload wheels to a GitHub Release
+   without publishing to PyPI (for example, to backfill assets for an already
+   published version), run **Release** (or **Wheels**) with **Release version**
+   set and **Publish to GitHub Release only** checked.
+4. Review and edit the generated notes on the GitHub Release `v<version>` as
+   needed.
 5. Publish to the ROS 2 build farm for each target distribution (once the
    `ros2-gbp/vegam-release` repository has been set up; use the `v:{version}`
    release tag template when creating a new track):
