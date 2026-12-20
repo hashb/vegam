@@ -7,13 +7,18 @@
 #
 #   check VERSION REGISTRY [TESTPYPI]
 #       Check that VERSION can be released from this commit to REGISTRY
-#       (pypi or crates-io): the run is on main, TESTPYPI is not true, the
-#       tag v<VERSION> does not exist or is on this commit, the registry does
-#       not have VERSION, and CI passed on the push of this commit to main
-#       (with gh, which needs GH_TOKEN).
+#       (pypi, crates-io, or github-release): the run is on main, TESTPYPI is
+#       not true, the tag v<VERSION> does not exist or is on this commit, the
+#       registry does not have VERSION (skipped for github-release, since
+#       wheels.yml and deb.yml upload to the same release), and CI passed on
+#       the push of this commit to main (with gh, which needs GH_TOKEN).
 #   tag VERSION
 #       Push the annotated tag v<VERSION> on this commit, or do nothing if it
 #       already tags this commit.
+#   github-release VERSION FILE...
+#       Create the GitHub release v<VERSION> from the existing tag (with
+#       generated notes) if it does not exist yet, and upload FILE... to it
+#       (replacing existing assets with the same name). Requires GH_TOKEN.
 #
 # VERSION may start with v.
 
@@ -48,6 +53,7 @@ cmd_check() {
       code=$(curl -sS -o /dev/null -w '%{http_code}' -A "vegam release workflow" \
         "https://crates.io/api/v1/crates/vegam/$version")
       [ "$code" = 404 ] || fail "vegam $version is already on crates.io (HTTP $code)." ;;
+    github-release) ;;
     *) fail "Unknown registry $registry." ;;
   esac
   # PR runs can test a synthetic merge commit. Require the push to main.
@@ -74,6 +80,27 @@ cmd_tag() {
     -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
     tag -a "v$version" -m "vegam $version" "$GITHUB_SHA"
   run git push origin "refs/tags/v$version"
+}
+
+cmd_github_release() {
+  local version=${1:?usage: release.sh github-release VERSION FILE...}
+  shift
+  [ $# -gt 0 ] || fail "Pass at least one file to upload."
+  version=${version#v}
+  local tag="v$version"
+  if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+    # wheels.yml and deb.yml can reach this step concurrently; tolerate a
+    # create race if the other workflow created the release first.
+    if ! run gh release create "$tag" \
+      --repo "$GITHUB_REPOSITORY" \
+      --verify-tag \
+      --title "vegam $version" \
+      --generate-notes; then
+      gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+        fail "Failed to create GitHub release $tag."
+    fi
+  fi
+  run gh release upload "$tag" "$@" --repo "$GITHUB_REPOSITORY" --clobber
 }
 
 dispatch ${1+"$@"}

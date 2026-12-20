@@ -1,8 +1,8 @@
 name: Release tag
 
-# Called by wheels.yml and rust.yml once their builds pass. Pushes the tag
-# v<version> on this commit, or does nothing if the other workflow already
-# did. See "Releasing" in CONTRIBUTING.md.
+# Called by wheels.yml, deb.yml, and rust.yml once their builds pass. Pushes
+# the tag v<version> on this commit, or does nothing if another workflow
+# already did. See "Releasing" in CONTRIBUTING.md.
 
 on:
   workflow_call:

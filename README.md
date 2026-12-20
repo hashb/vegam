@@ -81,6 +81,14 @@ add_subdirectory(vegam)              # or install vegam and use find_package(veg
 target_link_libraries(my_app PRIVATE vegam::vegam)
 ```
 
+On Ubuntu 24.04, prebuilt `.deb` packages for `x86_64`, `x86_64-v3` (requires
+AVX2/FMA), and `aarch64` are attached to each
+[GitHub Release](https://github.com/hashb/vegam/releases):
+
+```bash
+sudo apt install ./vegam_<version>_ubuntu24.04_<arch>.deb
+```
+
 For Rust, the `vegam` crate builds the C++ planner with CMake and links it
 statically; see the [Rust guide](https://docs.vegam.fyi/rust.html). For browser and Node.js builds
 via Emscripten, see the [WebAssembly guide](https://docs.vegam.fyi/wasm.html).

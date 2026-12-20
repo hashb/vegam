@@ -22,6 +22,8 @@
 #   ty          ty with uv.
 #   docs        doxygen, Eigen, Ninja and EGL (for MuJoCo's headless
 #               rendering) from apt.
+#   deb         Debian packaging build and test tools from apt (CMake, g++,
+#               Eigen, GoogleTest, Ninja, dpkg-dev, file).
 #   emscripten  Emscripten EMSDK_VERSION (default 7.0.5) into $EMSDK
 #               (default: <temporary directory>/emsdk).
 #
@@ -64,7 +66,7 @@ apt_install() {
     run ${sudo:+"$sudo"} apt-get update
     apt_updated=1
   fi
-  run ${sudo:+"$sudo"} apt-get install -y "$@"
+  run ${sudo:+"$sudo"} env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
 }
 
 # Set NAME=VALUE here and in the later steps of the job.
@@ -141,6 +143,10 @@ cmd_ty() {
 
 cmd_docs() {
   apt_install doxygen libeigen3-dev ninja-build libegl1 libgl1-mesa-dri libegl-mesa0
+}
+
+cmd_deb() {
+  apt_install cmake g++ libeigen3-dev libgtest-dev ninja-build dpkg-dev file
 }
 
 cmd_emscripten() {

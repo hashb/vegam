@@ -40,6 +40,10 @@ option(VEGAM_BUILD_PYTHON "Build the Python bindings" OFF)
 # library, and everything linked to it, for the CPU of the build machine
 # (AVX2 on recent x86-64, a few percent faster), at the cost of portability.
 option(VEGAM_NATIVE_ARCH "Compile for the CPU of the build machine (-march=native)" OFF)
+# Compile for a specific target microarchitecture (for example, x86-64-v3 for
+# AVX2/FMA). Propagated PUBLIC so Eigen alignment matches in consumers.
+set(VEGAM_MARCH "" CACHE STRING
+  "Target microarchitecture for -march=<value> (e.g. x86-64-v3)")
 # Turns the warnings of the library into errors (the lint job of the CI).
 option(VEGAM_WARNINGS_AS_ERRORS "Treat warnings of the library as errors" OFF)
 
@@ -111,12 +115,20 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   if(VEGAM_HAS_OPENMP_SIMD)
     target_compile_options(vegam PRIVATE -fopenmp-simd)
   endif()
+  if(VEGAM_MARCH AND VEGAM_NATIVE_ARCH)
+    message(FATAL_ERROR "Set either VEGAM_MARCH or VEGAM_NATIVE_ARCH, not both.")
+  endif()
   # PUBLIC: Eigen's alignment settings must match in every translation unit
   # that exchanges Eigen objects with the library.
-  if(VEGAM_NATIVE_ARCH)
+  if(VEGAM_MARCH)
+    target_compile_options(vegam PUBLIC "-march=${VEGAM_MARCH}")
+  elseif(VEGAM_NATIVE_ARCH)
     target_compile_options(vegam PUBLIC -march=native)
   endif()
 elseif(MSVC)
+  if(VEGAM_MARCH)
+    message(FATAL_ERROR "VEGAM_MARCH is only supported with GCC and Clang.")
+  endif()
   # /bigobj: Eigen-heavy translation units exceed the default section count.
   target_compile_options(vegam PRIVATE /W3 /utf-8 /bigobj)
   if(VEGAM_WARNINGS_AS_ERRORS)
@@ -273,4 +285,7 @@ if(VEGAM_INSTALL AND NOT SKBUILD)
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/vegamConfig.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/vegamConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/vegam)
+  if(VEGAM_TOP_LEVEL)
+    include(cmake/VegamCPack.cmake)
+  endif()
 endif()
