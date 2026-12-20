@@ -641,3 +641,61 @@ TEST(Solvers, BandedLPNativeBoundsMatchExplicitRows) {
   EXPECT_THROW(bad.setVariableBounds(lb, ub), std::invalid_argument);
   EXPECT_THROW(bad.setVariableBounds(Vector::Zero(1), Vector::Ones(1)), std::invalid_argument);
 }
+
+TEST(Solvers, BandedLPDispatchedKernelsMatchDefault) {
+  const int n = 40;
+  std::mt19937 gen(2026);
+  std::normal_distribution<double> nd;
+  Vector lb(n), ub(n), f(n);
+  for (int j = 0; j < n; ++j) {
+    lb[j] = -1.0 + 0.05 * (j % 5);
+    ub[j] = lb[j] + 1.5 + 0.1 * (j % 4);
+    f[j] = nd(gen);
+  }
+  const Vector mid = 0.5 * (lb + ub);
+  struct RowData {
+    Eigen::Index start;
+    std::array<double, 4> coef;
+    double rhs;
+  };
+  std::vector<RowData> rows;
+  for (int r = 0; r < 4 * n; ++r) {
+    const Eigen::Index start = static_cast<int>(gen() % n);
+    std::array<double, 4> c{nd(gen), nd(gen), nd(gen), nd(gen)};
+    double atMid = 0;
+    for (int w = 0; w < solver::BandedLP::kWidth; ++w) {
+      if (start + w >= n)
+        c[w] = 0;
+      else
+        atMid += c[w] * mid[start + w];
+    }
+    rows.push_back({start, c, atMid + 0.2 + std::abs(nd(gen))});
+  }
+  auto configure = [&](solver::BandedLP& lp, solver::detail::KernelIsa isa, bool withAbs) {
+    lp.setKernelIsa(isa);
+    lp.reset(n);
+    lp.setVariableBounds(lb, ub);
+    for (const RowData& row : rows) lp.addRow(row.start, row.coef.data(), row.rhs);
+    if (withAbs) {
+      const double c4[4] = {0.4, -0.2, 0.3, -0.1};
+      const double c6[6] = {0.5, -0.3, 0.2, -0.4, 0.1, 0.3};
+      for (int k = 0; k + 6 <= n; k += 5) {
+        lp.addAbsoluteCost(k, c4, 0.1, 0.8, 4);
+        lp.addAbsoluteCost(k, c6, -0.1, 1.2, 6);
+      }
+    }
+  };
+  const solver::detail::KernelIsa activeIsa = solver::detail::detectKernelIsa();
+  EXPECT_TRUE(solver::detail::kernelIsaCompiled(solver::detail::KernelIsa::Default));
+  EXPECT_TRUE(solver::detail::kernelIsaCompiled(activeIsa));
+  for (bool withAbs : {false, true}) {
+    solver::BandedLP ref, dispatched;
+    configure(ref, solver::detail::KernelIsa::Default, withAbs);
+    configure(dispatched, activeIsa, withAbs);
+    Vector xRef = mid, xDisp = mid;
+    ASSERT_EQ(ref.solve(f, xRef), solver::BandedLP::Status::Optimal);
+    ASSERT_EQ(dispatched.solve(f, xDisp), solver::BandedLP::Status::Optimal);
+    EXPECT_LE((xDisp - xRef).cwiseAbs().maxCoeff(), 1e-10);
+    EXPECT_EQ(dispatched.iterations(), ref.iterations());
+  }
+}

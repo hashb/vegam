@@ -2,7 +2,10 @@
 #define VEGAM_SOLVER_BANDED_LP_HPP
 
 #include <array>
+#include <cstddef>
+#include <type_traits>
 #include <vegam/vegam.hpp>
+#include "solver/banded_lp_kernels.hpp"
 
 namespace vegam {
 namespace solver {
@@ -14,6 +17,8 @@ class BandedLP {
  public:
   static constexpr int kWidth = 4;
   static constexpr int kCostWidth = 6;
+  static_assert(std::is_same_v<value_type, double> && std::is_same_v<Eigen::Index, std::ptrdiff_t>,
+                "BandedLP kernel dispatch requires double and std::ptrdiff_t");
 
   enum class Status { Optimal, MaxIterations, NumericalFailure };
 
@@ -51,15 +56,13 @@ class BandedLP {
 
   Options& options() { return m_options; }
   int iterations() const { return m_iterations; }
+  /// Override the runtime-detected kernel ISA (primarily for testing).
+  void setKernelIsa(detail::KernelIsa isa);
 
  private:
   void multiply(const Vector& x, Vector& out) const;
   void multiplyTransposed(const Vector& y, Vector& out) const;
-  template <int Band>
-  bool factorNormalMatrixT(const Vector& d, const Vector& tmp, Vector& rhs);
   bool factorNormalMatrix(const Vector& d, const Vector& tmp, Vector& rhs);
-  template <int Band>
-  void solveNormalT(Vector& rhs);
   void solveNormal(Vector& rhs);
   void fusedCorrectorRhsMultiplyTransposed(value_type smu, Vector& out);
   void improveCentrality(value_type mu, value_type sigma, value_type& ap, value_type& ad);
@@ -73,12 +76,7 @@ class BandedLP {
     std::array<value_type, kWidth> coef;
     value_type rhs;
   };
-  struct AbsoluteCost {
-    Eigen::Index start;
-    std::array<value_type, kCostWidth> coef;
-    value_type target, weight;
-    int width;
-  };
+  using AbsoluteCost = detail::AbsCost;
   std::vector<Row> m_rows;
   std::vector<AbsoluteCost> m_absCosts;
   Vector m_lb, m_ub;
@@ -96,6 +94,7 @@ class BandedLP {
   Vector m_ddx, m_Addx;
   Options m_options;
   int m_iterations = 0;
+  const detail::BandedLPKernelOps* m_ops = &detail::activeKernelOps();
 };
 
 }  // namespace solver

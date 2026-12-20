@@ -64,6 +64,7 @@ add_library(vegam
   src/constraint/tool_jerk_norm.cpp
   src/solver/lp2d.cpp
   src/solver/banded_lp.cpp
+  src/solver/banded_lp_kernels_default.cpp
   src/algorithm.cpp
   src/algorithm/public_api.cpp
   src/algorithm/reachability.cpp
@@ -118,6 +119,55 @@ elseif(MSVC)
   target_compile_options(vegam PRIVATE /W3 /utf-8 /bigobj)
   if(VEGAM_WARNINGS_AS_ERRORS)
     target_compile_options(vegam PRIVATE /WX)
+  endif()
+endif()
+
+# Runtime-dispatched BandedLP kernels on x86_64 portable builds. The extra
+# translation units are strictly Eigen-free so differing -mavx* flags cannot
+# alter Eigen alignment ABI across translation units.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+   AND NOT EMSCRIPTEN AND NOT VEGAM_NATIVE_ARCH
+   AND NOT CMAKE_OSX_ARCHITECTURES MATCHES ";")
+  set(VEGAM_DISPATCH_ISAS "")
+  include(CheckCXXCompilerFlag)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    check_cxx_compiler_flag("-mavx2 -mfma" VEGAM_COMPILER_HAS_AVX2_FMA)
+    if(VEGAM_COMPILER_HAS_AVX2_FMA)
+      target_sources(vegam PRIVATE src/solver/banded_lp_kernels_avx2.cpp)
+      set_source_files_properties(src/solver/banded_lp_kernels_avx2.cpp
+        PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+      target_compile_definitions(vegam PRIVATE VEGAM_HAS_X86_AVX2=1)
+      list(APPEND VEGAM_DISPATCH_ISAS "AVX2+FMA")
+    endif()
+    check_cxx_compiler_flag("-mavx512f -mavx512dq -mavx512vl -mfma" VEGAM_COMPILER_HAS_AVX512)
+    if(VEGAM_COMPILER_HAS_AVX512)
+      target_sources(vegam PRIVATE src/solver/banded_lp_kernels_avx512.cpp)
+      set_source_files_properties(src/solver/banded_lp_kernels_avx512.cpp
+        PROPERTIES COMPILE_OPTIONS "-mavx512f;-mavx512dq;-mavx512vl;-mfma")
+      target_compile_definitions(vegam PRIVATE VEGAM_HAS_X86_AVX512=1)
+      list(APPEND VEGAM_DISPATCH_ISAS "AVX-512")
+    endif()
+  elseif(MSVC)
+    check_cxx_compiler_flag("/arch:AVX2" VEGAM_COMPILER_HAS_AVX2_FMA)
+    if(VEGAM_COMPILER_HAS_AVX2_FMA)
+      target_sources(vegam PRIVATE src/solver/banded_lp_kernels_avx2.cpp)
+      set_source_files_properties(src/solver/banded_lp_kernels_avx2.cpp
+        PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+      target_compile_definitions(vegam PRIVATE VEGAM_HAS_X86_AVX2=1)
+      list(APPEND VEGAM_DISPATCH_ISAS "AVX2+FMA")
+    endif()
+    check_cxx_compiler_flag("/arch:AVX512" VEGAM_COMPILER_HAS_AVX512)
+    if(VEGAM_COMPILER_HAS_AVX512)
+      target_sources(vegam PRIVATE src/solver/banded_lp_kernels_avx512.cpp)
+      set_source_files_properties(src/solver/banded_lp_kernels_avx512.cpp
+        PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+      target_compile_definitions(vegam PRIVATE VEGAM_HAS_X86_AVX512=1)
+      list(APPEND VEGAM_DISPATCH_ISAS "AVX-512")
+    endif()
+  endif()
+  if(VEGAM_DISPATCH_ISAS)
+    string(JOIN ", " VEGAM_DISPATCH_ISAS_STR ${VEGAM_DISPATCH_ISAS})
+    message(STATUS "BandedLP x86_64 runtime dispatch enabled: SSE2 (default), ${VEGAM_DISPATCH_ISAS_STR}")
   endif()
 endif()
 
