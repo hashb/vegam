@@ -230,7 +230,12 @@ class AlgorithmCore {
   }
   ReturnCode computeImpl();
   bool hasLostHeadroom() const;
-  std::vector<Eigen::Index> findVelocityDips() const;
+  // Squared speed relative to the slower of the two neighboring knots.
+  virtual value_type velocityDipThreshold() const { return 1e-6; }
+  std::vector<Eigen::Index> findVelocityDips(value_type threshold) const;
+  std::vector<Eigen::Index> findVelocityDips() const {
+    return findVelocityDips(velocityDipThreshold());
+  }
   bool slowDownAndRecord(value_type largest);
   bool markIntervalsForRefinement(ReturnCode rc, const std::vector<Eigen::Index>& dips,
                                   bool forTarget, std::vector<char>& markData) const;
@@ -244,8 +249,9 @@ class AlgorithmCore {
   ReturnCode computeControllableSets();
   virtual ReturnCode computeForwardPass() = 0;
   virtual ReturnCode refine() { return ReturnCode::OK; }
-  ReturnCode solveOnce();
-  ReturnCode enforceLimits();
+  ReturnCode solveSecondOrder();
+  virtual Vector refineForwardGrid() const { return {}; }
+  ReturnCode enforceLimits(bool refineForward = false);
   value_type checkAndTightenLimits(const Parameterizer& trajectory, bool tighten);
   virtual void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst);
 
@@ -272,6 +278,8 @@ class AlgorithmCore {
 
   Vector adaptBaseGrid(const std::vector<char>& markData, bool globalBisect,
                        Eigen::Index* bisectedCount = nullptr) const;
+  static Vector bisectGrid(const Eigen::Ref<const Vector>& grid, std::vector<char> marked,
+                           Eigen::Index* bisectedCount = nullptr);
 
   bool forwardStep(Eigen::Index i, value_type x, value_type x_next_min, value_type x_next_max,
                    value_type& u) const;

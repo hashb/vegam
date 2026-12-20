@@ -622,7 +622,13 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     const value_type target = std::max(1.0, lambda / kappa);
     // Cubic jerk scales as sd^3 (x ~ ratio^(-2/3)); linear terms as sd (x ~ ratio^(-2)).
     const value_type shrinkExp = m_hasLinearThirdOrder ? -2.0 : -2.0 / 3.0;
-    const value_type rho1 = std::max(st.rho, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
+    // On a grid split before the first jerk solve, large steps can repeatedly
+    // overshoot at the newly resolved turns. Near feasibility, keep the
+    // quadratic linearization error on the scale of the remaining violation.
+    const value_type radius = m_gridRefinement > 0 && m_enforcementSolves == 0 && target == 1
+                                  ? std::min(st.rho, kTrustRegion * std::sqrt(lambda - 1))
+                                  : st.rho;
+    const value_type rho1 = std::max(radius, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
     const value_type lpTol = target > 1.0 ? 1e-5 : 1e-6;
     SubproblemParams params{rho1, target, /*aFloor=*/1.0, /*interiorKeep=*/1.0, /*elastic=*/false,
                             lpTol};

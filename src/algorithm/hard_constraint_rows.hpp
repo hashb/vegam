@@ -46,12 +46,6 @@ class HardConstraintRows {
     addToCurrent(a, rhs);
   }
 
-  // Caller guarantees `start` matches the currently open group (or calls openGroup first).
-  void addInOpenGroup(Eigen::Index start, const Coefficients& a, value_type rhs) {
-    if (start != start_) openGroup(start);
-    addToCurrent(a, rhs);
-  }
-
   // Fast path when the caller has already normalized `a` (max |a_i| = 1) and computed
   // its midpoint slack and dominant-axis bucket key.
   void addNormalized(Eigen::Index start, const Coefficients& a, value_type rhs, value_type slack,

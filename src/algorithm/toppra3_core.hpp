@@ -64,10 +64,16 @@ class Toppra3Core : public ToppraCore {
   value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
   Vector defaultGridpoints() const override { return proposeGridpoints(*m_path); }
   Vector refineGridpoints(const Vector& gridpoints) const override;
+  Vector refineForwardGrid() const override;
   bool constantAccelerationOutput() const override {
     return m_outputType == OutputType::ConstAccel;
   }
   int requiredPathContinuity() const override { return hasThirdOrderConstraints() ? 2 : 1; }
+  value_type velocityDipThreshold() const override {
+    // A velocity-only warm start can lift a coarse-grid stop slightly above
+    // zero. Still try bisection below about 3% of both neighboring speeds.
+    return hasThirdOrderConstraints() ? 1e-3 : ToppraCore::velocityDipThreshold();
+  }
   bool boundVelocityBetweenGridpoints() const override {
     return hasThirdOrderConstraints() || ToppraCore::boundVelocityBetweenGridpoints();
   }

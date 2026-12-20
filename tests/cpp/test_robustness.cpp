@@ -1159,6 +1159,56 @@ TEST(Robustness, BisectsCoarseGridVelocityStops) {
   EXPECT_LE(automatic.makeParameterizer()->duration(), duration * (1 + 1e-3));
 }
 
+TEST(Robustness, Toppra3RefinesNearStopsAfterWarmStarting) {
+  // On this coarse grid the enforcement warm start lifts a stop just above
+  // zero. Without local bisection the 3.4 s target is rejected at 3.96 s.
+  Vectors waypoints;
+  for (double q : {-0.99, -0.9, -0.12, 0.63, -0.34, 0.15})
+    waypoints.push_back(Vector::Constant(1, q));
+  const auto path = splinePath(waypoints);
+  const auto constraints =
+      limits(Vector::Constant(1, 2), Vector::Constant(1, 5), Vector::Constant(1, 40));
+  PlanOptions options = withIntervals(8);
+  for (double target : {0.0, 3.4}) {
+    options.duration = target;
+    const auto result = plan(path, constraints, options);
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    EXPECT_TRUE(result.data.limits_satisfied);
+    ASSERT_TRUE(result.data.minimum_duration.has_value());
+    EXPECT_LT(*result.data.minimum_duration, 3.4);
+    if (target > 0) EXPECT_NEAR(result.trajectory->duration(), target, 1e-9);
+  }
+}
+
+TEST(Robustness, Toppra3ResolvesSmoothedCornersBeforeJerkOptimization) {
+  // Smoothing inserts knots at some of the midpoints the solver would try.
+  // Waiting for the jerk solve to expose each stop took 44 LPs on four grids.
+  auto points = portableWaypoints(6, 8, 8);
+  for (auto& q : points) q *= 1.5;
+  const auto lines = polyline(points);
+  PlanOptions options;
+  options.gridpoints = algorithm::Toppra3Core::proposeGridpoints(*lines);
+  const auto path = smoothPath(lines, 0.05, options.gridpoints);
+  const Vector v = Vector::Constant(6, 2), a = Vector::Constant(6, 8), j = Vector::Constant(6, 80);
+  algorithm::Toppra3Core solver(path, limits(v, a, j));
+  solver.configure(options);
+  ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
+  const auto trajectory = solver.makeParameterizer();
+  EXPECT_TRUE(solver.parameterizationData().limits_satisfied);
+  EXPECT_LE(worstRatio(*trajectory, v, a, j), 1.001);
+  EXPECT_LT(trajectory->duration(), 9.224);
+  EXPECT_LT(solver.lpSolves(), 24u);
+  EXPECT_LE(solver.enforcementSolves(), options.enforcement.max_iterations);
+  const Eigen::Index refined = solver.gridpoints().size();
+
+  // A fixed-grid request must neither reuse nor predict the extra splits.
+  options.enforcement.grid_refinements = 0;
+  solver.configure(options);
+  ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
+  EXPECT_LT(solver.gridpoints().size(), refined);
+  EXPECT_GT(solver.currentDuration(), 10.0);
+}
+
 TEST(Robustness, JerkRefinementStartsWithinAccelerationLimitsOnFineGrids) {
   // A joint that nearly stops in the middle of its path lets the path
   // velocity peak there. The starting point of the jerk refinement capped

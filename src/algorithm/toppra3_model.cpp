@@ -149,19 +149,28 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
         m_interiorCache->ddq[idx] = m_interiorCache->ddqChanged[ju];
         m_interiorCache->dddq[idx] = m_interiorCache->dddqChanged[ju];
       }
-      m_interiorCache->valid = true;
     } else {
       m_interiorCache->s.swap(sNext);
       m_path->evalInto(m_interiorCache->s, 1, m_interiorCache->dq);
       m_path->evalInto(m_interiorCache->s, 2, m_interiorCache->ddq);
       m_path->evalInto(m_interiorCache->s, 3, m_interiorCache->dddq);
-      m_interiorCache->valid = true;
-      m_interiorCache->constraintsValid = false;
     }
+    m_interiorCache->valid = true;
   }
-  if (needConstraints && (!m_interiorCache->constraintsValid || incrementalPath)) {
-    const bool partial = m_interiorCache->constraintsValid && incrementalPath;
+  // A jerk-only check can move the samples without evaluating second-order
+  // rows. Only this call knows which positions changed since the last pass.
+  const bool canPatchRows = incrementalPath && m_interiorCache->constraintsValid;
+  if (!sameS) m_interiorCache->constraintsValid = false;
+  if (needConstraints && !m_interiorCache->constraintsValid) {
     if (m_interiorCache->hasNonDirect) {
+      // Variable-F rows can track a frame across the ordered samples (e.g.
+      // ToolAccelerationNorm). Finite differences need one consistent frame.
+      // Direct joint acceleration only updates position-dependent bounds.
+      const auto& evals = m_interiorCache->evals;
+      const auto pointwise = [](const InteriorConstraintEval& ev) {
+        return ev.constantF || ev.directJointAccel;
+      };
+      const bool partial = canPatchRows && std::all_of(evals.begin(), evals.end(), pointwise);
       const auto& changed = m_interiorCache->changedIdx;
       const Eigen::Index nEval = partial ? static_cast<Eigen::Index>(changed.size()) : nInterior;
       const Vector& sEval = partial ? m_interiorCache->sChanged : m_interiorCache->s;
@@ -775,7 +784,11 @@ void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
       dom = s3;
       axis = 3;
     }
-    if (maxabs == 0) return;
+    if (maxabs == 0) {
+      if (!m_localResolve && rhs < -vegam::detail::kFeasibilitySlack * std::abs(rhs))
+        sp.infeasible = true;
+      return;
+    }
     const value_type invMax = 1.0 / maxabs;
     const int key = 2 * axis + (dom < 0);
     sp.hardRows->addNormalized(sp.fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
@@ -1054,7 +1067,11 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
       dom = s3;
       axis = 3;
     }
-    if (maxabs == 0) return;
+    if (maxabs == 0) {
+      if (!m_localResolve && rhs < -vegam::detail::kFeasibilitySlack * std::abs(rhs))
+        sp.infeasible = true;
+      return;
+    }
     const value_type invMax = 1.0 / maxabs;
     const int key = 2 * axis + (dom < 0);
     sp.hardRows->addNormalized(sp.fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
