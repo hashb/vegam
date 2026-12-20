@@ -16,7 +16,6 @@
 #               older than 1.94 (required by the Phyz dev-dependencies).
 #   lint        clang-format and ruff with uv; clang-18, clang-tidy-18,
 #               Eigen and Ninja from apt.
-#   ruff        ruff with uv (Python-only lint runs).
 #   pytest      pytest and scipy with uv.
 #   references  toppra and ruckig with uv (the reference checks of the
 #               Python tests), and check that both import.
@@ -124,10 +123,6 @@ cmd_rust() {
 cmd_lint() {
   uv_pip_install "clang-format==$clang_format_version" "ruff==$ruff_version"
   apt_install libeigen3-dev ninja-build clang-18 clang-tidy-18
-}
-
-cmd_ruff() {
-  uv_pip_install "ruff==$ruff_version"
 }
 
 cmd_pytest() {
