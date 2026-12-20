@@ -1,9 +1,9 @@
 # Porting from toppra
 
-vegam's Python API is modeled on [toppra](https://github.com/hungpham2511/toppra).
-Migration can be done in two steps: switch imports to `vegam.compat.toppra`
-first, then move to the native API for jerk/torque-rate limits, Cartesian tool
-constraints, and `vegam.plan`.
+Migrate existing Python scripts from
+[toppra](https://github.com/hungpham2511/toppra) to vegam in two low-risk
+steps: drop in `vegam.compat.toppra` first, then adopt the native API for jerk
+and torque-rate limits, Cartesian tool limits, and `vegam.plan`.
 
 ## Step 1: Drop-in compatibility (`vegam.compat.toppra`)
 
@@ -20,8 +20,8 @@ The compatibility layer preserves toppra's class names, argument order, and
 method signatures. Differences from upstream toppra:
 
 - Only rest-to-rest boundary conditions (`sd_start = sd_end = 0`) are supported.
-- Discretization always uses toppra's interpolation scheme (`discretization_scheme`
-  is accepted for compatibility).
+- Discretization always uses toppra's interpolation scheme
+  (`discretization_scheme` is accepted for compatibility).
 - `solver_wrapper` is ignored (vegam uses its built-in `LP2D` solver).
 - `TOPPRAsd` achieves the desired duration by uniformly time-scaling the
   time-optimal parameterization.
@@ -39,11 +39,13 @@ overridden independently:
 | Limit enforcement | Disabled | `limit_enforcement=True` enables continuous-output sampling and iterative tightening |
 | Output parameterizer | `"ParametrizeSpline"` (cubic spline fitted to timed gridpoints) | `parametrizer="QuinticSpline"` or `"ParametrizeConstAccel"` (path-exact) |
 
+:::{warning}
 **`ParametrizeSpline` can exceed joint limits between gridpoints.** When using
 cubic spline output, enforcement checks the underlying `ConstAccel` profile
 rather than the fitted cubic spline. For verified output, enable
 `limit_enforcement=True` with `parametrizer="QuinticSpline"` or
-`"ParametrizeConstAccel"`:
+`"ParametrizeConstAccel"`.
+:::
 
 ```python
 instance = algo.TOPPRA(
@@ -59,33 +61,35 @@ Passing explicit `gridpoints` overrides automatic grid proposal in both modes.
 Passing a `vegam.LimitEnforcementOptions` instance to `limit_enforcement`
 controls all enforcement parameters, including `grid_refinements`.
 
-## Step 2: Native API
+## Step 2: Move to the native API
 
 Key differences from `vegam.compat.toppra`:
 
 - **One-call planner (`vegam.plan`):** selects `TOPPRA` or `TOPPRA3` from
   constraint orders, supports `duration` and `cycle_time`, and reports errors
   as status codes (`result.status`, `result.data.message`), never as
-  exceptions. Round the corners of a path with
-  `vegam.smooth_path` before planning.
+  exceptions. Round sharp corners with `vegam.smooth_path` before planning.
 - **Shorter constraint names and 1D symmetric bounds:** omit the `Constraint`
   suffix (`JointVelocity`, `JointAcceleration`, `JointTorque`) and pass shape
   `(dof,)` for symmetric bounds `[-lim, +lim]` (or `(dof, 2)` for asymmetric
   `[lower, upper]`).
-- **Path-first argument order:** `SplineInterpolator(waypoints, path_positions=None, bc_type=...)`,
-  `vegam.plan(path, constraints)`, `algorithm.TOPPRA(path, constraints, options)`, and
-  `algorithm.TOPPRA3(path, constraints, options)`, where `options` is a `vegam.PlanOptions`.
+- **Path-first argument order:**
+  `SplineInterpolator(waypoints, path_positions=None, bc_type=...)`,
+  `vegam.plan(path, constraints)`, `algorithm.TOPPRA(path, constraints, options)`,
+  and `algorithm.TOPPRA3(path, constraints, options)`, where `options` is a
+  `vegam.PlanOptions`.
 - **Rest-to-rest signatures:** `compute_trajectory()` and
-  `compute_parameterization() -> ParameterizationData` replace `(sd_start, sd_end, ...)`;
-  the target duration and cycle time are `PlanOptions` fields.
-- **Duplicate waypoint filtering:** `vegam.remove_duplicate_waypoints(waypoints, tolerance, return_indices=True)`.
+  `compute_parameterization() -> ParameterizationData` replace
+  `(sd_start, sd_end, ...)`; target duration and cycle time are `PlanOptions`
+  fields.
+- **Duplicate waypoint filtering:**
+  `vegam.remove_duplicate_waypoints(waypoints, tolerance, return_indices=True)`.
 - **Automatic gridpoints and limit enforcement:** enabled by default. To match
   toppra's raw grid output with the native API, pass
-  `vegam.PlanOptions(gridpoints=vegam.compat.toppra.algorithm.toppra_gridpoints(path),
-  enforcement=vegam.LimitEnforcementOptions(enabled=False, grid_refinements=0))`.
+  `vegam.PlanOptions(gridpoints=vegam.compat.toppra.algorithm.toppra_gridpoints(path), enforcement=vegam.LimitEnforcementOptions(enabled=False, grid_refinements=0))`.
 - **Consistent spelling:** native C++ and Python APIs standardize on
   `parameterization` (`compute_parameterization`, `ParameterizationData`);
-  diagnostics, including the message, are on `instance.problem_data`.
+  diagnostics and messages live on `instance.problem_data`.
 - **Custom constraints:** subclass `vegam.constraint.LinearConstraint` and
   implement `compute_inequalities` / `compute_xbound` / `compute_ubound`, or
   `compute_constraint_params(path, gridpoints)` returning `SecondOrderParams`
@@ -101,7 +105,7 @@ Key differences from `vegam.compat.toppra`:
 | — | `vegam.BlendedPath(waypoints, tolerance)` | `PiecewisePolyPath::blendedWaypoints` |
 | `AbstractGeometricPath` | `vegam.GeometricPath` | `GeometricPath` |
 | `JointVelocityConstraint`, `JointAccelerationConstraint` | `constraint.JointVelocity`, `constraint.JointAcceleration` | `constraint::JointVelocity`, `constraint::JointAcceleration` |
-| `JointTorqueConstraint(inv_dyn, lim, fs)` | `constraint.JointTorque(inv_dyn, lim)` (no friction term: leave headroom for it in `lim`) | `constraint::JointTorque` |
+| `JointTorqueConstraint(inv_dyn, lim, fs)` | `constraint.JointTorque(inv_dyn, lim)` *(no friction term: leave headroom in `lim`)* | `constraint::JointTorque` |
 | — | `constraint.JointJerk`, `constraint.JointTorqueRate` | `constraint::JointJerk`, `constraint::JointTorqueRate` |
 | — | `constraint.Tool{Velocity,Acceleration,Jerk}[Norm]` | `constraint::Tool{Velocity,Acceleration,Jerk}[Norm]` |
 | `algorithm.TOPPRA(cs, path, ...)` | `vegam.plan(path, cs)`, `algorithm.TOPPRA(path, cs)`, `algorithm.TOPPRA3(path, cs)` | `vegam::plan`, `algorithm::TOPPRA`, `algorithm::TOPPRA3` |

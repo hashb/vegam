@@ -1,7 +1,8 @@
 # API reference
 
-vegam exposes the same core abstractions in C++ and Python, with high-level
-planner bindings in Rust and WebAssembly.
+Exact signatures and member documentation across vegam's language bindings.
+For conceptual explanations and task-oriented recipes, start in
+[Core concepts](../concepts.md) or the [User guide](../guide/paths.md).
 
 - **[Python API](python.rst)** — `vegam`, `vegam.algorithm`,
   `vegam.constraint`, `vegam.parameterizer`, and `vegam.compat.toppra`.
@@ -10,6 +11,8 @@ planner bindings in Rust and WebAssembly.
 - **[Rust bindings](../rust.md)** — `vegam` crate guide (generate rustdoc with
   `cargo doc --no-deps --open`).
 - **[WebAssembly bindings](../wasm.md)** — Emscripten embind module reference.
+- **[ROS 2 integration](../cpp-examples.md#ros-2-integration)** — example
+  `JointTrajectory` publisher node and `find_package(vegam)` setup.
 
 ## Quick lookup
 

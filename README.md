@@ -235,7 +235,11 @@ cargo run --example waypoints  # Rust
 
 More runnable scripts are listed in [Examples](docs/examples.md), with
 side-by-side UR5e simulations in the [MuJoCo UR5e gallery](docs/mujoco-examples.md).
-To migrate from toppra's Python API, see [Porting from toppra](docs/porting.md).
+New to path parameterization? Start with [Core concepts](docs/concepts.md) and
+the [5-step Python tutorial](docs/tutorial.md). To migrate from toppra's
+Python API, see [Porting from toppra](docs/porting.md). For the underlying
+theory and papers, see [How vegam works](docs/guide/index.md) and
+[Research references](docs/references.md).
 
 
 ## Development

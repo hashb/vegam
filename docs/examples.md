@@ -1,30 +1,34 @@
-# Examples
+# Python examples
 
-These short Python examples build up from a single joint to torque limits,
-diagnostics, and custom constraints. You can run any of them from a checkout
+Runnable Python scripts progressing from a single joint to torque limits,
+diagnostics, and custom constraints. Run any of them from a repository checkout
 once vegam is installed (`pip install .`):
 
 ```bash
 python -m examples.one_joint
 ```
 
-The [Rust examples](rust.md) cover the moves below, custom constraints,
-UR5e motion with Phyz and CSV output.
-Run `cargo run --example waypoints` to start.
+| Example | Feature shown | Script |
+|---|---|---|
+| [One joint, two poses](#one-joint-two-poses) | Minimal 1-DOF trapezoidal profile | `examples/one_joint.py` |
+| [Six joints through waypoints](#six-joints-through-waypoints) | `TOPPRA` vs. `TOPPRA3` and `time_at_path_position` | `examples/waypoints.py` |
+| [Arrive on a controller tick](#arrive-on-a-controller-tick) | `duration`, `cycle_time`, `sample_at_cycle`, `minimum_duration` | `examples/controller_ticks.py` |
+| [Stop or blend at a waypoint](#stop-or-blend-at-a-waypoint) | `BlendedPath` vs. stopping at corners | `examples/stop_or_blend.py` |
+| [Carry a heavy payload](#carry-a-heavy-payload) | `JointTorque` with MuJoCo inverse dynamics | `examples/mujoco_ur5e/heavy_payload.py` |
+| [Inspecting diagnostics, errors, and logs](#inspecting-diagnostics-errors-and-logs) | `ParameterizationData`, `ReturnCode`, `log_handler` | `examples/diagnostics.py` |
+| [Writing custom constraints in Python](#writing-custom-constraints-in-python) | `LinearConstraint` subclasses up to third order | `examples/custom_constraints.py` |
 
-The first four scripts need only vegam and NumPy—the videos alongside them were
-rendered during the documentation build by replaying each trajectory on a
-simulated UR5e in MuJoCo.
+The first four scripts need only `vegam` and `numpy` (and are walked through
+step by step in the [5-step Python tutorial](tutorial.md)). The animations
+alongside them were rendered during the documentation build by replaying each
+trajectory on a simulated UR5e in MuJoCo.
 
-Looking for full physics comparisons or C++ / Pinocchio code?
+Looking for more?
 
-- See the [MuJoCo UR5e gallery](mujoco-examples.md) for six side-by-side
-  constraint demonstrations (liquid spill, suction grasp, camera exposure,
-  compliant probe, sliding stack, and constant-speed light painting).
-- See [C++ and Pinocchio examples](cpp-examples.md) for C++ trajectories,
-  Pinocchio UR5e dynamics/kinematics, and a standalone CMake project.
-- See [Porting from toppra](porting.md) for a runnable before-and-after
-  migration script.
+- Six physics-based constraint demos: [MuJoCo UR5e gallery](mujoco-examples.md).
+- C++, Pinocchio, and ROS 2: [C++, Pinocchio, and ROS 2](cpp-examples.md).
+- Rust equivalents (`cargo run --example waypoints`): [Rust bindings](rust.md).
+- Migrating from `toppra`: [Porting from toppra](porting.md).
 
 ## One joint, two poses
 
@@ -56,7 +60,7 @@ are recovered via `time_at_path_position`.
 
 Pass `duration` to stretch a trajectory to a fixed arrival time and
 `cycle_time` to quantize duration up to an integer multiple of a controller
-period (4 ms / 250 Hz here). The first call intentionally requests an
+period (`4 ms` / `250 Hz` here). The first call intentionally requests an
 infeasible `0.1 s` duration to illustrate recovering `minimum_duration` from
 `result.data` before re-planning and sampling with `sample_at_cycle`.
 
@@ -116,7 +120,8 @@ example implements three custom constraints alongside the built-in ones:
 
 - `CoupledAcceleration`: bounds the combined acceleration of a coupled wrist
   ($|w \cdot \ddot q| \le \text{limit}$).
-- `KineticEnergy`: caps total kinetic energy ($\frac{1}{2} \dot q^T M(q) \dot q \le E_{\max}$) via `xbound`.
+- `KineticEnergy`: caps total kinetic energy
+  ($\frac{1}{2} \dot q^T M(q) \dot q \le E_{\max}$) via `xbound`.
 - `CoupledJerk`: bounds coupled wrist jerk (third-order, handled by `TOPPRA3`).
 
 See [Custom constraints](guide/constraints.md#custom-constraints) for the
