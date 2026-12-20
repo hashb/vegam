@@ -162,6 +162,13 @@ them deploy from `main`, where releases run.
    exist yet and, after approval, publishes `pyvegam` to PyPI or `vegam` to
    crates.io.
 4. Create the GitHub release from the existing tag.
+5. Publish to the ROS 2 build farm for each target distribution (once the
+   `ros2-gbp/vegam-release` repository has been set up; use the `v:{version}`
+   release tag template when creating a new track):
+
+   ```bash
+   bloom-release --rosdistro <distro> --track <distro> vegam
+   ```
 
 To check a tag you push by hand, enable the pre-push hook once per clone:
 `git config core.hooksPath tools/hooks`.

@@ -189,7 +189,7 @@ jobs:
         run: tools/ci/rust.sh test-lib
 
   ros2:
-    name: ROS 2 jazzy (colcon build and test, example node)
+    name: ROS 2 jazzy (colcon build, tests, bloom deb, example node)
     runs-on: ubuntu-latest
     container: ros:jazzy
     timeout-minutes: 20
@@ -198,8 +198,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-      - name: Build and test the vegam and vegam_ros_example packages, run the node
-        run: tools/ros2_ci.sh "$RUNNER_TEMP/ros2_ws"
+      - name: Build and test vegam, bloom deb, and vegam_ros_example
+        run: tools/ros2_ci.sh --deb "$RUNNER_TEMP/ros2_ws"
 
   wasm:
     name: WebAssembly module (Emscripten)
