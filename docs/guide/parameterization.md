@@ -108,9 +108,9 @@ assert result.ok, result.data.message
 traj = result.trajectory
 
 ts = np.linspace(0, traj.duration, 500)
-q, qd, qdd, qddd = traj.eval_derivatives(ts)   # shape (500, dof)
-s, sd, sdd, sddd = traj.eval_path_position(ts) # s(t) and its time derivatives
-t_mid = traj.time_at_path_position(0.5)        # arrival time [s] at s = 0.5
+q, qd, qdd, qddd = traj.eval_derivatives(ts)  # shape (500, dof)
+s, sd, sdd, sddd = traj.eval_path_position(ts)  # s(t) and its time derivatives
+t_mid = traj.time_at_path_position(0.5)  # arrival time [s] at s = 0.5
 ```
 
 In C++, the corresponding `vegam::Parameterizer` methods are

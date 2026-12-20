@@ -19,12 +19,14 @@ import numpy as np
 import vegam
 from vegam import constraint
 
-waypoints = np.array([
-    [-1.2, -1.9, 2.0, -1.7, -1.57, 0.0],
-    [-0.5, -1.3, 1.5, -1.8, -1.57, 0.6],
-    [0.4, -1.1, 1.1, -1.6, -1.57, 1.2],
-    [1.2, -1.8, 2.1, -1.9, -1.57, 0.4],
-])
+waypoints = np.array(
+    [
+        [-1.2, -1.9, 2.0, -1.7, -1.57, 0.0],
+        [-0.5, -1.3, 1.5, -1.8, -1.57, 0.6],
+        [0.4, -1.1, 1.1, -1.6, -1.57, 1.2],
+        [1.2, -1.8, 2.1, -1.9, -1.57, 0.4],
+    ]
+)
 path = vegam.SplineInterpolator(waypoints, bc_type="clamped")
 
 limits = [
@@ -99,12 +101,14 @@ without stopping—and every blend stays inside the convex hull of its corner an
 neighbors, so it never overshoots past your waypoints.
 
 ```python
-pick_place = np.array([
-    [-1.1, -1.2, 2.1, -2.47, -1.57, 0.0],   # pick
-    [-1.1, -1.75, 1.75, -1.57, -1.57, 0.0],  # above the pick
-    [0.9, -1.75, 1.75, -1.57, -1.57, 0.8],   # above the place
-    [0.9, -1.2, 2.1, -2.47, -1.57, 0.8],     # place
-])
+pick_place = np.array(
+    [
+        [-1.1, -1.2, 2.1, -2.47, -1.57, 0.0],  # pick
+        [-1.1, -1.75, 1.75, -1.57, -1.57, 0.0],  # above the pick
+        [0.9, -1.75, 1.75, -1.57, -1.57, 0.8],  # above the place
+        [0.9, -1.2, 2.1, -2.47, -1.57, 0.8],  # place
+    ]
+)
 blended_path = vegam.BlendedPath(pick_place, tolerance=0.05)
 
 result = vegam.plan(blended_path, jerk_limits)

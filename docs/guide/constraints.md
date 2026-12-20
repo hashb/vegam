@@ -135,9 +135,7 @@ slow_zone = lambda s: 0.3 if 0.4 < s < 0.6 else 1.0
 vel = constraint.JointVelocity(vlim, scale=slow_zone)
 
 # Cap linear tool speed on final approach:
-approach = constraint.ToolVelocityNorm(
-    tool_vel, lambda s: 0.25 if s > 0.8 else 1.0, axes="x y z"
-)
+approach = constraint.ToolVelocityNorm(tool_vel, lambda s: 0.25 if s > 0.8 else 1.0, axes="x y z")
 ```
 
 Query evaluated bounds at any path position with `limits_at(s)` (or

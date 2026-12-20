@@ -97,13 +97,13 @@ feasible sets, or the raw forward-pass profile:
 import vegam.algorithm as algo
 
 instance = algo.TOPPRA(path, constraints)  # proposes gridpoints automatically
-traj = instance.compute_trajectory()       # returns parameterizer.ConstAccel, or None
+traj = instance.compute_trajectory()  # returns parameterizer.ConstAccel, or None
 
 data = instance.problem_data
-data.gridpoints                 # s_i, shape (N + 1,)
-data.controllable_sets          # K_i, shape (N + 1, 2)
-data.path_velocities_squared    # x_i = sd_i^2 from the forward pass
-data.path_velocities            # sd_i = sqrt(max(x_i, 0))
+data.gridpoints  # s_i, shape (N + 1,)
+data.controllable_sets  # K_i, shape (N + 1, 2)
+data.path_velocities_squared  # x_i = sd_i^2 from the forward pass
+data.path_velocities  # sd_i = sqrt(max(x_i, 0))
 ```
 
 ```cpp
