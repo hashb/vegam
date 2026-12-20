@@ -1209,6 +1209,20 @@ TEST(Robustness, Toppra3ResolvesSmoothedCornersBeforeJerkOptimization) {
   EXPECT_GT(solver.currentDuration(), 10.0);
 }
 
+TEST(Robustness, Toppra3BacktracksRejectedNearConvergentStep) {
+  // Dense 6-DOF spline where near-convergence backtracking accepts a shorter
+  // feasible step and avoids an extra LP without losing feasibility.
+  const auto path = splinePath(portableWaypoints(6, 6, 100));
+  const Vector v = Vector::Constant(6, 2), a = Vector::Constant(6, 5), j = Vector::Constant(6, 30);
+  algorithm::Toppra3Core solver(path, limits(v, a, j));
+  solver.configure(withIntervals(400));
+  ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
+  const auto trajectory = solver.makeParameterizer();
+  EXPECT_TRUE(solver.parameterizationData().limits_satisfied);
+  EXPECT_LE(worstRatio(*trajectory, v, a, j), 1.001);
+  EXPECT_LE(solver.lpSolves(), 6u);
+}
+
 TEST(Robustness, JerkRefinementStartsWithinAccelerationLimitsOnFineGrids) {
   // A joint that nearly stops in the middle of its path lets the path
   // velocity peak there. The starting point of the jerk refinement capped

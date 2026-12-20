@@ -1300,6 +1300,7 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   if (m_localResolve) ++m_localLpSolves;
   m_lp->options().tolerance = params.lpTolerance;
   m_lp->options().max_correctors = 0;
+  m_lp->options().abort_on_divergence = m_localResolve;
   solver::BandedLP::Status status = m_lp->solve(m_f, m_z);
   if (status == solver::BandedLP::Status::MaxIterations) {
     // Retry once with Gondzio centrality correctors on degenerate subproblems.

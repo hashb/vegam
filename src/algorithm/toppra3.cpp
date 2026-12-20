@@ -723,8 +723,29 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
       if (st.rho < kMinTrustRegion) break;
       continue;
     }
-    const value_type C = objective(st.xnew, st.anew);
-    const value_type V = modelViolation(st.xnew, st.anew, true);
+    value_type C = objective(st.xnew, st.anew);
+    value_type V = modelViolation(st.xnew, st.anew, true);
+    bool backtracked = false;
+    // Near convergence, test shorter steps along an otherwise rejected improving
+    // LP direction before paying for another solve at a smaller trust radius.
+    if (!first && st.Vbest <= tolV && V > tolV && C < st.Cbest && st.Cbest - C < tolT * st.Cbest &&
+        merit(C, V) >= merit(st.Cbest, st.Vbest)) {
+      const Vector dx = st.xnew - st.xbest, da = st.anew - st.abest;
+      for (value_type alpha = 0.5; alpha >= 1.0 / 32; alpha *= 0.5) {
+        Vector x = st.xbest + alpha * dx, a = st.abest + alpha * da;
+        const value_type cost = objective(x, a);
+        if (!(cost < st.Cbest)) continue;
+        const value_type v = modelViolation(x, a, true);
+        if (!(v <= tolV)) continue;
+        st.xnew = std::move(x);
+        st.anew = std::move(a);
+        C = cost;
+        V = v;
+        st.rho *= alpha;
+        backtracked = true;
+        break;
+      }
+    }
     VEGAM_LOG_DEBUG("SLP it " << st.it << " rho " << st.rho << " cost " << C << " V " << V
                               << " Cbest " << st.Cbest << " Vbest " << st.Vbest << " lp its "
                               << m_lp->iterations() << " rows " << m_lp->nbRows());
@@ -742,7 +763,7 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
       st.abest = st.anew;
       st.Cbest = C;
       st.Vbest = V;
-      if (V <= 0.25 * tolV) st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
+      if (!backtracked && V <= 0.25 * tolV) st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
       first = false;
     } else {
       // Shrink below actual step taken to avoid repeating the same iterate.

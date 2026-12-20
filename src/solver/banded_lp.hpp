@@ -21,6 +21,8 @@ class BandedLP {
     int max_iterations = 100;
     value_type tolerance = 1e-9;
     int max_correctors = 2;  ///< Max Gondzio multiple centrality correctors per iteration.
+    bool abort_on_divergence =
+        false;  ///< Abort stalling/diverging solves early when a fallback exists.
   };
 
   void reset(Eigen::Index n);

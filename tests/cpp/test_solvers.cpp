@@ -676,3 +676,45 @@ TEST(Solvers, BandedLPNativeBoundsMatchExplicitRows) {
   EXPECT_THROW(bad.setVariableBounds(lb, ub), std::invalid_argument);
   EXPECT_THROW(bad.setVariableBounds(Vector::Zero(1), Vector::Ones(1)), std::invalid_argument);
 }
+
+TEST(Solvers, BandedLPAbortsDivergingSolveWhenEnabled) {
+  // Strongly infeasible LP: x >= 1 and x <= -1 with tight objective.
+  solver::BandedLP lp;
+  lp.reset(2);
+  const double pos[4] = {1, 0, 0, 0};
+  const double neg[4] = {-1, 0, 0, 0};
+  lp.addRow(0, pos, -1.0);
+  lp.addRow(0, neg, -1.0);
+  lp.addRow(1, pos, -1.0);
+  lp.addRow(1, neg, -1.0);
+  const Vector f = Vector::Constant(2, 1.0);
+
+  Vector xDefault = Vector::Zero(2);
+  lp.options().tolerance = 1e-6;
+  lp.options().max_correctors = 0;
+  lp.options().abort_on_divergence = false;
+  EXPECT_EQ(lp.solve(f, xDefault), solver::BandedLP::Status::NumericalFailure);
+  const int defaultIters = lp.iterations();
+  EXPECT_GT(defaultIters, 6);
+
+  Vector xAbort = Vector::Zero(2);
+  lp.options().abort_on_divergence = true;
+  EXPECT_EQ(lp.solve(f, xAbort), solver::BandedLP::Status::NumericalFailure);
+  EXPECT_GE(lp.iterations(), 6);
+  EXPECT_LT(lp.iterations(), defaultIters);
+
+  // Feasible LP must still converge to the same optimum when enabled.
+  solver::BandedLP feasible;
+  feasible.reset(2);
+  feasible.addRow(0, pos, 2.0);
+  feasible.addRow(0, neg, 0.0);
+  feasible.addRow(1, pos, 3.0);
+  feasible.addRow(1, neg, 0.0);
+  Vector xRef = Vector::Ones(2), xOpt = Vector::Ones(2);
+  feasible.options().tolerance = 1e-8;
+  feasible.options().abort_on_divergence = false;
+  ASSERT_EQ(feasible.solve(-f, xRef), solver::BandedLP::Status::Optimal);
+  feasible.options().abort_on_divergence = true;
+  ASSERT_EQ(feasible.solve(-f, xOpt), solver::BandedLP::Status::Optimal);
+  EXPECT_TRUE(xOpt.isApprox(xRef, 1e-7));
+}

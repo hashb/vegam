@@ -963,6 +963,7 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
 
   Status status = Status::MaxIterations;
   value_type rp_best = infty;
+  value_type bestGap = infty;
   int rp_stalled = 0;
   bool rowsUnconverged = false;
   m_rp.resize(m);
@@ -985,6 +986,12 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
       status = Status::NumericalFailure;
       break;
     }
+    if (m_options.abort_on_divergence && m_iterations >= 6 && rp > 10 * tol * (1 + bnorm) &&
+        rp >= 0.9 * rp_best && gap > 2 * bestGap) {
+      status = Status::NumericalFailure;
+      break;
+    }
+    bestGap = std::min(bestGap, gap);
     if (rp < 0.9 * rp_best) {
       rp_best = rp;
       rp_stalled = 0;
