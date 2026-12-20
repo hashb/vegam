@@ -545,8 +545,9 @@ struct Toppra3Core::RefinementState {
 
 void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest,
                                       std::vector<value_type>* initViolations,
-                                      value_type* initThirdOrderViolation) const {
+                                      value_type* initThirdOrderViolation) {
   const Eigen::Index N = m_N;
+  m_liftedStops.clear();
   if (initViolations) initViolations->clear();
   if (initThirdOrderViolation) *initThirdOrderViolation = -1;
   xbest = m_data.path_velocities_squared;
@@ -592,6 +593,11 @@ void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest,
         }
       }
       if (useVel) {
+        // The velocity-only start can hide a stop in the forward profile.
+        // Keep its location for a possible local split after verification.
+        if (anyDropped)
+          for (Eigen::Index k = 1; k < N; ++k)
+            if (xClamp[k] == 0 && xVel[k] > 0) m_liftedStops.push_back(k);
         xbest = std::move(xVel);
         abest = std::move(aVel);
         if (initViolations) *initViolations = std::move(velViol);
@@ -625,7 +631,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     // On a grid split before the first jerk solve, large steps can repeatedly
     // overshoot at the newly resolved turns. Near feasibility, keep the
     // quadratic linearization error on the scale of the remaining violation.
-    const value_type radius = m_gridRefinement > 0 && m_enforcementSolves == 0 && target == 1
+    const value_type radius = m_adaptedGrid.size() > 0 && m_enforcementSolves == 0 && target == 1
                                   ? std::min(st.rho, kTrustRegion * std::sqrt(lambda - 1))
                                   : st.rho;
     const value_type rho1 = std::max(radius, 1 - 0.9 * std::pow(lambda / target, shrinkExp));

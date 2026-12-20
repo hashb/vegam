@@ -189,6 +189,16 @@ Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPe
   return Eigen::Map<const Vector>(gridpoints.data(), gridpoints.size());
 }
 
+std::vector<Eigen::Index> Toppra3Core::liftedVelocityStops() const {
+  // Only revisit a lifted stop if the final speed is still below 10% of
+  // both neighbors. An ordinary slow turn does not need another jerk solve.
+  const Vector& x = m_data.path_velocities_squared;
+  std::vector<Eigen::Index> stops;
+  for (Eigen::Index k : m_liftedStops)
+    if (x[k] < 0.01 * std::min(x[k - 1], x[k + 1])) stops.push_back(k);
+  return stops;
+}
+
 Vector Toppra3Core::refineForwardGrid() const {
   // Smoothing a polyline can insert extra spline knots inside the requested
   // grid. Bisecting the original cells can then land on knots already in the

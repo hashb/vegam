@@ -624,6 +624,19 @@ TEST(Constraints, ToolNormLimitsValidateArgumentsAndReportRatio) {
   EXPECT_EQ(algoEmptyAcc.computePathParameterization(), ReturnCode::ERR_INVALID_INPUT);
 }
 
+TEST(Constraints, FiniteRatiosWhenConstantLimitReciprocalsOverflow) {
+  const double tiny = std::numeric_limits<double>::min() / 8;
+  const Vector zero = Vector::Zero(3);
+  const Vector lower = (Vector(3) << -1, -tiny, 0).finished();
+  const Vector upper = (Vector(3) << tiny, 2, 4).finished();
+  const constraint::JointVelocity velocity(constraint::Limits(lower, upper));
+  const Vector qd = (Vector(3) << tiny / 2, -tiny, 2).finished();
+  const Vector ratios = sampleRatios(velocity, 0, zero, qd, zero, zero);
+  EXPECT_DOUBLE_EQ(ratios[0], 0.5);
+  EXPECT_DOUBLE_EQ(ratios[1], 1);
+  EXPECT_DOUBLE_EQ(ratios[2], 0.5);
+}
+
 TEST(Constraints, ReportsLimitRatiosForEachBoundedQuantity) {
   const Vector zero = Vector::Zero(3);
   const double inf = std::numeric_limits<double>::infinity();

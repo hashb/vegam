@@ -1159,6 +1159,120 @@ TEST(Robustness, BisectsCoarseGridVelocityStops) {
   EXPECT_LE(automatic.makeParameterizer()->duration(), duration * (1 + 1e-3));
 }
 
+TEST(Robustness, Toppra3KeepsReachableTargetWhenRefinementRemovesADip) {
+  // The refined profile removes a dip near the final knot but takes 4.12 s.
+  Vectors waypoints;
+  for (double q : {-0.98, 0.39, -0.3, 0.55, 0.85}) waypoints.push_back(Vector::Constant(1, q));
+  const auto path = splinePath(waypoints);
+  const Vector v = Vector::Constant(1, 2), a = Vector::Constant(1, 5), j = Vector::Constant(1, 40);
+  PlanOptions options = withIntervals(4);
+  options.duration = 3.5;
+  for (int passes : {0, 3}) {
+    options.enforcement.grid_refinements = passes;
+    const auto result = plan(path, limits(v, a, j), options);
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    EXPECT_TRUE(result.data.limits_satisfied);
+    EXPECT_NEAR(result.trajectory->duration(), options.duration, 1e-9);
+    EXPECT_LE(worstRatio(*result.trajectory, v, a, j), 1.001);
+  }
+}
+
+TEST(Robustness, Toppra3ResolvesStopLiftedByVelocityWarmStart) {
+  // The forward pass stops at the middle knot. After tightening, its speed
+  // reaches 4.2% of the slower neighbor and the unrefined profile takes 5.02 s.
+  using Point = Eigen::Vector2d;
+  const auto path = splinePath({Point(-0.84, 0.85), Point(-0.1, -0.36), Point(-0.82, -0.54),
+                                Point(0.41, -0.48), Point(0.56, -0.53)});
+  const Vector v = Vector::Constant(2, 2), a = Vector::Constant(2, 5), j = Vector::Constant(2, 40);
+  PlanOptions options = withIntervals(4);
+  for (double target : {0.0, 3.8}) {
+    options.duration = target;
+    const auto result = plan(path, limits(v, a, j), options);
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    EXPECT_TRUE(result.data.limits_satisfied);
+    ASSERT_TRUE(result.data.minimum_duration.has_value());
+    EXPECT_LT(*result.data.minimum_duration, 3.8);
+    if (target > 0) EXPECT_NEAR(result.trajectory->duration(), target, 1e-9);
+    EXPECT_LE(worstRatio(*result.trajectory, v, a, j), 1.001);
+  }
+}
+
+TEST(Robustness, Toppra3RefinesDeeperStopsFirst) {
+  // Treating all speeds below 10% of their neighbors as stops splits two
+  // regions together and leaves this trajectory at 12.98 s.
+  auto waypoints = portableWaypoints(3, 10, 2183);
+  for (auto& q : waypoints) q = (q.array() * 100).round() * 0.01;
+  const Vector v = Vector::Constant(3, 2), a = Vector::Constant(3, 5), j = Vector::Constant(3, 40);
+  const auto result = plan(splinePath(waypoints), limits(v, a, j), withIntervals(4));
+  ASSERT_TRUE(result.ok()) << result.data.message;
+  EXPECT_TRUE(result.data.limits_satisfied);
+  EXPECT_LT(result.trajectory->duration(), 11);
+  EXPECT_LE(worstRatio(*result.trajectory, v, a, j), 1.001);
+}
+
+TEST(Robustness, Toppra3KeepsBestAttemptAcrossForwardGridRetry) {
+  Vectors waypoints;
+  for (double q : {-0.94, -0.25, -0.42, -0.19, 0.83, -0.4, -0.53, 0.82, 0.79})
+    waypoints.push_back(Vector::Constant(1, q));
+  const auto path = splinePath(waypoints);
+  const Vector v = Vector::Constant(1, 2), a = Vector::Constant(1, 5), j = Vector::Constant(1, 40);
+  PlanOptions options = withIntervals(4);
+  const auto best = plan(path, limits(v, a, j), options);
+  ASSERT_TRUE(best.ok()) << best.data.message;
+  ASSERT_LT(best.trajectory->duration(), 5.5);
+  // Neither attempt can reach 4 s. The retry used to replace the verified
+  // 5.41 s motion with a 92 s trajectory and report that as the minimum.
+  options.duration = 4;
+  algorithm::TOPPRA3 solver(path, limits(v, a, j), options);
+  for (int call = 0; call < 2; ++call) {
+    ASSERT_EQ(solver.computePathParameterization(), ReturnCode::ERR_TARGET_DURATION);
+    const auto& data = solver.parameterizationData();
+    ASSERT_TRUE(data.minimum_duration.has_value());
+    EXPECT_LE(*data.minimum_duration, best.trajectory->duration() + 1e-9);
+    EXPECT_TRUE(data.limits_satisfied);
+    const auto trajectory = solver.makeParameterizer();
+    ASSERT_TRUE(trajectory);
+    EXPECT_NEAR(trajectory->duration(), *data.minimum_duration, 1e-9);
+    EXPECT_LE(worstRatio(*trajectory, v, a, j), 1.001);
+  }
+
+  // Without enough solves to satisfy the limits, keep the smaller overshoot.
+  // The first grid overshoots by 2.3%, the input grid by 7.4%.
+  options.duration = 0;
+  options.enforcement.max_iterations = 2;
+  options.enforcement.grid_refinements = 1;
+  options.enforcement.uniform_slowdown = false;
+  const auto attempt = plan(path, limits(v, a, j), options);
+  ASSERT_EQ(attempt.status(), ReturnCode::ERR_LIMITS_NOT_SATISFIED);
+  ASSERT_TRUE(attempt.trajectory);
+  ASSERT_TRUE(attempt.data.max_limit_ratio.has_value());
+  EXPECT_LT(*attempt.data.max_limit_ratio, 1.03);
+  EXPECT_LT(worstRatio(*attempt.trajectory, v, a, j), 1.03);
+}
+
+TEST(Robustness, Toppra3SharesGridBudgetAcrossForwardGridRetry) {
+  struct CountingSolver : algorithm::Toppra3Core {
+    using Toppra3Core::Toppra3Core;
+    int refinedGrids = 0;
+    ReturnCode refine() override {
+      if (m_solveIndex == 0 && m_adaptedGrid.size() > 0) ++refinedGrids;
+      return Toppra3Core::refine();
+    }
+  };
+  Vectors waypoints;
+  for (double q : {-0.99, 0.9, -0.28, -0.36, -0.5, -0.61, -0.5, 0.13, 0.52})
+    waypoints.push_back(Vector::Constant(1, q));
+  CountingSolver solver(
+      splinePath(waypoints),
+      limits(Vector::Constant(1, 2), Vector::Constant(1, 5), Vector::Constant(1, 40)));
+  PlanOptions options = withIntervals(4);
+  options.duration = 3;
+  options.enforcement.grid_refinements = 1;
+  solver.configure(options);
+  ASSERT_EQ(solver.computePathParameterization(), ReturnCode::ERR_TARGET_DURATION);
+  EXPECT_EQ(solver.refinedGrids, 1);
+}
+
 TEST(Robustness, Toppra3RefinesNearStopsAfterWarmStarting) {
   // On this coarse grid the enforcement warm start lifts a stop just above
   // zero. Without local bisection the 3.4 s target is rejected at 3.96 s.

@@ -74,6 +74,7 @@ class Toppra3Core : public ToppraCore {
     // zero. Still try bisection below about 3% of both neighboring speeds.
     return hasThirdOrderConstraints() ? 1e-3 : ToppraCore::velocityDipThreshold();
   }
+  std::vector<Eigen::Index> liftedVelocityStops() const override;
   bool boundVelocityBetweenGridpoints() const override {
     return hasThirdOrderConstraints() || ToppraCore::boundVelocityBetweenGridpoints();
   }
@@ -82,7 +83,7 @@ class Toppra3Core : public ToppraCore {
   struct RefinementState;
   void initializeWarmStart(Vector& xbest, Vector& abest,
                            std::vector<value_type>* initViolations = nullptr,
-                           value_type* initThirdOrderViolation = nullptr) const;
+                           value_type* initThirdOrderViolation = nullptr);
   ReturnCode runContinuationPhase(RefinementState& st, value_type tolV, value_type tolT);
   ReturnCode runOptimizationPhase(RefinementState& st, value_type tolV, value_type tolT);
   bool restrictToChanges(const Vector& x, const Vector& a,
@@ -171,6 +172,7 @@ class Toppra3Core : public ToppraCore {
   value_type m_regularizationTime = 1;
   Vector m_jerkWeight, m_accelWeight;
   Vector m_previousX, m_previousA;
+  std::vector<Eigen::Index> m_liftedStops;
   std::vector<Vector> m_previousLimitScale;
   std::vector<char> m_newSampleIntervals;
   bool m_localResolve = false;

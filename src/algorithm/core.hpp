@@ -232,6 +232,7 @@ class AlgorithmCore {
   bool hasLostHeadroom() const;
   // Squared speed relative to the slower of the two neighboring knots.
   virtual value_type velocityDipThreshold() const { return 1e-6; }
+  virtual std::vector<Eigen::Index> liftedVelocityStops() const { return {}; }
   std::vector<Eigen::Index> findVelocityDips(value_type threshold) const;
   std::vector<Eigen::Index> findVelocityDips() const {
     return findVelocityDips(velocityDipThreshold());
@@ -310,7 +311,7 @@ class AlgorithmCore {
   Vector m_baseGrid, m_adaptedGrid, m_activeGrid;
   int m_requestedN = 0;
   int m_N = 0;
-  int m_gridRefinement = 0;
+  int m_gridRefinement = 0;  // Bisection passes spent, including discarded grids.
   std::vector<char> m_violatedIntervals;
   Eigen::Index m_failedStage = -1;
   bool m_startVelocityInfeasible = false;
@@ -348,7 +349,7 @@ class AlgorithmCore {
 
   struct CoarseSolution;
   bool targetMissed(value_type targetGain) const;
-  bool gridTooCoarse(ReturnCode rc, value_type targetGain) const;
+  bool canRefineGrid(ReturnCode rc) const;
   bool refineGridOnce(ReturnCode& rc, value_type& targetGain);
   bool bisectMarkedIntervals(const std::vector<char>& markData, bool globalBisect,
                              const CoarseSolution& coarse, Eigen::Index& bisected);
@@ -356,7 +357,7 @@ class AlgorithmCore {
                           const CoarseSolution& coarse) const;
   void explainRefinement(const CoarseSolution& coarse, value_type refinedDuration,
                          Eigen::Index bisected, bool forTarget, value_type& targetGain);
-  void restoreCoarse(const CoarseSolution& coarse);
+  void restoreGridSolution(ParameterizationData data, Vector grid, MessageLog messages);
   void useAdaptedGrid(Vector grid);
   ReturnCode finishComputation(ReturnCode rc);
 };

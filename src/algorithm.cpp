@@ -52,6 +52,22 @@ bool targetShorterThan(value_type target, value_type duration) {
   return target > 0 && target < duration * (1 - kDurationTolerance);
 }
 
+bool keepFirstAttempt(const ParameterizationData& first, const ParameterizationData& retry) {
+  if (retry.status == ReturnCode::OK || retry.status == ReturnCode::ERR_UNKNOWN ||
+      retry.status == ReturnCode::ERR_INVALID_INPUT)
+    return false;
+  // A target miss still has a verified trajectory. Prefer it to an unchecked
+  // or violating result, and keep the shorter trajectory if both miss.
+  if (first.status == ReturnCode::ERR_TARGET_DURATION)
+    return retry.status != ReturnCode::ERR_TARGET_DURATION ||
+           first.minimum_duration <= retry.minimum_duration;
+  if (first.status == ReturnCode::ERR_LIMITS_NOT_SATISFIED)
+    return retry.status != ReturnCode::ERR_TARGET_DURATION &&
+           (retry.status != ReturnCode::ERR_LIMITS_NOT_SATISFIED ||
+            first.max_limit_ratio.value_or(infty) <= retry.max_limit_ratio.value_or(infty));
+  return false;
+}
+
 value_type weightedQuantile(std::vector<std::pair<value_type, value_type>>& vw,
                             value_type quantile) {
   std::sort(vw.begin(), vw.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -771,25 +787,24 @@ bool detail::AlgorithmCore::markIntervalsForRefinement(ReturnCode rc,
 
 ReturnCode detail::AlgorithmCore::computeImpl() {
   m_enforcementSolves = 0;
-  bool refineForward = true;
-  for (;;) {
-    m_data.time_scaling = 1;
-    m_data.minimum_duration.reset();
-    ReturnCode rc = enforceLimits(refineForward);
-    const bool splitEarly = m_gridRefinement > 0;
-    value_type targetGain = infty;
-    while (m_gridRefinement < m_enforcement.grid_refinements)
-      if (!refineGridOnce(rc, targetGain)) break;
-    rc = finishComputation(rc);
-    if (!splitEarly || rc == ReturnCode::OK) return rc;
+  m_data.time_scaling = 1;
+  const ReturnCode initial = enforceLimits(true);
+  const bool splitEarly = m_gridRefinement > 0;
+  const ReturnCode rc = finishComputation(initial);
+  if (!splitEarly || rc == ReturnCode::OK) return rc;
 
-    // The predicted stop may disappear during jerk refinement. Retry from
-    // the original grid if the early split failed or missed a duration target.
-    refineForward = false;
-    resetDiagnostics();
-    m_gridRefinement = 0;
-    useAdaptedGrid({});
-  }
+  // A predicted stop can disappear during jerk refinement. Retry the input
+  // grid with the remaining bisection budget, retaining the best attempt.
+  auto first = std::move(m_data);
+  auto grid = std::move(m_adaptedGrid);
+  auto messages = std::move(m_messages);
+  m_data = {};
+  resetDiagnostics();
+  useAdaptedGrid({});
+  finishComputation(enforceLimits());
+  if (keepFirstAttempt(first, m_data))
+    restoreGridSolution(std::move(first), std::move(grid), std::move(messages));
+  return m_data.status;
 }
 
 struct detail::AlgorithmCore::CoarseSolution {
@@ -799,6 +814,7 @@ struct detail::AlgorithmCore::CoarseSolution {
   bool satisfied;
   value_type duration;
   std::vector<Eigen::Index> dips;
+  bool liftedStops;
   detail::MessageLog messages;
 };
 
@@ -810,13 +826,10 @@ bool detail::AlgorithmCore::targetMissed(value_type targetGain) const {
   return gap <= std::min(kTargetRefinementGap * duration, targetGain);
 }
 
-bool detail::AlgorithmCore::gridTooCoarse(ReturnCode rc, value_type targetGain) const {
-  if (rc != ReturnCode::OK)
-    return rc == ReturnCode::ERR_FAIL_CONTROLLABLE || rc == ReturnCode::ERR_FAIL_JERK_REFINEMENT ||
-           (rc == ReturnCode::ERR_FAIL_FORWARD_PASS && !m_startVelocityInfeasible);
-  if (!limitsEnforced()) return false;
-  if (!m_data.limits_satisfied) return true;
-  return hasLostHeadroom() || !findVelocityDips().empty() || targetMissed(targetGain);
+bool detail::AlgorithmCore::canRefineGrid(ReturnCode rc) const {
+  if (rc == ReturnCode::OK) return limitsEnforced();
+  return rc == ReturnCode::ERR_FAIL_CONTROLLABLE || rc == ReturnCode::ERR_FAIL_JERK_REFINEMENT ||
+         (rc == ReturnCode::ERR_FAIL_FORWARD_PASS && !m_startVelocityInfeasible);
 }
 
 void detail::AlgorithmCore::useAdaptedGrid(Vector grid) {
@@ -826,11 +839,11 @@ void detail::AlgorithmCore::useAdaptedGrid(Vector grid) {
   initialize();
 }
 
-void detail::AlgorithmCore::restoreCoarse(const CoarseSolution& coarse) {
-  m_messages = coarse.messages;
-  --m_gridRefinement;
-  useAdaptedGrid(coarse.adaptedGrid);
-  restoreSolution(coarse.data);
+void detail::AlgorithmCore::restoreGridSolution(ParameterizationData data, Vector grid,
+                                                MessageLog messages) {
+  m_messages = std::move(messages);
+  useAdaptedGrid(std::move(grid));
+  restoreSolution(std::move(data));
   compileStages();
 }
 
@@ -853,7 +866,7 @@ bool detail::AlgorithmCore::bisectMarkedIntervals(const std::vector<char>& markD
       useAdaptedGrid(std::move(nextGrid));
     }
     if (m_data.gridpoints.size() <= coarseSize) {
-      restoreCoarse(coarse);
+      restoreGridSolution(coarse.data, coarse.adaptedGrid, coarse.messages);
       return false;
     }
   }
@@ -869,8 +882,14 @@ bool detail::AlgorithmCore::refinementIsBetter(ReturnCode refined, value_type re
     const value_type coarseRatio = coarse.data.max_limit_ratio.value_or(infty);
     return std::isfinite(refinedRatio) && refinedRatio <= coarseRatio;
   }
-  return m_data.limits_satisfied &&
-         (refinedDuration < coarse.duration || findVelocityDips().size() < coarse.dips.size());
+  if (!m_data.limits_satisfied) return false;
+  if (refinedDuration < coarse.duration) return true;
+  // Removing a dip must not turn an attainable duration into a target miss.
+  if (targetShorterThan(m_targetDuration, refinedDuration) &&
+      !targetShorterThan(m_targetDuration, coarse.duration))
+    return false;
+  return !coarse.liftedStops && !coarse.dips.empty() &&
+         findVelocityDips().size() < coarse.dips.size();
 }
 
 void detail::AlgorithmCore::explainRefinement(const CoarseSolution& coarse,
@@ -889,6 +908,9 @@ void detail::AlgorithmCore::explainRefinement(const CoarseSolution& coarse,
                << ") is shorter than the time-optimal duration on " << intervals
                << " gridpoint intervals (" << coarse.duration << "); they were bisected ("
                << bisected << " intervals).\n";
+  } else if (coarse.liftedStops) {
+    m_messages << "The path velocity remained near zero after warm starting. " << bisected
+               << " nearby intervals were bisected.\n";
   } else if (coarseDips > 0) {
     m_messages << "The path velocity dropped to zero at " << coarseDips << " gridpoint"
                << (coarseDips > 1 ? "s" : "") << " on " << intervals
@@ -904,26 +926,33 @@ void detail::AlgorithmCore::explainRefinement(const CoarseSolution& coarse,
 }
 
 bool detail::AlgorithmCore::refineGridOnce(ReturnCode& rc, value_type& targetGain) {
-  const bool enforce = limitsEnforced();
+  if (!canRefineGrid(rc)) return false;
   bool slowed = false;
   detail::MessageLog messagesBeforeSlowdown;
-  if (rc == ReturnCode::OK && enforce && !m_data.limits_satisfied &&
-      m_enforcement.uniform_slowdown) {
+  if (rc == ReturnCode::OK && !m_data.limits_satisfied && m_enforcement.uniform_slowdown) {
     messagesBeforeSlowdown = m_messages;
     slowed = slowDownAndRecord(kSmallSlowdown);
   }
-  if (!gridTooCoarse(rc, targetGain)) return false;
-
   const bool satisfied = rc == ReturnCode::OK && m_data.limits_satisfied;
+  auto dips = satisfied ? findVelocityDips() : std::vector<Eigen::Index>();
+  const bool resolved = satisfied && dips.empty() && !hasLostHeadroom();
+  const bool forTarget = resolved && targetMissed(targetGain);
+  bool liftedStops = false;
+  if (resolved && !forTarget) {
+    // Only try a lifted stop after resolving deeper dips. Accept this
+    // speculative split only if it produces a faster verified trajectory.
+    dips = liftedVelocityStops();
+    if (dips.empty()) return false;
+    liftedStops = true;
+  }
   const CoarseSolution coarse{m_data,
                               m_adaptedGrid,
                               m_data.gridpoints.size() - 1,
                               satisfied,
                               satisfied ? currentDuration() : 0,
-                              satisfied ? findVelocityDips() : std::vector<Eigen::Index>(),
+                              std::move(dips),
+                              liftedStops,
                               m_messages};
-  const bool forTarget =
-      satisfied && !hasLostHeadroom() && coarse.dips.empty() && targetMissed(targetGain);
   std::vector<char> markData;
   const bool globalBisect = markIntervalsForRefinement(rc, coarse.dips, forTarget, markData);
   Eigen::Index bisected = 0;
@@ -948,7 +977,7 @@ bool detail::AlgorithmCore::refineGridOnce(ReturnCode& rc, value_type& targetGai
   const value_type refinedDuration =
       coarse.satisfied && refined == ReturnCode::OK ? currentDuration() : infty;
   if (!refinementIsBetter(refined, refinedDuration, coarse)) {
-    restoreCoarse(coarse);
+    restoreGridSolution(coarse.data, coarse.adaptedGrid, coarse.messages);
     return false;
   }
   explainRefinement(coarse, refinedDuration, bisected, forTarget, targetGain);
@@ -956,6 +985,10 @@ bool detail::AlgorithmCore::refineGridOnce(ReturnCode& rc, value_type& targetGai
 }
 
 ReturnCode detail::AlgorithmCore::finishComputation(ReturnCode rc) {
+  value_type targetGain = infty;
+  while (m_gridRefinement < m_enforcement.grid_refinements)
+    if (!refineGridOnce(rc, targetGain)) break;
+
   if (rc != ReturnCode::OK) {
     m_data.status = rc;
     return rc;

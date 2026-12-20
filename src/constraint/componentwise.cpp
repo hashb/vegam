@@ -1,3 +1,4 @@
+#include <cmath>
 #include <vegam/constraint/componentwise.hpp>
 #include <stdexcept>
 #include <string>
@@ -25,6 +26,12 @@ ComponentwiseConstraint::ComponentwiseConstraint(const Limits& limits, const cha
   normalizeSignedZero(m_upper);
   m_excludeZero = limitsExcludeZero(m_lower, m_upper);
   if (!m_excludeZero) {
+    // A subnormal bound can have an infinite reciprocal even when the ratio
+    // is finite. Leave the cache empty to use direct division for this box.
+    for (Eigen::Index j = 0; j < m_count; ++j)
+      if (std::fpclassify(m_lower[j]) == FP_SUBNORMAL ||
+          std::fpclassify(m_upper[j]) == FP_SUBNORMAL)
+        return;
     m_invLower.resize(m_count);
     m_invUpper.resize(m_count);
     for (Eigen::Index j = 0; j < m_count; ++j) {
@@ -49,7 +56,7 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
     throw std::invalid_argument("Limit ratios: sample counts of s and the values must match.");
   ratios.resize(values.rows(), n);
   if (!m_limitFn) {
-    if (!m_excludeZero && values.rows() == m_count) {
+    if (m_invLower.size() != 0 && values.rows() == m_count) {
       const value_type* invL = m_invLower.data();
       const value_type* invU = m_invUpper.data();
       const Eigen::Index m = m_count;
