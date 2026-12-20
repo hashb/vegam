@@ -1,0 +1,47 @@
+name: Release tag
+
+# Called by wheels.yml and rust.yml once their builds pass. Pushes the tag
+# v<version> on this commit, or does nothing if the other workflow already
+# did. See "Releasing" in CONTRIBUTING.md.
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: Release version to tag
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: Tag v${{ inputs.release }}
+    runs-on: ubuntu-latest
+    environment: release-tag  # Restrict to main and store the App key only here.
+    # wheels.yml and rust.yml can reach this step at the same time.
+    concurrency:
+      group: release-tag-${{ inputs.release }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      # A tag ruleset on v* lets only a GitHub App create tags (see
+      # "Releasing" in CONTRIBUTING.md). Without the App's client ID and key,
+      # the workflow's own token pushes the tag, which works while no ruleset
+      # restricts tag creation.
+      - name: Get a token of the release GitHub App
+        id: app-token
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAG_APP_PRIVATE_KEY }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          token: ${{ steps.app-token.outputs.token || github.token }}
+      - name: Push the tag
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: tools/ci/release.sh tag "$RELEASE"

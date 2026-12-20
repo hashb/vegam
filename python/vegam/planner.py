@@ -1,0 +1,120 @@
+"""Plan a trajectory and return its status, diagnostics, and optional output."""
+
+import warnings
+from collections.abc import Sequence
+from typing import Literal
+
+import numpy as np
+from numpy.typing import ArrayLike
+
+from ._vegam import (
+    GeometricPath,
+    LimitEnforcementOptions,
+    LinearConstraint,
+    PlanOptions,
+    PlanResult,
+    TOPPRA3Options,
+    _invalid_plan_result,
+    _plan_with_cause,
+)
+from .algorithm import ParameterizerOption, _parse_output_type
+from .constraint import _constraint_tuple
+
+__all__ = ["plan", "PlanOptions", "PlanResult"]
+
+AlgorithmName = Literal["auto", "toppra", "toppra3"]
+AlgorithmOption = AlgorithmName | PlanOptions.Algorithm
+_ALGORITHMS = {
+    "auto": PlanOptions.Algorithm.Auto,
+    "toppra": PlanOptions.Algorithm.TOPPRA,
+    "toppra3": PlanOptions.Algorithm.TOPPRA3,
+}
+
+
+def _parse_algorithm(algorithm: AlgorithmOption) -> PlanOptions.Algorithm:
+    if isinstance(algorithm, PlanOptions.Algorithm):
+        return algorithm
+    if isinstance(algorithm, str):
+        key = algorithm.strip().lower()
+        if key in _ALGORITHMS:
+            return _ALGORITHMS[key]
+    raise ValueError(f"algorithm must be 'auto', 'toppra', 'toppra3', or PlanOptions.Algorithm, got {algorithm!r}")
+
+
+def plan(
+    path: GeometricPath,
+    constraints: Sequence[LinearConstraint],
+    *,
+    options: PlanOptions | None = None,
+    algorithm: AlgorithmOption | None = None,
+    gridpoints: ArrayLike | None = None,
+    intervals: int | None = None,
+    enforcement: LimitEnforcementOptions | None = None,
+    toppra3: TOPPRA3Options | None = None,
+    duration: float | None = None,
+    cycle_time: float | None = None,
+    parameterizer: ParameterizerOption | None = None,
+) -> PlanResult:
+    """Plan a rest-to-rest time parameterization of ``path`` subject to ``constraints``.
+
+    To let the trajectory deviate from a path with corners, smooth it first with
+    :func:`vegam.smooth_path`.
+
+    :param options: Base :class:`PlanOptions`; keyword arguments below override its fields.
+    :param algorithm: ``"auto"`` selects ``TOPPRA3`` when any third-order constraint is
+        present and ``TOPPRA`` otherwise. Also accepts ``"toppra"``, ``"toppra3"``, or
+        :class:`PlanOptions.Algorithm`.
+    :param gridpoints: Strictly increasing 1D path positions spanning ``path.path_interval``.
+    :param intervals: Uniform grid interval count (mutually exclusive with ``gridpoints``).
+        Omit both to use automatic geometry-aware gridpoint proposal.
+    :param enforcement: Continuous-output verification and tightening options. Because
+        verification is sample-based, narrow peaks can fall between samples.
+    :param toppra3: Third-order SLP refinement options for ``TOPPRA3``.
+    :param duration: Target duration [s] (``0`` for minimum time).
+    :param cycle_time: Controller cycle period [s] to quantize duration up to (``0`` disables).
+    :param parameterizer: Output parameterizer (``"ConstAccel"`` default for ``TOPPRA``;
+        ``"QuinticSpline"`` default for ``TOPPRA3`` for continuous joint acceleration on
+        C2 paths). ``"ConstAccel"`` can jump in acceleration across gridpoints.
+    :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
+        and the trajectory. Nothing is raised for invalid input or a failed solve: check
+        ``result.ok`` before executing ``result.trajectory``, which is the best attempt
+        on ``ERR_LIMITS_NOT_SATISFIED`` and ``ERR_TARGET_DURATION``.
+    """
+    try:
+        if options is None:
+            opts = PlanOptions()
+        elif isinstance(options, PlanOptions):
+            opts = PlanOptions(options)
+        else:
+            raise TypeError(f"options must be a PlanOptions instance, got {type(options).__name__}")
+        if algorithm is not None:
+            opts.algorithm = _parse_algorithm(algorithm)
+        if parameterizer is not None:
+            opts.output = _parse_output_type(parameterizer)
+        if gridpoints is not None and intervals is not None:
+            raise ValueError("specify either gridpoints or intervals, not both.")
+        if gridpoints is not None:
+            opts.gridpoints = np.asarray(gridpoints, dtype=float)
+            if opts.gridpoints.size > 0:
+                opts.intervals = 0
+        if intervals is not None:
+            opts.intervals = int(intervals)
+            opts.gridpoints = np.empty(0, dtype=float)
+        if enforcement is not None:
+            opts.enforcement = enforcement
+        if toppra3 is not None:
+            opts.toppra3 = toppra3
+        if duration is not None:
+            opts.duration = float(duration)
+        if cycle_time is not None:
+            opts.cycle_time = float(cycle_time)
+        result, cause = _plan_with_cause(path, _constraint_tuple(constraints), opts)
+    except (ValueError, TypeError) as exc:
+        cause = None
+        result = _invalid_plan_result(str(exc))
+    # Only an interrupt (KeyboardInterrupt, SystemExit) raised by a callback propagates.
+    if cause is not None and not isinstance(cause, Exception):
+        raise cause
+    for message in result.data.warnings:
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+    return result

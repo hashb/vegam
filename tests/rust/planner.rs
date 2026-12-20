@@ -1,0 +1,446 @@
+use vegam::{
+    plan, Algorithm, BoundaryCond, Constraint, LimitEnforcementOptions, OutputType, Path, Plan,
+    PlanError, PlanOptions, ReturnCode, Trajectory,
+};
+
+fn line() -> Path {
+    Path::cubic_spline(&[[0.0], [1.0]]).unwrap()
+}
+
+fn limits() -> [Constraint; 2] {
+    [
+        Constraint::joint_velocity(&[2.0]).unwrap(),
+        Constraint::joint_acceleration(&[4.0]).unwrap(),
+    ]
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-8, "{a} != {b}");
+}
+
+#[test]
+fn paths_accept_arrays_and_dynamic_rows() {
+    let points = [vec![1.0, 0.0], vec![1.0, 1.0], vec![2.0, 1.0]];
+    let path = Path::cubic_spline_with(&points, &[2.0, 3.0, 5.0], BoundaryCond::Clamped).unwrap();
+    assert_eq!(path.dof(), 2);
+    assert_eq!(path.interval(), [2.0, 5.0]);
+    assert_eq!(path.waypoint_positions(), [2.0, 3.0, 5.0]);
+    assert_eq!(path.eval(3.0, 0).unwrap(), points[1]);
+    assert_eq!(path.eval(2.0, 1).unwrap(), [0.0, 0.0]);
+
+    let hermite = Path::cubic_hermite_spline(&points, &[[0.0, 1.0]; 3], &[0.0, 1.0, 2.0]).unwrap();
+    assert_eq!(hermite.eval(1.0, 1).unwrap(), [0.0, 1.0]);
+    let blend = Path::blended_waypoints(&points, &[0.05]).unwrap();
+    assert_eq!(blend.waypoint_positions(), [0.0, 1.0, 2.0]);
+    let corner = blend.eval(1.0, 0).unwrap();
+    assert!((1.0..=1.05).contains(&corner[0]));
+    assert!((0.95..=1.0).contains(&corner[1]));
+}
+
+#[test]
+fn second_order_solution_matches_a_triangular_velocity_profile() {
+    let opts = PlanOptions {
+        intervals: 100,
+        ..Default::default()
+    };
+    let result = plan(&line(), &limits(), &opts).unwrap();
+    let data = result.data;
+    assert!(data.limits_satisfied);
+    assert!(!data.stationary);
+    assert!(data.path_accelerations.is_empty());
+    assert_eq!(data.gridpoints.len(), 101);
+    assert_eq!(data.path_velocities_squared.len(), 101);
+    assert!(data.max_limit_ratio.unwrap() <= 1.0001);
+    assert!(data.limiting_constraint.unwrap() < 2);
+    assert!(data.failure_position.is_none());
+
+    let traj = result.trajectory;
+    assert_eq!(traj.dof(), 1);
+    close(traj.duration(), 1.0);
+    close(traj.eval(0.5, 1).unwrap()[0], 2.0);
+    close(traj.time_at_path_position(0.5).unwrap(), 0.5);
+    assert_eq!(traj.times().len(), 101);
+    let samples = traj.sample_at_cycle(0.3).unwrap();
+    assert_eq!(samples.len(), 5);
+    close(samples[4].time, traj.duration());
+    close(samples[4].q[0], 1.0);
+    close(samples[4].qd[0], 0.0);
+    let states = traj.eval_derivatives(&[1.0, 0.25, 0.0]).unwrap();
+    close(states[1].s, 0.125);
+    close(states[1].q[0], states[1].s);
+    close(states[1].qd[0], 1.0);
+    close(states[1].qdd[0], 4.0);
+    close(states[1].qddd[0], 0.0);
+    assert!(traj.eval_derivatives(&[]).unwrap().is_empty());
+}
+
+#[test]
+fn jerk_selects_third_order_and_rounds_up_to_controller_ticks() {
+    let path = Path::cubic_spline(&[[0.0, 0.0], [1.0, -0.5]]).unwrap();
+    let limits = [
+        Constraint::joint_velocity_bounds(&[-1.0; 2], &[2.0; 2]).unwrap(),
+        Constraint::joint_acceleration_bounds(&[-4.0; 2], &[5.0; 2]).unwrap(),
+        Constraint::joint_jerk_bounds(&[-30.0; 2], &[30.0; 2]).unwrap(),
+    ];
+    let opts = PlanOptions {
+        cycle_time: 0.004,
+        ..Default::default()
+    };
+    let result = plan(&path, &limits, &opts).unwrap();
+    assert!(result.data.limits_satisfied);
+    assert_eq!(
+        result.data.path_accelerations.len(),
+        result.data.gridpoints.len()
+    );
+    let minimum = result.data.minimum_duration.unwrap();
+    let traj = result.trajectory;
+    assert!((minimum..minimum + 0.004).contains(&traj.duration()));
+    let samples = traj.sample_at_cycle(opts.cycle_time).unwrap();
+    close(
+        traj.duration(),
+        (samples.len() - 1) as f64 * opts.cycle_time,
+    );
+    for state in samples {
+        close(state.q[1], -0.5 * state.q[0]);
+        assert!(state.qddd[0].abs() < 30.1);
+    }
+    let opts = PlanOptions {
+        algorithm: Algorithm::Toppra,
+        ..opts
+    };
+    assert_eq!(
+        plan(&path, &limits, &opts).unwrap_err().status,
+        ReturnCode::InvalidInput
+    );
+}
+
+#[test]
+fn explicit_grid_timing_and_disabled_checks() {
+    let opts = PlanOptions {
+        gridpoints: vec![0.0, 0.25, 0.5, 0.75, 1.0],
+        output: OutputType::ConstAccel,
+        enforcement: LimitEnforcementOptions {
+            enabled: false,
+            ..Default::default()
+        },
+        duration: 2.5,
+        ..Default::default()
+    };
+    let result = plan(&line(), &limits(), &opts).unwrap();
+    assert_eq!(result.data.gridpoints, opts.gridpoints);
+    assert_eq!(result.data.max_limit_ratio, None);
+    assert!(!result.data.limits_satisfied);
+    close(result.trajectory.duration(), 2.5);
+    close(result.data.minimum_duration.unwrap(), 1.0);
+}
+
+#[test]
+fn short_target_preserves_diagnostics_and_best_attempt() {
+    let opts = PlanOptions {
+        duration: 0.001,
+        ..Default::default()
+    };
+    let err = plan(&line(), &limits(), &opts).unwrap_err();
+    assert_eq!(err.status, ReturnCode::TargetDuration);
+    assert!(!err.data.message.is_empty());
+    let best = err.trajectory.unwrap();
+    assert!(best.duration() > opts.duration);
+    close(best.duration(), err.data.minimum_duration.unwrap());
+}
+
+#[test]
+fn stationary_trajectory_includes_one_sample() {
+    let path = Path::cubic_spline(&[[3.0]; 3]).unwrap();
+    let result = plan(&path, &limits(), &PlanOptions::default()).unwrap();
+    assert!(result.data.stationary);
+    let samples = result.trajectory.sample_at_cycle(0.01).unwrap();
+    assert_eq!(samples.len(), 1);
+    assert_eq!(samples[0].q, [3.0]);
+    assert_eq!(samples[0].qd, [0.0]);
+}
+
+#[test]
+fn invalid_inputs_return_errors() {
+    assert!(Path::cubic_spline(&[vec![0.0], vec![1.0, 2.0]]).is_err());
+    assert!(Path::blended_waypoints(&[[1.0], [2.0]], &[0.0]).is_err());
+    assert!(line().eval(f64::NAN, 0).is_err());
+    assert!(Constraint::joint_velocity(&[-1.0]).is_err());
+    assert!(Constraint::joint_jerk_bounds(&[], &[1.0]).is_err());
+    let bad = [Constraint::joint_velocity(&[1.0; 2]).unwrap()];
+    let err = plan(&line(), &bad, &PlanOptions::default()).unwrap_err();
+    assert_eq!(err.status, ReturnCode::InvalidInput);
+    assert!(err.trajectory.is_none());
+    let opts = PlanOptions {
+        intervals: 30,
+        gridpoints: vec![0.0, 1.0],
+        ..Default::default()
+    };
+    let err = plan(&line(), &limits(), &opts).unwrap_err();
+    assert_eq!(err.status, ReturnCode::InvalidInput);
+    assert!(err.data.message.contains("gridpoints"));
+    let traj = plan(&line(), &limits(), &PlanOptions::default())
+        .unwrap()
+        .trajectory;
+    assert!(traj.sample_at_cycle(0.0).is_err());
+    assert!(traj.sample_at_cycle(1e-10).is_err());
+    assert!(traj.time_at_path_position(2.0).is_err());
+    assert!(traj.eval(0.0, 4).is_err());
+    assert!(traj.eval_derivatives(&[f64::NAN]).is_err());
+}
+
+#[test]
+fn rust_models_constrain_motion() {
+    let mass = 2.0;
+    let constraints = [
+        Constraint::tool_velocity_norm(0.5, |_, qd| Ok(vec![qd[0], 0.0])).unwrap(),
+        Constraint::joint_torque(&[2.0], move |_, _, qdd| Ok(vec![mass * qdd[0]])).unwrap(),
+    ];
+    let traj = plan(&line(), &constraints, &PlanOptions::default())
+        .unwrap()
+        .trajectory;
+    assert!((2.49..2.51).contains(&traj.duration()));
+    let states = traj.sample_at_cycle(0.01).unwrap();
+    for state in states {
+        assert!(state.qd[0].abs() <= 0.5001);
+        assert!(state.qdd[0].abs() <= 1.0001);
+    }
+}
+
+#[test]
+fn model_failures_do_not_unwind_across_the_bridge() {
+    for fail in [false, true] {
+        let model = Constraint::tool_velocity(&[1.0], move |_, _| {
+            if fail {
+                panic!("model failure")
+            }
+            Err("unavailable".into())
+        })
+        .unwrap();
+        let err = plan(&line(), &[model], &PlanOptions::default()).unwrap_err();
+        assert_eq!(err.status, ReturnCode::Unknown);
+        assert!(err
+            .data
+            .message
+            .contains(if fail { "panicked" } else { "unavailable" }));
+        if fail {
+            assert!(err.data.message.contains("model failure"));
+        }
+    }
+}
+
+#[test]
+fn norm_models_reject_changing_component_counts() {
+    // Probe changes both within a single gridpoint and across gridpoints.
+    for varying_position in [false, true] {
+        let components = move |q: &[f64], derivative: &[f64]| {
+            let x = if varying_position {
+                q[0]
+            } else {
+                derivative[0]
+            };
+            Ok(if x == 0.0 {
+                vec![0.0]
+            } else {
+                vec![x, 0.0, 0.0]
+            })
+        };
+        let acceleration =
+            Constraint::tool_acceleration_norm(10.0, move |q, _, a| components(q, a)).unwrap();
+        let jerk = Constraint::tool_jerk_norm(20.0, move |q, _, _, j| components(q, j)).unwrap();
+        for model in [acceleration, jerk] {
+            let mut constraints = limits().to_vec();
+            constraints.push(model);
+            let err = plan(&line(), &constraints, &PlanOptions::default()).unwrap_err();
+            assert_eq!(err.status, ReturnCode::InvalidInput);
+            assert!(err.data.message.contains("output size changed"), "{err}");
+        }
+    }
+}
+
+#[test]
+fn varying_limits_and_reusable_buffers() {
+    let path = line();
+    assert!(Constraint::joint_velocity_varying(0, |_| Ok(vec![])).is_err());
+    assert!(Constraint::joint_velocity_varying(usize::MAX, |_| Ok(vec![])).is_err());
+    let limits = [
+        Constraint::joint_velocity_varying(path.dof(), |s| Ok(vec![0.5 + (s - 0.5).abs()]))
+            .unwrap(),
+        Constraint::joint_acceleration_varying(path.dof(), |_| Ok(vec![4.0])).unwrap(),
+        Constraint::joint_jerk_varying(path.dof(), |_| Ok(vec![50.0])).unwrap(),
+    ];
+    assert!(format!("{:?}", limits[0]).contains("order: 2"));
+    assert!(format!("{:?}", limits[2]).contains("order: 3"));
+    let traj = plan(&path, &limits, &PlanOptions::default())
+        .unwrap()
+        .trajectory;
+    assert_eq!(traj.dof(), path.dof());
+    let t = traj.time_at_path_position(0.5).unwrap();
+    let [mut q, mut qd, mut qdd, mut qddd] = [[0.0; 1]; 4];
+    traj.eval_into(t, &mut q, &mut qd, &mut qdd, &mut qddd)
+        .unwrap();
+    close(q[0], 0.5);
+    assert!(qd[0] > 0.0 && qd[0] <= 0.5001);
+    for (order, state) in [q, qd, qdd, qddd].iter().enumerate() {
+        close(state[0], traj.eval(t, order as i32).unwrap()[0]);
+    }
+    assert!(traj
+        .eval_into(t, &mut [], &mut qd, &mut qdd, &mut qddd)
+        .is_err());
+}
+
+#[test]
+fn types_are_send_and_sync_across_threads() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Path>();
+    assert_send_sync::<Constraint>();
+    assert_send_sync::<Trajectory>();
+    assert_send_sync::<Plan>();
+    assert_send_sync::<PlanError>();
+
+    let path = Path::cubic_spline(&[[0.0, 0.0], [1.0, 0.5], [0.5, 1.2]]).unwrap();
+    let constraints = [
+        Constraint::joint_velocity_varying(path.dof(), |s| Ok(vec![1.0 + s; 2])).unwrap(),
+        Constraint::joint_acceleration(&[5.0; 2]).unwrap(),
+        Constraint::joint_jerk(&[40.0; 2]).unwrap(),
+        Constraint::joint_torque(&[10.0; 2], |_, _, a| Ok(a.to_vec())).unwrap(),
+    ];
+    let opts = PlanOptions {
+        intervals: 40,
+        ..Default::default()
+    };
+    let expected = plan(&path, &constraints, &opts).unwrap().trajectory;
+
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    let result = plan(&path, &constraints, &opts)?;
+                    Ok::<Trajectory, PlanError>(result.trajectory)
+                })
+            })
+            .collect();
+        for handle in handles {
+            let traj = handle.join().unwrap().unwrap();
+            close(traj.duration(), expected.duration());
+            assert_eq!(traj.dof(), path.dof());
+        }
+    });
+}
+
+#[test]
+fn cartesian_and_torque_rate_models_use_the_right_derivatives() {
+    let path = Path::cubic_spline(&[[0.0, 0.0], [1.0, 0.5]]).unwrap();
+    let models = [
+        Constraint::tool_velocity(&[2.0; 2], |_, v| Ok(v.to_vec())).unwrap(),
+        Constraint::tool_acceleration(&[5.0; 2], |_, _, a| Ok(a.to_vec())).unwrap(),
+        Constraint::tool_acceleration_norm(6.0, |_, _, a| Ok(a.to_vec())).unwrap(),
+        Constraint::tool_jerk(&[30.0; 2], |_, _, _, j| Ok(j.to_vec())).unwrap(),
+        Constraint::tool_jerk_norm(32.0, |_, _, _, j| Ok(j.to_vec())).unwrap(),
+        Constraint::joint_torque_rate(&[20.0; 2], |_, _, _, j| Ok(j.to_vec())).unwrap(),
+    ];
+    let result = plan(&path, &models, &PlanOptions::default()).unwrap();
+    assert!(result.data.limits_satisfied);
+    assert!(!result.data.path_accelerations.is_empty());
+    let samples = result.trajectory.sample_at_cycle(0.004).unwrap();
+    assert!(samples.iter().all(|s| s.qddd[0].abs() <= 20.1));
+}
+
+#[test]
+fn enums_support_exhaustive_matching() {
+    let bc_name = |bc| match bc {
+        BoundaryCond::NotAKnot => "not-a-knot",
+        BoundaryCond::Clamped => "clamped",
+        BoundaryCond::Natural => "natural",
+    };
+    let alg_name = |alg| match alg {
+        Algorithm::Auto => "auto",
+        Algorithm::Toppra => "toppra",
+        Algorithm::Toppra3 => "toppra3",
+    };
+    let out_name = |out| match out {
+        OutputType::Default => "default",
+        OutputType::ConstAccel => "const-accel",
+        OutputType::QuinticSpline => "quintic-spline",
+    };
+    let code_ok = |code| match code {
+        ReturnCode::Ok => true,
+        ReturnCode::Unknown
+        | ReturnCode::FailControllable
+        | ReturnCode::FailForwardPass
+        | ReturnCode::Uninitialized
+        | ReturnCode::FailFeasible
+        | ReturnCode::FailJerkRefinement
+        | ReturnCode::LimitsNotSatisfied
+        | ReturnCode::TargetDuration
+        | ReturnCode::InvalidInput => false,
+    };
+    assert_eq!(bc_name(BoundaryCond::default()), "not-a-knot");
+    assert_eq!(alg_name(Algorithm::default()), "auto");
+    assert_eq!(out_name(OutputType::default()), "default");
+    assert!(code_ok(ReturnCode::Ok));
+    assert!(!code_ok(ReturnCode::InvalidInput));
+}
+
+#[test]
+fn enforcement_remedies_refine_and_slow_down() {
+    // Coarse grid on a curved 2-joint spline with jerk limits exercises both
+    // uniform slowdown and adaptive grid refinement.
+    let path = Path::cubic_spline(&[
+        [0.0, 0.0],
+        [1.0, -0.5],
+        [-0.4, 1.2],
+        [0.8, 0.4],
+        [-0.2, -0.8],
+        [1.1, 0.9],
+    ])
+    .unwrap();
+    let constraints = [
+        Constraint::joint_velocity(&[2.0; 2]).unwrap(),
+        Constraint::joint_acceleration(&[5.0; 2]).unwrap(),
+        Constraint::joint_jerk(&[30.0; 2]).unwrap(),
+    ];
+
+    let slowed = plan(
+        &path,
+        &constraints,
+        &PlanOptions {
+            intervals: 6,
+            enforcement: LimitEnforcementOptions {
+                max_iterations: 1,
+                grid_refinements: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(slowed.data.limits_satisfied);
+    assert!(slowed.data.time_scaling > 1.0);
+    assert!(slowed.data.message.contains("slowed down uniformly"));
+
+    let refined = plan(
+        &path,
+        &constraints,
+        &PlanOptions {
+            intervals: 6,
+            enforcement: LimitEnforcementOptions {
+                max_iterations: 1,
+                grid_refinements: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(refined.data.limits_satisfied);
+    assert!(refined.data.gridpoints.len() > 7);
+    assert!(refined.data.message.contains("bisected"));
+}
+
+#[test]
+fn crate_version_matches_core() {
+    assert_eq!(
+        env!("CARGO_PKG_VERSION"),
+        include_str!("../../VERSION").trim()
+    );
+}

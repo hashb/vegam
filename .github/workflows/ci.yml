@@ -1,0 +1,169 @@
+name: CI
+
+# The steps call the scripts in tools/ci (and tools/), which echo every
+# command they run: tools/ci/install.sh installs the tools and dependencies,
+# the others build, test and check. To reproduce a failing step, run the same
+# script command from the repository root, e.g. `tools/ci/cpp.sh asan`.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint (clang-format, clang-tidy, ruff, rustfmt, warnings)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+      - name: Check package versions against VERSION
+        run: |
+          python3 tools/check_versions.py
+      - name: Install Rust 1.94+, the linters, Clang, Eigen and Ninja
+        run: tools/ci/install.sh rust lint
+      - name: Rust formatting and docs.rs
+        run: tools/ci/rust.sh lint
+      - name: ruff
+        run: ruff check --output-format github .
+      - name: clang-format and ruff format
+        run: tools/check_format.sh
+      - name: Build library with Clang, warnings as errors
+        run: tools/ci/cpp.sh clang
+      - name: clang-tidy
+        run: tools/run_clang_tidy.sh build-clang clang-tidy-18
+
+  tests:
+    name: Tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64
+            os: ubuntu-latest
+            warnings-as-errors: "ON"
+          - name: macOS arm64 (Eigen 5, Python 3.10)
+            os: macos-latest
+            eigen: "5.0.1"
+            python: "3.10"
+          - name: Windows x86-64
+            os: windows-latest
+            msvc-arch: x64
+    defaults:
+      run:
+        shell: bash
+    env:
+      EIGEN_VERSION: ${{ matrix.eigen || '3.4.0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: ${{ matrix.python || '3.12' }}
+      - name: Install pytest and scipy
+        run: tools/ci/install.sh pytest
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1
+        with:
+          arch: ${{ matrix.msvc-arch }}
+      - name: Use MSVC and Ninja (not the MinGW g++ on the PATH)
+        if: runner.os == 'Windows'
+        run: tools/ci/install.sh msvc
+
+      - name: Cache Eigen
+        if: runner.os != 'Linux'
+        id: eigen-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: ${{ runner.temp }}/eigen
+          key: eigen-${{ env.EIGEN_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Eigen and Ninja (Eigen from source, or the cache, off Linux)
+        run: tools/ci/install.sh cpp
+
+      - name: Build the library, examples and C++ tests
+        run: tools/ci/cpp.sh build -DVEGAM_WARNINGS_AS_ERRORS=${{ matrix.warnings-as-errors || 'OFF' }}
+      - name: C++ tests and example
+        run: tools/ci/cpp.sh test
+      - name: Ensure Rust 1.94+ (required by Phyz dev-dependencies)
+        run: tools/ci/install.sh rust
+      - name: Check Rust clippy and packaging
+        if: runner.os == 'Linux'
+        run: tools/ci/rust.sh clippy
+      - name: Rust bindings and examples
+        run: tools/ci/rust.sh test
+      - name: Standalone Rust project
+        if: runner.os == 'Linux'
+        run: tools/ci/rust.sh standalone
+      - name: Install and verify motion references
+        if: matrix.name == 'Linux x86-64'
+        run: tools/ci/install.sh references
+      - name: Install and test the Python package
+        run: tools/ci/python.sh test
+      - name: Type check the Python code (ty)
+        if: matrix.name == 'Linux x86-64'
+        run: |
+          tools/ci/install.sh ty
+          tools/ci/python.sh types --output-format github
+
+  ros2:
+    name: ROS 2 jazzy (colcon build and test, example node)
+    runs-on: ubuntu-latest
+    container: ros:jazzy
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Build and test the vegam and vegam_ros_example packages, run the node
+        run: tools/ros2_ci.sh "$RUNNER_TEMP/ros2_ws"
+
+  wasm:
+    name: WebAssembly module (Emscripten)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Emscripten
+        run: tools/ci/install.sh emscripten
+      - name: Build (Eigen is downloaded) and smoke test under Node.js
+        run: tools/ci/cpp.sh wasm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: vegam-wasm
+          path: build-wasm/wasm/vegam.*
+
+  sanitizers:
+    name: C++ tests under ASan and UBSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Eigen and Ninja
+        run: tools/ci/install.sh cpp
+      - name: Build and run the C++ tests with sanitizers
+        run: tools/ci/cpp.sh asan
+
+  thread-sanitizer:
+    name: C++ tests under TSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Eigen and Ninja
+        run: tools/ci/install.sh cpp
+      - name: Build and run the concurrency tests with ThreadSanitizer
+        run: tools/ci/cpp.sh tsan

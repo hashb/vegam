@@ -1,0 +1,11 @@
+# Checked in CI (tools/check_format.sh). To format the C++ code:
+#   git ls-files '*.cpp' '*.hpp' | xargs clang-format -i
+BasedOnStyle: Google
+ColumnLimit: 100
+# Keep the pointer and reference alignment of each file (mostly `T& x`).
+DerivePointerAlignment: true
+# Keep the include groups and their order as written.
+SortIncludes: false
+IncludeBlocks: Preserve
+# Leave the comments as written.
+ReflowComments: false

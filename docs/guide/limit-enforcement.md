@@ -1,0 +1,110 @@
+# Limit enforcement
+
+Discretized solvers enforce constraints at gridpoints (and interior
+collocation points in `TOPPRA3`), so inter-gridpoint peaks can still exceed
+physical bounds. Phase 3 verifies the continuous output trajectory and applies
+targeted corrections until every checked ratio is at most
+$1 + \text{tolerance}$ (default `1e-4`).
+
+<div class="vviz" data-viz="enforcement"></div>
+
+In the example above, `TOPPRA` runs on a coarse 10-interval grid. The first
+solve satisfies every constraint at the 11 gridpoints, yet joint acceleration
+overshoots between them. Successive enforcement iterations tighten limits at
+neighboring gridpoints and re-solve until all samples pass.
+
+## Verification and correction loop
+
+Phase 3 runs when `enabled = true` and `max_iterations >= 1` (default 10
+solves per grid; `max_iterations = 1` verifies the first solve on each grid
+without tightening retries while keeping grid refinement and uniform
+slowdown):
+
+1. **Sample the output trajectory.** `OutputSamples` evaluates 16 base samples
+   per grid interval, one-sided samples on both sides of interior gridpoints,
+   samples near polynomial breakpoints, and predicted parabolic peaks across
+   consecutive samples. Physical checks evaluate joint/tool quantities on the
+   output trajectory; custom constraints without `compute_limit_ratios` are
+   checked against their discretized rows (see
+   [Custom constraints](constraints.md#custom-constraints)).
+2. **Targeted tightening and collocation insertion.** When a limit ratio
+   exceeds $1 + \text{tolerance}$, `TOPPRA3` inserts the violating time
+   fraction as a collocation point for third-order violations and large
+   interior second-order violations. Other violations by factor $r$ tighten the
+   bound by $1 / (r (1 + \text{margin}))$ (measured in headroom units when a
+   static term is present), with a fixed margin of `3e-3`, at gridpoints up to
+   1 (velocity), 2 (second-order), or 3 (third-order) gridpoints away.
+3. **Intermediate tolerance and local re-solves.** Intermediate enforcement
+   iterations use a looser SLP tolerance (`3e-4` vs. `1e-4`). In `TOPPRA3`,
+   re-solves freeze variables farther than 2 gridpoints from any tightened
+   limit, inserted sample, warm-start drop, or nonzero model violation—falling
+   back to a full-path solve if the local subproblem fails or triggers early
+   divergence abort.
+4. **Coarse-grid remedies (`LimitEnforcementOptions`).**
+   - *Small uniform slowdown:* after 4 solves (before bisecting), if a uniform
+     time scale $\le 1.001$ eliminates the residual overshoot, it is applied
+     directly.
+   - *Adaptive grid refinement* (`grid_refinements`, default `3`): affected
+     intervals are bisected locally with 2:1 grading (or globally if a failure
+     cannot be localized). Refinement is also triggered when static headroom
+     was more than halved, an internal near-zero velocity dip appears, or a
+     target duration is missed by $\le 10\%$. A refined solution is kept only
+     if it improves on the coarser grid.
+   - *Uniform slowdown* (`uniform_slowdown`, default `true`): as a final
+     fallback, scales time by the minimum $c > 1$ bringing all samples within
+     limits (scaling velocities by $c^{-1}$, accelerations by $c^{-2}$, and
+     jerks by $c^{-3}$), then re-verifies all samples—since non-monotone terms
+     such as gravity offsets or custom constraints can move.
+
+## Numerical hygiene and edge cases
+
+- **Unit invariance.** Stage tolerances and caps scale with `m_xScale` (an
+  arc-length-weighted median squared path velocity across gridpoints).
+  Durations remain invariant to ~9 significant digits across path intervals
+  from `1e-5` to `1e7` and motion scales from `1e-3` to `1e5`.
+- **Path smoothness checks.** `PiecewisePolyPath` inputs are verified via
+  `derivativeJump`: `TOPPRA` requires continuous $q'$, and `TOPPRA3` with
+  third-order constraints requires continuous $q''$.
+- **Limits excluding zero.** Constraints with `lower > 0` or `upper < 0` are
+  checked from both sides (`limit / value` between zero and the bound,
+  $\infty$ on the opposite sign).
+
+## Path-varying limits
+
+:::{warning}
+**Because verification is sample-based, a plan can return `OK` even if a limit
+is exceeded between samples.** For example, a speed cap dropping from `1.0` to
+`0.05` over $s \in (0.501, 0.502)$ is invisible if no gridpoint or verification
+sample lands inside that interval, and violations near step edges of wider
+zones can be missed.
+:::
+
+Increasing grid density reduces this risk, and ramping limits over a short
+transition distance keeps changes visible to samples (see
+[The inspection gate](../mujoco-examples.md#the-inspection-gate)).
+
+By default, `constraint.max_limit_ratio(trajectory)` also samples at regular
+intervals per grid segment. To verify a specific path position $s$, map it
+with `time_at_path_position`:
+
+```python
+t = trajectory.time_at_path_position(0.5015)
+ratio = speed.limit_ratios(trajectory, [t]).max()
+```
+
+At an interior gridpoint, evaluation returns the outgoing (right-hand)
+derivatives. To check both sides of an acceleration or jerk discontinuity,
+also evaluate at a time slightly before the gridpoint.
+
+## Configuration and custom constraints
+
+Limit enforcement is configured via {py:class}`~vegam.LimitEnforcementOptions`
+(`PlanOptions.enforcement`, for `plan()` and the algorithm classes); disable
+it with `enabled=False` (or `max_iterations=0`) when reproducing raw toppra
+grid output. Diagnostics (`max_limit_ratio`, `limiting_constraint`,
+`limiting_position`, `time_scaling`) are recorded in `result.data`
+(`instance.problem_data`); see
+[Results, errors, and tuning](diagnostics.md#tuning-limit-enforcement).
+
+For solver kernels, grid strategies, path blending/smoothing internals, and
+benchmarks, continue to [Design and internals](../design.md).

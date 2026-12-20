@@ -1,0 +1,46 @@
+name: Release checks
+
+# Called by wheels.yml and rust.yml before they build. Checks every version
+# number against VERSION and, for a release, that it can be tagged and
+# published to the caller's registry. See "Releasing" in CONTRIBUTING.md.
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: Release version, or empty to only check the version numbers
+        type: string
+        default: ""
+      registry:
+        description: Registry the caller publishes to (pypi or crates-io)
+        type: string
+        required: true
+      testpypi:
+        description: The caller publishes to TestPyPI (wheels.yml only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the version numbers${{ inputs.release && ' and the release' || '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # CI runs of this commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Check every version number against VERSION${{ inputs.release && ' and the release' || '' }}
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: python3 tools/check_versions.py ${RELEASE:+--release "$RELEASE"}
+      - name: Check that the release can be tagged and published
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          REGISTRY: ${{ inputs.registry }}
+          TESTPYPI: ${{ inputs.testpypi }}
+        run: tools/ci/release.sh check "$RELEASE" "$REGISTRY" "$TESTPYPI"

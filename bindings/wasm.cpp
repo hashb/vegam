@@ -1,0 +1,718 @@
+// WebAssembly bindings of the vegam C++ library, written with Emscripten's
+// embind. Built by CMake with -DVEGAM_BUILD_WASM=ON under emcmake; the output
+// is an ES module (vegam.js) and vegam.wasm. See docs/wasm.md.
+//
+// Arrays cross the boundary as Float64Array (or plain arrays of numbers).
+// Waypoints and samples are flattened row-major: sample i, joint j is at
+// [i * dof + j].
+//
+// Tool constraints use SerialChain, a kinematic chain evaluated in C++ (no
+// JavaScript callbacks run during a solve): its tool position and the time
+// derivatives up to jerk come from a third-order Taylor expansion through the
+// chain.
+#include <emscripten/bind.h>
+#include <emscripten/val.h>
+
+#include <Eigen/Geometry>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <array>
+#include <cmath>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <vegam/all.hpp>
+
+namespace em = emscripten;
+using namespace vegam;
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Array conversions.
+
+std::vector<double> toDoubles(const em::val& array) {
+  if (array.isUndefined() || array.isNull()) return {};
+  if (array.isNumber()) return {array.as<double>()};
+  return em::convertJSArrayToNumberVector<double>(array);
+}
+
+Vector toVector(const em::val& array) {
+  const std::vector<double> v = toDoubles(array);
+  Vector out(static_cast<Eigen::Index>(v.size()));
+  for (std::size_t i = 0; i < v.size(); ++i) out[static_cast<Eigen::Index>(i)] = v[i];
+  return out;
+}
+
+// Rows of `dof` values from a flat array.
+Vectors toRows(const em::val& flat, int dof) {
+  if (dof <= 0) throw std::invalid_argument("dof must be positive");
+  const std::vector<double> v = toDoubles(flat);
+  if (v.size() % static_cast<std::size_t>(dof) != 0)
+    throw std::invalid_argument("the flat array length is not a multiple of dof");
+  Vectors rows(v.size() / static_cast<std::size_t>(dof), Vector(dof));
+  for (std::size_t i = 0; i < rows.size(); ++i)
+    for (int j = 0; j < dof; ++j) rows[i][j] = v[i * static_cast<std::size_t>(dof) + j];
+  return rows;
+}
+
+em::val toFloat64Array(const double* data, std::size_t n) {
+  // A copy: the view into the wasm heap is invalidated when the heap grows.
+  em::val view(em::typed_memory_view(n, data));
+  em::val out = em::val::global("Float64Array").new_(n);
+  out.call<void>("set", view);
+  return out;
+}
+
+em::val toFloat64Array(const Vector& v) {
+  return toFloat64Array(v.data(), static_cast<std::size_t>(v.size()));
+}
+
+em::val toFloat64Array(const std::vector<double>& v) { return toFloat64Array(v.data(), v.size()); }
+
+em::val flatten(const Vectors& rows) {
+  std::vector<double> flat;
+  if (!rows.empty()) flat.reserve(rows.size() * static_cast<std::size_t>(rows[0].size()));
+  for (const Vector& r : rows) flat.insert(flat.end(), r.data(), r.data() + r.size());
+  return toFloat64Array(flat);
+}
+
+// ---------------------------------------------------------------------------
+// Third-order Taylor arithmetic: x(t) = c0 + c1 t + c2 t^2 + c3 t^3.
+
+struct Jet {
+  std::array<double, 4> c{0, 0, 0, 0};
+  Jet() = default;
+  explicit Jet(double v) { c[0] = v; }
+};
+
+inline Jet operator+(const Jet& a, const Jet& b) {
+  Jet r;
+  for (int k = 0; k < 4; ++k) r.c[k] = a.c[k] + b.c[k];
+  return r;
+}
+inline Jet operator*(const Jet& a, const Jet& b) {
+  Jet r;
+  for (int k = 0; k < 4; ++k)
+    for (int j = 0; j <= k; ++j) r.c[k] += a.c[j] * b.c[k - j];
+  return r;
+}
+inline Jet operator*(double s, const Jet& a) {
+  Jet r;
+  for (int k = 0; k < 4; ++k) r.c[k] = s * a.c[k];
+  return r;
+}
+
+// sin and cos of a series by the recurrences s' = c x', c' = -s x'.
+void sinCos(const Jet& x, Jet& s, Jet& c) {
+  s = Jet(std::sin(x.c[0]));
+  c = Jet(std::cos(x.c[0]));
+  for (int k = 1; k < 4; ++k) {
+    double sk = 0, ck = 0;
+    for (int j = 1; j <= k; ++j) {
+      sk += j * x.c[j] * c.c[k - j];
+      ck -= j * x.c[j] * s.c[k - j];
+    }
+    s.c[k] = sk / k;
+    c.c[k] = ck / k;
+  }
+}
+
+using Mat3 = Eigen::Matrix3d;
+using Vec3 = Eigen::Vector3d;
+using JetMat3 = std::array<std::array<Jet, 3>, 3>;
+using JetVec3 = std::array<Jet, 3>;
+
+Mat3 rpyToMatrix(const Vec3& rpy) {
+  return (Eigen::AngleAxisd(rpy[2], Vec3::UnitZ()) * Eigen::AngleAxisd(rpy[1], Vec3::UnitY()) *
+          Eigen::AngleAxisd(rpy[0], Vec3::UnitX()))
+      .toRotationMatrix();
+}
+
+// ---------------------------------------------------------------------------
+// SerialChain: URDF-style chain of fixed origins and revolute or prismatic
+// joints, ending at a tool point.
+
+class SerialChain {
+ public:
+  struct Joint {
+    Mat3 R = Mat3::Identity();  // origin rotation
+    Vec3 p = Vec3::Zero();      // origin translation
+    Vec3 axis = Vec3::UnitZ();
+    int type = 0;  // 0 = fixed, 1 = revolute, 2 = prismatic
+  };
+
+  // A fixed transform (URDF origin xyz, rpy).
+  void addFixed(const em::val& xyz, const em::val& rpy) { add(xyz, rpy, em::val::undefined(), 0); }
+  // A revolute joint: origin (xyz, rpy) then rotation about `axis`.
+  void addRevolute(const em::val& xyz, const em::val& rpy, const em::val& axis) {
+    add(xyz, rpy, axis, 1);
+  }
+  // A prismatic joint: origin (xyz, rpy) then translation along `axis`.
+  void addPrismatic(const em::val& xyz, const em::val& rpy, const em::val& axis) {
+    add(xyz, rpy, axis, 2);
+  }
+
+  int dof() const { return m_dof; }
+
+  // Tool pose at q: 4x4 column-major (as three.js Matrix4.fromArray).
+  em::val pose(const em::val& q) const {
+    const Vector qv = toVector(q);
+    checkSize(qv);
+    Mat3 R = Mat3::Identity();
+    Vec3 p = Vec3::Zero();
+    int i = 0;
+    for (const Joint& j : m_joints) {
+      p = p + R * j.p;
+      R = R * j.R;
+      if (j.type == 1) {
+        R = R * Eigen::AngleAxisd(qv[i++], j.axis).toRotationMatrix();
+      } else if (j.type == 2) {
+        p = p + R * (j.axis * qv[i++]);
+      }
+    }
+    std::vector<double> m(16, 0.0);
+    for (int c = 0; c < 3; ++c)
+      for (int r = 0; r < 3; ++r) m[c * 4 + r] = R(r, c);
+    for (int r = 0; r < 3; ++r) m[12 + r] = p[r];
+    m[15] = 1;
+    return toFloat64Array(m);
+  }
+
+  // Tool point position, velocity, acceleration and jerk (12 values) from the
+  // joint position and its time derivatives.
+  void toolDerivatives(const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd,
+                       double out[12]) const {
+    checkSize(q);
+    JetMat3 R;
+    JetVec3 p;
+    for (int r = 0; r < 3; ++r) R[r][r] = Jet(1.0);
+    int i = 0;
+    for (const Joint& j : m_joints) {
+      // p += R * j.p ; R = R * j.R
+      for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 3; ++k) p[r] = p[r] + j.p[k] * R[r][k];
+      R = mulConst(R, j.R);
+      if (j.type == 0) continue;
+      Jet x;
+      x.c = {q[i], qd[i], 0.5 * qdd[i], qddd[i] / 6.0};
+      ++i;
+      if (j.type == 1) {
+        // Rodrigues: Rot = I + sin K + (1 - cos) K^2.
+        Jet s, c;
+        sinCos(x, s, c);
+        Jet omc = Jet(1.0) + (-1.0) * c;
+        const Eigen::Matrix3d K = skew(j.axis);
+        const Eigen::Matrix3d K2 = K * K;
+        JetMat3 rot;
+        for (int r = 0; r < 3; ++r)
+          for (int k = 0; k < 3; ++k)
+            rot[r][k] = Jet(r == k ? 1.0 : 0.0) + K(r, k) * s + K2(r, k) * omc;
+        R = mul(R, rot);
+      } else {
+        for (int r = 0; r < 3; ++r)
+          for (int k = 0; k < 3; ++k) p[r] = p[r] + j.axis[k] * (R[r][k] * x);
+      }
+    }
+    for (int r = 0; r < 3; ++r) {
+      out[r] = p[r].c[0];
+      out[3 + r] = p[r].c[1];
+      out[6 + r] = 2 * p[r].c[2];
+      out[9 + r] = 6 * p[r].c[3];
+    }
+  }
+
+  // toolDerivatives for many samples (flat arrays, `dof` per sample): returns
+  // a Float64Array of 12 values per sample (position, velocity, acceleration, jerk).
+  em::val toolStates(const em::val& q, const em::val& qd, const em::val& qdd,
+                     const em::val& qddd) const {
+    const Vectors Q = toRows(q, m_dof), QD = toRows(qd, m_dof), QDD = toRows(qdd, m_dof),
+                  QDDD = toRows(qddd, m_dof);
+    if (QD.size() != Q.size() || QDD.size() != Q.size() || QDDD.size() != Q.size())
+      throw std::invalid_argument("toolStates: arrays of different lengths");
+    std::vector<double> out(12 * Q.size());
+    for (std::size_t k = 0; k < Q.size(); ++k)
+      toolDerivatives(Q[k], QD[k], QDD[k], QDDD[k], &out[12 * k]);
+    return toFloat64Array(out);
+  }
+
+  Vector toolVelocity(const Vector& q, const Vector& qd) const {
+    const Vector z = Vector::Zero(q.size());
+    double o[12];
+    toolDerivatives(q, qd, z, z, o);
+    return Eigen::Map<const Vector>(o + 3, 3);
+  }
+  Vector toolAcceleration(const Vector& q, const Vector& qd, const Vector& qdd) const {
+    double o[12];
+    toolDerivatives(q, qd, qdd, Vector::Zero(q.size()), o);
+    return Eigen::Map<const Vector>(o + 6, 3);
+  }
+  Vector toolJerk(const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) const {
+    double o[12];
+    toolDerivatives(q, qd, qdd, qddd, o);
+    return Eigen::Map<const Vector>(o + 9, 3);
+  }
+
+ private:
+  void add(const em::val& xyz, const em::val& rpy, const em::val& axis, int type) {
+    Joint j;
+    const std::vector<double> t = toDoubles(xyz), r = toDoubles(rpy);
+    if (!t.empty()) {
+      if (t.size() != 3) throw std::invalid_argument("xyz must have 3 values");
+      j.p = Vec3(t[0], t[1], t[2]);
+    }
+    if (!r.empty()) {
+      if (r.size() != 3) throw std::invalid_argument("rpy must have 3 values");
+      j.R = rpyToMatrix(Vec3(r[0], r[1], r[2]));
+    }
+    j.type = type;
+    if (type != 0) {
+      const std::vector<double> a = toDoubles(axis);
+      if (a.size() != 3) throw std::invalid_argument("axis must have 3 values");
+      j.axis = Vec3(a[0], a[1], a[2]);
+      if (j.axis.norm() == 0) throw std::invalid_argument("axis must be non-zero");
+      j.axis.normalize();
+      ++m_dof;
+    }
+    m_joints.push_back(j);
+  }
+  void checkSize(const Vector& q) const {
+    if (q.size() != m_dof) throw std::invalid_argument("SerialChain: q has the wrong size");
+  }
+  static Mat3 skew(const Vec3& a) {
+    Mat3 K;
+    K << 0, -a[2], a[1], a[2], 0, -a[0], -a[1], a[0], 0;
+    return K;
+  }
+  static JetMat3 mul(const JetMat3& A, const JetMat3& B) {
+    JetMat3 C;
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c)
+        for (int k = 0; k < 3; ++k) C[r][c] = C[r][c] + A[r][k] * B[k][c];
+    return C;
+  }
+  static JetMat3 mulConst(const JetMat3& A, const Mat3& B) {
+    JetMat3 C;
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c)
+        for (int k = 0; k < 3; ++k) C[r][c] = C[r][c] + B(k, c) * A[r][k];
+    return C;
+  }
+
+  std::vector<Joint> m_joints;
+  int m_dof = 0;
+};
+
+using SerialChainPtr = std::shared_ptr<SerialChain>;
+
+class PathJS {
+ public:
+  explicit PathJS(GeometricPathPtr p) : path(std::move(p)) {}
+
+  static PathJS cubicSpline(const em::val& waypoints, int dof, const std::string& bc,
+                            const em::val& positions) {
+    const Vectors wp = toRows(waypoints, dof);
+    const BoundaryCond cond(bc.empty() ? "not-a-knot" : bc.c_str());
+    const Vector s = positions.isUndefined() || positions.isNull() ? Vector() : toVector(positions);
+    return PathJS(PiecewisePolyPath::cubicSpline(wp, s, {cond, cond}));
+  }
+
+  // Straight lines with C2 corner blends; `tolerance` is a number or one value per joint.
+  static PathJS blendedWaypoints(const em::val& waypoints, int dof, const em::val& tolerance) {
+    return PathJS(PiecewisePolyPath::blendedWaypoints(toRows(waypoints, dof), toVector(tolerance)));
+  }
+
+  static PathJS cubicHermiteSpline(const em::val& waypoints, const em::val& derivatives, int dof,
+                                   const em::val& positions) {
+    return PathJS(PiecewisePolyPath::cubicHermiteSpline(
+        toRows(waypoints, dof), toRows(derivatives, dof), toVector(positions)));
+  }
+
+  // This path smoothed within a tube of `tolerance` (a number or one value per joint).
+  PathJS smooth(const em::val& tolerance) const {
+    Vector d = toVector(tolerance);
+    if (d.size() == 1 && path->dof() > 1) d = Vector::Constant(path->dof(), d[0]);
+    return PathJS(smoothPath(path, d));
+  }
+
+  int dof() const { return path->dof(); }
+  em::val interval() const {
+    const Bound b = path->pathInterval();
+    return toFloat64Array(std::vector<double>{b[0], b[1]});
+  }
+  // Derivative of the given order with respect to s at each of `positions` (flat).
+  em::val eval(const em::val& positions, int order) const {
+    return flatten(path->eval(toVector(positions), order));
+  }
+  // Path positions of the input waypoints (empty if unknown).
+  em::val waypointPositions() const {
+    if (auto pp = std::dynamic_pointer_cast<PiecewisePolyPath>(path))
+      return toFloat64Array(pp->waypointPositions());
+    return toFloat64Array(std::vector<double>{});
+  }
+
+  GeometricPathPtr path;
+};
+
+// Piecewise-linear scale factor along s from knots (s_i, v_i); constant
+// outside the knots.
+constraint::ScalarLimitFn piecewiseLinear(const em::val& scale) {
+  if (scale.isUndefined() || scale.isNull()) return nullptr;
+  const std::vector<double> s = toDoubles(scale["s"]), v = toDoubles(scale["v"]);
+  if (s.empty() && v.empty()) return nullptr;
+  if (s.size() != v.size()) throw std::invalid_argument("scale knots of different lengths");
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    if (!(v[i] >= 0) || !std::isfinite(v[i]))
+      throw std::invalid_argument("scale values must be finite and non-negative");
+    if (i > 0 && !(s[i] >= s[i - 1]))
+      throw std::invalid_argument("scale knot positions must be non-decreasing");
+  }
+  return [s, v](value_type x) -> value_type {
+    if (x <= s.front()) return v.front();
+    if (x >= s.back()) return v.back();
+    const auto it = std::upper_bound(s.begin(), s.end(), x);
+    const std::size_t i = static_cast<std::size_t>(it - s.begin());
+    const double s0 = s[i - 1], s1 = s[i];
+    if (s1 <= s0) return v[i];
+    const double w = (x - s0) / (s1 - s0);
+    return (1 - w) * v[i - 1] + w * v[i];
+  };
+}
+
+// Symmetric limits `limit`, scaled along the path by the optional knots `scale`.
+constraint::Limits limitsOf(const em::val& limit, const em::val& scale) {
+  const constraint::Limits limits(toVector(limit));
+  auto fn = piecewiseLinear(scale);
+  return fn ? limits.scaled(std::move(fn)) : limits;
+}
+
+class ConstraintsJS {
+ public:
+  // Joint limits: `limit` has one value per joint (symmetric). The optional
+  // knots scale it along the path.
+  void jointVelocity(const em::val& limit, const em::val& scale) {
+    items.push_back(std::make_shared<constraint::JointVelocity>(limitsOf(limit, scale)));
+  }
+  void jointAcceleration(const em::val& limit, const em::val& scale) {
+    items.push_back(std::make_shared<constraint::JointAcceleration>(limitsOf(limit, scale)));
+  }
+  void jointJerk(const em::val& limit, const em::val& scale) {
+    items.push_back(std::make_shared<constraint::JointJerk>(limitsOf(limit, scale)));
+  }
+
+  // Euclidean norm of the tool point's linear velocity, acceleration or jerk.
+  void toolVelocityNorm(const SerialChainPtr& chain, double limit, const em::val& scale) {
+    auto k = [chain](const Vector& q, const Vector& qd) { return chain->toolVelocity(q, qd); };
+    auto fn = piecewiseLinear(scale);
+    items.push_back(
+        fn ? std::make_shared<constraint::ToolVelocityNorm>(k, constraint::scaledLimit(limit, fn))
+           : std::make_shared<constraint::ToolVelocityNorm>(k, limit));
+  }
+  void toolAccelerationNorm(const SerialChainPtr& chain, double limit, const em::val& scale) {
+    auto k = [chain](const Vector& q, const Vector& qd, const Vector& qdd) {
+      return chain->toolAcceleration(q, qd, qdd);
+    };
+    auto fn = piecewiseLinear(scale);
+    items.push_back(fn ? std::make_shared<constraint::ToolAccelerationNorm>(
+                             k, constraint::scaledLimit(limit, fn))
+                       : std::make_shared<constraint::ToolAccelerationNorm>(k, limit));
+  }
+  void toolJerkNorm(const SerialChainPtr& chain, double limit, const em::val& scale) {
+    auto k = [chain](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
+      return chain->toolJerk(q, qd, qdd, qddd);
+    };
+    auto fn = piecewiseLinear(scale);
+    items.push_back(
+        fn ? std::make_shared<constraint::ToolJerkNorm>(k, constraint::scaledLimit(limit, fn))
+           : std::make_shared<constraint::ToolJerkNorm>(k, limit));
+  }
+
+  // Per-axis (x, y, z) limits of the tool point (symmetric, 3 values).
+  void toolVelocity(const SerialChainPtr& chain, const em::val& limit, const em::val& scale) {
+    auto k = [chain](const Vector& q, const Vector& qd) { return chain->toolVelocity(q, qd); };
+    items.push_back(std::make_shared<constraint::ToolVelocity>(k, limitsOf(limit, scale)));
+  }
+  void toolAcceleration(const SerialChainPtr& chain, const em::val& limit, const em::val& scale) {
+    auto k = [chain](const Vector& q, const Vector& qd, const Vector& qdd) {
+      return chain->toolAcceleration(q, qd, qdd);
+    };
+    items.push_back(std::make_shared<constraint::ToolAcceleration>(k, limitsOf(limit, scale)));
+  }
+  void toolJerk(const SerialChainPtr& chain, const em::val& limit, const em::val& scale) {
+    auto k = [chain](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
+      return chain->toolJerk(q, qd, qdd, qddd);
+    };
+    items.push_back(std::make_shared<constraint::ToolJerk>(k, limitsOf(limit, scale)));
+  }
+
+  int size() const { return static_cast<int>(items.size()); }
+  void clear() { items.clear(); }
+
+  LinearConstraintPtrs items;
+};
+
+// ---------------------------------------------------------------------------
+// Trajectory and plan().
+
+class TrajectoryJS {
+ public:
+  explicit TrajectoryJS(ParameterizerPtr t) : traj(std::move(t)) {}
+
+  double duration() const { return traj->duration(); }
+  int dof() const { return traj->dof(); }
+
+  // Samples every `dt` seconds (the last one at duration()): an object with
+  // t, s (path position), sd (path velocity), dof, and q, qd, qdd, qddd flattened (dof per sample).
+  em::val sample(double dt) const {
+    Vector ts;
+    Vectors q, qd, qdd, qddd;
+    traj->sampleAtCycle(dt, ts, q, qd, qdd, qddd);
+    return pack(ts, q, qd, qdd, qddd);
+  }
+  // The same at the given times.
+  em::val evalAt(const em::val& times) const {
+    const Vector ts = toVector(times);
+    Vectors q, qd, qdd, qddd;
+    traj->evalDerivatives(ts, q, qd, qdd, qddd);
+    return pack(ts, q, qd, qdd, qddd);
+  }
+  // Earliest time at which the trajectory reaches path position s.
+  double timeAtPathPosition(double s) const { return traj->timeAtPathPosition(s); }
+
+ private:
+  em::val pack(const Vector& ts, const Vectors& q, const Vectors& qd, const Vectors& qdd,
+               const Vectors& qddd) const {
+    em::val out = em::val::object();
+    out.set("t", toFloat64Array(ts));
+    Vector s, sd, sdd, sddd;
+    traj->evalPathPosition(ts, s, sd, sdd, sddd);
+    out.set("s", toFloat64Array(s));
+    out.set("sd", toFloat64Array(sd));
+    out.set("dof", traj->dof());
+    out.set("q", flatten(q));
+    out.set("qd", flatten(qd));
+    out.set("qdd", flatten(qdd));
+    out.set("qddd", flatten(qddd));
+    return out;
+  }
+
+  ParameterizerPtr traj;
+};
+
+std::string statusName(ReturnCode c) { return toString(c); }
+
+// plan(path, constraints, options): planning failures are reported in the returned
+// status rather than thrown (wrong JS option types still throw). `options` (all optional):
+//   algorithm: "auto" | "toppra" | "toppra3"
+//   intervals: number of uniform grid intervals (0 = auto)
+//   gridpoints: explicit gridpoints
+//   duration: target duration (0 = time-optimal)
+//   cycleTime: controller period to round the duration up to
+//   enforcement: false disables the limit checks of the output
+// Returns { ok, status, message, duration, computeTime, trajectory | null,
+//           limitingConstraint, maxLimitRatio, timeScaling }. The trajectory is the best
+// attempt on ERR_LIMITS_NOT_SATISFIED and ERR_TARGET_DURATION: check ok first.
+em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::val& options) {
+  PlanOptions opt;
+  auto has = [&](const char* k) {
+    return !options.isUndefined() && !options.isNull() && !options[k].isUndefined() &&
+           !options[k].isNull();
+  };
+  if (has("algorithm")) {
+    const std::string a = options["algorithm"].as<std::string>();
+    if (a == "toppra")
+      opt.algorithm = PlanOptions::Algorithm::TOPPRA;
+    else if (a == "toppra3")
+      opt.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  }
+  if (has("intervals")) opt.intervals = options["intervals"].as<int>();
+  if (has("gridpoints")) opt.gridpoints = toVector(options["gridpoints"]);
+  if (has("duration")) opt.duration = options["duration"].as<double>();
+  if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
+  if (has("enforcement")) opt.enforcement.enabled = options["enforcement"].as<bool>();
+
+  const PlanResult r = plan(path.path, constraints.items, opt);
+  em::val out = em::val::object();
+  out.set("ok", r.ok());
+  out.set("status", statusName(r.status()));
+  out.set("message", r.data.message);
+  out.set("computeTime", r.data.compute_time);
+  out.set("timeScaling", r.data.time_scaling);
+  out.set("maxLimitRatio",
+          r.data.max_limit_ratio ? em::val(*r.data.max_limit_ratio) : em::val::null());
+  out.set("limitingConstraint",
+          r.data.limiting_constraint ? em::val(*r.data.limiting_constraint) : em::val::null());
+  out.set("duration", r.trajectory ? r.trajectory->duration() : 0.0);
+  out.set("trajectory",
+          r.trajectory ? em::val(std::make_shared<TrajectoryJS>(r.trajectory)) : em::val::null());
+  return out;
+}
+
+// Experimental WaypointSolver. The solver chooses the geometry between poses,
+// so there is no input path, grid or limit schedule.
+em::val solveWaypointsJS(const em::val& flat, int dof, const em::val& velocity,
+                         const em::val& acceleration, const em::val& jerk, const em::val& options) {
+  algorithm::WaypointOptions opt;
+  auto has = [&](const char* k) {
+    return !options.isUndefined() && !options.isNull() && !options[k].isUndefined() &&
+           !options[k].isNull();
+  };
+  if (has("spansPerSection")) {
+    // Checked as a double first: as<int>() truncates fractions and wraps large values.
+    const double n = options["spansPerSection"].as<double>();
+    if (!(n >= 0 && n <= 1e6) || n != std::floor(n))
+      throw std::invalid_argument("spansPerSection must be a whole number");
+    opt.spans_per_section = static_cast<int>(n);
+  }
+  if (has("timeTolerance")) opt.time_tolerance = options["timeTolerance"].as<double>();
+  if (has("smoothing")) opt.smoothing = options["smoothing"].as<double>();
+  const auto poses = toRows(flat, dof);
+  const Vector v = toVector(velocity), a = toVector(acceleration), j = toVector(jerk);
+  const algorithm::WaypointSolver solver(opt);
+  const auto start = std::chrono::steady_clock::now();
+  const auto result = solver.solve(poses, v, a, j);
+  const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+
+  em::val out = em::val::object();
+  out.set("computeTime", elapsed.count());
+  out.set("duration", result.trajectory->duration());
+  out.set("waypointTimes", toFloat64Array(result.waypoint_times));
+  out.set("trajectory", em::val(std::make_shared<TrajectoryJS>(result.trajectory)));
+  return out;
+}
+
+em::val removeDuplicateWaypointsJS(const em::val& waypoints, int dof, double tolerance) {
+  return flatten(removeDuplicateWaypoints(toRows(waypoints, dof), tolerance));
+}
+
+std::string versionJS() {
+#ifdef VEGAM_VERSION
+  return VEGAM_VERSION;
+#else
+  return "unknown";
+#endif
+}
+
+// C++ exceptions (invalid input) surface in JavaScript as Error objects with
+// the message of the exception: G<&f>::call wraps a function or member function.
+[[noreturn]] void throwJsError(const char* what) {
+  em::val::global("Error").new_(std::string(what)).throw_();
+  std::abort();  // throw_() does not return
+}
+
+template <auto F, typename Sig = decltype(F)>
+struct G;
+template <auto F, typename R, typename... A>
+struct G<F, R (*)(A...)> {
+  static R call(A... a) {
+    try {
+      return F(std::forward<A>(a)...);
+    } catch (const std::exception& e) {
+      throwJsError(e.what());
+    }
+  }
+};
+template <auto F, typename C, typename R, typename... A>
+struct G<F, R (C::*)(A...)> {
+  static R call(C& self, A... a) {
+    try {
+      return (self.*F)(std::forward<A>(a)...);
+    } catch (const std::exception& e) {
+      throwJsError(e.what());
+    }
+  }
+};
+template <auto F, typename C, typename R, typename... A>
+struct G<F, R (C::*)(A...) const> {
+  static R call(const C& self, A... a) {
+    try {
+      return (self.*F)(std::forward<A>(a)...);
+    } catch (const std::exception& e) {
+      throwJsError(e.what());
+    }
+  }
+};
+
+}  // namespace
+
+EMSCRIPTEN_BINDINGS(vegam) {
+  em::function("version", &versionJS);
+
+  em::class_<SerialChain>("SerialChain")
+      .smart_ptr_constructor("SerialChain", &std::make_shared<SerialChain>)
+      .function("addFixed", &G<&SerialChain::addFixed>::call)
+      .function("addRevolute", &G<&SerialChain::addRevolute>::call)
+      .function("addPrismatic", &G<&SerialChain::addPrismatic>::call)
+      .function("dof", &G<&SerialChain::dof>::call)
+      .function("pose", &G<&SerialChain::pose>::call)
+      .function("toolStates", &G<&SerialChain::toolStates>::call);
+
+  em::class_<PathJS>("Path")
+      .class_function("cubicSpline", em::optional_override([](const em::val& w, int dof) {
+                        return G<&PathJS::cubicSpline>::call(w, dof, "", em::val::undefined());
+                      }))
+      .class_function("cubicSpline",
+                      em::optional_override([](const em::val& w, int dof, const std::string& bc) {
+                        return G<&PathJS::cubicSpline>::call(w, dof, bc, em::val::undefined());
+                      }))
+      .class_function("cubicSpline", &G<&PathJS::cubicSpline>::call)
+      .class_function("blendedWaypoints", &G<&PathJS::blendedWaypoints>::call)
+      .class_function("cubicHermiteSpline", &G<&PathJS::cubicHermiteSpline>::call)
+      .function("smooth", &G<&PathJS::smooth>::call)
+      .function("dof", &G<&PathJS::dof>::call)
+      .function("interval", &G<&PathJS::interval>::call)
+      .function("eval", &G<&PathJS::eval>::call)
+      .function("waypointPositions", &G<&PathJS::waypointPositions>::call);
+
+  // Each constraint takes an optional last argument `scale` = {s: [...], v: [...]}:
+  // a piecewise-linear factor on the limit along the path position s.
+  auto cls = em::class_<ConstraintsJS>("Constraints");
+  cls.constructor<>();
+#define VEGAM_JOINT(name)                                                                   \
+  cls.function(#name, &G<&ConstraintsJS::name>::call);                                      \
+  cls.function(#name, em::optional_override([](ConstraintsJS& self, const em::val& limit) { \
+                 G<&ConstraintsJS::name>::call(self, limit, em::val::undefined());          \
+               }));
+#define VEGAM_TOOL(name, Limit)                                                                    \
+  cls.function(#name, &G<&ConstraintsJS::name>::call);                                             \
+  cls.function(                                                                                    \
+      #name, em::optional_override([](ConstraintsJS& self, const SerialChainPtr& c, Limit limit) { \
+        G<&ConstraintsJS::name>::call(self, c, limit, em::val::undefined());                       \
+      }));
+  VEGAM_JOINT(jointVelocity)
+  VEGAM_JOINT(jointAcceleration)
+  VEGAM_JOINT(jointJerk)
+  VEGAM_TOOL(toolVelocityNorm, double)
+  VEGAM_TOOL(toolAccelerationNorm, double)
+  VEGAM_TOOL(toolJerkNorm, double)
+  VEGAM_TOOL(toolVelocity, const em::val&)
+  VEGAM_TOOL(toolAcceleration, const em::val&)
+  VEGAM_TOOL(toolJerk, const em::val&)
+#undef VEGAM_JOINT
+#undef VEGAM_TOOL
+  cls.function("size", &G<&ConstraintsJS::size>::call);
+  cls.function("clear", &G<&ConstraintsJS::clear>::call);
+
+  em::class_<TrajectoryJS>("Trajectory")
+      .smart_ptr<std::shared_ptr<TrajectoryJS>>("TrajectoryPtr")
+      .function("duration", &G<&TrajectoryJS::duration>::call)
+      .function("dof", &G<&TrajectoryJS::dof>::call)
+      .function("sample", &G<&TrajectoryJS::sample>::call)
+      .function("evalAt", &G<&TrajectoryJS::evalAt>::call)
+      .function("timeAtPathPosition", &G<&TrajectoryJS::timeAtPathPosition>::call);
+
+  em::function("plan", &G<&planJS>::call);
+  em::function("plan", em::optional_override([](const PathJS& p, const ConstraintsJS& c) {
+                 return G<&planJS>::call(p, c, em::val::undefined());
+               }));
+  em::function("solveWaypoints", &G<&solveWaypointsJS>::call);
+  em::function("solveWaypoints",
+               em::optional_override([](const em::val& w, int dof, const em::val& v,
+                                        const em::val& a, const em::val& j) {
+                 return G<&solveWaypointsJS>::call(w, dof, v, a, j, em::val::undefined());
+               }));
+  em::function("removeDuplicateWaypoints", &G<&removeDuplicateWaypointsJS>::call);
+}

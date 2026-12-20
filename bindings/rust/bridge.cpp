@@ -1,0 +1,251 @@
+#include "vegam/bindings/rust/ffi.rs.h"
+
+#include <cmath>
+#include <stdexcept>
+
+namespace vegam::bindings {
+namespace {
+Vector toEigen(Values v) { return Eigen::Map<const Vector>(v.data(), v.size()); }
+
+Vectors waypoints(rust::Slice<const Row> rows) {
+  Vectors out;
+  out.reserve(rows.size());
+  for (const auto& row : rows) out.push_back(toEigen(row.values));
+  return out;
+}
+
+rust::Vec<double> convert(const Vector& v) {
+  rust::Vec<double> out;
+  out.reserve(v.size());
+  for (double x : v) out.push_back(x);
+  return out;
+}
+
+Vector convert(const rust::Vec<double>& v) { return toEigen({v.data(), v.size()}); }
+
+Values view(const Vector& v) { return {v.data(), static_cast<std::size_t>(v.size())}; }
+
+// Convert between vegam::PlanOptions and RawPlanOptions by matching field names
+// (also used by default_options() to mirror C++ defaults).
+template <typename To, typename From>
+To optionsFrom(const From& from) {
+  To to;
+  to.algorithm = from.algorithm;
+  to.gridpoints = convert(from.gridpoints);
+  to.intervals = from.intervals;
+  to.duration = from.duration;
+  to.cycle_time = from.cycle_time;
+  to.output = from.output;
+
+  const auto& e = from.enforcement;
+  to.enforcement = {e.enabled, e.max_iterations, e.tolerance, e.grid_refinements,
+                    e.uniform_slowdown};
+  const auto& t = from.toppra3;
+  to.toppra3 = {t.max_iterations, t.tolerance, t.zero_end_acceleration};
+  return to;
+}
+
+template <typename To, typename From>
+To smoothingFrom(const From& s) {
+  return {s.samples, s.max_iterations, s.tolerance, convert(s.lower_bound), convert(s.upper_bound)};
+}
+
+OptionalValue optional(std::optional<double> value) {
+  return {value.has_value(), value.value_or(0)};
+}
+}  // namespace
+
+GeometricPathPtr cubic_spline(rust::Slice<const Row> points, Values positions, BoundaryCond bc) {
+  vegam::BoundaryCond::Type type;
+  switch (bc) {
+    case BoundaryCond::NotAKnot:
+      type = vegam::BoundaryCond::NotAKnot;
+      break;
+    case BoundaryCond::Clamped:
+      type = vegam::BoundaryCond::Clamped;
+      break;
+    case BoundaryCond::Natural:
+      type = vegam::BoundaryCond::Natural;
+      break;
+    default:
+      throw std::invalid_argument("Unknown spline boundary condition.");
+  }
+  return PiecewisePolyPath::cubicSpline(waypoints(points), toEigen(positions), {type, type});
+}
+
+GeometricPathPtr cubic_hermite(rust::Slice<const Row> points, rust::Slice<const Row> derivatives,
+                               Values positions) {
+  return PiecewisePolyPath::cubicHermiteSpline(waypoints(points), waypoints(derivatives),
+                                               toEigen(positions));
+}
+
+GeometricPathPtr blended_waypoints(rust::Slice<const Row> points, Values tolerance) {
+  return PiecewisePolyPath::blendedWaypoints(waypoints(points), toEigen(tolerance));
+}
+
+std::size_t path_dof(const GeometricPath& path) { return static_cast<std::size_t>(path.dof()); }
+
+std::array<double, 2> interval(const GeometricPath& path) {
+  const auto range = path.pathInterval();
+  return {range[0], range[1]};
+}
+
+rust::Vec<double> waypoint_positions(const GeometricPath& path) {
+  const auto* poly = dynamic_cast<const PiecewisePolyPath*>(&path);
+  return poly ? convert(poly->waypointPositions()) : rust::Vec<double>();
+}
+
+rust::Vec<double> path_eval(const GeometricPath& path, double s, int order) {
+  if (!std::isfinite(s)) throw std::invalid_argument("Path position must be finite.");
+  return convert(path.evalSingle(s, order));
+}
+
+static ConstraintPtr jointConstraint(Kind kind, const constraint::Limits& limits) {
+  using namespace constraint;
+  switch (kind) {
+    case Kind::Velocity:
+      return std::make_shared<JointVelocity>(limits);
+    case Kind::Acceleration:
+      return std::make_shared<JointAcceleration>(limits);
+    case Kind::Jerk:
+      return std::make_shared<JointJerk>(limits);
+    default:
+      throw std::invalid_argument("Expected a joint velocity, acceleration or jerk limit.");
+  }
+}
+
+ConstraintPtr joint_limit(Kind kind, Values lower, Values upper) {
+  return jointConstraint(kind, constraint::Limits(toEigen(lower), toEigen(upper)));
+}
+
+ConstraintPtr varying_joint_limit(Kind kind, int dof, rust::Box<LimitFn> callback) {
+  auto limits = std::make_shared<rust::Box<LimitFn>>(std::move(callback));
+  return jointConstraint(kind,
+                         constraint::Limits(dof, constraint::symmetricLimits([limits](double s) {
+                                              return convert((*limits)->limits_at(s));
+                                            })));
+}
+
+ConstraintPtr model_limit(Kind kind, Values limits, rust::Box<Callback> callback) {
+  using namespace constraint;
+  // std::function must be copyable. Keep the Rust closure alive for the constraint's lifetime.
+  auto model = std::make_shared<rust::Box<Callback>>(std::move(callback));
+  auto velocity = [model](const Vector& q, const Vector& qd) {
+    return convert((*model)->evaluate(view(q), view(qd), {}, {}));
+  };
+  auto acceleration = [model](const Vector& q, const Vector& qd, const Vector& qdd) {
+    return convert((*model)->evaluate(view(q), view(qd), view(qdd), {}));
+  };
+  auto jerk = [model](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
+    return convert((*model)->evaluate(view(q), view(qd), view(qdd), view(qddd)));
+  };
+  if (limits.empty()) throw std::invalid_argument("Expected a non-empty limit.");
+  switch (kind) {
+    case Kind::Torque:
+      return std::make_shared<JointTorque>(acceleration, toEigen(limits));
+    case Kind::TorqueRate:
+      return std::make_shared<JointTorqueRate>(jerk, toEigen(limits));
+    case Kind::ToolVelocity:
+      return std::make_shared<ToolVelocity>(velocity, toEigen(limits));
+    case Kind::ToolAcceleration:
+      return std::make_shared<ToolAcceleration>(acceleration, toEigen(limits));
+    case Kind::ToolJerk:
+      return std::make_shared<ToolJerk>(jerk, toEigen(limits));
+    case Kind::ToolVelocityNorm:
+      return std::make_shared<ToolVelocityNorm>(velocity, limits[0]);
+    case Kind::ToolAccelerationNorm:
+      return std::make_shared<ToolAccelerationNorm>(acceleration, limits[0]);
+    case Kind::ToolJerkNorm:
+      return std::make_shared<ToolJerkNorm>(jerk, limits[0]);
+    default:
+      throw std::invalid_argument("Expected a torque or tool limit.");
+  }
+}
+
+int constraint_order(const LinearConstraint& constraint) { return constraint.order(); }
+
+GeometricPathPtr smooth_path(const GeometricPathPtr& path, Values tolerance,
+                             const PathSmoothingOptions& options) {
+  return smoothPath(path, toEigen(tolerance), Vector(),
+                    smoothingFrom<vegam::PathSmoothingOptions>(options));
+}
+
+PathSmoothingOptions default_smoothing() {
+  return smoothingFrom<PathSmoothingOptions>(vegam::PathSmoothingOptions{});
+}
+
+RawPlanOptions default_options() { return optionsFrom<RawPlanOptions>(vegam::PlanOptions{}); }
+
+RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> constraints,
+                const RawPlanOptions& options) {
+  LinearConstraintPtrs native;
+  native.reserve(constraints.size());
+  for (const auto& constraint : constraints) native.push_back(constraint.native());
+  const auto result = plan(path, native, optionsFrom<vegam::PlanOptions>(options));
+  const auto& d = result.data;
+  RawResult out;
+  out.status = result.status();
+  out.message = d.message;
+  out.trajectory = result.trajectory;
+  out.gridpoints = convert(d.gridpoints);
+  out.path_velocities_squared = convert(d.path_velocities_squared);
+  out.path_accelerations = convert(d.path_accelerations);
+  out.max_limit_ratio = optional(d.max_limit_ratio);
+  out.limits_satisfied = d.limits_satisfied;
+  out.time_scaling = d.time_scaling;
+  out.minimum_duration = optional(d.minimum_duration);
+  out.stationary = d.stationary;
+  out.limiting_constraint = d.limiting_constraint.value_or(-1);
+  out.limiting_position = optional(d.limiting_position);
+  out.failure_position = optional(d.failure_position);
+  out.compute_time = d.compute_time;
+  for (const auto& warning : d.warnings) out.warnings.emplace_back(warning);
+  return out;
+}
+
+std::size_t traj_dof(const Parameterizer& traj) { return static_cast<std::size_t>(traj.dof()); }
+double duration(const Parameterizer& traj) { return traj.duration(); }
+rust::Vec<double> times(const Parameterizer& traj) { return convert(traj.times()); }
+
+rust::Vec<double> eval(const Parameterizer& traj, double time, int order) {
+  if (!std::isfinite(time)) throw std::invalid_argument("Time must be finite.");
+  return convert(traj.evalSingle(time, order));
+}
+
+void eval_into(const Parameterizer& traj, double time, Buffer q, Buffer qd, Buffer qdd,
+               Buffer qddd) {
+  if (!std::isfinite(time)) throw std::invalid_argument("Time must be finite.");
+  auto map = [](Buffer buffer) { return Eigen::Map<Vector>(buffer.data(), buffer.size()); };
+  traj.evalDerivativesSingle(time, map(q), map(qd), map(qdd), map(qddd));
+}
+
+static rust::Vec<Sample> samples(const Parameterizer& traj, const Vector& ts, const Vectors& q,
+                                 const Vectors& qd, const Vectors& qdd, const Vectors& qddd) {
+  Vector s, sd, sdd, sddd;
+  traj.evalPathPosition(ts, s, sd, sdd, sddd);
+  rust::Vec<Sample> out;
+  out.reserve(ts.size());
+  for (Eigen::Index i = 0; i < ts.size(); ++i)
+    out.push_back({ts[i], s[i], convert(q[i]), convert(qd[i]), convert(qdd[i]), convert(qddd[i])});
+  return out;
+}
+
+rust::Vec<Sample> eval_derivatives(const Parameterizer& traj, Values times) {
+  const Vector ts = toEigen(times);
+  if (!ts.allFinite()) throw std::invalid_argument("Times must be finite.");
+  Vectors q, qd, qdd, qddd;
+  traj.evalDerivatives(ts, q, qd, qdd, qddd);
+  return samples(traj, ts, q, qd, qdd, qddd);
+}
+
+rust::Vec<Sample> sample_at_cycle(const Parameterizer& traj, double dt) {
+  Vector ts;
+  Vectors q, qd, qdd, qddd;
+  traj.sampleAtCycle(dt, ts, q, qd, qdd, qddd);
+  return samples(traj, ts, q, qd, qdd, qddd);
+}
+
+double time_at_path_position(const Parameterizer& traj, double s) {
+  return traj.timeAtPathPosition(s);
+}
+}  // namespace vegam::bindings

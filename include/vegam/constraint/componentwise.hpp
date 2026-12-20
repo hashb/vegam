@@ -1,0 +1,76 @@
+#ifndef VEGAM_CONSTRAINT_COMPONENTWISE_HPP
+#define VEGAM_CONSTRAINT_COMPONENTWISE_HPP
+
+#include <optional>
+#include <utility>
+#include <vegam/constraint.hpp>
+#include <vegam/constraint/limit_functions.hpp>
+
+namespace vegam::constraint {
+
+/// Base class for constraints with componentwise `[lower(s), upper(s)]` box limits.
+class ComponentwiseConstraint : public LinearConstraint {
+ public:
+  /// Number of bounded components.
+  Eigen::Index count() const { return m_count; }
+  bool isPositionDependent() const override { return static_cast<bool>(m_limitFn); }
+  /// Constant lower bounds (unset when the limits vary with s).
+  std::optional<Vector> lowerLimit() const {
+    if (m_limitFn) return std::nullopt;
+    return m_lower;
+  }
+  /// Constant upper bounds (unset when the limits vary with s).
+  std::optional<Vector> upperLimit() const {
+    if (m_limitFn) return std::nullopt;
+    return m_upper;
+  }
+  /// (lower, upper) bounds at path position s.
+  std::pair<Vector, Vector> limitsAt(value_type s) const;
+
+  using LinearConstraint::limitRatios;
+  void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
+                   const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
+                   const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const override;
+
+ protected:
+  /// Store `limits` on `quantity` ("velocity", ...; named in error messages), checking that
+  /// constant limits are ordered. The other arguments are those of LinearConstraint.
+  ComponentwiseConstraint(const Limits& limits, const char* quantity, Eigen::Index k,
+                          Eigen::Index m, bool constantF, bool uBound, bool xBound);
+  /// The bounded quantity at (q, qd, qdd, qddd), compared with the limits by limitRatios().
+  virtual Vector boundedValue(const Vector& q, const Vector& qd, const Vector& qdd,
+                              const Vector& qddd) const = 0;
+  /// Ratios of `values` to the limits: column `i` is the bounded quantity at path position
+  /// `s[i]`.
+  void ratiosOf(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& values,
+                Matrix& ratios) const;
+
+  Eigen::Index m_count = 0;
+  Vector m_lower, m_upper;        ///< Constant limits (empty when they vary).
+  Vector m_invLower, m_invUpper;  ///< Reciprocals for constant bounds containing zero.
+  bool m_excludeZero = false;
+  BoundsLimitFn m_limitFn;  ///< Varying limits (empty when constant).
+  const char* m_quantity;
+};
+
+/// Base class for third-order componentwise constraints (e.g., ToolJerk, JointTorqueRate),
+/// emitting paired `+-value <= (upper, -lower)` rows via third-order canonical decomposition.
+class ThirdOrderComponentwiseConstraint : public ComponentwiseConstraint {
+ public:
+  int order() const override { return 3; }
+  Eigen::Index nbThirdOrderRows() const override { return 2 * m_count; }
+  void computeThirdOrderParams(value_type s, const Vector& q, const Vector& dq, const Vector& ddq,
+                               const Vector& dddq, Vector& Fa, Vector& Fb, Vector& Fc, Vector& Fe,
+                               Vector& Fd, Vector& G) const override;
+
+ protected:
+  using ComponentwiseConstraint::ComponentwiseConstraint;
+
+ private:
+  void fillRows(const Vector& lower, const Vector& upper, const Vector& q, const Vector& dq,
+                const Vector& ddq, const Vector& dddq, Vector& Fa, Vector& Fb, Vector& Fc,
+                Vector& Fe, Vector& Fd, Vector& G) const;
+};
+
+}  // namespace vegam::constraint
+#endif
