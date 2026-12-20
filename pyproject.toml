@@ -47,6 +47,7 @@ sdist.exclude = [
 ]
 
 [tool.scikit-build.cmake.define]
+BUILD_SHARED_LIBS = "OFF"
 VEGAM_BUILD_PYTHON = "ON"
 VEGAM_BUILD_TESTS = "OFF"
 VEGAM_BUILD_EXAMPLES = "OFF"
