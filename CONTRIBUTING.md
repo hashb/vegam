@@ -97,11 +97,25 @@ ASan and UBSan in `build-asan/`. Lint uses `tools/check_format.sh` and
 
 ## Documentation and examples
 
-The [getting started guide](docs/getting-started.md#building-the-documentation)
-explains how to build the docs. Configure CMake with
-`-DVEGAM_BUILD_PINOCCHIO_EXAMPLES=ON` to build the C++ UR5e example.
-For ROS 2, see the [example node](examples/ros2/vegam_ros_example/README.md).
-Run `tools/ros2_ci.sh` in a ROS 2 environment to build and test both packages.
+To build the Sphinx documentation locally from a checkout, install vegam, the
+documentation packages, and `doxygen`:
+
+```bash
+pip install . -r docs/requirements.txt   # plus doxygen (apt/brew install doxygen)
+sphinx-build -b html docs docs/_build/html
+```
+
+During the build, Sphinx runs Doxygen for the C++ API reference and executes
+`docs/viz/generate.py` to generate the interactive diagrams and MuJoCo UR5e
+videos using your installed copy of vegam. On Linux, headless video rendering
+needs EGL (`apt install libegl1 libgl1-mesa-dri`), and the first build caches
+the MuJoCo Menagerie UR5e model under `~/.cache/vegam`. Set
+`VEGAM_DOCS_SKIP_VIZ=1` to skip regenerating animations on subsequent builds.
+
+Configure CMake with `-DVEGAM_BUILD_PINOCCHIO_EXAMPLES=ON` to build the C++
+UR5e example. For ROS 2, see the
+[example node](examples/ros2/vegam_ros_example/README.md). Run
+`tools/ros2_ci.sh` in a ROS 2 environment to build and test both packages.
 
 ## API stability
 
