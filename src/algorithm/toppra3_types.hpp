@@ -2,6 +2,7 @@
 #define VEGAM_SRC_ALGORITHM_TOPPRA3_TYPES_HPP
 
 #include "algorithm/toppra3_core.hpp"
+#include "hard_constraint_rows.hpp"
 
 namespace vegam {
 namespace algorithm {
@@ -66,6 +67,7 @@ struct Toppra3Core::InteriorCache {
   Vectors aScratch, bScratch, cScratch, gScratch;
   Matrices FScratch;
   Bounds uScratch, xScratch;
+  vegam::algorithm::detail::HardConstraintRows hardRows;
 };
 
 // cx * x_k + ca * a_k <= rhs

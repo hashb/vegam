@@ -295,25 +295,27 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
       const value_type dL = sp - sL, dR = sR - sp;
       const value_type kL = k0 + ((sL - g[k]) / D) * (k1 - k0);
       const value_type kR = k0 + ((sR - g[k]) / D) * (k1 - k0);
-      emitFiniteDiffRows(
-          2 * dof, kP, GP, GL, GR, dL > 0, dL, kL, dR > 0, dR, kR,
-          [&](Eigen::Index r, value_type& Fa, value_type& Fb, value_type& FcP) {
-            const Eigen::Index j = r < dof ? r : r - dof;
-            const value_type sgn = r < dof ? 1.0 : -1.0;
-            Fa = sgn * dqP[j];
-            Fb = sgn * ddqP[j];
-            FcP = 0.0;
-          },
-          [&](Eigen::Index r, value_type sK, value_type gL) {
-            const Eigen::Index j = r < dof ? r : r - dof;
-            const value_type sgn = r < dof ? 1.0 : -1.0;
-            return sgn * (dqL[j] * sdd + ddqL[j] * sd2) - tightenedRhs(sK, gL, 0.0);
-          },
-          [&](Eigen::Index r, value_type sK, value_type gR) {
-            const Eigen::Index j = r < dof ? r : r - dof;
-            const value_type sgn = r < dof ? 1.0 : -1.0;
-            return sgn * (dqR[j] * sdd + ddqR[j] * sd2) - tightenedRhs(sK, gR, 0.0);
-          });
+      const bool hasLeftPos = dL > 0, hasRightPos = dR > 0;
+      for (Eigen::Index j = 0; j < dof; ++j) {
+        const value_type dqj = dqP[j], ddqj = ddqP[j];
+        const value_type aP = dqj * sdd + ddqj * sd2;
+        const value_type aL = dqL[j] * sdd + ddqL[j] * sd2;
+        const value_type aR = dqR[j] * sdd + ddqR[j] * sd2;
+        const value_type dsd2 = 2 * ddqj * sd;
+        for (int side = 0; side < 2; ++side) {
+          const Eigen::Index r = side == 0 ? j : j + dof;
+          const value_type Gv = GP[r];
+          if (std::isinf(Gv) && Gv > 0) continue;
+          const value_type sgn = side == 0 ? 1.0 : -1.0;
+          const value_type hP = sgn * aP - tightenedRhs(kP, Gv, 0.0);
+          const bool hasL = hasLeftPos && !(std::isinf(GL[r]) && GL[r] > 0);
+          const bool hasR = hasRightPos && !(std::isinf(GR[r]) && GR[r] > 0);
+          const value_type hL = hasL ? (sgn * aL - tightenedRhs(kL, GL[r], 0.0)) : 0.0;
+          const value_type hR = hasR ? (sgn * aR - tightenedRhs(kR, GR[r], 0.0)) : 0.0;
+          const value_type dhds = deriv3(hasL, dL, hL, hP, hasR, dR, hR);
+          f(hP, sgn * dqj, sgn * dsd2, dhds, std::abs(kP * Gv));
+        }
+      }
       continue;
     }
 
@@ -662,6 +664,10 @@ struct Toppra3Core::Subproblem {
   detail::HardConstraintRows* hardRows = nullptr;
   bool infeasible = false;
   value_type wj = 0, wa = 0;
+  // Cached fast-path data for the active interval k (when all 4 vars are contiguous free columns).
+  Eigen::Index fastStart = -1;
+  bool fastActive = false;
+  std::array<value_type, 4> fastLb{}, fastUb{}, fastScale{};
 
   value_type value(Eigen::Index g) const { return (g % 2 == 0) ? xbar[g / 2] : abar[g / 2]; }
 };
@@ -735,6 +741,22 @@ void Toppra3Core::setSubproblemBounds(Subproblem& sp) {
 void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
                                    const std::array<value_type, 4>& c, value_type rhs,
                                    value_type rowScale) {
+  if (sp.fastActive) {
+    const value_type s0 = c[0] * sp.fastScale[0], s1 = c[1] * sp.fastScale[1],
+                     s2 = c[2] * sp.fastScale[2], s3 = c[3] * sp.fastScale[3];
+    const value_type maxabs =
+        std::max(std::max(std::abs(s0), std::abs(s1)), std::max(std::abs(s2), std::abs(s3)));
+    if (maxabs == 0) return;
+    const value_type maxlhs = (c[0] < 0 ? c[0] * sp.fastLb[0] : c[0] * sp.fastUb[0]) +
+                              (c[1] < 0 ? c[1] * sp.fastLb[1] : c[1] * sp.fastUb[1]) +
+                              (c[2] < 0 ? c[2] * sp.fastLb[2] : c[2] * sp.fastUb[2]) +
+                              (c[3] < 0 ? c[3] * sp.fastLb[3] : c[3] * sp.fastUb[3]);
+    if (maxlhs <= rhs) return;
+    const value_type invMax = 1.0 / maxabs;
+    sp.hardRows->addInOpenGroup(sp.fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
+                                rhs * invMax);
+    return;
+  }
   std::array<value_type, 4> coef{};
   value_type maxabs = 0, maxlhs = 0, minlhs = 0;
   value_type magnitude = std::abs(rhs);
@@ -763,8 +785,9 @@ void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
     return;
   }
   if (maxlhs <= rhs) return;  // redundant within the bounds
-  for (value_type& v : coef) v /= maxabs;
-  const value_type rhsNorm = rhs / maxabs;
+  const value_type invMax = 1.0 / maxabs;
+  for (value_type& v : coef) v *= invMax;
+  const value_type rhsNorm = rhs * invMax;
   if (!sp.params.elastic) {
     sp.hardRows->add(start, coef, rhsNorm);
     return;
@@ -971,30 +994,36 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
                                    const IntervalModel& m) {
   const Vector &dq = s.q.dq, &ddq = s.q.ddq, &dddq = s.q.dddq;
   const value_type sd = s.sd, sdd = s.sdd, T = m.T;
+  const value_type sd2 = sd * sd, sd3 = sd2 * sd;
+  const value_type sdsdd3 = 3 * sd * sdd, T3sd2 = 3 * T * sd2, T3 = 3 * T;
+  const value_type relaxM1 = sp.params.relax - 1;
   const std::array<value_type, 4>& g = m.g;
-  for (Eigen::Index j = 0; j < m_path->dof(); ++j) {
-    const value_type P = dddq[j] * sd * sd * sd + 3 * ddq[j] * sd * sdd;
+  std::array<value_type, 4> dsdSdd{};
+  for (int w = 0; w < 4; ++w) dsdSdd[w] = s.dsd[w] * sdd + sd * s.dsdd[w];
+  const Eigen::Index dof = m_path->dof();
+  for (Eigen::Index j = 0; j < dof; ++j) {
+    const value_type dqj = dq[j], ddqj = ddq[j], dddqj = dddq[j];
+    const value_type P = dddqj * sd3 + ddqj * sdsdd3;
     // Variation of q' N + T P with the sample position.
-    const value_type dJds = s.Nbar * ddq[j] + T * 3 * dddq[j] * sd * sdd;
+    const value_type dJds = s.Nbar * ddqj + T3 * dddqj * sd * sdd;
+    const value_type cDdd = T3sd2 * dddqj, cDd = T3 * ddqj;
     std::array<value_type, 4> d;
-    value_type cst = dq[j] * s.Nbar + T * P;
+    value_type cst = dqj * s.Nbar + T * P;
     for (int w = 0; w < 4; ++w) {
-      const value_type dP =
-          3 * dddq[j] * sd * sd * s.dsd[w] + 3 * ddq[j] * (s.dsd[w] * sdd + sd * s.dsdd[w]);
-      d[w] = dq[j] * s.dN[w] + T * dP + P * g[w] + dJds * s.ds[w];
+      d[w] = dqj * s.dN[w] + cDdd * s.dsd[w] + cDd * dsdSdd[w] + P * g[w] + dJds * s.ds[w];
       cst -= d[w] * m.zbar[w];
     }
     const value_type rawHi = m_jhi(k, j), rawLo = m_jlo(k, j);
     if (std::isfinite(rawHi)) {
       const value_type scaleHi = rawHi > 0 ? rawHi : std::max<value_type>(std::abs(rawHi), 1.0);
-      const value_type jhi = rawHi + (sp.params.relax - 1) * scaleHi;
+      const value_type jhi = rawHi + relaxM1 * scaleHi;
       addSubproblemRow(sp, 2 * k,
                        {d[0] - jhi * g[0], d[1] - jhi * g[1], d[2] - jhi * g[2], d[3] - jhi * g[3]},
                        jhi * m.c0 - cst, std::max(std::abs(jhi), scaleHi) * T);
     }
     if (std::isfinite(rawLo)) {
       const value_type scaleLo = rawLo < 0 ? -rawLo : std::max<value_type>(std::abs(rawLo), 1.0);
-      const value_type jlo = rawLo - (sp.params.relax - 1) * scaleLo;
+      const value_type jlo = rawLo - relaxM1 * scaleLo;
       addSubproblemRow(
           sp, 2 * k,
           {-d[0] + jlo * g[0], -d[1] + jlo * g[1], -d[2] + jlo * g[2], -d[3] + jlo * g[3]},
@@ -1116,7 +1145,8 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   setSubproblemBounds(sp);
 
   m_lp->reset(sp.ncols);
-  detail::HardConstraintRows hardRows(*m_lp, m_lb, m_ub, m_scale);
+  auto& hardRows = m_interiorCache->hardRows;
+  hardRows.reset(*m_lp, m_lb, m_ub, m_scale);
   sp.hardRows = &hardRows;
   m_elasticRows.clear();
   addKnotRows(sp);
@@ -1128,6 +1158,7 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
            m_colOf[2 * k + 3] >= 0;
   };
   for (Eigen::Index k = 0; k < N; ++k) {
+    sp.fastActive = false;
     if (m_localResolve && !intervalFree(k)) {
       if (regularize && ((k > 0 && intervalFree(k - 1)) || (k + 1 < N && intervalFree(k + 1)))) {
         const IntervalModel m = linearizeInterval(sp, k);
@@ -1137,6 +1168,19 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
     }
     const IntervalModel m = linearizeInterval(sp, k);
     if (regularize) setPathJerkModels(k, m);
+    if (!sp.params.elastic) {
+      const Eigen::Index c0 = m_colOf[2 * k];
+      if (c0 >= 0 && m_colOf[2 * k + 1] == c0 + 1 && m_colOf[2 * k + 2] == c0 + 2 &&
+          m_colOf[2 * k + 3] == c0 + 3) {
+        sp.fastActive = true;
+        sp.fastStart = c0;
+        for (int w = 0; w < 4; ++w) {
+          sp.fastLb[w] = m_lb[c0 + w];
+          sp.fastUb[w] = m_ub[c0 + w];
+          sp.fastScale[w] = m_scale[c0 + w];
+        }
+      }
+    }
     addVelocityHullRows(sp, k, m);
     for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p) {
       const SampleModel s = sampleModel(k, p, m);
@@ -1145,6 +1189,7 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
       if (hasGeneral) addThirdOrderRows(sp, k, s, m);
     }
   }
+  sp.fastActive = false;
   hardRows.flush();
   if (sp.infeasible) {
     VEGAM_LOG_DEBUG("TOPPRA3: trivially infeasible row");
@@ -1166,7 +1211,13 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   ++m_lpSolves;
   if (m_localResolve) ++m_localLpSolves;
   m_lp->options().tolerance = params.lpTolerance;
-  const solver::BandedLP::Status status = m_lp->solve(m_f, m_z);
+  m_lp->options().max_correctors = 0;
+  solver::BandedLP::Status status = m_lp->solve(m_f, m_z);
+  if (status == solver::BandedLP::Status::MaxIterations) {
+    // Retry once with Gondzio centrality correctors on degenerate subproblems.
+    m_lp->options().max_correctors = 2;
+    status = m_lp->solve(m_f, m_z);
+  }
   if (status != solver::BandedLP::Status::Optimal) {
     VEGAM_LOG_DEBUG("BandedLP failed with status " << static_cast<int>(status) << " after "
                                                    << m_lp->iterations() << " iterations");

@@ -106,7 +106,8 @@ void Toppra3Core::setTOPPRA3Options(const TOPPRA3Options& options) {
   }
 }
 
-void Toppra3Core::evaluateThirdOrderConstraints(const detail::PathDerivativeCache& pathData) {
+void Toppra3Core::evaluateThirdOrderConstraints(
+    const vegam::detail::PathDerivativeCache& pathData) {
   m_thirdOrderParams.clear();
   m_hasLinearThirdOrder = false;
   if (hasThirdOrderConstraints()) {
@@ -312,7 +313,7 @@ void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
       x[i] = cap;
     }
   }
-  a = detail::computePathAccelerations(g, x, m_options.zero_end_acceleration);
+  a = vegam::detail::computePathAccelerations(g, x, m_options.zero_end_acceleration);
 }
 
 ReturnCode Toppra3Core::refine() {
@@ -550,7 +551,7 @@ void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest) const {
     abest = m_previousA;
     std::vector<char> dropped(N + 1, 0);
     for (Eigen::Index k = 0; k <= N; ++k) dropped[k] = xbest[k] < kVelocityDrop * m_previousX[k];
-    detail::limitPathAccelerations(m_data.gridpoints, xbest, abest, dropped);
+    vegam::detail::limitPathAccelerations(m_data.gridpoints, xbest, abest, dropped);
   } else {
     initialPoint(xbest, abest);
   }
@@ -702,7 +703,7 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   m_localResolve = false;
   const Eigen::Index N = m_N;
   if (!hasThirdOrderConstraints()) {
-    m_data.path_accelerations = detail::computePathAccelerations(
+    m_data.path_accelerations = vegam::detail::computePathAccelerations(
         m_data.gridpoints, m_data.path_velocities_squared, m_options.zero_end_acceleration);
     return ReturnCode::OK;
   }

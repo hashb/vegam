@@ -76,11 +76,12 @@ class BandedLP {
   };
   std::vector<Row> m_rows;
   std::vector<AbsoluteCost> m_absCosts;
-  std::vector<value_type> m_absDiag, m_absOff;
+  std::vector<value_type> m_absInvDiag, m_absOff, m_absRatio;
   std::vector<Eigen::Index> m_groupBegin, m_next;
   std::vector<value_type> m_a[kWidth];  // SoA rows grouped by start column
   Vector m_b;
-  std::vector<value_type> m_L;  // lower band: (i, i - d) at i * kCostWidth + d
+  std::vector<value_type> m_L;  // lower band: (i, i - d) at i * Band + d, diag stores 1 / L_ii
+  std::vector<value_type> m_U;  // upper band: (i, i + d) at i * (Band - 1) + (d - 1)
   Vector m_f, m_x;
   Vector m_s, m_y, m_rp, m_rd, m_dx, m_dy, m_ds, m_tmp, m_scaling, m_z, m_Ax, m_Adx;
   Vector m_ddx, m_Addx;

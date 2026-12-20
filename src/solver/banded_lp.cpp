@@ -14,6 +14,13 @@ constexpr int W = BandedLP::kWidth;
 constexpr int B = BandedLP::kCostWidth;
 static_assert(W <= B, "the kernels pad the problem to kCostWidth columns");
 
+#if defined(__GNUC__) || defined(__clang__)
+#define VEGAM_RESTRICT __restrict__
+#elif defined(_MSC_VER)
+#define VEGAM_RESTRICT __restrict
+#else
+#define VEGAM_RESTRICT
+#endif
 // Unconditional division keeps loops vectorizable (compilers will not speculate conditional divs).
 inline value_type stepBound(value_type v, value_type dv) {
   constexpr value_type tiny = std::numeric_limits<value_type>::min();
@@ -47,14 +54,189 @@ struct Lanes {
   }
 };
 
-template <class Body>
-inline void forEachRowInLanes(Eigen::Index m, Body&& body) {
+// Free helper functions keep __restrict__ on function parameters (LLVM's noalias attribute),
+// avoiding alias reloads and scalarization that happen with captured lambda locals.
+inline void preparePredictorLoop(Eigen::Index m, const value_type* VEGAM_RESTRICT Axd,
+                                 const value_type* VEGAM_RESTRICT sd,
+                                 const value_type* VEGAM_RESTRICT yd,
+                                 const value_type* VEGAM_RESTRICT bd,
+                                 value_type* VEGAM_RESTRICT rpd, value_type* VEGAM_RESTRICT Dd,
+                                 value_type* VEGAM_RESTRICT tmpd, value_type& gap, value_type& rp) {
+  Lanes gap_l(0), rp_l(0);
   Eigen::Index i = 0;
   for (; i + kLanes <= m; i += kLanes) {
 #pragma omp simd
-    for (int l = 0; l < kLanes; ++l) body(i + l, l);
+    for (int l = 0; l < kLanes; ++l) {
+      const Eigen::Index k = i + l;
+      const value_type r = Axd[k] + sd[k] - bd[k];
+      rpd[k] = r;
+      rp_l[l] = std::max(rp_l[l], std::abs(r));
+      gap_l[l] += sd[k] * yd[k];
+      const value_type d = yd[k] / sd[k];
+      Dd[k] = d;
+      tmpd[k] = d * r;
+    }
   }
-  for (; i < m; ++i) body(i, 0);
+  for (; i < m; ++i) {
+    const value_type r = Axd[i] + sd[i] - bd[i];
+    rpd[i] = r;
+    rp_l[0] = std::max(rp_l[0], std::abs(r));
+    gap_l[0] += sd[i] * yd[i];
+    const value_type d = yd[i] / sd[i];
+    Dd[i] = d;
+    tmpd[i] = d * r;
+  }
+  gap = gap_l.sum();
+  rp = rp_l.max();
+}
+
+inline void affineStepLoop(Eigen::Index m, const value_type* VEGAM_RESTRICT Adxd,
+                           const value_type* VEGAM_RESTRICT rpd,
+                           const value_type* VEGAM_RESTRICT Dd, const value_type* VEGAM_RESTRICT sd,
+                           const value_type* VEGAM_RESTRICT yd, value_type* VEGAM_RESTRICT dyd,
+                           value_type* VEGAM_RESTRICT dsd, value_type& ap_aff, value_type& ad_aff,
+                           value_type& S1, value_type& S2, value_type& S3) {
+  Lanes ap_l(infty), ad_l(infty), S1_l(0), S2_l(0), S3_l(0);
+  Eigen::Index i = 0;
+  for (; i + kLanes <= m; i += kLanes) {
+#pragma omp simd
+    for (int l = 0; l < kLanes; ++l) {
+      const Eigen::Index k = i + l;
+      const value_type axr = Adxd[k] + rpd[k];
+      const value_type si = sd[k], yi = yd[k];
+      const value_type dy = Dd[k] * axr - yi;
+      // A dx + ds = -rp in both Newton systems; avoids division by y and cancellation.
+      const value_type ds = -axr;
+      dyd[k] = dy;
+      dsd[k] = ds;
+      ap_l[l] = std::min(ap_l[l], stepBound(si, ds));
+      ad_l[l] = std::min(ad_l[l], stepBound(yi, dy));
+      S1_l[l] += ds * yi;
+      S2_l[l] += si * dy;
+      S3_l[l] += ds * dy;
+    }
+  }
+  for (; i < m; ++i) {
+    const value_type axr = Adxd[i] + rpd[i];
+    const value_type si = sd[i], yi = yd[i];
+    const value_type dy = Dd[i] * axr - yi;
+    const value_type ds = -axr;
+    dyd[i] = dy;
+    dsd[i] = ds;
+    ap_l[0] = std::min(ap_l[0], stepBound(si, ds));
+    ad_l[0] = std::min(ad_l[0], stepBound(yi, dy));
+    S1_l[0] += ds * yi;
+    S2_l[0] += si * dy;
+    S3_l[0] += ds * dy;
+  }
+  ap_aff = std::min(1.0, ap_l.min());
+  ad_aff = std::min(1.0, ad_l.min());
+  S1 = S1_l.sum();
+  S2 = S2_l.sum();
+  S3 = S3_l.sum();
+}
+
+inline void correctorStepLoop(Eigen::Index m, const value_type* VEGAM_RESTRICT Adxd,
+                              const value_type* VEGAM_RESTRICT rpd,
+                              const value_type* VEGAM_RESTRICT Dd,
+                              const value_type* VEGAM_RESTRICT sd,
+                              const value_type* VEGAM_RESTRICT yd,
+                              const value_type* VEGAM_RESTRICT zd, value_type* VEGAM_RESTRICT dyd,
+                              value_type* VEGAM_RESTRICT dsd, value_type& ap, value_type& ad) {
+  Lanes ap_l(infty), ad_l(infty);
+  Eigen::Index i = 0;
+  for (; i + kLanes <= m; i += kLanes) {
+#pragma omp simd
+    for (int l = 0; l < kLanes; ++l) {
+      const Eigen::Index k = i + l;
+      const value_type axr = Adxd[k] + rpd[k];
+      const value_type dy = Dd[k] * axr - zd[k];
+      const value_type ds = -axr;
+      dyd[k] = dy;
+      dsd[k] = ds;
+      ap_l[l] = std::min(ap_l[l], stepBound(sd[k], ds));
+      ad_l[l] = std::min(ad_l[l], stepBound(yd[k], dy));
+    }
+  }
+  for (; i < m; ++i) {
+    const value_type axr = Adxd[i] + rpd[i];
+    const value_type dy = Dd[i] * axr - zd[i];
+    const value_type ds = -axr;
+    dyd[i] = dy;
+    dsd[i] = ds;
+    ap_l[0] = std::min(ap_l[0], stepBound(sd[i], ds));
+    ad_l[0] = std::min(ad_l[0], stepBound(yd[i], dy));
+  }
+  ap = std::min(1.0, 0.995 * ap_l.min());
+  ad = std::min(1.0, 0.995 * ad_l.min());
+}
+
+inline value_type centralityTargetLoop(Eigen::Index m, const value_type* VEGAM_RESTRICT sd,
+                                       const value_type* VEGAM_RESTRICT yd,
+                                       const value_type* VEGAM_RESTRICT dsd,
+                                       const value_type* VEGAM_RESTRICT dyd,
+                                       value_type* VEGAM_RESTRICT tmpd, value_type ap_t,
+                                       value_type ad_t, value_type lo_t, value_type hi_t) {
+  Lanes tmax_l(0);
+  Eigen::Index i = 0;
+  for (; i + kLanes <= m; i += kLanes) {
+#pragma omp simd
+    for (int l = 0; l < kLanes; ++l) {
+      const Eigen::Index k = i + l;
+      const value_type st = sd[k] + ap_t * dsd[k];
+      const value_type yt = yd[k] + ad_t * dyd[k];
+      const value_type vt = (st < 0 && yt < 0) ? -(st * yt) : (st * yt);
+      value_type t = 0;
+      if (vt < lo_t)
+        t = lo_t - vt;
+      else if (vt > hi_t)
+        t = std::max(hi_t - vt, -hi_t);
+      tmpd[k] = t / sd[k];
+      tmax_l[l] = std::max(tmax_l[l], std::abs(t));
+    }
+  }
+  for (; i < m; ++i) {
+    const value_type st = sd[i] + ap_t * dsd[i];
+    const value_type yt = yd[i] + ad_t * dyd[i];
+    const value_type vt = (st < 0 && yt < 0) ? -(st * yt) : (st * yt);
+    value_type t = 0;
+    if (vt < lo_t)
+      t = lo_t - vt;
+    else if (vt > hi_t)
+      t = std::max(hi_t - vt, -hi_t);
+    tmpd[i] = t / sd[i];
+    tmax_l[0] = std::max(tmax_l[0], std::abs(t));
+  }
+  return tmax_l.max();
+}
+
+inline void centralityStepLoop(
+    Eigen::Index m, const value_type* VEGAM_RESTRICT Addxd, const value_type* VEGAM_RESTRICT sd,
+    const value_type* VEGAM_RESTRICT yd, const value_type* VEGAM_RESTRICT dsd,
+    const value_type* VEGAM_RESTRICT dyd, const value_type* VEGAM_RESTRICT Dd,
+    const value_type* VEGAM_RESTRICT tmpd, value_type& ap_try, value_type& ad_try) {
+  Lanes ap_l(infty), ad_l(infty);
+  Eigen::Index i = 0;
+  for (; i + kLanes <= m; i += kLanes) {
+#pragma omp simd
+    for (int l = 0; l < kLanes; ++l) {
+      const Eigen::Index k = i + l;
+      const value_type a = Addxd[k];
+      const value_type ds_try = dsd[k] - a;
+      const value_type dy_try = dyd[k] + Dd[k] * a + tmpd[k];
+      ap_l[l] = std::min(ap_l[l], stepBound(sd[k], ds_try));
+      ad_l[l] = std::min(ad_l[l], stepBound(yd[k], dy_try));
+    }
+  }
+  for (; i < m; ++i) {
+    const value_type a = Addxd[i];
+    const value_type ds_try = dsd[i] - a;
+    const value_type dy_try = dyd[i] + Dd[i] * a + tmpd[i];
+    ap_l[0] = std::min(ap_l[0], stepBound(sd[i], ds_try));
+    ad_l[0] = std::min(ad_l[0], stepBound(yd[i], dy_try));
+  }
+  ap_try = std::min(1.0, 0.995 * ap_l.min());
+  ad_try = std::min(1.0, 0.995 * ad_l.min());
 }
 }  // namespace
 
@@ -96,6 +278,74 @@ void BandedLP::addRow(Eigen::Index start, const value_type* coefs, value_type rh
   m_rows.push_back(row);
 }
 
+inline void multiplyGroups(const value_type* VEGAM_RESTRICT a0, const value_type* VEGAM_RESTRICT a1,
+                           const value_type* VEGAM_RESTRICT a2, const value_type* VEGAM_RESTRICT a3,
+                           const value_type* VEGAM_RESTRICT x, value_type* VEGAM_RESTRICT o,
+                           Eigen::Index s, Eigen::Index r0, Eigen::Index r1) {
+  const value_type x0 = x[s], x1 = x[s + 1], x2 = x[s + 2], x3 = x[s + 3];
+#pragma omp simd
+  for (Eigen::Index r = r0; r < r1; ++r) o[r] = a0[r] * x0 + a1[r] * x1 + a2[r] * x2 + a3[r] * x3;
+}
+
+inline void multiplyTransposedGroup(const value_type* VEGAM_RESTRICT a0,
+                                    const value_type* VEGAM_RESTRICT a1,
+                                    const value_type* VEGAM_RESTRICT a2,
+                                    const value_type* VEGAM_RESTRICT a3,
+                                    const value_type* VEGAM_RESTRICT yd,
+                                    value_type* VEGAM_RESTRICT o, Eigen::Index s, Eigen::Index r0,
+                                    Eigen::Index r1) {
+  value_type t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+#pragma omp simd reduction(+ : t0, t1, t2, t3)
+  for (Eigen::Index r = r0; r < r1; ++r) {
+    const value_type yr = yd[r];
+    t0 += a0[r] * yr;
+    t1 += a1[r] * yr;
+    t2 += a2[r] * yr;
+    t3 += a3[r] * yr;
+  }
+  o[s] += t0;
+  o[s + 1] += t1;
+  o[s + 2] += t2;
+  o[s + 3] += t3;
+}
+
+template <int Band>
+inline void accumulateGroup(const value_type* VEGAM_RESTRICT a0,
+                            const value_type* VEGAM_RESTRICT a1,
+                            const value_type* VEGAM_RESTRICT a2,
+                            const value_type* VEGAM_RESTRICT a3,
+                            const value_type* VEGAM_RESTRICT dd, value_type* VEGAM_RESTRICT L,
+                            Eigen::Index r0, Eigen::Index r1) {
+  value_type c00 = 0, c10 = 0, c11 = 0, c20 = 0, c21 = 0, c22 = 0, c30 = 0, c31 = 0, c32 = 0,
+             c33 = 0;
+#pragma omp simd reduction(+ : c00, c10, c11, c20, c21, c22, c30, c31, c32, c33)
+  for (Eigen::Index r = r0; r < r1; ++r) {
+    const value_type dr = dd[r];
+    const value_type r0v = a0[r], r1v = a1[r], r2v = a2[r], r3v = a3[r];
+    const value_type w0 = dr * r0v, w1 = dr * r1v, w2 = dr * r2v, w3 = dr * r3v;
+    c00 += w0 * r0v;
+    c10 += w1 * r0v;
+    c11 += w1 * r1v;
+    c20 += w2 * r0v;
+    c21 += w2 * r1v;
+    c22 += w2 * r2v;
+    c30 += w3 * r0v;
+    c31 += w3 * r1v;
+    c32 += w3 * r2v;
+    c33 += w3 * r3v;
+  }
+  L[0] += c00;
+  L[Band + 1] += c10;
+  L[Band] += c11;
+  L[2 * Band + 2] += c20;
+  L[2 * Band + 1] += c21;
+  L[2 * Band] += c22;
+  L[3 * Band + 3] += c30;
+  L[3 * Band + 2] += c31;
+  L[3 * Band + 1] += c32;
+  L[3 * Band] += c33;
+}
+
 void BandedLP::groupRows() {
   // Counting sort of the rows by start column (stable, O(rows + n)).
   const Eigen::Index nn = nbInternalVars();
@@ -127,20 +377,19 @@ void BandedLP::multiply(const Vector& x, Vector& out) const {
   out.resize(m + 2 * K);
   const value_type *a0 = m_a[0].data(), *a1 = m_a[1].data(), *a2 = m_a[2].data(),
                    *a3 = m_a[3].data();
+  const value_type* xd = x.data();
   value_type* o = out.data();
   const Eigen::Index groups = static_cast<Eigen::Index>(m_groupBegin.size()) - 1;
   for (Eigen::Index s = 0; s < groups; ++s) {
-    const value_type x0 = x[s], x1 = x[s + 1], x2 = x[s + 2], x3 = x[s + 3];
     const Eigen::Index r0 = m_groupBegin[s], r1 = m_groupBegin[s + 1];
-#pragma omp simd
-    for (Eigen::Index r = r0; r < r1; ++r) o[r] = a0[r] * x0 + a1[r] * x1 + a2[r] * x2 + a3[r] * x3;
+    if (r0 != r1) multiplyGroups(a0, a1, a2, a3, xd, o, s, r0, r1);
   }
   for (Eigen::Index k = 0; k < K; ++k) {
     const value_type* c = m_absCosts[k].coef.data();
-    const value_type* xs = x.data() + m_absCosts[k].start;
+    const value_type* xs = xd + m_absCosts[k].start;
     value_type v = 0;
     for (int w = 0; w < B; ++w) v += c[w] * xs[w];
-    const value_type t = x[nn + k];
+    const value_type t = xd[nn + k];
     o[m + 2 * k] = v - t;
     o[m + 2 * k + 1] = -v - t;
   }
@@ -158,19 +407,7 @@ void BandedLP::multiplyTransposed(const Vector& y, Vector& out) const {
   const Eigen::Index groups = static_cast<Eigen::Index>(m_groupBegin.size()) - 1;
   for (Eigen::Index s = 0; s < groups; ++s) {
     const Eigen::Index r0 = m_groupBegin[s], r1 = m_groupBegin[s + 1];
-    value_type t0 = 0, t1 = 0, t2 = 0, t3 = 0;
-#pragma omp simd reduction(+ : t0, t1, t2, t3)
-    for (Eigen::Index r = r0; r < r1; ++r) {
-      const value_type yr = yd[r];
-      t0 += a0[r] * yr;
-      t1 += a1[r] * yr;
-      t2 += a2[r] * yr;
-      t3 += a3[r] * yr;
-    }
-    o[s] += t0;
-    o[s + 1] += t1;
-    o[s + 2] += t2;
-    o[s + 3] += t3;
+    if (r0 != r1) multiplyTransposedGroup(a0, a1, a2, a3, yd, o, s, r0, r1);
   }
   for (Eigen::Index k = 0; k < K; ++k) {
     const value_type* c = m_absCosts[k].coef.data();
@@ -191,52 +428,29 @@ bool BandedLP::factorNormalMatrixT(const Vector& d) {
   const value_type *a0 = m_a[0].data(), *a1 = m_a[1].data(), *a2 = m_a[2].data(),
                    *a3 = m_a[3].data();
   const value_type* dd = d.data();
+  value_type* Ld = m_L.data();
   const Eigen::Index groups = static_cast<Eigen::Index>(m_groupBegin.size()) - 1;
   for (Eigen::Index s = 0; s < groups; ++s) {
     const Eigen::Index r0 = m_groupBegin[s], r1 = m_groupBegin[s + 1];
-    if (r0 == r1) continue;
-    value_type c00 = 0, c10 = 0, c11 = 0, c20 = 0, c21 = 0, c22 = 0, c30 = 0, c31 = 0, c32 = 0,
-               c33 = 0;
-#pragma omp simd reduction(+ : c00, c10, c11, c20, c21, c22, c30, c31, c32, c33)
-    for (Eigen::Index r = r0; r < r1; ++r) {
-      const value_type w0 = dd[r] * a0[r], w1 = dd[r] * a1[r], w2 = dd[r] * a2[r],
-                       w3 = dd[r] * a3[r];
-      c00 += w0 * a0[r];
-      c10 += w1 * a0[r];
-      c11 += w1 * a1[r];
-      c20 += w2 * a0[r];
-      c21 += w2 * a1[r];
-      c22 += w2 * a2[r];
-      c30 += w3 * a0[r];
-      c31 += w3 * a1[r];
-      c32 += w3 * a2[r];
-      c33 += w3 * a3[r];
-    }
-    value_type* L = m_L.data() + s * Band;  // row s of the band
-    L[0] += c00;
-    L[Band + 1] += c10;
-    L[Band] += c11;
-    L[2 * Band + 2] += c20;
-    L[2 * Band + 1] += c21;
-    L[2 * Band] += c22;
-    L[3 * Band + 3] += c30;
-    L[3 * Band + 2] += c31;
-    L[3 * Band + 1] += c32;
-    L[3 * Band] += c33;
+    if (r0 != r1) accumulateGroup<Band>(a0, a1, a2, a3, dd, Ld + s * Band, r0, r1);
   }
   if constexpr (Band == B) {
     // Schur complement eliminating auxiliary variable t adds 4 d1 d2 / (d1 + d2) c c^T.
     const Eigen::Index m = nbRows();
     const Eigen::Index K = nbAbsoluteCosts();
-    m_absDiag.resize(K);
+    m_absInvDiag.resize(K);
     m_absOff.resize(K);
+    m_absRatio.resize(K);
     for (Eigen::Index k = 0; k < K; ++k) {
       const value_type d1 = dd[m + 2 * k], d2 = dd[m + 2 * k + 1];
       const value_type sum = d1 + d2;
       if (!(sum > 0) || !std::isfinite(sum)) return false;
-      m_absDiag[k] = sum;
-      m_absOff[k] = d2 - d1;
-      const value_type weight = 4 * d1 * (d2 / sum);
+      const value_type invSum = 1.0 / sum;
+      const value_type off = d2 - d1;
+      m_absInvDiag[k] = invSum;
+      m_absOff[k] = off;
+      m_absRatio[k] = off * invSum;
+      const value_type weight = 4 * d1 * (d2 * invSum);
       const value_type* c = m_absCosts[k].coef.data();
       value_type* L = m_L.data() + m_absCosts[k].start * B;
       for (int i = 0; i < B; ++i) {
@@ -250,18 +464,69 @@ bool BandedLP::factorNormalMatrixT(const Vector& d) {
   for (Eigen::Index i = 0; i < nn; ++i) max_diag = std::max(max_diag, m_L[i * Band]);
   if (!(max_diag > 0) || !std::isfinite(max_diag)) return false;
   const value_type reg = 1e-13 * max_diag;
-  // In-place banded Cholesky.
-  for (Eigen::Index j = 0; j < nn; ++j) {
-    const Eigen::Index i0 = std::max<Eigen::Index>(0, j - (Band - 1));
-    for (Eigen::Index i = i0; i <= j; ++i) {
-      value_type sum = m_L[j * Band + (j - i)];
-      for (Eigen::Index k = std::max(i0, i - (Band - 1)); k < i; ++k)
-        sum -= m_L[j * Band + (j - k)] * m_L[i * Band + (i - k)];
+  // In-place banded Cholesky; store 1 / L_ii on the diagonal to eliminate divisions in solves.
+  // Prologue handles rows j < Band - 1; the interior is unrolled with balanced trees.
+  constexpr int Sub = Band - 1;
+  for (Eigen::Index j = 0; j < Sub; ++j) {
+    for (Eigen::Index i = 0; i <= j; ++i) {
+      value_type sum = Ld[j * Band + (j - i)];
+      for (Eigen::Index k = 0; k < i; ++k) sum -= Ld[j * Band + (j - k)] * Ld[i * Band + (i - k)];
       if (i == j)
-        m_L[j * Band] = std::sqrt(std::max(sum, reg) + reg);
+        Ld[j * Band] = 1.0 / std::sqrt(std::max(sum, reg) + reg);
       else
-        m_L[j * Band + (j - i)] = sum / m_L[i * Band];
+        Ld[j * Band + (j - i)] = sum * Ld[i * Band];
     }
+  }
+  if constexpr (Band == B) {
+    for (Eigen::Index j = 5; j < nn; ++j) {
+      value_type* Lj = Ld + j * 6;
+      const value_type* Lm1 = Lj - 6;
+      const value_type* Lm2 = Lj - 12;
+      const value_type* Lm3 = Lj - 18;
+      const value_type* Lm4 = Lj - 24;
+      const value_type* Lm5 = Lj - 30;
+      const value_type l5 = Lj[5] * Lm5[0];
+      const value_type l4 = (Lj[4] - l5 * Lm4[1]) * Lm4[0];
+      const value_type l3 = (Lj[3] - (l5 * Lm3[2] + l4 * Lm3[1])) * Lm3[0];
+      const value_type l2 = (Lj[2] - (l5 * Lm2[3] + l4 * Lm2[2]) - l3 * Lm2[1]) * Lm2[0];
+      const value_type l1 =
+          (Lj[1] - (l5 * Lm1[4] + l4 * Lm1[3]) - (l3 * Lm1[2] + l2 * Lm1[1])) * Lm1[0];
+      const value_type sum = Lj[0] - ((l5 * l5 + l4 * l4) + (l3 * l3 + l2 * l2) + l1 * l1);
+      Lj[5] = l5;
+      Lj[4] = l4;
+      Lj[3] = l3;
+      Lj[2] = l2;
+      Lj[1] = l1;
+      Lj[0] = 1.0 / std::sqrt(std::max(sum, reg) + reg);
+    }
+  } else {
+    for (Eigen::Index j = 3; j < nn; ++j) {
+      value_type* Lj = Ld + j * 4;
+      const value_type* Lm1 = Lj - 4;
+      const value_type* Lm2 = Lj - 8;
+      const value_type* Lm3 = Lj - 12;
+      const value_type l3 = Lj[3] * Lm3[0];
+      const value_type l2 = (Lj[2] - l3 * Lm2[1]) * Lm2[0];
+      const value_type l1 = (Lj[1] - (l3 * Lm1[2] + l2 * Lm1[1])) * Lm1[0];
+      const value_type sum = Lj[0] - (l3 * l3 + l2 * l2 + l1 * l1);
+      Lj[3] = l3;
+      Lj[2] = l2;
+      Lj[1] = l1;
+      Lj[0] = 1.0 / std::sqrt(std::max(sum, reg) + reg);
+    }
+  }
+  // Transposed off-diagonal upper band for contiguous backward substitution.
+  m_U.resize(static_cast<std::size_t>(nn) * Sub);
+  value_type* Ud = m_U.data();
+  const Eigen::Index full = nn - Sub;
+  for (Eigen::Index i = 0; i < full; ++i) {
+    value_type* Ui = Ud + i * Sub;
+    for (int off = 1; off < Band; ++off) Ui[off - 1] = Ld[(i + off) * Band + off];
+  }
+  for (Eigen::Index i = full; i < nn; ++i) {
+    value_type* Ui = Ud + i * Sub;
+    for (int off = 1; off < Band; ++off)
+      Ui[off - 1] = (i + off < nn) ? Ld[(i + off) * Band + off] : 0.0;
   }
   return true;
 }
@@ -273,37 +538,94 @@ bool BandedLP::factorNormalMatrix(const Vector& d) {
 template <int Band>
 void BandedLP::solveNormalT(Vector& rhs) {
   const Eigen::Index nn = nbInternalVars();
+  value_type* r = rhs.data();
   if constexpr (Band == B) {
     const Eigen::Index K = nbAbsoluteCosts();
     // Block elimination of the auxiliary variables of the absolute-value
     // costs (see factorNormalMatrix).
     for (Eigen::Index k = 0; k < K; ++k) {
       const value_type* c = m_absCosts[k].coef.data();
-      value_type* r = rhs.data() + m_absCosts[k].start;
-      const value_type g = m_absOff[k] / m_absDiag[k] * rhs[nn + k];
-      for (int w = 0; w < B; ++w) r[w] -= g * c[w];
+      value_type* rk = r + m_absCosts[k].start;
+      const value_type g = m_absRatio[k] * r[nn + k];
+      for (int w = 0; w < B; ++w) rk[w] -= g * c[w];
     }
   }
-  for (Eigen::Index i = 0; i < nn; ++i) {
-    value_type v = rhs[i];
-    for (Eigen::Index k = std::max<Eigen::Index>(0, i - (Band - 1)); k < i; ++k)
-      v -= m_L[i * Band + (i - k)] * rhs[k];
-    rhs[i] = v / m_L[i * Band];
+  constexpr int Sub = Band - 1;
+  const value_type* L = m_L.data();
+  const value_type* U = m_U.data();
+  // Forward substitution with sliding registers and tree reduction so only
+  // (old - L1 * r1) * invL0 lies on the serial loop-carried dependency chain.
+  for (Eigen::Index i = 0; i < Sub; ++i) {
+    value_type v = r[i];
+    const value_type* Li = L + i * Band;
+    for (Eigen::Index k = 0; k < i; ++k) v -= Li[i - k] * r[k];
+    r[i] = v * Li[0];
   }
-  for (Eigen::Index i = nn - 1; i >= 0; --i) {
-    value_type v = rhs[i];
-    for (Eigen::Index k = i + 1; k < std::min(nn, i + Band); ++k)
-      v -= m_L[k * Band + (k - i)] * rhs[k];
-    rhs[i] = v / m_L[i * Band];
+  if constexpr (Band == B) {
+    value_type r1 = r[4], r2 = r[3], r3 = r[2], r4 = r[1], r5 = r[0];
+    for (Eigen::Index i = 5; i < nn; ++i) {
+      const value_type* Li = L + i * 6;
+      const value_type old = (r[i] - (Li[2] * r2 + Li[3] * r3)) - (Li[4] * r4 + Li[5] * r5);
+      const value_type r0 = (old - Li[1] * r1) * Li[0];
+      r[i] = r0;
+      r5 = r4;
+      r4 = r3;
+      r3 = r2;
+      r2 = r1;
+      r1 = r0;
+    }
+  } else {
+    value_type r1 = r[2], r2 = r[1], r3 = r[0];
+    for (Eigen::Index i = 3; i < nn; ++i) {
+      const value_type* Li = L + i * 4;
+      const value_type old = r[i] - (Li[2] * r2 + Li[3] * r3);
+      const value_type r0 = (old - Li[1] * r1) * Li[0];
+      r[i] = r0;
+      r3 = r2;
+      r2 = r1;
+      r1 = r0;
+    }
+  }
+  // Backward substitution over contiguous transposed upper band m_U.
+  for (Eigen::Index i = nn - 1; i > nn - Band; --i) {
+    value_type v = r[i];
+    const value_type* Ui = U + i * Sub;
+    for (Eigen::Index off = 0; i + 1 + off < nn; ++off) v -= Ui[off] * r[i + 1 + off];
+    r[i] = v * L[i * Band];
+  }
+  if constexpr (Band == B) {
+    value_type r1 = r[nn - 5], r2 = r[nn - 4], r3 = r[nn - 3], r4 = r[nn - 2], r5 = r[nn - 1];
+    for (Eigen::Index i = nn - 6; i >= 0; --i) {
+      const value_type* Ui = U + i * 5;
+      const value_type old = (r[i] - (Ui[1] * r2 + Ui[2] * r3)) - (Ui[3] * r4 + Ui[4] * r5);
+      const value_type r0 = (old - Ui[0] * r1) * L[i * 6];
+      r[i] = r0;
+      r5 = r4;
+      r4 = r3;
+      r3 = r2;
+      r2 = r1;
+      r1 = r0;
+    }
+  } else {
+    value_type r1 = r[nn - 3], r2 = r[nn - 2], r3 = r[nn - 1];
+    for (Eigen::Index i = nn - 4; i >= 0; --i) {
+      const value_type* Ui = U + i * 3;
+      const value_type old = r[i] - (Ui[1] * r2 + Ui[2] * r3);
+      const value_type r0 = (old - Ui[0] * r1) * L[i * 4];
+      r[i] = r0;
+      r3 = r2;
+      r2 = r1;
+      r1 = r0;
+    }
   }
   if constexpr (Band == B) {
     const Eigen::Index K = nbAbsoluteCosts();
     for (Eigen::Index k = 0; k < K; ++k) {
       const value_type* c = m_absCosts[k].coef.data();
-      const value_type* xs = rhs.data() + m_absCosts[k].start;
+      const value_type* xs = r + m_absCosts[k].start;
       value_type v = 0;
       for (int w = 0; w < B; ++w) v += c[w] * xs[w];
-      rhs[nn + k] = (rhs[nn + k] - m_absOff[k] * v) / m_absDiag[k];
+      r[nn + k] = (r[nn + k] - m_absOff[k] * v) * m_absInvDiag[k];
     }
   }
 }
@@ -325,8 +647,13 @@ void BandedLP::solveDirection() {
 // Gondzio multiple centrality correctors reusing the factored band m_L.
 void BandedLP::improveCentrality(value_type mu, value_type sigma, value_type& ap, value_type& ad) {
   const Eigen::Index m = m_s.size();
-  const value_type *sd = m_s.data(), *yd = m_y.data(), *Dd = m_scaling.data();
-  value_type *dsd = m_ds.data(), *dyd = m_dy.data(), *Adxd = m_Adx.data(), *tmpd = m_tmp.data();
+  const value_type* sd = m_s.data();
+  const value_type* yd = m_y.data();
+  const value_type* Dd = m_scaling.data();
+  value_type* dsd = m_ds.data();
+  value_type* dyd = m_dy.data();
+  value_type* Adxd = m_Adx.data();
+  value_type* tmpd = m_tmp.data();
   constexpr value_type kBetaMin = 0.1;
   constexpr value_type kBetaMax = 10.0;
   const value_type lo_t = kBetaMin * std::max(sigma, 1e-4) * mu;
@@ -335,35 +662,16 @@ void BandedLP::improveCentrality(value_type mu, value_type sigma, value_type& ap
     const value_type ad_t = std::min(1.0, 1.15 * ad + 0.15);
     const value_type mu_hi = std::max(sigma, 1.0 - 0.5 * (ap_t + ad_t)) * mu;
     const value_type hi_t = kBetaMax * mu_hi;
-    Lanes tmax_l(0);
-    forEachRowInLanes(m, [&](Eigen::Index i, int l) {
-      const value_type st = sd[i] + ap_t * dsd[i];
-      const value_type yt = yd[i] + ad_t * dyd[i];
-      const value_type vt = (st < 0 && yt < 0) ? -(st * yt) : (st * yt);
-      value_type t = 0;
-      if (vt < lo_t)
-        t = lo_t - vt;
-      else if (vt > hi_t)
-        t = std::max(hi_t - vt, -hi_t);
-      tmpd[i] = t / sd[i];
-      tmax_l[l] = std::max(tmax_l[l], std::abs(t));
-    });
-    const value_type tmax = tmax_l.max();
+    const value_type tmax = centralityTargetLoop(m, sd, yd, dsd, dyd, tmpd, ap_t, ad_t, lo_t, hi_t);
     if (!(tmax > 0) || !std::isfinite(tmax)) break;
     multiplyTransposed(m_tmp, m_ddx);
     m_ddx = -m_ddx;
     solveNormal(m_ddx);
+    if (!m_ddx.allFinite()) break;
     multiply(m_ddx, m_Addx);
     const value_type* Addxd = m_Addx.data();
-    Lanes ap_try_l(infty), ad_try_l(infty);
-    forEachRowInLanes(m, [&](Eigen::Index i, int l) {
-      const value_type ds_try = dsd[i] - Addxd[i];
-      const value_type dy_try = dyd[i] + Dd[i] * Addxd[i] + tmpd[i];
-      ap_try_l[l] = std::min(ap_try_l[l], stepBound(sd[i], ds_try));
-      ad_try_l[l] = std::min(ad_try_l[l], stepBound(yd[i], dy_try));
-    });
-    const value_type ap_try = std::min(1.0, 0.995 * ap_try_l.min());
-    const value_type ad_try = std::min(1.0, 0.995 * ad_try_l.min());
+    value_type ap_try, ad_try;
+    centralityStepLoop(m, Addxd, sd, yd, dsd, dyd, Dd, tmpd, ap_try, ad_try);
     if (!std::isfinite(ap_try) || !std::isfinite(ad_try)) break;
     const value_type min_cur = std::min(ap, ad);
     const value_type min_new = std::min(ap_try, ad_try);
@@ -472,17 +780,8 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
   const value_type* bd = b.data();
   for (; m_iterations < m_options.max_iterations; ++m_iterations) {
     // Predictor RHS simplifies: rd + A^T (D rp - y) = f + A^T D rp.
-    Lanes gap_l(0), rp_l(0);
-    forEachRowInLanes(m, [&](Eigen::Index i, int l) {
-      const value_type r = Axd[i] + sd[i] - bd[i];
-      rpd[i] = r;
-      rp_l[l] = std::max(rp_l[l], std::abs(r));
-      gap_l[l] += sd[i] * yd[i];
-      const value_type d = yd[i] / sd[i];
-      Dd[i] = d;
-      tmpd[i] = d * r;
-    });
-    const value_type gap = gap_l.sum(), rp = rp_l.max();
+    value_type gap, rp;
+    preparePredictorLoop(m, Axd, sd, yd, bd, rpd, Dd, tmpd, gap, rp);
     const value_type mu = gap / m;
     const value_type fx = f.dot(x);
     if (rp < 0.9 * rp_best) {
@@ -560,27 +859,16 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
 
     // Predictor (affine scaling) direction (m_tmp = D rp was computed above).
     solveDirection();
+    if (!m_dx.allFinite()) {
+      status = Status::NumericalFailure;
+      break;
+    }
     value_type* Adxd = m_Adx.data();
     // dy, ds, the largest steps keeping s, y >= 0 and the partial sums of
     // the affine duality gap (s + ap ds) . (y + ad dy) = gap + ap S1 + ad S2
     // + ap ad S3, which depends on the steps only through those sums.
-    Lanes ap_aff_l(infty), ad_aff_l(infty), S1_l(0), S2_l(0), S3_l(0);
-    forEachRowInLanes(m, [&](Eigen::Index i, int l) {
-      const value_type dy = Dd[i] * (Adxd[i] + rpd[i]) - yd[i];
-      // A dx + ds = -rp in both Newton systems. Using this equation
-      // directly avoids division by y and cancellation in -s - (s/y) dy.
-      const value_type ds = -Adxd[i] - rpd[i];
-      dyd[i] = dy;
-      dsd[i] = ds;
-      ap_aff_l[l] = std::min(ap_aff_l[l], stepBound(sd[i], ds));
-      ad_aff_l[l] = std::min(ad_aff_l[l], stepBound(yd[i], dy));
-      S1_l[l] += ds * yd[i];
-      S2_l[l] += sd[i] * dy;
-      S3_l[l] += ds * dy;
-    });
-    const value_type ap_aff = std::min(1.0, ap_aff_l.min());
-    const value_type ad_aff = std::min(1.0, ad_aff_l.min());
-    const value_type S1 = S1_l.sum(), S2 = S2_l.sum(), S3 = S3_l.sum();
+    value_type ap_aff, ad_aff, S1, S2, S3;
+    affineStepLoop(m, Adxd, rpd, Dd, sd, yd, dyd, dsd, ap_aff, ad_aff, S1, S2, S3);
     const value_type mu_aff = (gap + ap_aff * S1 + ad_aff * S2 + ap_aff * ad_aff * S3) / m;
     const value_type mu_ratio = mu > 0 ? std::min(1.0, std::max(0.0, mu_aff / mu)) : 0.0;
     const value_type sigma = mu_ratio * mu_ratio * mu_ratio;
@@ -595,18 +883,13 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
       tmpd[i] = Dd[i] * rpd[i] - c;
     }
     solveDirection();
+    if (!m_dx.allFinite()) {
+      status = Status::NumericalFailure;
+      break;
+    }
     Adxd = m_Adx.data();
-    Lanes ap_l(infty), ad_l(infty);
-    forEachRowInLanes(m, [&](Eigen::Index i, int l) {
-      const value_type dy = Dd[i] * (Adxd[i] + rpd[i]) - zd[i];
-      const value_type ds = -Adxd[i] - rpd[i];
-      dyd[i] = dy;
-      dsd[i] = ds;
-      ap_l[l] = std::min(ap_l[l], stepBound(sd[i], ds));
-      ad_l[l] = std::min(ad_l[l], stepBound(yd[i], dy));
-    });
-    value_type ap = std::min(1.0, 0.995 * ap_l.min());
-    value_type ad = std::min(1.0, 0.995 * ad_l.min());
+    value_type ap, ad;
+    correctorStepLoop(m, Adxd, rpd, Dd, sd, yd, zd, dyd, dsd, ap, ad);
     if (!std::isfinite(ap) || !std::isfinite(ad)) {
       status = Status::NumericalFailure;
       break;
