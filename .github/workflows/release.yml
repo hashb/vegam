@@ -1,0 +1,67 @@
+name: Release
+
+# Single entry point to run a dry run or a full release across Wheels, Debian
+# packages, and the Rust crate (Actions > Release > Run workflow).
+# - With "Release version" empty (dry run): checks package versions and
+#   dispatches the selected workflows in build/test-only mode (plus TestPyPI if
+#   checked).
+# - With "Release version" set (on main): checks versions, that CI passed on
+#   this commit, tag state, and that PyPI / crates.io do not already have the
+#   version upfront, then dispatches the selected workflows via gh workflow run.
+#
+# Each child workflow still runs as a top-level workflow, preserving PyPI and
+# crates.io Trusted Publishing identities and environment approvals, and can
+# still be run or retried individually.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release version to tag and publish (leave empty for a dry run)
+        type: string
+        default: ""
+      testpypi:
+        description: Publish wheels to TestPyPI (dry run only)
+        type: boolean
+        default: false
+      wheels:
+        description: Run Wheels (PyPI and GitHub Release)
+        type: boolean
+        default: true
+      deb:
+        description: Run Debian packages (Ubuntu 24.04 .deb on GitHub Release)
+        type: boolean
+        default: true
+      rust:
+        description: Run Rust crate (crates.io)
+        type: boolean
+        default: true
+      github_release_only:
+        description: For Wheels, publish to GitHub Release only (skip PyPI)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: Check and dispatch${{ inputs.release && format(' v{0}', inputs.release) || ' (dry run)' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Check release prerequisites and dispatch workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          TESTPYPI: ${{ inputs.testpypi }}
+          GITHUB_RELEASE_ONLY: ${{ inputs.github_release_only }}
+          RUN_WHEELS: ${{ inputs.wheels }}
+          RUN_DEB: ${{ inputs.deb }}
+          RUN_RUST: ${{ inputs.rust }}
+        run: tools/ci/release.sh trigger
