@@ -10,15 +10,20 @@
 #       (pypi, crates-io, or github-release): the run is on main, TESTPYPI is
 #       not true, the tag v<VERSION> does not exist or is on this commit, the
 #       registry does not have VERSION (skipped for github-release, since
-#       wheels.yml and deb.yml upload to the same release), and CI passed on
-#       the push of this commit to main (with gh, which needs GH_TOKEN).
+#       wheels.yml and deb.yml upload to the same draft release), for pypi and
+#       github-release the GitHub Release v<VERSION> is not already published
+#       (a draft is allowed), and CI passed on the push of this commit to main
+#       (with gh, which needs GH_TOKEN).
 #   tag VERSION
 #       Push the annotated tag v<VERSION> on this commit, or do nothing if it
 #       already tags this commit.
 #   github-release VERSION FILE...
-#       Create the GitHub release v<VERSION> from the existing tag (with
-#       generated notes) if it does not exist yet, and upload FILE... to it
-#       (replacing existing assets with the same name). Requires GH_TOKEN.
+#       Create a draft GitHub release v<VERSION> from the existing tag (with
+#       generated notes) and upload FILE... to it if it does not exist yet, or
+#       upload FILE... (replacing existing assets with the same name) if the
+#       draft already exists. Fails if v<VERSION> is already published
+#       (immutable). The draft is published manually on GitHub once all assets
+#       are attached. Reads GITHUB_STEP_SUMMARY if set. Requires GH_TOKEN.
 #   trigger
 #       Validate inputs and release prerequisites upfront, then dispatch the
 #       selected workflows (wheels.yml, deb.yml, rust.yml) on GITHUB_REF_NAME
@@ -62,6 +67,13 @@ cmd_check() {
     github-release) ;;
     *) fail "Unknown registry $registry." ;;
   esac
+  case $registry in
+    pypi | github-release)
+      local is_draft
+      is_draft=$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+      [ "$is_draft" != false ] ||
+        fail "GitHub release v$version is already published (immutable); cannot upload more assets to it." ;;
+  esac
   # PR runs can test a synthetic merge commit. Require the push to main.
   local passed
   passed=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
@@ -94,19 +106,37 @@ cmd_github_release() {
   [ $# -gt 0 ] || fail "Pass at least one file to upload."
   version=${version#v}
   local tag="v$version"
-  if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-    # wheels.yml and deb.yml can reach this step concurrently; tolerate a
-    # create race if the other workflow created the release first.
-    if ! run gh release create "$tag" \
-      --repo "$GITHUB_REPOSITORY" \
-      --verify-tag \
-      --title "vegam $version" \
-      --generate-notes; then
-      gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
-        fail "Failed to create GitHub release $tag."
+  local view_out
+  if view_out=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>&1); then
+    if [ "$view_out" != true ]; then
+      fail "GitHub release $tag is already published (immutable); cannot upload assets to it."
     fi
+    run gh release upload "$tag" "$@" --repo "$GITHUB_REPOSITORY" --clobber
+  else
+    case $view_out in
+      *"release not found"* | *"Release not found"* | *"HTTP 404"*)
+        run gh release create "$tag" "$@" \
+          --repo "$GITHUB_REPOSITORY" \
+          --draft \
+          --verify-tag \
+          --title "vegam $version" \
+          --generate-notes
+        ;;
+      *)
+        fail "Failed to inspect GitHub release $tag: $view_out"
+        ;;
+    esac
   fi
-  run gh release upload "$tag" "$@" --repo "$GITHUB_REPOSITORY" --clobber
+  local url
+  url=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url --jq .url 2>/dev/null || true)
+  if [ -z "$url" ]; then
+    url="https://github.com/$GITHUB_REPOSITORY/releases"
+  fi
+  echo "Uploaded assets to draft GitHub release $tag ($url). Review the assets and release notes, then publish it to lock the immutable release."
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    printf 'Uploaded assets to draft GitHub release [`%s`](%s). Review the assets and release notes, then publish the release to finalize and lock it.\n' \
+      "$tag" "$url" >>"$GITHUB_STEP_SUMMARY"
+  fi
 }
 
 cmd_trigger() {
@@ -145,7 +175,7 @@ cmd_trigger() {
     if [ "$run_rust" = true ]; then
       cmd_check "$release" crates-io false
     fi
-    if [ "$run_deb" = true ] && [ "$run_wheels" != true ] && [ "$run_rust" != true ]; then
+    if [ "$run_deb" = true ] && [ "$run_wheels" != true ]; then
       cmd_check "$release" github-release false
     fi
   fi

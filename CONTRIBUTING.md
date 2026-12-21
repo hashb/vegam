@@ -173,20 +173,25 @@ them deploy from `main`, where releases run.
    checkboxes to select or retry individual targets). Each checks that every
    version matches and CI passed on the push of that commit to `main`, that its
    registry (PyPI or crates.io, skipped for GitHub Release uploads) does not
-   have the version yet, and that the tag does not exist or is on this commit.
+   have the version yet, that the GitHub Release `v<version>` is not already
+   published (a draft is allowed, since GitHub Releases are immutable once
+   published), and that the tag does not exist or is on this commit.
    **Wheels** builds the sdist and all wheels; **Debian packages** builds and
    tests the Ubuntu 24.04 `.deb` files for `x86_64`, `x86_64-v3`, and
    `aarch64`; **Rust crate** runs `cargo publish --dry-run`. Each then pushes
    the tag if it does not exist yet. After approval, **Wheels** publishes
-   `pyvegam` to PyPI and uploads the sdist and wheels to the GitHub Release
-   `v<version>` (creating it with generated notes if needed); **Debian
-   packages** uploads the `.deb` files to that same GitHub Release; and **Rust
-   crate** publishes `vegam` to crates.io. To upload wheels to a GitHub Release
-   without publishing to PyPI (for example, to backfill assets for an already
-   published version), run **Release** (or **Wheels**) with **Release version**
-   set and **Publish to GitHub Release only** checked.
-4. Review and edit the generated notes on the GitHub Release `v<version>` as
-   needed.
+   `pyvegam` to PyPI and uploads the sdist and wheels to the draft GitHub
+   Release `v<version>` (creating the draft with generated notes if needed);
+   **Debian packages** uploads the `.deb` files to that same draft GitHub
+   Release; and **Rust crate** publishes `vegam` to crates.io. To upload wheels
+   to the draft GitHub Release without publishing to PyPI (for example, to
+   retry or add wheels while the release is still a draft), run **Release** (or
+   **Wheels**) with **Release version** set and **Publish to GitHub Release
+   only** checked.
+4. Once both **Wheels** and **Debian packages** finish, check that all expected
+   assets (sdist, wheels, and `.deb` files) are attached to the draft GitHub
+   Release `v<version>`, review and edit the generated notes as needed, and
+   publish the release (which locks it immutably).
 5. Publish to the ROS 2 build farm for each target distribution (once the
    `ros2-gbp/vegam-release` repository has been set up; use the `v:{version}`
    release tag template when creating a new track):

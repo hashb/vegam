@@ -9,8 +9,9 @@ name: Wheels
 #   build. Only then does it push the tag v<version> (unless deb.yml or
 #   rust.yml already did), publish to PyPI (after approval in the pypi
 #   environment, unless "Publish to GitHub Release only" is checked), and upload
-#   the sdist and wheels to the GitHub Release v<version> (creating it if
-#   needed);
+#   the sdist and wheels to the draft GitHub Release v<version> (creating the
+#   draft if needed; published manually once all release assets are attached so
+#   immutable releases stay locked);
 # - with "Publish to TestPyPI" checked, publishes to TestPyPI;
 # - otherwise only builds them.
 # Debian packages are published to the GitHub Release by deb.yml, and the Rust
@@ -185,7 +186,7 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
 
   github-release:
-    name: Publish to GitHub Release
+    name: Upload to draft GitHub Release
     needs: [sdist, wheels, tag, publish]
     if: >-
       !cancelled() && inputs.release != '' &&
@@ -194,6 +195,10 @@ jobs:
       (needs.publish.result == 'success' ||
         (inputs.github_release_only && needs.publish.result == 'skipped'))
     runs-on: ubuntu-latest
+    # Serialize with deb.yml so both workflows never race to create duplicate drafts.
+    concurrency:
+      group: github-release-${{ inputs.release }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -204,7 +209,7 @@ jobs:
           path: dist
           merge-multiple: true
       - run: ls -l dist
-      - name: Upload sdist and wheels to GitHub Release
+      - name: Upload sdist and wheels to draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}
