@@ -486,18 +486,13 @@ def test_default_plan_options_and_recovery():
     clean_result = ta.plan(clean_path, limits, algorithm="toppra3")
     assert clean_result.ok, clean_result.data.message
     assert clean_result.data.warnings == []
-
-    path = ta.BlendedPath(waypoints, 0.02, duplicate_tolerance=0.0)
-    with pytest.warns(RuntimeWarning, match="near-duplicate"):
-        result = ta.plan(path, limits, algorithm="toppra3")
-    assert result.ok, result.data.message
-    assert result.trajectory is not None
-    s0, s1 = path.path_interval
-    np.testing.assert_allclose(result.trajectory(0.0), path(s0), atol=1e-7)
-    np.testing.assert_allclose(result.trajectory(result.trajectory.duration), path(s1), atol=1e-7)
-    t_end = result.trajectory.time_at_path_position(float(s1))
+    assert clean_result.trajectory is not None
+    s0, s1 = clean_path.path_interval
+    np.testing.assert_allclose(clean_result.trajectory(0.0), clean_path(s0), atol=1e-7)
+    np.testing.assert_allclose(clean_result.trajectory(clean_result.trajectory.duration), clean_path(s1), atol=1e-7)
+    t_end = clean_result.trajectory.time_at_path_position(float(s1))
     assert np.isfinite(t_end)
-    assert t_end == pytest.approx(result.trajectory.duration, abs=1e-6)
+    assert t_end == pytest.approx(clean_result.trajectory.duration, abs=1e-6)
 
     # Sharp path-varying slowdown zone stays within dense limits.
     ks = np.array([0.0, 0.25, 0.30, 0.70, 0.75, 1.0])

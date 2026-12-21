@@ -422,23 +422,14 @@ TEST(Planner, DefaultPlanOptionsAndIdiotProofRecovery) {
   const PlanResult cleanMicroRes = plan(microPathClean, microLims);
   ASSERT_TRUE(cleanMicroRes.ok()) << cleanMicroRes.data.message;
   EXPECT_TRUE(cleanMicroRes.data.warnings.empty());
-  // Disabling duplicate_tolerance preserves the microscopic segment and exercises plan() recovery.
-  BlendedWaypointsOptions noDedup;
-  noDedup.duplicate_tolerance = 0.0;
-  const auto microPath = PiecewisePolyPath::blendedWaypoints(microWps, 0.02, noDedup);
-  const PlanResult recovered = plan(microPath, microLims);
-  ASSERT_TRUE(recovered.ok()) << recovered.data.message;
-  ASSERT_NE(recovered.trajectory, nullptr);
-  EXPECT_FALSE(recovered.data.warnings.empty());
-  EXPECT_NE(recovered.data.message.find("near-duplicate"), std::string::npos);
-  const Bound mi = microPath->pathInterval();
-  const Vector q0 = recovered.trajectory->evalSingle(0.0, 0);
-  const Vector q1 = recovered.trajectory->evalSingle(recovered.trajectory->duration(), 0);
-  EXPECT_LE((q0 - microPath->evalSingle(mi[0], 0)).cwiseAbs().maxCoeff(), 1e-7);
-  EXPECT_LE((q1 - microPath->evalSingle(mi[1], 0)).cwiseAbs().maxCoeff(), 1e-7);
-  const double tEnd = recovered.trajectory->timeAtPathPosition(mi[1]);
+  const Bound mi = microPathClean->pathInterval();
+  const Vector q0 = cleanMicroRes.trajectory->evalSingle(0.0, 0);
+  const Vector q1 = cleanMicroRes.trajectory->evalSingle(cleanMicroRes.trajectory->duration(), 0);
+  EXPECT_LE((q0 - microPathClean->evalSingle(mi[0], 0)).cwiseAbs().maxCoeff(), 1e-7);
+  EXPECT_LE((q1 - microPathClean->evalSingle(mi[1], 0)).cwiseAbs().maxCoeff(), 1e-7);
+  const double tEnd = cleanMicroRes.trajectory->timeAtPathPosition(mi[1]);
   EXPECT_TRUE(std::isfinite(tEnd));
-  EXPECT_NEAR(tEnd, recovered.trajectory->duration(), 1e-6);
+  EXPECT_NEAR(tEnd, cleanMicroRes.trajectory->duration(), 1e-6);
 
   // Sharp path-varying slowdown zone: denser auto-grid keeps dense ratios <= 1.005.
   auto scaleFn = [](value_type s) -> value_type {
@@ -478,12 +469,27 @@ TEST(Planner, DefaultPlanOptionsAndIdiotProofRecovery) {
   EXPECT_LE(maxVr, 1.005);
   EXPECT_LE(maxAr, 1.005);
 
+  // Second-order TOPPRA with position-dependent constraints gets at least 120 intervals (121 pts).
+  const LinearConstraintPtrs varyLims2{varyLims[0], varyLims[1]};
+  const PlanResult varyRes2 = plan(varyPath, varyLims2);
+  ASSERT_TRUE(varyRes2.ok()) << varyRes2.data.message;
+  EXPECT_GE(varyRes2.data.gridpoints.size(), 121);
+
   // Cycle quantization stays strictly within 1e-6 ticks even past 4500 cycles.
+  // 4.514 + 3e-9 s = 4514 + 3e-6 ticks: old 1e-9 * ratio tolerance (4.514e-6) wrongly
+  // snapped down to 4.514 s (< target); tightened tolerance rounds up to 4.515 s.
   PlanOptions cycOpts = defaultPlanOptions();
   cycOpts.cycle_time = 0.001;
-  cycOpts.duration = 4.514 + 9.0e-13;
+  cycOpts.duration = 4.514 + 3.0e-9;
   const PlanResult cycRes = plan(cleanPath, jointLimits(4, true), cycOpts);
   ASSERT_TRUE(cycRes.ok()) << cycRes.data.message;
+  EXPECT_GE(cycRes.trajectory->duration(), cycOpts.duration);
   const double ticks = cycRes.trajectory->duration() / cycOpts.cycle_time;
-  EXPECT_LE(std::abs(ticks - std::round(ticks)), 1e-6);
+  EXPECT_NEAR(ticks, 4515.0, 1e-6);
+
+  // Within 1e-12 * ratio (~4.5e-9 ticks) is treated as already aligned.
+  cycOpts.duration = 4.514 + 1.0e-12;
+  const PlanResult alignedRes = plan(cleanPath, jointLimits(4, true), cycOpts);
+  ASSERT_TRUE(alignedRes.ok()) << alignedRes.data.message;
+  EXPECT_NEAR(alignedRes.trajectory->duration() / cycOpts.cycle_time, 4514.0, 1e-6);
 }

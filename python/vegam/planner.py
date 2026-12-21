@@ -69,7 +69,9 @@ def plan(
         :class:`PlanOptions.Algorithm`.
     :param gridpoints: Strictly increasing 1D path positions spanning ``path.path_interval``.
     :param intervals: Uniform grid interval count (mutually exclusive with ``gridpoints``).
-        Omit both to use automatic geometry-aware gridpoint proposal.
+        Omit both to use automatic geometry-aware gridpoint proposal (with a floor of at
+        least 120 intervals when any constraint is position-dependent, even if ``PlanOptions()``
+        is passed explicitly).
     :param enforcement: Continuous-output verification and tightening options. Because
         verification is sample-based, narrow peaks can fall between samples.
     :param toppra3: Third-order SLP refinement options for ``TOPPRA3``.

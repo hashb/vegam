@@ -27,7 +27,10 @@ PlanOptions defaultPlanOptions();
 
 /// Plan a rest-to-rest trajectory without throwing (invalid inputs yield
 /// ERR_INVALID_INPUT; callback exceptions yield ERR_UNKNOWN). The solver is TOPPRA or
-/// TOPPRA3 as options.algorithm selects. Thread-safe if caller callbacks are thread-safe.
+/// TOPPRA3 as options.algorithm selects. When both options.gridpoints and options.intervals
+/// are unset and any constraint is position-dependent, plan() uses an automatic grid floor
+/// of at least 120 intervals (even if PlanOptions() is passed explicitly). Thread-safe if
+/// caller callbacks are thread-safe.
 PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
                 const PlanOptions& options = defaultPlanOptions());
 

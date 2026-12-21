@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let options = PlanOptions {
         cycle_time: 0.004,
-        ..Default::default()
+        ..PlanOptions::for_plan()
     };
     let result = plan(&path, &limits, &options)?;
     let traj = result.trajectory;
@@ -78,7 +78,8 @@ time `t` [s] are distinct; `traj.time_at_path_position(s)` returns the arrival
 time at `s`.
 
 `Algorithm::Auto` selects `TOPPRA3` for jerk or torque-rate limits and
-`TOPPRA` otherwise. `PlanOptions::default()` reads the native defaults. Set
+`TOPPRA` otherwise. `PlanOptions::for_plan()` returns the faster `plan()`-specific
+defaults, while `PlanOptions::default()` reads the unchanged C++ struct defaults. Set
 `duration` to request a longer move or `cycle_time` to round up the duration
 to controller ticks. The returned trajectory owns its path and remains usable
 after the input objects are dropped.

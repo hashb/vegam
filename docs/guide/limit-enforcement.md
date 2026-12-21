@@ -4,7 +4,7 @@ Discretized solvers enforce constraints at gridpoints (and interior
 collocation points in `TOPPRA3`), so inter-gridpoint peaks can still exceed
 physical bounds. Phase 3 verifies the continuous output trajectory and applies
 targeted corrections until every checked ratio is at most
-$1 + \text{tolerance}$ (default `1e-4`).
+$1 + \text{tolerance}$ (`5e-4` in `plan()`, struct default `1e-4`).
 
 <div class="vviz" data-viz="enforcement"></div>
 
@@ -15,8 +15,8 @@ neighboring gridpoints and re-solve until all samples pass.
 
 ## Verification and correction loop
 
-Phase 3 runs when `enabled = true` and `max_iterations >= 1` (default 10
-solves per grid; `max_iterations = 1` verifies the first solve on each grid
+Phase 3 runs when `enabled = true` and `max_iterations >= 1` (`5` in `plan()`,
+struct default `10` solves per grid; `max_iterations = 1` verifies the first solve on each grid
 without tightening retries while keeping grid refinement and uniform
 slowdown):
 
@@ -44,7 +44,7 @@ slowdown):
    - *Small uniform slowdown:* after 4 solves (before bisecting), if a uniform
      time scale $\le 1.001$ eliminates the residual overshoot, it is applied
      directly.
-   - *Adaptive grid refinement* (`grid_refinements`, default `3`): affected
+   - *Adaptive grid refinement* (`grid_refinements`, `2` in `plan()`, struct default `3`): affected
      intervals are bisected locally with 2:1 grading (or globally if a failure
      cannot be localized). Refinement is also triggered when static headroom
      was more than halved, an internal near-zero velocity dip appears, or a

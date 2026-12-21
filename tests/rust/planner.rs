@@ -438,6 +438,27 @@ fn enforcement_remedies_refine_and_slow_down() {
 }
 
 #[test]
+fn plan_options_for_plan_differs_from_struct_defaults() {
+    let raw = PlanOptions::default();
+    assert_eq!(raw.enforcement.max_iterations, 10);
+    close(raw.enforcement.tolerance, 1e-4);
+    assert_eq!(raw.enforcement.grid_refinements, 3);
+    assert_eq!(raw.toppra3.max_iterations, 50);
+    close(raw.toppra3.tolerance, 1e-4);
+
+    let preset = PlanOptions::for_plan();
+    assert_eq!(preset.enforcement.max_iterations, 5);
+    close(preset.enforcement.tolerance, 5e-4);
+    assert_eq!(preset.enforcement.grid_refinements, 2);
+    assert_eq!(preset.toppra3.max_iterations, 30);
+    close(preset.toppra3.tolerance, 5e-4);
+
+    let result = plan(&line(), &limits(), &preset).unwrap();
+    assert!(result.data.limits_satisfied);
+    close(result.trajectory.duration(), 1.0);
+}
+
+#[test]
 fn crate_version_matches_core() {
     assert_eq!(
         env!("CARGO_PKG_VERSION"),

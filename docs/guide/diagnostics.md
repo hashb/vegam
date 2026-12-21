@@ -8,7 +8,8 @@ capture C++ core logs.
 
 Under default settings, `ReturnCode::OK` means the output trajectory passed
 sampled limit checks (and discretized model checks for custom constraints
-without a ratio callback) within `1 + tolerance` (default `1.0001`, where `1`
+without a ratio callback) within `1 + tolerance` (default `1.0005` in `plan()`,
+or `1.0001` with direct solver `PlanOptions` struct defaults, where `1`
 is the bound). Because verification is sample-based, narrow peaks, short
 reduced-speed zones, and violations adjacent to step changes in path-varying
 limits can be missed; see
@@ -109,10 +110,14 @@ if traj is None:
 
 In C++20, `PlanOptions` and its nested option structs are aggregates, so you
 can use designated initializers to specify only the fields you change (in
-declaration order):
+declaration order). Note that aggregate initialization starts from the struct
+defaults, whereas `defaultPlanOptions()` returns `plan()`'s preset:
 
 ```cpp
 PlanResult result = plan(path, limits, {.cycle_time = 0.004});
+auto options = defaultPlanOptions();
+options.cycle_time = 0.004;
+PlanResult presetResult = plan(path, limits, options);
 algorithm::TOPPRA3 solver(path, limits, {.intervals = 100, .enforcement = {.tolerance = 1e-3}});
 ```
 
@@ -150,10 +155,11 @@ this call reports).
 
 ## Tuning limit enforcement
 
-Default enforcement runs up to `max_iterations=10` tightening solves per grid,
-up to `grid_refinements=3` adaptive bisection passes, and
-`uniform_slowdown=True` as a fallback. Most applications should keep these
-defaults.
+`plan()` uses `defaultPlanOptions()` (`max_iterations=5`,
+`grid_refinements=2`, `tolerance=5e-4`, `uniform_slowdown=True`), while the
+`LimitEnforcementOptions` struct default (used by direct `TOPPRA`/`TOPPRA3`
+construction and explicit `PlanOptions()`) is `max_iterations=10`,
+`grid_refinements=3`, `tolerance=1e-4`, `uniform_slowdown=True`.
 
 ```python
 opts = vegam.LimitEnforcementOptions(
@@ -183,7 +189,8 @@ works internally.
 
 {py:class}`~vegam.TOPPRA3Options` configures the third-order SLP solver:
 
-- **`max_iterations`** (default `50`) and **`tolerance`** (default `1e-4`): SLP
+- **`max_iterations`** (`30` in `plan()`, struct default `50`) and
+  **`tolerance`** (`5e-4` in `plan()`, struct default `1e-4`): SLP
   iteration budget and relative objective convergence threshold.
 - **`zero_end_acceleration`** (default `True`): fixes path acceleration
   $a_0 = a_N = 0$ at rest endpoints, except where $\|q'\| \approx 0$ (where

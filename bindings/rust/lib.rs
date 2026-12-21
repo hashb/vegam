@@ -9,7 +9,7 @@
 //!     Constraint::joint_acceleration(&[5.0; 2])?,
 //!     Constraint::joint_jerk(&[30.0; 2])?,
 //! ];
-//! let result = plan(&path, &limits, &PlanOptions::default())?;
+//! let result = plan(&path, &limits, &PlanOptions::for_plan())?;
 //! let samples = result.trajectory.sample_at_cycle(0.004)?;
 //! assert_eq!(samples[0].q, [0.0, 0.0]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -159,7 +159,8 @@ impl From<ffi::ReturnCode> for ReturnCode {
     }
 }
 
-/// Rest-to-rest planning settings. Defaults come from the C++ planner.
+/// Rest-to-rest planning settings. `PlanOptions::default()` uses the C++ struct defaults;
+/// use [`PlanOptions::for_plan`] for the faster `plan()`-specific preset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanOptions {
     /// Auto selects TOPPRA3 when any constraint is third order.

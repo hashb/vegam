@@ -298,6 +298,7 @@ void bindPaths(nb::module_& m) {
         return os.str();
       });
 
+  const BlendedWaypointsOptions blendDefaults;
   auto blendOpts = nb::class_<BlendedWaypointsOptions>(
       m, "BlendedWaypointsOptions", "Options for PiecewisePolyPath.blended_waypoints.");
   blendOpts
@@ -313,7 +314,8 @@ void bindPaths(nb::module_& m) {
             self->duplicate_tolerance = duplicate_tolerance;
           },
           nb::arg("lower_bound") = nb::none(), nb::arg("upper_bound") = nb::none(),
-          nb::arg("collinear_tolerance") = 1e-6, nb::arg("duplicate_tolerance") = 1e-6)
+          nb::arg("collinear_tolerance") = blendDefaults.collinear_tolerance,
+          nb::arg("duplicate_tolerance") = blendDefaults.duplicate_tolerance)
       .def(nb::init<const BlendedWaypointsOptions&>(), nb::arg("other"))
       .def_rw("collinear_tolerance", &BlendedWaypointsOptions::collinear_tolerance,
               "Collapse interior collinear corners within this distance (0 keeps all "
