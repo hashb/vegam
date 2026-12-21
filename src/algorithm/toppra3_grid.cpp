@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 
 namespace vegam {
@@ -13,70 +14,273 @@ namespace {
 constexpr int kGridSamples = 1000;
 constexpr value_type kLn2 = 0.69314718055994531;
 constexpr value_type kGridGrading = kLn2;  // adjacent intervals differ by at most exp(kLn2) = 2x
-constexpr value_type kShortSegment = 15.0 / 400;
 constexpr int kTurnSamples = 4;
 constexpr value_type kBreakpointSpacing = 0.2;
+constexpr value_type kTurnNoiseFloor = 1e-6;
+constexpr value_type kStraightPolyTol = 1e-9;
+constexpr value_type kMinBlendIntervals = 8.0;
+constexpr value_type kJerkJumpErrorTol = 1e-4;
+constexpr value_type kTurnScaleFraction = 2.0 / 3.0;
+constexpr value_type kRefSpeedQuantile = 0.90;
+constexpr value_type kActiveSpeedFraction = 1e-3;
+constexpr value_type kJumpGradingFactor = 0.5;
+constexpr value_type kMinJumpGradeFraction = 5e-4;
 
 struct GridCountProfile {
   std::vector<value_type> positions;
   std::vector<value_type> count;
   std::vector<std::size_t> anchors;
+  std::vector<char> anchorRequired;
 };
 
-GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bound& I,
-                                           int intervalsPerSegment, int minIntervals,
-                                           int maxIntervals) {
-  std::vector<value_type> breaks{I[0]};
+struct PolyAnalysis {
+  std::vector<value_type> breaks;
+  std::vector<value_type> turn;
+  std::vector<char> isCurved;
+  std::vector<char> isBlend;  // curved segment adjacent to a straight segment
+  std::vector<char> hasDerivJump;
+  value_type peakDqMax = 0.0;
+  value_type refDqMax = 0.0;
+  std::vector<value_type> ddqJumpMax;
+  std::vector<value_type> dddqJumpMax;
+};
+
+PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, bool fullAnalysis) {
+  PolyAnalysis pa;
+  pa.breaks.push_back(I[0]);
   for (value_type b : pp.breakpoints())
-    if (b > breaks.back() && b < I[1]) breaks.push_back(b);
-  breaks.push_back(I[1]);
-  const std::size_t segments = breaks.size() - 1;
+    if (b > pa.breaks.back() && b < I[1]) pa.breaks.push_back(b);
+  pa.breaks.push_back(I[1]);
+  const std::size_t segments = pa.breaks.size() - 1;
   const value_type length = I[1] - I[0];
-  const value_type perSegment =
-      std::max<value_type>(intervalsPerSegment, static_cast<value_type>(minIntervals) / segments);
 
   // Measure how much each segment turns the path: largest change of q' relative
   // to the largest |q'| of each moving joint, from kTurnSamples intervals per segment.
   Vector S(kTurnSamples * segments + 1);
   for (std::size_t i = 0; i < segments; ++i)
     for (int k = 0; k < kTurnSamples; ++k)
-      S[kTurnSamples * i + k] = breaks[i] + (breaks[i + 1] - breaks[i]) * k / kTurnSamples;
+      S[kTurnSamples * i + k] = pa.breaks[i] + (pa.breaks[i + 1] - pa.breaks[i]) * k / kTurnSamples;
   S[S.size() - 1] = I[1];
   Vectors dq;
   pp.evalInto(S, 1, dq);
   Vector peak = Vector::Zero(pp.dof());
   for (const Vector& d : dq) peak = peak.cwiseMax(d.cwiseAbs());
-  const value_type moving = vegam::detail::kNegligibleMotion * peak.maxCoeff();
-  std::vector<value_type> turn(segments, 0.0);
+  pa.peakDqMax = peak.maxCoeff();
+  const value_type moving = vegam::detail::kNegligibleMotion * pa.peakDqMax;
+
+  std::vector<Vector> segPeak(segments, Vector::Zero(pp.dof()));
+  for (std::size_t i = 0; i < segments; ++i) {
+    for (int k = 0; k <= kTurnSamples; ++k)
+      segPeak[i] = segPeak[i].cwiseMax(dq[kTurnSamples * i + k].cwiseAbs());
+  }
+
+  // Robust per-joint reference speed: length-weighted quantile over active
+  // sub-intervals so a localized Runge spike from closely spaced waypoints
+  // cannot deflate turning estimates elsewhere, while joints that move only
+  // briefly keep their true active speed scale.
+  Vector ref = Vector::Zero(pp.dof());
+  const std::size_t numSub = kTurnSamples * segments;
+  std::vector<std::pair<value_type, value_type>> active;
+  active.reserve(numSub);
+  for (Eigen::Index j = 0; j < peak.size(); ++j) {
+    value_type weightedSum = 0.0;
+    for (std::size_t i = 0; i < segments; ++i) {
+      const value_type w = (pa.breaks[i + 1] - pa.breaks[i]) / kTurnSamples;
+      for (int k = 0; k < kTurnSamples; ++k) {
+        const std::size_t idx = kTurnSamples * i + k;
+        const value_type v = 0.5 * (std::abs(dq[idx][j]) + std::abs(dq[idx + 1][j]));
+        weightedSum += w * v;
+      }
+    }
+    const value_type meanSpeed = length > 0 ? weightedSum / length : 0.0;
+    const value_type activeFloor = kActiveSpeedFraction * meanSpeed;
+    active.clear();
+    value_type activeWeight = 0.0;
+    for (std::size_t i = 0; i < segments; ++i) {
+      const value_type w = (pa.breaks[i + 1] - pa.breaks[i]) / kTurnSamples;
+      for (int k = 0; k < kTurnSamples; ++k) {
+        const std::size_t idx = kTurnSamples * i + k;
+        const value_type v = 0.5 * (std::abs(dq[idx][j]) + std::abs(dq[idx + 1][j]));
+        if (v > activeFloor) {
+          active.emplace_back(v, w);
+          activeWeight += w;
+        }
+      }
+    }
+    if (active.empty() || activeWeight <= 0.0) {
+      ref[j] = peak[j];
+    } else {
+      std::sort(active.begin(), active.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+      const value_type target = kRefSpeedQuantile * activeWeight;
+      value_type acc = 0.0;
+      ref[j] = active.back().first;
+      for (const auto& [v, w] : active) {
+        acc += w;
+        if (acc >= target) {
+          ref[j] = v;
+          break;
+        }
+      }
+    }
+  }
+  pa.refDqMax = ref.maxCoeff();
+  const value_type qSpan = std::max<value_type>(pa.refDqMax * length, 1e-12);
+
+  pa.turn.assign(segments, 0.0);
+  pa.isCurved.assign(segments, 0);
   for (std::size_t i = 0; i < segments; ++i) {
     Vector change = Vector::Zero(pp.dof());
     for (int k = 0; k < kTurnSamples; ++k)
       change += (dq[kTurnSamples * i + k + 1] - dq[kTurnSamples * i + k]).cwiseAbs();
-    for (Eigen::Index j = 0; j < peak.size(); ++j)
-      if (peak[j] > moving) turn[i] = std::max(turn[i], change[j] / peak[j]);
-    if (!std::isfinite(turn[i])) turn[i] = 0;
+    for (Eigen::Index j = 0; j < peak.size(); ++j) {
+      const value_type denom = std::max(segPeak[i][j], ref[j]);
+      if (denom > moving) pa.turn[i] = std::max(pa.turn[i], change[j] / denom);
+    }
+    if (!std::isfinite(pa.turn[i])) pa.turn[i] = 0;
+
+    bool curved = pa.turn[i] > kTurnNoiseFloor;
+    if (!curved && i < pp.numSegments()) {
+      const auto coef = pp.segmentCoefficients(i);
+      const value_type segLen = pa.breaks[i + 1] - pa.breaks[i];
+      const Eigen::Index deg = coef.rows() - 1;
+      for (Eigen::Index r = 0; r + 1 < deg; ++r) {
+        if (coef.row(r).cwiseAbs().maxCoeff() * std::pow(segLen, deg - r) >
+            kStraightPolyTol * qSpan) {
+          curved = true;
+          break;
+        }
+      }
+    }
+    pa.isCurved[i] = curved;
+  }
+  if (!fullAnalysis) return pa;
+
+  // Include normalized q' jumps at interior breakpoints (e.g. polyline corners)
+  // so sharp corners between straight segments receive turning resolution while
+  // collinear multi-segment lines stay at turn = 0.
+  pa.hasDerivJump.assign(segments + 1, 0);
+  if (segments > 1 && pa.peakDqMax > 0) {
+    Vector sL(segments), sR(segments);
+    for (std::size_t i = 0; i < segments; ++i) {
+      const value_type h = pa.breaks[i + 1] - pa.breaks[i];
+      sL[i] = pa.breaks[i] + vegam::detail::kOneSidedOffset * h;
+      sR[i] = pa.breaks[i + 1] - vegam::detail::kOneSidedOffset * h;
+    }
+    Vectors dqL, dqR;
+    pp.evalInto(sL, 1, dqL);
+    pp.evalInto(sR, 1, dqR);
+    for (std::size_t i = 1; i < segments; ++i) {
+      value_type jump = 0;
+      for (Eigen::Index j = 0; j < peak.size(); ++j) {
+        const value_type denom = std::max({segPeak[i - 1][j], segPeak[i][j], ref[j]});
+        if (denom > moving) jump = std::max(jump, std::abs(dqL[i][j] - dqR[i - 1][j]) / denom);
+      }
+      if (std::isfinite(jump) && jump > kTurnNoiseFloor) {
+        pa.hasDerivJump[i] = 1;
+        pa.turn[i - 1] += jump;
+        pa.turn[i] += jump;
+      }
+    }
   }
 
-  // Assign interval counts per segment, scaling down if total exceeds maxIntervals.
+  // Classify localized blends (curved segments bordering a straight segment) so
+  // tight corner blends always receive dedicated resolution, while smooth
+  // multi-knot splines allocate intervals strictly by intrinsic turning and length.
+  pa.isBlend.assign(segments, 0);
+  for (std::size_t i = 0; i < segments; ++i) {
+    if (!pa.isCurved[i]) continue;
+    const bool leftStraight = (i == 0) ? (segments > 1 && !pa.isCurved[1]) : !pa.isCurved[i - 1];
+    const bool rightStraight =
+        (i + 1 == segments) ? (segments > 1 && !pa.isCurved[segments - 2]) : !pa.isCurved[i + 1];
+    if (leftStraight || rightStraight) pa.isBlend[i] = 1;
+  }
+
+  pa.ddqJumpMax.assign(segments + 1, 0.0);
+  pa.dddqJumpMax.assign(segments + 1, 0.0);
+  if (segments > 1) {
+    Vector sL(segments), sR(segments);
+    for (std::size_t i = 0; i < segments; ++i) {
+      const value_type h = pa.breaks[i + 1] - pa.breaks[i];
+      sL[i] = pa.breaks[i] + vegam::detail::kOneSidedOffset * h;
+      sR[i] = pa.breaks[i + 1] - vegam::detail::kOneSidedOffset * h;
+    }
+    Vectors q2L, q2R, q3L, q3R;
+    pp.evalInto(sL, 2, q2L);
+    pp.evalInto(sR, 2, q2R);
+    pp.evalInto(sL, 3, q3L);
+    pp.evalInto(sR, 3, q3R);
+    for (std::size_t i = 1; i < segments; ++i) {
+      pa.ddqJumpMax[i] = (q2L[i] - q2R[i - 1]).cwiseAbs().maxCoeff();
+      pa.dddqJumpMax[i] = (q3L[i] - q3R[i - 1]).cwiseAbs().maxCoeff();
+    }
+  }
+  return pa;
+}
+
+GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bound& I,
+                                           int intervalsPerSegment, int minIntervals,
+                                           int maxIntervals) {
+  const PolyAnalysis pa = analyzePiecewisePoly(pp, I, true);
+  const auto& breaks = pa.breaks;
+  const std::size_t segments = breaks.size() - 1;
+  const value_type length = I[1] - I[0];
+  const value_type segCap = std::max<value_type>(1, intervalsPerSegment);
+  const value_type turnScale = kTurnScaleFraction * segCap;
+  const value_type blendFloor = std::min<value_type>(kMinBlendIntervals, segCap);
+  const value_type baseTotal = static_cast<value_type>(minIntervals);
+
+  // Assign interval counts per segment:
+  //  - straight segments receive their length share of minIntervals (plus any
+  //    turning induced by sharp q' corners at adjacent breakpoints)
+  //  - smooth spline segments receive max(length share, turn * turnScale)
+  //  - isolated blends bordering straight segments also receive at least blendFloor
+  // All counts are capped at intervalsPerSegment (or blendFloor). This avoids a
+  // fixed 400-interval density floor on multi-knot smooth splines while keeping
+  // full resolution on random splines, polyline corners, and tight blends.
   std::vector<value_type> intervals(segments);
-  auto assign = [&](value_type each) {
+  auto assign = [&](value_type scale) {
     value_type sum = 0;
     for (std::size_t i = 0; i < segments; ++i) {
-      const value_type share = (breaks[i + 1] - breaks[i]) / (kShortSegment * length);
-      intervals[i] = each * std::min<value_type>(1, std::max(share, turn[i]));
+      const value_type lenShare = (breaks[i + 1] - breaks[i]) / length;
+      value_type count = baseTotal * lenShare;
+      if (pa.isBlend[i]) {
+        count = std::max({count, blendFloor, turnScale * pa.turn[i]});
+      } else if (pa.isCurved[i] || pa.turn[i] > kTurnNoiseFloor) {
+        count = std::max(count, turnScale * pa.turn[i]);
+      }
+      count = std::min<value_type>(count, std::max(segCap, blendFloor));
+      intervals[i] = std::max<value_type>(1e-4, count * scale);
       sum += intervals[i];
     }
     return sum;
   };
-  const value_type total = assign(perSegment);
-  if (total > maxIntervals) assign(perSegment * maxIntervals / total);
+  const value_type total = assign(1.0);
+  if (total > maxIntervals) {
+    assign(maxIntervals / total);
+  } else if (total < baseTotal && total > 0) {
+    assign(baseTotal / total);
+  }
 
   // Graded spacing at breakpoints so neighboring intervals differ by at most 2x.
   std::vector<value_type> h(segments), H(segments + 1);
   for (std::size_t i = 0; i < segments; ++i) h[i] = (breaks[i + 1] - breaks[i]) / intervals[i];
   H[0] = h[0];
   H[segments] = h[segments - 1];
-  for (std::size_t i = 1; i < segments; ++i) H[i] = std::min(h[i - 1], h[i]);
+  const value_type minJumpH = kMinJumpGradeFraction * length;
+  for (std::size_t i = 1; i < segments; ++i) {
+    H[i] = std::min(h[i - 1], h[i]);
+    if (pa.refDqMax > 0) {
+      if (pa.dddqJumpMax[i] > 0) {
+        const value_type hJump = kJumpGradingFactor * std::sqrt(pa.refDqMax / pa.dddqJumpMax[i]);
+        H[i] = std::min(H[i], std::max(hJump, minJumpH));
+      }
+      if (pa.ddqJumpMax[i] > 0) {
+        const value_type hJump = kJumpGradingFactor * (pa.refDqMax / pa.ddqJumpMax[i]);
+        H[i] = std::min(H[i], std::max(hJump, minJumpH));
+      }
+    }
+  }
   const value_type g = kGridGrading;
   for (std::size_t i = 0; i < segments; ++i)
     H[i + 1] = std::min(H[i + 1], H[i] + g * (breaks[i + 1] - breaks[i]));
@@ -87,6 +291,7 @@ GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bo
   profile.positions.push_back(I[0]);
   profile.count.push_back(0.0);
   profile.anchors.push_back(0);
+  profile.anchorRequired.push_back(1);
   for (std::size_t i = 0; i < segments; ++i) {
     // Interval length min(h, H0 + g x, H1 + g (len - x)): ramp from each end
     // and flat middle, integrated analytically into cumulative interval count.
@@ -116,6 +321,21 @@ GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bo
     profile.positions.push_back(breaks[i + 1]);
     profile.count.push_back(c0 + all);
     profile.anchors.push_back(profile.positions.size() - 1);
+    bool required = (i + 1 == segments);
+    if (!required) {
+      if (pa.isCurved[i] != pa.isCurved[i + 1] || pa.hasDerivJump[i + 1]) {
+        required = true;
+      } else if (pa.refDqMax > 0) {
+        const value_type hLoc = std::max(h[i], h[i + 1]);
+        required = pa.ddqJumpMax[i + 1] * hLoc > kJerkJumpErrorTol * pa.refDqMax ||
+                   pa.dddqJumpMax[i + 1] * hLoc * hLoc > kJerkJumpErrorTol * pa.refDqMax;
+      }
+    }
+    profile.anchorRequired.push_back(required);
+  }
+  if (!profile.count.empty() && profile.count.back() > maxIntervals) {
+    const value_type scale = static_cast<value_type>(maxIntervals) / profile.count.back();
+    for (value_type& c : profile.count) c *= scale;
   }
   return profile;
 }
@@ -138,10 +358,14 @@ GridCountProfile genericPathCountProfile(const GeometricPath& path, const Bound&
   }
   const value_type count = std::min<value_type>(
       std::max<value_type>(intervalsPerSegment * (1 + turns), minIntervals), maxIntervals);
-  return {{I[0], I[1]}, {0.0, count}, {0, 1}};
+  return {{I[0], I[1]}, {0.0, count}, {0, 1}, {1, 1}};
 }
 
 }  // namespace
+
+std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path) {
+  return analyzePiecewisePoly(path, path.pathInterval(), false).isCurved;
+}
 
 Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPerSegment,
                                       int minIntervals, int maxIntervals) {
@@ -157,14 +381,16 @@ Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPe
   const auto& positions = profile.positions;
   const auto& count = profile.count;
   const auto& anchors = profile.anchors;
+  const auto& required = profile.anchorRequired;
   // Place gridpoints at equal increments of cumulative interval count between
-  // anchor breakpoints separated by at least 0.5 intervals; closer breakpoints
-  // are merged later by refineGridpoints().
+  // required anchor breakpoints separated by at least 0.5 intervals; closer
+  // required breakpoints are merged later by refineGridpoints().
   std::vector<value_type> gridpoints{I[0]};
   std::size_t a0 = 0;
   for (std::size_t n = 1; n < anchors.size(); ++n) {
-    const std::size_t a1 = anchors[n];
     const bool last = n + 1 == anchors.size();
+    if (!last && !required[n]) continue;
+    const std::size_t a1 = anchors[n];
     const value_type span = count[a1] - count[a0];
     if (span < 0.5 && !last) continue;
     if (span < 0.5 && gridpoints.size() > 1) {
@@ -217,8 +443,8 @@ Vector Toppra3Core::refineForwardGrid() const {
                      m_baseGrid.data() + m_baseGrid.size()))
     return {};
   const Eigen::Map<const Vector> grid(knots.data(), n);
-  // refineGridpoints adds the same number of geometric samples at each end.
-  const Eigen::Index offset = (m_activeGrid.size() - n) / 2;
+  const Eigen::Index offset = m_endpointRefinement;
+  if (m_activeGrid.size() != n + 2 * offset) return {};
   if (m_activeGrid.segment(offset + 1, n - 2) != grid.segment(1, n - 2)) return {};
 
   // A hard stop in the cheap forward pass predicts a poorly resolved turn.
@@ -239,10 +465,51 @@ Vector Toppra3Core::refineForwardGrid() const {
 Vector Toppra3Core::refineGridpoints(const Vector& input) const {
   // Merge piecewise polynomial breakpoints into the grid (snapping nearby
   // interior gridpoints within kBreakpointSpacing to avoid sliver intervals),
-  // then refine the first and last intervals geometrically.
+  // skipping smooth interior spline knots whose third-derivative jump error
+  // is negligible relative to the local grid spacing (unless general third-order
+  // constraints require exact breakpoint alignment), then refine the first and
+  // last intervals geometrically.
   Vector g = input;
+  // Filter only when the piecewise polynomial is C2 and has no general
+  // third-order constraints: lower-order paths (e.g. piecewise linear) and
+  // smoothed corners keep all breakpoints so refineForwardGrid() and exact
+  // discontinuity alignment remain intact.
   if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get())) {
     const auto& breaks = pp->breakpoints();
+    std::vector<char> keepBreak;
+    bool filterSmooth = hasThirdOrderConstraints() && m_generalThirdOrderConstraints.empty() &&
+                        breaks.size() >= 3 && pp->numSegments() >= 2;
+    if (filterSmooth) {
+      const PolyAnalysis pa = analyzePiecewisePoly(*pp, m_path->pathInterval(), true);
+      // Only skip redundant smooth knots when the requested grid is already
+      // coarser than the spline knot spacing (and not a superset of m_baseGrid
+      // used by refineForwardGrid() on smoothed corners).
+      const auto& knots = pp->breakpoints();
+      const bool supersetOfKnots = knots.size() > static_cast<std::size_t>(m_baseGrid.size()) &&
+                                   std::includes(knots.begin(), knots.end(), m_baseGrid.data(),
+                                                 m_baseGrid.data() + m_baseGrid.size());
+      if (supersetOfKnots) {
+        filterSmooth = false;
+      } else {
+        keepBreak.assign(breaks.size(), 0);
+        const std::size_t nInt = pa.breaks.size();
+        std::size_t bi = 0;
+        for (std::size_t k = 1; k + 1 < nInt; ++k) {
+          while (bi < breaks.size() && breaks[bi] < pa.breaks[k]) ++bi;
+          if (bi >= breaks.size()) break;
+          if (pa.isCurved[k - 1] != pa.isCurved[k] || pa.hasDerivJump[k]) {
+            keepBreak[bi] = 1;
+          } else if (pa.refDqMax > 0) {
+            const auto it = std::lower_bound(g.data(), g.data() + g.size(), pa.breaks[k]);
+            const Eigen::Index idx = std::clamp<Eigen::Index>(it - g.data(), 1, g.size() - 1);
+            const value_type hLoc = g[idx] - g[idx - 1];
+            if (pa.ddqJumpMax[k] * hLoc > kJerkJumpErrorTol * pa.refDqMax ||
+                pa.dddqJumpMax[k] * hLoc * hLoc > kJerkJumpErrorTol * pa.refDqMax)
+              keepBreak[bi] = 1;
+          }
+        }
+      }
+    }
     std::vector<value_type> merged;
     merged.reserve(g.size() + breaks.size());
     merged.push_back(g[0]);
@@ -253,7 +520,10 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
       bool nextMovable = i + 1 < g.size();
       const value_type tol = kBreakpointSpacing * (g[i] - g[i - 1]);
       while (b < breaks.size() && breaks[b] < g[i]) {
-        const value_type point = breaks[b++];
+        const value_type point = breaks[b];
+        const bool keep = !filterSmooth || keepBreak[b];
+        ++b;
+        if (!keep) continue;
         if (point - merged.back() <= tol) {
           if (movable && point > merged.back() &&
               (merged.size() < 2 || point - merged[merged.size() - 2] > tol)) {
@@ -275,21 +545,20 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
     }
     g = Eigen::Map<const Vector>(merged.data(), merged.size());
   }
-  const int L = m_endpointRefinement;
   const Eigen::Index n = g.size();
-  if (L == 0 || n < 2) return g;
+  if (m_endpointRefinement <= 0 || n < 2) return g;
   const value_type d0 = g[1] - g[0], d1 = g[n - 1] - g[n - 2];
   std::vector<value_type> out;
-  out.reserve(n + 2 * L);
+  out.reserve(n + 2 * m_endpointRefinement);
   out.push_back(g[0]);
   auto appendInterior = [&](value_type point) {
     // With a single input interval, both refinements include its midpoint.
     // Very small endpoint offsets can also round to an existing point.
     if (point > out.back() && point < g[n - 1]) out.push_back(point);
   };
-  for (int l = L; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
+  for (int l = m_endpointRefinement; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
   for (Eigen::Index i = 1; i + 1 < n; ++i) appendInterior(g[i]);
-  for (int l = 1; l <= L; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
+  for (int l = 1; l <= m_endpointRefinement; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
   out.push_back(g[n - 1]);
   return Eigen::Map<const Vector>(out.data(), out.size());
 }

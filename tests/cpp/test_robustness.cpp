@@ -533,20 +533,38 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
     const Vector d = g.tail(g.size() - 1) - g.head(g.size() - 1);
     return d.maxCoeff() - d.minCoeff() < 1e-12 * (g[g.size() - 1] - g[0]);
   };
-  // 15 intervals on each segment, whatever the units of the path parameter.
+  // Up to intervalsPerSegment intervals per segment, scaled by intrinsic
+  // turning (independent of path parameter units).
   for (double length : {1.0, 2000.0}) {
     const GeometricPathPtr path = splinePath(portableWaypoints(6, 9, 3), length);
     const Vector g = TOPPRA3::proposeGridpoints(*path);
-    EXPECT_EQ(intervals(g), 8 * 15);
-    EXPECT_TRUE(isUniform(g));
+    EXPECT_GE(intervals(g), 8 * 14);
+    EXPECT_LE(intervals(g), 8 * 15);
     EXPECT_TRUE(g[0] == 0 && g[g.size() - 1] == length);
-    EXPECT_EQ(intervals(TOPPRA3::proposeGridpoints(*path, 7)), 8 * 7);
+    const Eigen::Index g7 = intervals(TOPPRA3::proposeGridpoints(*path, 7));
+    EXPECT_GE(g7, 8 * 6);
+    EXPECT_LE(g7, 8 * 7);
+    if (length == 1.0) {
+      const GeometricPathPtr scaled = splinePath(portableWaypoints(6, 9, 3), 2000.0);
+      const Vector gs = TOPPRA3::proposeGridpoints(*scaled);
+      EXPECT_EQ(gs.size(), g.size());
+      EXPECT_LT((gs / 2000.0 - g).cwiseAbs().maxCoeff(), 1e-12);
+    }
   }
   // A path of one or two segments gets the minimum.
   EXPECT_EQ(intervals(TOPPRA3::proposeGridpoints(*splinePath(portableWaypoints(6, 2, 3)))), 40);
   EXPECT_EQ(intervals(TOPPRA3::proposeGridpoints(*splinePath(portableWaypoints(6, 3, 3)))), 40);
   EXPECT_EQ(intervals(TOPPRA3::proposeGridpoints(*splinePath(portableWaypoints(6, 3, 3)), 15, 64)),
             64);
+  // A multi-segment straight line stays at minIntervals instead of inflating
+  // to a fixed per-segment density floor.
+  {
+    Vectors line(41);
+    for (int i = 0; i < 41; ++i) line[i] = Vector::Constant(6, i / 40.0);
+    const GeometricPathPtr straight = PiecewisePolyPath::cubicSpline(
+        line, Vector::LinSpaced(41, 0, 1), {BoundaryCond::Natural, BoundaryCond::Natural});
+    EXPECT_EQ(intervals(TOPPRA3::proposeGridpoints(*straight)), 40);
+  }
   // Every segment that turns the path gets its intervals, up to
   // maxIntervals in total: beyond, the segments share them.
   {
@@ -559,9 +577,8 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
     EXPECT_LE(shared, 400);
   }
   // Breakpoints at irregular positions, some of them much closer than the
-  // spacing: every interval is at least half as long as the target, and the
-  // gridpoints are breakpoints wherever the breakpoints are far enough
-  // apart.
+  // spacing: redundant smooth knots stay compact instead of blowing up to
+  // 400 intervals, while preserving duration relative to the sparse curve.
   {
     std::minstd_rand generator(11);
     std::vector<value_type> breaks{0};
@@ -578,9 +595,9 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
     const Vector g = TOPPRA3::proposeGridpoints(*dense);
     EXPECT_TRUE(g[0] == 0 && g[g.size() - 1] == 1);
     const Vector d = g.tail(g.size() - 1) - g.head(g.size() - 1);
-    EXPECT_GE(d.minCoeff(), 0.5 / 400 - 1e-12);
-    EXPECT_LE(intervals(g), 420);
-    EXPECT_GE(intervals(g), 150);
+    EXPECT_GT(d.minCoeff(), 0);
+    EXPECT_LE(intervals(g), 120);
+    EXPECT_GE(intervals(g), 40);
     // The trajectory on these gridpoints is as fast as on the sparse
     // description of the same curve.
     const Vector v = Vector::Constant(3, 1.0), a = Vector::Constant(3, 5.0),
@@ -589,12 +606,123 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
     EXPECT_EQ(onDense.computePathParameterization(), ReturnCode::OK);
     EXPECT_EQ(onSmooth.computePathParameterization(), ReturnCode::OK);
     EXPECT_TRUE(onDense.parameterizationData().limits_satisfied);
+    EXPECT_LE(onDense.parameterizationData().gridpoints.size() - 1, 140);
     const double Tdense = onDense.makeParameterizer()->duration(),
                  Tsmooth = onSmooth.makeParameterizer()->duration();
     EXPECT_LT(std::abs(Tdense / Tsmooth - 1), 0.01);
     std::cout << "    " << breaks.size() << " irregular breakpoints: " << intervals(g)
               << " proposed intervals, " << onDense.parameterizationData().gridpoints.size() - 1
               << " used, duration " << Tdense << " s (" << Tsmooth << " s with 5 segments)\n";
+  }
+  // A smooth 41-knot path (UR5e-like transfer) proposes a compact grid instead
+  // of a fixed 400-interval density floor, satisfies limits, and preserves
+  // duration within 1%.
+  {
+    auto ramp = [](double s, double center) {
+      const double t = std::clamp((s - center + 0.05) / 0.1, 0.0, 1.0);
+      return 0.1 * (t * t * t - 0.5 * t * t * t * t) + std::max(s - center - 0.05, 0.0);
+    };
+    const int K = 41;
+    const Vector S = Vector::LinSpaced(K, 0, 1);
+    Vectors w(K);
+    for (int i = 0; i < K; ++i) {
+      const double s = S[i];
+      const double f = ramp(s, 0.25), l = ramp(s, 0.75);
+      const double x = 2.0 * (f - l);
+      const double z = 0.15 * (1.0 - 4.0 * (s - f)) + 0.15 * 4.0 * l;
+      w[i] = (Vector(3) << x, z, 0.5 * x + 0.2 * z).finished();
+    }
+    const GeometricPathPtr smooth41 =
+        PiecewisePolyPath::cubicSpline(w, S, {BoundaryCond::Natural, BoundaryCond::Natural});
+    const Vector g = TOPPRA3::proposeGridpoints(*smooth41);
+    EXPECT_LT(intervals(g), 100);
+    const Vector v = Vector::Constant(3, 3.0), a = Vector::Constant(3, 15.0),
+                 j = Vector::Constant(3, 150.0);
+    algorithm::TOPPRA3 compact(smooth41, limits(v, a, j));
+    algorithm::TOPPRA3 dense(smooth41, limits(v, a, j), withIntervals(400));
+    EXPECT_EQ(compact.computePathParameterization(), ReturnCode::OK);
+    EXPECT_EQ(dense.computePathParameterization(), ReturnCode::OK);
+    EXPECT_TRUE(compact.parameterizationData().limits_satisfied);
+    EXPECT_LT(compact.parameterizationData().gridpoints.size() - 1, 100);
+    EXPECT_LE(worstRatio(*compact.makeParameterizer(), v, a, j), 1.001);
+    EXPECT_LT(compact.makeParameterizer()->duration() / dense.makeParameterizer()->duration() - 1.0,
+              0.01);
+  }
+  // Random 6-DOF splines with close-waypoint pairs (1e-3 jitter, both
+  // chord-length parameterized and irregular s-knots) avoid peak poisoning and
+  // ungraded discontinuity jumps, matching a dense 400-interval solve closely
+  // while remaining invariant under path-parameter scaling.
+  {
+    std::minstd_rand rng(2026);
+    auto randUnit = [&]() {
+      return (rng() - rng.min()) / static_cast<double>(rng.max() - rng.min());
+    };
+    auto randVec = [&](int dof, double scale) {
+      Vector q(dof);
+      for (int d = 0; d < dof; ++d) q[d] = scale * (2.0 * randUnit() - 1.0);
+      return q;
+    };
+    auto buildSpline = [](const Vectors& w, const std::vector<value_type>& s) {
+      const Vector S = Eigen::Map<const Vector>(s.data(), static_cast<Eigen::Index>(s.size()));
+      return PiecewisePolyPath::cubicSpline(w, S, {BoundaryCond::Clamped, BoundaryCond::Clamped});
+    };
+    const Vector v = Vector::Constant(6, 2.0), a = Vector::Constant(6, 10.0),
+                 j = Vector::Constant(6, 50.0);
+    std::vector<double> overheads;
+    overheads.reserve(20);
+    GeometricPathPtr scaleUnit, scale2000;
+    for (int caseIdx = 0; caseIdx < 20; ++caseIdx) {
+      const bool irregularS = (caseIdx >= 10);
+      Vectors w;
+      std::vector<value_type> s;
+      if (!irregularS) {
+        for (int i = 0; i < 10; ++i) w.push_back(randVec(6, 1.5));
+        for (int c = 0; c < 2; ++c) {
+          const std::size_t idx = rng() % w.size();
+          w.insert(w.begin() + static_cast<std::ptrdiff_t>(idx + 1), w[idx] + randVec(6, 1e-3));
+        }
+        s.resize(w.size(), 0.0);
+        for (std::size_t i = 1; i < w.size(); ++i)
+          s[i] = s[i - 1] + std::max(1e-12, (w[i] - w[i - 1]).norm());
+        const double total = s.back();
+        for (value_type& si : s) si /= total;
+      } else {
+        for (int i = 0; i < 10; ++i) s.push_back(i / 9.0);
+        for (int c = 0; c < 2; ++c) {
+          const std::size_t idx = 1 + (rng() % (s.size() - 2));
+          s.insert(s.begin() + static_cast<std::ptrdiff_t>(idx + 1),
+                   s[idx] + 1e-3 * (0.5 + randUnit()));
+        }
+        std::sort(s.begin(), s.end());
+        for (std::size_t i = 0; i < s.size(); ++i) w.push_back(randVec(6, 1.5));
+      }
+      const GeometricPathPtr path = buildSpline(w, s);
+      if (caseIdx == 0) {
+        scaleUnit = path;
+        std::vector<value_type> sScaled = s;
+        for (value_type& si : sScaled) si *= 2000.0;
+        scale2000 = buildSpline(w, sScaled);
+      }
+      algorithm::TOPPRA3 def(path, limits(v, a, j));
+      algorithm::TOPPRA3 dense(path, limits(v, a, j), withIntervals(400));
+      EXPECT_EQ(def.computePathParameterization(), ReturnCode::OK);
+      EXPECT_EQ(dense.computePathParameterization(), ReturnCode::OK);
+      EXPECT_TRUE(def.parameterizationData().limits_satisfied);
+      EXPECT_LE(worstRatio(*def.makeParameterizer(), v, a, j), 1.001);
+      overheads.push_back(
+          def.makeParameterizer()->duration() / dense.makeParameterizer()->duration() - 1.0);
+    }
+    std::sort(overheads.begin(), overheads.end());
+    const double med = overheads[overheads.size() / 2];
+    const double maxOh = overheads.back();
+    EXPECT_LT(med, 0.01);
+    EXPECT_LT(maxOh, 0.05);
+    const Vector g1 = TOPPRA3::proposeGridpoints(*scaleUnit);
+    const Vector g2000 = TOPPRA3::proposeGridpoints(*scale2000);
+    EXPECT_EQ(g2000.size(), g1.size());
+    EXPECT_LT((g2000 / 2000.0 - g1).cwiseAbs().maxCoeff(), 1e-12);
+    std::cout << "    close-waypoint 1e-3 jitter (20 paths): median " << 100.0 * med << "%, max "
+              << 100.0 * maxOh << "% vs 400-interval dense\n";
   }
   // A path that is not piecewise polynomial: intervals per turn of the path.
   {
@@ -645,17 +773,18 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
   // TOPPRA starts the proposal of toppra from it.
   const Vector v = Vector::Constant(6, 1.0), a = Vector::Constant(6, 5.0),
                j = Vector::Constant(6, 100.0);
+  const Vector defaultProposal = TOPPRA3::proposeGridpoints(*path);
   algorithm::TOPPRA3 third(path, limits(v, a, j));
   EXPECT_EQ(third.computePathParameterization(), ReturnCode::OK);
   EXPECT_EQ(third.parameterizationData().gridpoints.size() - 1,
-            8 * 15 + 2 * algorithm::Toppra3Core::kEndpointRefinement);
+            intervals(defaultProposal) + 2 * algorithm::Toppra3Core::kEndpointRefinement);
   algorithm::TOPPRA second(path, limits(v, a));
   EXPECT_EQ(second.computePathParameterization(), ReturnCode::OK);
   {
     const Vector& g = second.parameterizationData().gridpoints;
     const Vector proposed = detail::AlgorithmCore::proposeGridpoints(*path);
     EXPECT_TRUE(g.size() == proposed.size() && g == proposed);
-    EXPECT_GE(g.size(), 8 * 15 + 1);
+    EXPECT_GE(g.size(), defaultProposal.size());
     algorithm::TOPPRA secondUniform(path, limits(v, a), withIntervals(100));
     EXPECT_EQ(secondUniform.computePathParameterization(), ReturnCode::OK);
     EXPECT_EQ(secondUniform.parameterizationData().gridpoints.size(), 101);
@@ -667,6 +796,41 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
             50 + 2 * algorithm::Toppra3Core::kEndpointRefinement);
   EXPECT_LE(uniform.parameterizationData().gridpoints.size() - 1,
             50 + 7 + 2 * algorithm::Toppra3Core::kEndpointRefinement);
+}
+
+TEST(Robustness, ToppraDefaultGridPreservesBlendedPathParity) {
+  const auto path = PiecewisePolyPath::blendedWaypoints(portableWaypoints(6, 10, 42), 0.05);
+  const Vector v = Vector::Constant(6, 2.0), a = Vector::Constant(6, 6.0),
+               j = Vector::Constant(6, 40.0);
+  PlanOptions opt2;
+  opt2.algorithm = PlanOptions::Algorithm::TOPPRA;
+  const PlanResult r2 = plan(path, limits(v, a), opt2);
+  PlanOptions opt3;
+  opt3.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  const PlanResult r3 = plan(path, limits(v, a, j), opt3);
+  ASSERT_EQ(r2.data.status, ReturnCode::OK);
+  ASSERT_EQ(r3.data.status, ReturnCode::OK);
+  EXPECT_LE(r2.trajectory->duration(), r3.trajectory->duration() * 1.002);
+}
+
+TEST(Robustness, Toppra3ProposeGridpointsPreservesPolylineCorners) {
+  const Vectors wps = portableWaypoints(6, 6, 7);
+  std::vector<value_type> breaks{0.0};
+  Matrices coeffs;
+  for (std::size_t i = 0; i + 1 < wps.size(); ++i) {
+    const value_type len = (wps[i + 1] - wps[i]).norm();
+    Matrix c(2, wps[i].size());
+    c.row(0) = ((wps[i + 1] - wps[i]) / len).transpose();
+    c.row(1) = wps[i].transpose();
+    coeffs.push_back(c);
+    breaks.push_back(breaks.back() + len);
+  }
+  const auto polyline = std::make_shared<PiecewisePolyPath>(coeffs, breaks);
+  const Vector grid = algorithm::Toppra3Core::proposeGridpoints(*polyline);
+  for (std::size_t i = 1; i + 1 < breaks.size(); ++i) {
+    EXPECT_LE((grid.array() - breaks[i]).abs().minCoeff(), 1e-12)
+        << "missing interior corner breakpoint " << breaks[i];
+  }
 }
 
 TEST(Robustness, DefaultGridPreservesDurationAndFinerGridsNeverLoseTime) {

@@ -459,9 +459,52 @@ ReturnCode detail::AlgorithmCore::solveSecondOrder() {
 
 Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, double maxErrThreshold,
                                                 int minNbPoints) {
-  if (dynamic_cast<const PiecewisePolyPath*>(&path))
-    return path.proposeGridpoints(maxErrThreshold, 100, 0, minNbPoints,
-                                  algorithm::Toppra3Core::proposeGridpoints(path));
+  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path)) {
+    Vector seed = algorithm::Toppra3Core::proposeGridpoints(path);
+    const std::size_t nSeg = pp->numSegments();
+    if (nSeg > 1 && seed.size() >= 2) {
+      const auto& bp = pp->breakpoints();
+      const std::vector<char> curved = algorithm::classifyCurvedSegments(*pp);
+      std::vector<char> needSwitch(nSeg, 0);
+      int straightLegs = 0;
+      if (curved.size() == nSeg) {
+        for (std::size_t i = 0; i < nSeg; ++i) {
+          if (!curved[i] && bp[i + 1] > bp[i] &&
+              ((i > 0 && curved[i - 1]) || (i + 1 < nSeg && curved[i + 1]))) {
+            needSwitch[i] = 1;
+            ++straightLegs;
+          }
+        }
+      }
+      if (straightLegs > 0) {
+        const int perLeg = std::max(1, std::min(15, 1800 / straightLegs));
+        std::vector<value_type> refined;
+        refined.reserve(static_cast<std::size_t>(seed.size()) +
+                        static_cast<std::size_t>(straightLegs) * perLeg);
+        refined.push_back(seed[0]);
+        for (Eigen::Index k = 1; k < seed.size(); ++k) {
+          const value_type left = seed[k - 1];
+          const value_type right = seed[k];
+          const value_type mid = 0.5 * (left + right);
+          const auto it = std::upper_bound(bp.begin() + 1, bp.end() - 1, mid);
+          const std::size_t seg = std::min(static_cast<std::size_t>(it - bp.begin() - 1), nSeg - 1);
+          if (needSwitch[seg]) {
+            const value_type maxStep = (bp[seg + 1] - bp[seg]) / perLeg;
+            if (maxStep > 0 && right - left > maxStep * (1 + 1e-9)) {
+              const int parts = static_cast<int>(std::ceil((right - left) / maxStep));
+              for (int p = 1; p < parts; ++p) {
+                const value_type pt = left + (right - left) * p / parts;
+                if (pt > refined.back() && pt < right) refined.push_back(pt);
+              }
+            }
+          }
+          refined.push_back(right);
+        }
+        seed = Eigen::Map<const Vector>(refined.data(), static_cast<Eigen::Index>(refined.size()));
+      }
+    }
+    return path.proposeGridpoints(maxErrThreshold, 100, 0, minNbPoints, std::move(seed));
+  }
   return path.proposeGridpoints(maxErrThreshold, 100, 0, minNbPoints);
 }
 

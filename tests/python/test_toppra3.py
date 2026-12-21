@@ -165,10 +165,17 @@ def test_options_and_data():
     )
     traj = instance.compute_trajectory()
     data = instance.problem_data
-    # The gridpoints include the spline breakpoints (at multiples of 0.25) and
-    # the 8 geometric halving levels on each end interval.
-    assert len(data.gridpoints) == 53 + 2 * 8
-    assert data.path_accelerations.shape == (53 + 2 * 8,)
+    # The gridpoints include all breakpoints with nonzero q''' jump (a
+    # not-a-knot spline is C3 at its first and last interior knots, 0.25 and
+    # 0.75) and the 8 geometric halving levels on each end interval.
+    for s in path.breakpoints:
+        if s == path.breakpoints[0] or s == path.breakpoints[-1]:
+            assert s in data.gridpoints
+        elif np.max(np.abs(path(s + 1e-9, 3) - path(s - 1e-9, 3))) > 1e-6:
+            assert np.any(np.isclose(data.gridpoints, s, atol=1e-12))
+    assert 51 + 2 * 8 <= len(data.gridpoints) <= 53 + 2 * 8
+    assert np.all(np.diff(data.gridpoints) > 0)
+    assert data.path_accelerations.shape == data.gridpoints.shape
     assert isinstance(traj, ta.parameterizer.QuinticSpline)
     np.testing.assert_allclose(traj.path_accelerations, data.path_accelerations)
 
