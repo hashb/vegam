@@ -6,6 +6,7 @@
 # Runs in a ROS 2 image, e.g.:
 #   docker run --rm -v "$PWD":/vegam:ro -w /vegam ros:jazzy tools/ros2_ci.sh --deb
 # Usage: tools/ros2_ci.sh [--deb] [WORKSPACE]   (default: a new temporary directory)
+
 set -euo pipefail
 
 build_deb=false
