@@ -23,7 +23,7 @@ struct PlanResult {
 /// Return the plan()-specific default options (balanced leaning toward performance).
 /// Struct defaults in PlanOptions, LimitEnforcementOptions, and algorithm::TOPPRA3Options
 /// remain unchanged for direct TOPPRA and TOPPRA3 construction.
-PlanOptions defaultPlanOptions();
+[[nodiscard]] PlanOptions defaultPlanOptions();
 
 /// Plan a rest-to-rest trajectory without throwing (invalid inputs yield
 /// ERR_INVALID_INPUT; callback exceptions yield ERR_UNKNOWN). The solver is TOPPRA or

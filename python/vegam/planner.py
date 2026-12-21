@@ -44,7 +44,8 @@ def _parse_algorithm(algorithm: AlgorithmOption) -> PlanOptions.Algorithm:
     raise ValueError(f"algorithm must be 'auto', 'toppra', 'toppra3', or PlanOptions.Algorithm, got {algorithm!r}")
 
 
-def default_plan_options(
+def _apply_plan_overrides(
+    opts: PlanOptions,
     *,
     algorithm: AlgorithmOption | None = None,
     gridpoints: ArrayLike | None = None,
@@ -55,11 +56,6 @@ def default_plan_options(
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
 ) -> PlanOptions:
-    """Return a fresh :class:`PlanOptions` populated with :func:`vegam.plan`'s defaults.
-
-    Keyword arguments override the corresponding fields (same semantics as :func:`vegam.plan`).
-    """
-    opts = _default_plan_options()
     if algorithm is not None:
         opts.algorithm = _parse_algorithm(algorithm)
     if output is not None:
@@ -82,6 +78,40 @@ def default_plan_options(
     if cycle_time is not None:
         opts.cycle_time = float(cycle_time)
     return opts
+
+
+def default_plan_options(
+    *,
+    algorithm: AlgorithmOption | None = None,
+    gridpoints: ArrayLike | None = None,
+    intervals: int | None = None,
+    enforcement: LimitEnforcementOptions | None = None,
+    toppra3: TOPPRA3Options | None = None,
+    duration: float | None = None,
+    cycle_time: float | None = None,
+    output: ParameterizerOption | None = None,
+) -> PlanOptions:
+    """Return a fresh :class:`PlanOptions` populated with :func:`vegam.plan`'s defaults.
+
+    Uses ``enforcement`` (``max_iterations=5``, ``tolerance=5e-4``, ``grid_refinements=2``)
+    and ``toppra3`` (``max_iterations=30``, ``tolerance=5e-4``); struct defaults on
+    ``PlanOptions()`` remain unchanged.
+
+    Keyword arguments match :class:`PlanOptions` field names—specifically ``output``
+    (unlike :func:`vegam.plan`'s ``parameterizer``)—with the same parsing and
+    mutual-exclusion semantics as :func:`vegam.plan`.
+    """
+    return _apply_plan_overrides(
+        _default_plan_options(),
+        algorithm=algorithm,
+        gridpoints=gridpoints,
+        intervals=intervals,
+        enforcement=enforcement,
+        toppra3=toppra3,
+        duration=duration,
+        cycle_time=cycle_time,
+        output=output,
+    )
 
 
 def plan(
@@ -134,27 +164,17 @@ def plan(
             opts = PlanOptions(options)
         else:
             raise TypeError(f"options must be a PlanOptions instance, got {type(options).__name__}")
-        if algorithm is not None:
-            opts.algorithm = _parse_algorithm(algorithm)
-        if parameterizer is not None:
-            opts.output = _parse_output_type(parameterizer)
-        if gridpoints is not None and intervals is not None:
-            raise ValueError("specify either gridpoints or intervals, not both.")
-        if gridpoints is not None:
-            opts.gridpoints = np.asarray(gridpoints, dtype=float)
-            if opts.gridpoints.size > 0:
-                opts.intervals = 0
-        if intervals is not None:
-            opts.intervals = int(intervals)
-            opts.gridpoints = np.empty(0, dtype=float)
-        if enforcement is not None:
-            opts.enforcement = enforcement
-        if toppra3 is not None:
-            opts.toppra3 = toppra3
-        if duration is not None:
-            opts.duration = float(duration)
-        if cycle_time is not None:
-            opts.cycle_time = float(cycle_time)
+        _apply_plan_overrides(
+            opts,
+            algorithm=algorithm,
+            gridpoints=gridpoints,
+            intervals=intervals,
+            enforcement=enforcement,
+            toppra3=toppra3,
+            duration=duration,
+            cycle_time=cycle_time,
+            output=parameterizer,
+        )
         result, cause = _plan_with_cause(path, _constraint_tuple(constraints), opts)
     except (ValueError, TypeError) as exc:
         cause = None

@@ -182,45 +182,54 @@ pub struct PlanOptions {
 impl PlanOptions {
     /// Return the `plan()`-specific defaults (balanced leaning toward performance).
     /// Struct defaults from `PlanOptions::default()` remain unchanged.
+    #[must_use]
     pub fn for_plan() -> Self {
         ffi::default_plan_options().into()
     }
 
+    #[must_use]
     pub fn with_algorithm(mut self, algorithm: Algorithm) -> Self {
         self.algorithm = algorithm;
         self
     }
 
+    #[must_use]
     pub fn with_gridpoints(mut self, gridpoints: Vec<f64>) -> Self {
         self.gridpoints = gridpoints;
         self
     }
 
+    #[must_use]
     pub fn with_intervals(mut self, intervals: i32) -> Self {
         self.intervals = intervals;
         self
     }
 
+    #[must_use]
     pub fn with_enforcement(mut self, enforcement: LimitEnforcementOptions) -> Self {
         self.enforcement = enforcement;
         self
     }
 
+    #[must_use]
     pub fn with_toppra3(mut self, toppra3: Toppra3Options) -> Self {
         self.toppra3 = toppra3;
         self
     }
 
+    #[must_use]
     pub fn with_duration(mut self, duration: f64) -> Self {
         self.duration = duration;
         self
     }
 
+    #[must_use]
     pub fn with_cycle_time(mut self, cycle_time: f64) -> Self {
         self.cycle_time = cycle_time;
         self
     }
 
+    #[must_use]
     pub fn with_output(mut self, output: OutputType) -> Self {
         self.output = output;
         self
