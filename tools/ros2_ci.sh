@@ -41,7 +41,7 @@ echo "::endgroup::"
 
 echo "::group::colcon test"
 colcon test --base-paths "${paths[@]}" --packages-select vegam vegam_ros_example \
-  --event-handlers console_cohesion+ --ctest-args --output-on-failure --parallel 4
+  --event-handlers console_cohesion+ --ctest-args --output-on-failure --parallel "$(nproc)"
 colcon test-result --verbose
 echo "::endgroup::"
 
@@ -75,7 +75,7 @@ echo "::endgroup::"
 if [ "$build_deb" = true ]; then
   echo "::group::bloom Debian package"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get install -y -qq python3-bloom fakeroot debhelper build-essential
+  apt-get install -y -qq --no-install-recommends python3-bloom fakeroot debhelper
   # shellcheck disable=SC1091
   codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
   deb_dir="$ws/deb"
@@ -87,6 +87,13 @@ if [ "$build_deb" = true ]; then
   (
     cd "$deb_dir/vegam"
     bloom-generate rosdebian --os-name ubuntu --os-version "$codename" --ros-distro "$ROS_DISTRO"
+    # bloom generates debhelper compat 9 rules without --parallel, which forces
+    # make -j1 even when DEB_BUILD_OPTIONS contains parallel=N.
+    sed -i 's/^\([[:space:]]*\)dh_auto_build$/\1dh_auto_build --parallel/' debian/rules
+    grep -q 'dh_auto_build --parallel' debian/rules
+    # Run configure+build outside fakeroot so compiler launchers (e.g. sccache)
+    # do not run under libfakeroot LD_PRELOAD, then package under fakeroot.
+    DEB_BUILD_OPTIONS="nocheck parallel=$(nproc)" debian/rules build
     DEB_BUILD_OPTIONS="nocheck parallel=$(nproc)" fakeroot debian/rules binary
   )
   deb_pkg=$(ls "$deb_dir"/ros-"$ROS_DISTRO"-vegam_*.deb | head -n 1)
@@ -106,7 +113,7 @@ if [ "$build_deb" = true ]; then
     colcon build --base-paths "$repo/examples/ros2" --event-handlers console_cohesion+
     ldd install/vegam_ros_example/lib/vegam_ros_example/plan_and_publish | grep "libvegam\.so.*=> /opt/ros/$ROS_DISTRO/"
     colcon test --base-paths "$repo/examples/ros2" --packages-select vegam_ros_example \
-      --event-handlers console_cohesion+ --ctest-args --output-on-failure --parallel 4
+      --event-handlers console_cohesion+ --ctest-args --output-on-failure --parallel "$(nproc)"
     colcon test-result --verbose
     run_example_node install/setup.bash
   )

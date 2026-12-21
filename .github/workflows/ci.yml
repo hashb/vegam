@@ -193,11 +193,18 @@ jobs:
     runs-on: ubuntu-latest
     container: ros:jazzy
     timeout-minutes: 20
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
       - name: Build and test vegam, bloom deb, and vegam_ros_example
         run: tools/ros2_ci.sh --deb "$RUNNER_TEMP/ros2_ws"
 
