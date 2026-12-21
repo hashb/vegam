@@ -2,8 +2,8 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.4 (2026-12-22)
+------------------
 
 * Improve ``TOPPRA3`` default gridpoint selection by removing the 400-interval
   density floor on multi-knot splines, allocating intervals per segment from
@@ -13,6 +13,8 @@ Forthcoming
   per-segment cap, and skipping redundant ``C3`` interior spline knots while
   preserving ``C0``/``C1`` derivative jumps, ``q'''`` discontinuities, and
   blended-path switching resolution for second-order ``TOPPRA``.
+* Fix release workflows for immutable GitHub Releases by keeping releases in
+  draft state until assets finish uploading.
 
 0.0.3 (2026-12-21)
 ------------------
