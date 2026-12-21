@@ -557,7 +557,7 @@ WaypointRuns waypointRunsWithin(const Eigen::Ref<const Matrix> &waypoints, value
 
 void validateBlendedWaypoints(const Eigen::Ref<const Matrix> &waypoints, const Vector &tolerance,
                               const Vector &lowerBound, const Vector &upperBound,
-                              value_type collinearTolerance) {
+                              value_type collinearTolerance, value_type duplicateTolerance) {
   if (waypoints.cols() < 2)
     throw std::invalid_argument("BlendedWaypoints: at least two waypoints are required.");
   const Eigen::Index dof = waypoints.rows();
@@ -570,6 +570,9 @@ void validateBlendedWaypoints(const Eigen::Ref<const Matrix> &waypoints, const V
   if (!(collinearTolerance >= 0) || !std::isfinite(collinearTolerance))
     throw std::invalid_argument(
         "BlendedWaypoints: the collinear tolerance must be finite and not negative.");
+  if (!(duplicateTolerance >= 0) || !std::isfinite(duplicateTolerance))
+    throw std::invalid_argument(
+        "BlendedWaypoints: the duplicate tolerance must be finite and not negative.");
   if (lowerBound.size() != 0 && lowerBound.size() != dof)
     throw std::invalid_argument("BlendedWaypoints: lowerBound must be empty or have size dof.");
   if (upperBound.size() != 0 && upperBound.size() != dof)
@@ -916,7 +919,7 @@ PiecewisePolyPathPtr detail::PathColumns::blendedWaypoints(
     const Eigen::Ref<const Matrix> &waypoints, const Vector &tolerance,
     const BlendedWaypointsOptions &options) {
   validateBlendedWaypoints(waypoints, tolerance, options.lower_bound, options.upper_bound,
-                           options.collinear_tolerance);
+                           options.collinear_tolerance, options.duplicate_tolerance);
   const Eigen::Index dof = waypoints.rows();
   const Eigen::Index count = waypoints.cols();
 
@@ -936,8 +939,11 @@ PiecewisePolyPathPtr detail::PathColumns::blendedWaypoints(
   };
   if (!(rawLength > 0)) return constantPath();
 
+  const value_type minBlendTol = tolerance.minCoeff();
+  const value_type dupTol =
+      std::max(1e-12 * rawLength, std::min(options.duplicate_tolerance * rawLength, minBlendTol));
   const CornerMapping map =
-      simplifyBlendedCorners(waypoints, tolerance, 1e-12 * rawLength, options.collinear_tolerance);
+      simplifyBlendedCorners(waypoints, tolerance, dupTol, options.collinear_tolerance);
   if (map.corner.size() == 1) return constantPath();
 
   const std::size_t n = map.corner.size() - 1;

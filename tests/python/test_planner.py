@@ -477,12 +477,17 @@ def test_default_plan_options_and_recovery():
             [-1.14145345537546, -0.818522662507036],
         ]
     )
-    path = ta.BlendedPath(waypoints, 0.02)
     limits = [
         constraint.JointVelocity([1.810085, 1.346463]),
         constraint.JointAcceleration([6.765948, 8.427436]),
         constraint.JointJerk([59.35232, 99.38513]),
     ]
+    clean_path = ta.BlendedPath(waypoints, 0.02)
+    clean_result = ta.plan(clean_path, limits, algorithm="toppra3")
+    assert clean_result.ok, clean_result.data.message
+    assert clean_result.data.warnings == []
+
+    path = ta.BlendedPath(waypoints, 0.02, duplicate_tolerance=0.0)
     with pytest.warns(RuntimeWarning, match="near-duplicate"):
         result = ta.plan(path, limits, algorithm="toppra3")
     assert result.ok, result.data.message

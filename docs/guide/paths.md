@@ -60,7 +60,10 @@ and unlike separate point-to-point moves, the arm keeps moving through corners.
 Every blend lies inside the convex hull of its corner and endpoints, so valid
 waypoints automatically preserve joint position limits along the entire path
 (optionally verified via `lower_bound` and `upper_bound`). Interior collinear
-waypoints within `collinear_tolerance` (default `1e-6`) are pruned. Recover
+waypoints within `collinear_tolerance` (default `1e-6`) are pruned, and
+consecutive waypoints within `duplicate_tolerance` (default `1e-6` of total
+path length, capped by the minimum blend tolerance; `0` falls back to `1e-12`)
+are collapsed. Recover
 arrival times at the original waypoints / blend centers with
 `time_at_path_position`:
 
@@ -121,8 +124,9 @@ else:
 Path constructors retain all provided waypoints except for numerically
 degenerate spacings: `SplineInterpolator(waypoints)` (chord-length default)
 assigns a shared position to consecutive waypoints closer than $10^{-6}$ of
-total path length, and `BlendedPath` merges waypoints within $10^{-12}$ of
-total path length.
+total path length, and `BlendedPath` merges waypoints within
+`duplicate_tolerance` (default `1e-6` of total path length, capped by the
+minimum blend tolerance; `0` keeps the `1e-12` floor).
 
 ## Fixed duration and controller cycle time
 

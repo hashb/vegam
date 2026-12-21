@@ -375,6 +375,7 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.lower_bound = Vector::Zero(2); });
     checkField([](auto& o) { o.upper_bound = Vector::Ones(2); });
     checkField([](auto& o) { o.collinear_tolerance = 0.0; });
+    checkField([](auto& o) { o.duplicate_tolerance = 0.0; });
   }
 }
 
@@ -411,12 +412,20 @@ TEST(Planner, DefaultPlanOptionsAndIdiotProofRecovery) {
       (Vector(2) << -1.14145345862876, -0.818522665510496).finished(),
       (Vector(2) << -1.14145345537546, -0.818522662507036).finished(),
   };
-  const auto microPath = PiecewisePolyPath::blendedWaypoints(microWps, 0.02);
   const LinearConstraintPtrs microLims{
       std::make_shared<constraint::JointVelocity>((Vector(2) << 1.810085, 1.346463).finished()),
       std::make_shared<constraint::JointAcceleration>((Vector(2) << 6.765948, 8.427436).finished()),
       std::make_shared<constraint::JointJerk>((Vector(2) << 59.35232, 99.38513).finished()),
   };
+  // Default BlendedWaypoints collapses the 4.43e-9 rad near-duplicate cleanly at construction.
+  const auto microPathClean = PiecewisePolyPath::blendedWaypoints(microWps, 0.02);
+  const PlanResult cleanMicroRes = plan(microPathClean, microLims);
+  ASSERT_TRUE(cleanMicroRes.ok()) << cleanMicroRes.data.message;
+  EXPECT_TRUE(cleanMicroRes.data.warnings.empty());
+  // Disabling duplicate_tolerance preserves the microscopic segment and exercises plan() recovery.
+  BlendedWaypointsOptions noDedup;
+  noDedup.duplicate_tolerance = 0.0;
+  const auto microPath = PiecewisePolyPath::blendedWaypoints(microWps, 0.02, noDedup);
   const PlanResult recovered = plan(microPath, microLims);
   ASSERT_TRUE(recovered.ok()) << recovered.data.message;
   ASSERT_NE(recovered.trajectory, nullptr);

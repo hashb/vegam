@@ -154,10 +154,11 @@ $q''$, parameterized by Euclidean arc length along the polyline:
 - Every blend stays inside the convex hull of its corner and endpoints, so
   valid waypoints automatically guarantee joint position limits along the
   whole blended path.
-- Near-duplicate and interior collinear waypoints (within
-  `collinear_tolerance`, default `1e-6`, capped by blend tolerance) are
-  collapsed so densely resampled planner output does not introduce spurious
-  breakpoints.
+- Near-duplicate waypoints (within `duplicate_tolerance`, default `1e-6` of
+  path length, capped by the minimum blend tolerance) and interior collinear
+  waypoints (within `collinear_tolerance`, default `1e-6`, capped by blend
+  tolerance) are collapsed so densely resampled planner output does not
+  introduce spurious breakpoints.
 
 6-DOF random waypoints ($v = 2$, $a = 8$, $j = 80$), mean duration over 6
 paths and median compute time on default gridpoints (pre-PR #7 relative study;

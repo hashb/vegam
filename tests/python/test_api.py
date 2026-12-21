@@ -660,6 +660,14 @@ def test_blended_path_drops_waypoints_on_the_lines():
     assert len(every.breakpoints) > 3 * len(reference.breakpoints)
     with pytest.raises(ValueError):
         ta.BlendedPath(dense, tolerance=0.01, collinear_tolerance=-1)
+    for bad in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            ta.BlendedPath(dense, tolerance=0.01, duplicate_tolerance=bad)
+    step = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1e-10], [0.0, 1e-10]])
+    deduped = ta.BlendedPath(step, tolerance=0.01, collinear_tolerance=0)
+    assert len(deduped.waypoint_positions) == 4
+    with pytest.raises(ValueError):
+        ta.BlendedPath(step, tolerance=0.01, collinear_tolerance=0, duplicate_tolerance=0)
 
 
 def test_time_at_path_position():
@@ -750,6 +758,10 @@ def test_options_keyword_constructors_equality_and_repr():
     assert b1 == ta.BlendedWaypointsOptions(collinear_tolerance=0.0, lower_bound=[-1.0])
     assert b1 != ta.BlendedWaypointsOptions()
     assert "collinear_tolerance=0" in repr(b1)
+    b2 = ta.BlendedWaypointsOptions(duplicate_tolerance=0.0)
+    assert b2 == ta.BlendedWaypointsOptions(duplicate_tolerance=0.0)
+    assert b2 != ta.BlendedWaypointsOptions()
+    assert "duplicate_tolerance=0" in repr(b2)
 
     bc1 = ta.BoundaryCond(ta.BoundaryCond.Type.Clamped)
     assert bc1 == ta.BoundaryCond("clamped") and bc1 != ta.BoundaryCond("natural")
