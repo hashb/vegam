@@ -3,18 +3,43 @@
  * A diagram is a <div class="vviz" data-viz="NAME"></div> in a page. The data
  * of the diagrams that show computations comes from vegam itself:
  * docs/viz/generate.py writes it to _static/viz-data/<dataset>.js at every
- * build, and this script loads it on the pages that need it. No dependencies.
+ * build, and this script loads it on the pages that need it. Three.js and the
+ * quantized UR5e meshes are lazy-loaded only on pages with 3D diagrams.
  */
 (function () {
   "use strict";
 
   const NS = "http://www.w3.org/2000/svg";
   const SCRIPT = document.currentScript ? document.currentScript.src : "";
+  const VIZ_ROOT = SCRIPT.replace(/vegam-viz\.js(\?.*)?$/, "");
   const DATA_ROOT = SCRIPT.replace(/viz\/vegam-viz\.js(\?.*)?$/, "viz-data/");
-  const MEDIA_ROOT = SCRIPT.replace(/viz\/vegam-viz\.js(\?.*)?$/, "viz-media/");
   const REDUCED = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
   const loading = {};
+  let loading3D = null;
   let uid = 0;
+
+  function loadScript(src) {
+    return new Promise(function (resolve, reject) {
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = resolve;
+      s.onerror = function () { reject(new Error("could not load " + src)); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function load3D() {
+    if (window.VEGAM_VIZ_3D) return Promise.resolve(window.VEGAM_VIZ_3D);
+    if (!loading3D) {
+      loading3D = Promise.all([
+        window.VEGAM_THREE ? Promise.resolve() : loadScript(VIZ_ROOT + "three-bundle.min.js"),
+        window.VEGAM_UR5E_MESHES ? Promise.resolve() : loadScript(VIZ_ROOT + "ur5e-meshes.js"),
+      ])
+        .then(function () { return loadScript(VIZ_ROOT + "vegam-3d.js"); })
+        .then(function () { return window.VEGAM_VIZ_3D; });
+    }
+    return loading3D;
+  }
 
   // ------------------------------------------------------------------ utils
 
@@ -354,93 +379,6 @@
     }, { hold: 0, reducedPos: 0 });
   };
 
-  // A simulation video with plots that follow it. The videos run at D.slow of
-  // real time, so the simulated time is video.currentTime * D.slow. `sources`
-  // are played in turn; render(t, k) draws the plots of source k at time t.
-  function videoPlayer(root, f, o) {
-    const box = H("div", "vviz-video", null);
-    f.svg.parentNode.insertBefore(box, f.svg);
-    const video = H("video", "", box);
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = o.preload || "auto";
-    video.setAttribute("aria-label", o.label || "Simulation video");
-    video.style.aspectRatio = o.aspect || "32 / 9";
-    if (o.maxWidth) video.style.maxWidth = o.maxWidth;
-    let k = 0, playing = false, userPaused = false;
-    const btn = H("button", "", f.controls, "Play");
-    btn.type = "button";
-    const tabs = (o.tabs || []).map(function (name, i) {
-      const b = H("button", "tab", f.controls, name);
-      b.type = "button";
-      b.addEventListener("click", function () { userPaused = true; select(i, true); pause(); });
-      return b;
-    });
-    const range = H("input", "", f.controls);
-    range.type = "range";
-    range.min = 0;
-    range.max = 1000;
-    range.value = 0;
-    range.setAttribute("aria-label", o.rangeLabel || "Time");
-    function draw() {
-      const d = video.duration || 1;
-      range.value = Math.round((video.currentTime / d) * 1000);
-      o.render(video.currentTime * o.slow, k);
-    }
-    function select(i, keep) {
-      k = i;
-      tabs.forEach(function (b, j) { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", j === i ? "true" : "false"); });
-      const src = MEDIA_ROOT + o.sources[i];
-      if (video.getAttribute("src") !== src) video.setAttribute("src", src);
-      else if (!keep) video.currentTime = 0;
-      draw();
-    }
-    function loop() {
-      if (!playing) return;
-      draw();
-      requestAnimationFrame(loop);
-    }
-    function play() {
-      if (playing) return;
-      playing = true;
-      btn.textContent = "Pause";
-      const p = video.play();
-      if (p && p.catch) p.catch(function () { pause(); });
-      requestAnimationFrame(loop);
-    }
-    function pause() {
-      playing = false;
-      btn.textContent = "Play";
-      video.pause();
-      draw();
-    }
-    video.addEventListener("ended", function () {
-      if (!playing) return;
-      setTimeout(function () {
-        if (!playing) return;
-        select((k + 1) % o.sources.length);
-        video.play();
-      }, 700);
-    });
-    video.addEventListener("loadeddata", draw);
-    video.addEventListener("seeked", draw);
-    btn.addEventListener("click", function () {
-      if (playing) { pause(); userPaused = true; } else { userPaused = false; play(); }
-    });
-    range.addEventListener("input", function () {
-      if (playing) { pause(); userPaused = true; }
-      if (video.duration) video.currentTime = (range.value / 1000) * video.duration;
-      draw();
-    });
-    if ("IntersectionObserver" in window) {
-      new IntersectionObserver(function (entries) {
-        if (entries[0].isIntersecting && !userPaused && !REDUCED) play();
-        else if (!entries[0].isIntersecting && playing) pause();
-      }, { threshold: 0.35 }).observe(root);
-    }
-    select(0);
-  }
-
   // Interpolates d[key] at time t of the samples d.t.
   function sampleAt(d, key, t) {
     const xs = d.t, ys = d[key];
@@ -451,9 +389,7 @@
     return lerp(ys[lo], ys[hi], (t - xs[lo]) / (xs[hi] - xs[lo]));
   }
 
-  // Moves a cursor line and one dot per run to time t on a plot. The videos
-  // run on after the last sample (split_screen holds the final frame so the
-  // results can be read), so the cursor stops at the right edge of the plot.
+  // Moves a cursor line and one dot per run to time t on a plot.
   function follow(plot, runs, key) {
     const line = plot.vline(0, "cursor", plot.top);
     const dots = runs.map((r) => S("circle", { class: r.dot, r: 5 }, plot.top));
@@ -488,14 +424,14 @@
     return follow(p, runs, key);
   }
 
-  // The UR5e simulated in MuJoCo, timed by TOPPRA and by TOPPRA3.
-  VIZ.ur5e = function (root, D) {
+  // The UR5e timed by TOPPRA and by TOPPRA3.
+  VIZ.ur5e = function (root, D, V3D) {
     const runs = [
       { name: "TOPPRA", d: D.toppra, cls: "s2", dot: "dot2" },
       { name: "TOPPRA3", d: D.toppra3, cls: "s1", dot: "dot1" },
     ];
     const f = figure(root, {
-      title: "A UR5e in MuJoCo, timed by TOPPRA (acceleration limits) and TOPPRA3 (and jerk limits)",
+      title: "A UR5e timed by TOPPRA (acceleration limits) and TOPPRA3 (and jerk limits)",
       w: 720, h: 200,
       legend: [
         { label: "TOPPRA (" + D.toppra.duration.toFixed(2) + " s)", color: "var(--vz-s2)" },
@@ -509,25 +445,31 @@
       timePlot(f.svg, runs, "qdd", { x: 280, y: 22, w: 180, h: 125, lines: [D.alim, -D.alim], yd: [-D.alim * 1.25, D.alim * 1.25], ylabel: "joint " + J + " acceleration (rad/s²)", fmt: (v) => (+v).toFixed(1) }),
       timePlot(f.svg, runs, "tau", { x: 520, y: 22, w: 190, h: 125, ylabel: "joint " + J + " motor torque (N m)", fmt: (v) => (+v).toFixed(1) }),
     ];
-    videoPlayer(root, f, {
-      slow: D.slow, sources: [D.video], label: "Simulation of the UR5e, TOPPRA on the left, TOPPRA3 on the right",
+    V3D.createPlayer(root, f, {
+      slow: D.slow,
+      scene: D.scene,
+      cases: [{ runs: [
+        { panelLabel: "TOPPRA", anim: D.toppra.anim, duration: D.toppra.duration },
+        { panelLabel: "TOPPRA3", anim: D.toppra3.anim, duration: D.toppra3.duration },
+      ] }],
+      label: "Interactive 3D UR5e simulation, TOPPRA on the left, TOPPRA3 on the right",
       render: function (t) {
         fs.forEach((fn) => fn(t));
         f.caption.innerHTML = "<b>t = " + t.toFixed(2) + " s, half speed.</b> Joint " + J + " (shoulder) accelerates in bang-bang jumps with TOPPRA. TOPPRA3 bounds the jerk, so acceleration and torque ramp, and the motion takes " +
-          (100 * (D.toppra3.duration / D.toppra.duration - 1)).toFixed(0) + "% longer. The torques come from the simulation, with a 5 kg payload.";
+          (100 * (D.toppra3.duration / D.toppra.duration - 1)).toFixed(0) + "% longer. The torques come from the simulation, with a 5 kg payload. Drag to orbit.";
       },
     });
   };
 
-  // The torque limits of JointTorque on a UR5e with weak motors, in MuJoCo.
-  VIZ.torque = function (root, D) {
+  // The torque limits of JointTorque on a UR5e with weak motors.
+  VIZ.torque = function (root, D, V3D) {
     const runs = [
       { name: "without", d: D.without, cls: "s2", dot: "dot2" },
       { name: "with JointTorque", d: D.with, cls: "s1", dot: "dot1" },
     ];
     const L = D.torque_limit, J = D.joint + 1;
     const f = figure(root, {
-      title: "Torque limits on a UR5e in MuJoCo: motors at " + Math.round(100 * D.fraction) + "% of their rated torque, 5 kg payload",
+      title: "Torque limits on a UR5e: motors at " + Math.round(100 * D.fraction) + "% of their rated torque, 5 kg payload",
       w: 720, h: 200,
       legend: [
         { label: "without torque limits (" + D.without.duration.toFixed(2) + " s)", color: "var(--vz-s2)" },
@@ -539,18 +481,24 @@
       timePlot(f.svg, runs, "need", { x: 46, y: 22, w: 300, h: 125, lines: [L, -L], ylabel: "joint " + J + " torque the trajectory needs (N m)", fmt: (v) => (+v).toFixed(1) }),
       timePlot(f.svg, runs, "error", { x: 410, y: 22, w: 300, h: 125, yd: [0, 1.1 * Math.max(D.without.max_error, 1)], ylabel: "distance of the tool from the path (mm)", fmt: (v) => (+v).toFixed(1) }),
     ];
-    videoPlayer(root, f, {
-      slow: D.slow, sources: [D.video], label: "Simulation of the UR5e, without torque limits on the left, with JointTorque on the right",
+    V3D.createPlayer(root, f, {
+      slow: D.slow,
+      scene: D.scene,
+      cases: [{ runs: [
+        { panelLabel: "Without torque limits", anim: D.without.anim, duration: D.without.duration },
+        { panelLabel: "With JointTorque", anim: D.with.anim, duration: D.with.duration },
+      ] }],
+      label: "Interactive 3D UR5e simulation, without torque limits on the left, with JointTorque on the right",
       render: function (t) {
         fs.forEach((fn) => fn(t));
         f.caption.innerHTML = "<b>t = " + t.toFixed(2) + " s, half speed.</b> Planned with velocity and acceleration limits alone, joint " + J + " demands more torque than its motor can deliver (left): in simulation the motors saturate " +
           Math.round(100 * D.without.saturated) + "% of the time and the tool drifts up to " + D.without.max_error.toFixed(0) + " mm off the path. Adding <code>JointTorque</code> keeps commands inside motor limits and holds tracking within " +
-          D.with.max_error.toFixed(1) + " mm, adding only " + Math.round(100 * (D.with.duration / D.without.duration - 1)) + "% to duration.";
+          D.with.max_error.toFixed(1) + " mm, adding only " + Math.round(100 * (D.with.duration / D.without.duration - 1)) + "% to duration. Drag to orbit.";
       },
     });
   };
 
-  VIZ.example = function (root, D) {
+  VIZ.example = function (root, D, V3D) {
     const cases = D.cases, first = cases[0], count = first.plots.length;
     const colors = ["var(--vz-s2)", "var(--vz-s1)"];
     const f = figure(root, {
@@ -569,18 +517,26 @@
       return { group: group, plots: plots };
     });
     let selected = -1;
-    videoPlayer(root, f, {
-      slow: D.slow, sources: cases.map((item) => item.video), preload: "metadata",
+    const isMujoco = D.scene && (D.scene.type === "spill" || D.scene.type === "suction" || D.scene.type === "stack");
+    V3D.createPlayer(root, f, {
+      slow: D.slow,
+      scene: D.scene,
+      particles: D.particles,
+      cases: cases.map(function (item) {
+        return {
+          runs: item.runs.map(function (run) {
+            return { panelLabel: run.label, result: run.result, duration: run.duration, anim: run.anim };
+          }),
+        };
+      }),
       tabs: cases.length > 1 ? cases.map((item) => item.label) : [],
-      aspect: first.runs.length === 1 ? "16 / 9" : "32 / 9",
-      maxWidth: first.runs.length === 1 ? "560px" : null,
-      label: "MuJoCo UR5e simulation: " + first.runs.map((run) => run.label).join(" compared with "),
+      label: (isMujoco ? "MuJoCo UR5e simulation: " : "UR5e simulation: ") + first.runs.map((run) => run.label).join(" compared with "),
       render: function (t, k) {
         if (selected !== k) {
           selected = k;
           panels.forEach((panel, i) => { panel.group.style.display = i === k ? "" : "none"; });
           f.caption.textContent = cases[k].runs.map((run) => run.label + " · " + run.result + " · " +
-            run.duration.toFixed(2) + " s move").join("\n") + "\nPlayback is at half speed.";
+            run.duration.toFixed(2) + " s move").join("\n") + "\nPlayback is at half speed. Drag to orbit.";
         }
         panels[k].plots.forEach((render) => render(t));
       },
@@ -867,12 +823,12 @@
   };
 
   // Blended paths on a UR5e: the tolerance trades path accuracy for time.
-  VIZ.blend = function (root, D) {
+  VIZ.blend = function (root, D, V3D) {
     const C = D.cases;
     const Tmax = Math.max.apply(null, C.map((c) => c.t[c.t.length - 1]));
     const vmax = 1.1 * Math.max.apply(null, C.map((c) => max(c.speed)));
     const f = figure(root, {
-      title: "BlendedPath on a UR5e in MuJoCo: pick, lift, move, place, with three tolerances",
+      title: "BlendedPath on a UR5e: pick, lift, move, place, with three tolerances",
       w: 720, h: 200,
       legend: [
         { label: "tool speed, this tolerance", color: "var(--vz-s1)" },
@@ -886,9 +842,15 @@
     const run = { d: C[0], dot: "dot1" };
     const fn = follow(p, [run], "speed");
     addHover(p, function () { return { xs: run.d.t, series: [{ name: "speed", ys: run.d.speed, dot: "dot1" }] }; }, "t", (v) => (+v).toFixed(3));
-    videoPlayer(root, f, {
-      slow: D.slow, aspect: "16 / 9", maxWidth: "560px", sources: C.map((c) => c.video), tabs: C.map((c) => c.tolerance + " rad"), rangeLabel: "Time",
-      label: "Simulation of the UR5e following a blended path",
+    V3D.createPlayer(root, f, {
+      slow: D.slow,
+      scene: D.scene,
+      cases: C.map(function (c) {
+        return { runs: [{ anim: c.anim, reference: c.reference, duration: c.duration }] };
+      }),
+      tabs: C.map((c) => c.tolerance + " rad"),
+      rangeLabel: "Time",
+      label: "Interactive 3D UR5e following a blended path",
       render: function (t, k) {
         if (k !== k0) {
           k0 = k;
@@ -901,7 +863,7 @@
         f.caption.innerHTML = "<b>tolerance = " + c.tolerance + " rad: " + c.duration.toFixed(2) + " s.</b> " +
           (k === 0
             ? "With a tight tolerance the tool slows down sharply at each corner (the dips in speed)."
-            : "Larger blends cut the corners and keep more speed through them: " + Math.round(100 * (1 - c.duration / C[0].duration)) + "% faster than the tightest tolerance.");
+            : "Larger blends cut the corners and keep more speed through them: " + Math.round(100 * (1 - c.duration / C[0].duration)) + "% faster than the tightest tolerance.") + " Drag to orbit.";
       },
     });
   };
@@ -952,6 +914,7 @@
   };
 
   const DATASET = { ur5e: "ur5e", torque: "torque", phase: "phase", stage: "phase", refine: "refine", enforcement: "enforcement", blend: "blend" };
+  const NEEDS_3D = { ur5e: true, torque: true, blend: true, example: true };
 
   function init(root) {
     const name = root.getAttribute("data-viz");
@@ -960,7 +923,8 @@
     const ds = name === "example" ? "example-" + root.getAttribute("data-example") : DATASET[name];
     if (!ds) { fn(root); return; }
     root.textContent = "Loading the diagram…";
-    load(ds).then(function (data) { fn(root, data); }).catch(function (err) {
+    const ready = NEEDS_3D[name] ? Promise.all([load(ds), load3D()]) : load(ds).then(function (d) { return [d, null]; });
+    ready.then(function ([data, v3d]) { fn(root, data, v3d); }).catch(function (err) {
       root.textContent = "This diagram could not be loaded (" + err.message + ").";
     });
   }

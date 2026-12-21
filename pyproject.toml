@@ -80,8 +80,8 @@ python-version = "3.12"
 [tool.ty.analysis]
 # Optional dependencies of the examples and the docs.
 allowed-unresolved-imports = [
-  "docutils", "docutils.**", "imageio", "imageio.**", "matplotlib", "matplotlib.**", "mujoco",
-  "PIL", "PIL.**", "pinocchio", "ruckig", "sphinx", "sphinx.**", "toppra", "toppra.**",
+  "docutils", "docutils.**", "fast_simplification", "imageio", "imageio.**", "matplotlib", "matplotlib.**",
+  "mujoco", "PIL", "PIL.**", "pinocchio", "ruckig", "sphinx", "sphinx.**", "toppra", "toppra.**", "trimesh",
 ]
 
 [tool.ruff]

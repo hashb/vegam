@@ -8,18 +8,20 @@ on the pages that show the diagram (a script rather than JSON, so that the
 pages also work when opened from disk). docs/conf.py runs it on every build,
 so the diagrams always show what the installed vegam computes.
 
-Robot trajectories are simulated with the UR5e from MuJoCo Menagerie and
-rendered to videos in OUTPUT_DIR/viz-media/. The example programs live in
-examples/.
+Non-contact UR5e scenes are simulated with the pure-NumPy UR5eModel in
+docs/viz/ur5e_model.py and rendered interactively in the browser with Three.js
+(no MuJoCo, EGL, Pillow, or ffmpeg needed). The three multi-body contact scenes
+(spill, suction, stack) are copied from docs/viz/baked/, generated offline by
+docs/viz/bake_mujoco.py.
 """
+
+from __future__ import annotations
 
 import json
 import logging
-import multiprocessing
-import os
+import shutil
 import sys
 import warnings
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -28,34 +30,35 @@ import vegam
 import vegam.algorithm as algo
 import vegam.constraint as constraint
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+BAKED_DIR = HERE / "baked"
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(HERE))
 
 from examples import controller_ticks, one_joint, stop_or_blend  # noqa: E402
-from examples.mujoco_ur5e import (  # noqa: E402
-    heavy_payload,
-    inspection_gate,
-    light_painting,
-    spill,
-    stack,
-    suction,
-    wobbling_probe,
-)
-from examples.mujoco_ur5e.showcase import (  # noqa: E402
-    FPS,
-    Comparison,
-    Run,
-    split_screen,
-    sticker,
-)
-from examples.mujoco_ur5e.showcase import PLAYBACK_SPEED as SLOW  # noqa: E402
-from examples.mujoco_ur5e.ur5e import UR5e, fetch_menagerie, write_video  # noqa: E402
 from examples.stop_or_blend import WAYPOINTS as BLEND_WAYPOINTS  # noqa: E402
 from examples.waypoints import ACCELERATION as ALIM  # noqa: E402
 from examples.waypoints import JERK as JLIM  # noqa: E402
 from examples.waypoints import VELOCITY as VLIM  # noqa: E402
 from examples.waypoints import WAYPOINTS, make_path  # noqa: E402
+from ur5e_model import (  # noqa: E402
+    BLEND_VIEW,
+    FRONT_VIEW,
+    PROBE_LENGTH,
+    PROBE_POS,
+    STOP_OR_BLEND_VIEW,
+    UR5eModel,
+    joint_limits,
+    plan,
+    tabletop_path,
+)
 
 SHOULDER = 1  # the joint shown in the plots: shoulder lift, which carries the most load
+SLOW = 0.5  # playback speed relative to real time
+ANIM_FPS = 30
+TORQUE_FRACTION = 0.45
+BAKED_DATASETS = ("example-spill", "example-suction", "example-stack")
 
 
 def r(a, digits=5):
@@ -73,6 +76,16 @@ def r(a, digits=5):
     return clean(out)
 
 
+def _sample_indices(t: np.ndarray, fps: int = ANIM_FPS) -> np.ndarray:
+    targets = np.arange(0.0, float(t[-1]), 1.0 / fps)
+    idx = np.clip(np.searchsorted(t, targets, side="left"), 0, len(t) - 1)
+    return np.unique(np.append(idx, len(t) - 1))
+
+
+def _view_list(view) -> list:
+    return [list(view[0]), float(view[1]), float(view[2]), float(view[3])]
+
+
 def second_order():
     return [constraint.JointVelocity(VLIM), constraint.JointAcceleration(ALIM)]
 
@@ -82,11 +95,7 @@ def third_order():
 
 
 def stage_rows(path, g, i):
-    """Rows (cu, cx, rhs, end) of `cu u + cx x <= rhs` of stage i, as vegam compiles them.
-
-    TOPP-RA's interpolation discretization: the constraints hold at gridpoint i (end=0)
-    for (u, x) and at gridpoint i + 1 (end=1) for (u, x + 2 delta u).
-    """
+    """Rows (cu, cx, rhs, end) of `cu u + cx x <= rhs` of stage i, as vegam compiles them."""
     delta = g[i + 1] - g[i]
     qs, qss = path([g[i], g[i + 1]], 1), path([g[i], g[i + 1]], 2)
     rows = []
@@ -98,7 +107,6 @@ def stage_rows(path, g, i):
             if abs(qs[end, j]) > 1e-12:
                 rows.append([cu, 1.0, (VLIM[j] / abs(qs[end, j])) ** 2, end])
     rows.append([0.0, -1.0, 0.0, 0])
-    # A joint that does not move on the path (0 <= limit) adds no row.
     rows = [row for row in rows if abs(row[0]) + abs(row[1]) > 1e-12]
     return [[float(v) for v in row] for row in rows]
 
@@ -179,14 +187,12 @@ def refine_data():
             "duration": round(traj.duration, 4),
             "sd": r(np.sqrt(x)),
             "u": r(t / traj.duration, 4),
-            "jerk": r((qddd / JLIM)[:, :3].T, 3),  # the three large joints
+            "jerk": r((qddd / JLIM)[:, :3].T, 3),
             "max_jerk": round(float(np.max(np.abs(qddd / JLIM))), 4),
         }
 
     final = run(50)
     g = final.problem_data.gridpoints
-    # Without SLP iterations, TOPPRA3 returns its TOPP-RA warm start (a separate
-    # TOPPRA solve on the same grid differs from it by about 1%).
     warm = run(0).problem_data
     frames = [frame(g, warm.path_velocities_squared, None, "TOPP-RA warm start")]
     for k in range(1, 51):
@@ -205,7 +211,6 @@ def ratio_curves(traj, n=1500):
     t = np.linspace(0, traj.duration, n)
     _, qd, qdd, _ = traj.eval_derivatives(t)
     s, _, _, _ = traj.eval_path_position(t)
-    # The largest value in each cell of the grid, so that peaks are kept.
     cell = np.clip(np.searchsorted(grid, s), 0, len(grid) - 1)
     out = {"s": r(grid, 4)}
     for name, values in (("v", np.max(np.abs(qd) / VLIM, axis=1)), ("a", np.max(np.abs(qdd) / ALIM, axis=1))):
@@ -226,7 +231,6 @@ def enforcement_data():
             second_order(),
             vegam.PlanOptions(
                 gridpoints=g,
-                # Frame 1 disables checking (max_iterations=0); frames 2..10 run up to `solves` solves.
                 enforcement=vegam.LimitEnforcementOptions(
                     max_iterations=solves if solves > 1 else 0, grid_refinements=0, uniform_slowdown=False
                 ),
@@ -246,53 +250,13 @@ def enforcement_data():
 
 # ------------------------------------------------------------------ the UR5e
 
-MEDIA = Path(".")
 
-
-def tool_trace(robot, path, n=160):
+def tool_trace(robot: UR5eModel, path, n: int = 160):
     lo, hi = np.asarray(path.path_interval).reshape(-1)
-    return [robot.tool_position(q) for q in path(np.linspace(lo, hi, n))]
+    return r([robot.tool_position(q) for q in path(np.linspace(lo, hi, n))], 4)
 
 
-def label(frame, text):
-    """Draw a caption in the top-left corner of a frame."""
-    from PIL import Image, ImageDraw, ImageFont
-
-    image = Image.fromarray(frame)
-    draw = ImageDraw.Draw(image)
-    try:
-        font = ImageFont.load_default(size=22)
-    except TypeError:  # Pillow < 10.1
-        font = ImageFont.load_default()
-    draw.text((16, 12), text, fill=(25, 25, 25), font=font)
-    return np.asarray(image)
-
-
-def render_runs(robot, runs, name, reference=None, markers=(), view=None):
-    """Render simulated runs side by side, at half speed, into MEDIA/<name>.mp4.
-
-    ``runs`` are (caption, samples of UR5e.simulate); the tool trace of each run
-    is drawn as it goes, over the trace of the path (``reference``).
-    """
-    end = max(run["t"][-1] for _, run in runs)
-
-    def frames():
-        for time in np.arange(0, end + 1e-9, SLOW / FPS):
-            row = []
-            for caption, run in runs:
-                k = min(np.searchsorted(run["t"], time), len(run["t"]) - 1)
-                done = run["tool"][: k + 1 : 3].tolist() + [run["tool"][k].tolist()]
-                traces = [(reference, (0.62, 0.62, 0.62, 1)), (done, (0.15, 0.45, 0.85, 1))]
-                image = robot.render(run["q"][k], view=view, traces=traces, markers=markers)
-                row.append(label(image, caption) if caption else image)
-            yield np.hstack(row)
-
-    write_video(MEDIA / f"{name}.mp4", frames(), fps=FPS)
-    print(f"viz media: {name}.mp4")
-    return f"{name}.mp4"
-
-
-def series(run, traj, joint=SHOULDER):
+def series(run: dict, traj, joint: int = SHOULDER) -> dict:
     """Samples of a simulated run for the plots (120 Hz)."""
     t = run["t"]
     out = {"t": r(t, 4), "error": r(1000 * run["error"], 3)}
@@ -305,8 +269,15 @@ def series(run, traj, joint=SHOULDER):
     return out
 
 
-def planned_torque(robot, traj, t, joint=SHOULDER):
-    """The torque the trajectory needs at the times t (inverse dynamics, at rest after its end)."""
+def anim_data(run: dict, with_tool: bool = False) -> dict:
+    idx = _sample_indices(run["t"])
+    out = {"t": r(run["t"][idx], 4), "q": r(run["qfull"][idx], 4)}
+    if with_tool:
+        out["tool"] = r(run["tool"][idx], 4)
+    return out
+
+
+def planned_torque(robot: UR5eModel, traj, t: np.ndarray, joint: int = SHOULDER) -> np.ndarray:
     q, qd, qdd, _ = traj.eval_derivatives(np.minimum(t, traj.duration))
     qd[t > traj.duration] = 0
     qdd[t > traj.duration] = 0
@@ -314,46 +285,60 @@ def planned_torque(robot, traj, t, joint=SHOULDER):
 
 
 def ur5e_data():
-    """The UR5e timed by TOPPRA (acceleration limits) and TOPPRA3 (and jerk limits), simulated."""
-    robot = UR5e()
+    """The UR5e timed by TOPPRA (acceleration limits) and TOPPRA3 (and jerk limits)."""
+    robot = UR5eModel()
     path = make_path()
     reference = tool_trace(robot, path)
-    markers = [(robot.tool_position(q), (0.1, 0.1, 0.1, 1)) for q in WAYPOINTS]
+    markers = [r(robot.tool_position(q), 4) for q in WAYPOINTS]
     out = {
         "slow": SLOW,
         "joint": SHOULDER,
         "torque_limit": float(robot.torque_limit[SHOULDER]),
         "alim": float(ALIM[SHOULDER]),
+        "scene": {
+            "type": "default",
+            "view": _view_list(FRONT_VIEW),
+            "reference": reference,
+            "markers": markers,
+            "trace": True,
+            "toolOffset": [0.0, 0.0, 0.06],
+        },
     }
-    runs = []
-    for name, cons, caption in (("toppra", second_order(), "TOPPRA"), ("toppra3", third_order(), "TOPPRA3")):
+    for name, cons in (("toppra", second_order()), ("toppra3", third_order())):
         result = vegam.plan(path, cons)
         assert result.ok, result.data.message
         traj = result.trajectory
         run = robot.simulate(traj)
-        runs.append((caption, run))
-        out[name] = {"duration": round(traj.duration, 4), **series(run, traj)}
-    out["video"] = render_runs(robot, runs, "ur5e_toppra_vs_toppra3", reference, markers)
-    robot.close()
+        out[name] = {"duration": round(traj.duration, 4), **series(run, traj), "anim": anim_data(run, with_tool=True)}
     return out
 
 
 def torque_data():
-    """Motors limited to 45% of their rated torque: planned without and with JointTorque, simulated."""
-    robot = UR5e(torque_fraction=heavy_payload.TORQUE_FRACTION)
+    """Motors limited to 45% of their rated torque: planned without and with JointTorque."""
+    robot = UR5eModel(torque_fraction=TORQUE_FRACTION)
     path = make_path()
     reference = tool_trace(robot, path)
-    cases = (("without", "Without torque limits"), ("with", "With JointTorque"))
+    baseline = [constraint.JointVelocity(VLIM), constraint.JointAcceleration(np.full(6, 40.0))]
+    plans = (
+        ("without", plan(path, baseline)),
+        ("with", plan(path, [*baseline, constraint.JointTorque(robot.inv_dyn, robot.torque_limit)])),
+    )
     out = {
         "slow": SLOW,
         "joint": SHOULDER,
         "torque_limit": float(robot.torque_limit[SHOULDER]),
-        "fraction": heavy_payload.TORQUE_FRACTION,
+        "fraction": TORQUE_FRACTION,
+        "scene": {
+            "type": "default",
+            "view": _view_list(FRONT_VIEW),
+            "reference": reference,
+            "markers": [],
+            "trace": True,
+            "toolOffset": [0.0, 0.0, 0.06],
+        },
     }
-    runs = []
-    for (name, caption), traj in zip(cases, heavy_payload.compare(robot, path), strict=False):
+    for name, traj in plans:
         run = robot.simulate(traj)
-        runs.append((caption, run))
         saturated = np.any(np.abs(run["demand"]) > robot.torque_limit * (1 + 1e-6), axis=1)
         out[name] = {
             "duration": round(traj.duration, 4),
@@ -361,67 +346,51 @@ def torque_data():
             "saturated": round(float(saturated.mean()), 3),
             **series(run, traj),
             "need": r(planned_torque(robot, traj, run["t"]), 3),
+            "anim": anim_data(run, with_tool=True),
         }
-    out["video"] = render_runs(robot, runs, "ur5e_torque_limits", reference)
-    robot.close()
     return out
-
-
-BLEND_VIEW = ((-0.22, 0.0, 0.24), 1.45, 24, -34)
 
 
 def blend_data():
     """Pick and place along straight lines with rounded corners, for three tolerances."""
-    robot = UR5e()
-    markers = [(robot.tool_position(q), (0.1, 0.1, 0.1, 1)) for q in BLEND_WAYPOINTS]
-    out = {"slow": SLOW, "cases": []}
-    for k, tolerance in enumerate((0.005, 0.05, 0.2)):
+    robot = UR5eModel()
+    markers = [r(robot.tool_position(q), 4) for q in BLEND_WAYPOINTS]
+    out = {
+        "slow": SLOW,
+        "cases": [],
+        "scene": {
+            "type": "default",
+            "view": _view_list(BLEND_VIEW),
+            "markers": markers,
+            "trace": True,
+            "toolOffset": [0.0, 0.0, 0.06],
+        },
+    }
+    for tolerance in (0.005, 0.05, 0.2):
         path = vegam.BlendedPath(BLEND_WAYPOINTS, tolerance)
-        result = vegam.plan(path, third_order())
-        assert result.ok, result.data.message
-        traj = result.trajectory
-        run = robot.simulate(traj)
-        tool = run["tool"]
-        speed = np.linalg.norm(np.gradient(tool, run["t"], axis=0), axis=1)
-        video = render_runs(robot, [("", run)], f"ur5e_blend_{k}", tool_trace(robot, path), markers, BLEND_VIEW)
+        traj = plan(path, third_order())
+        run = robot.simulate_kinematic(traj)
+        speed = np.linalg.norm(np.gradient(run["tool"], run["t"], axis=0), axis=1)
         out["cases"].append(
             {
                 "tolerance": tolerance,
                 "duration": round(traj.duration, 4),
-                "video": video,
                 "t": r(run["t"], 4),
                 "speed": r(speed, 4),
+                "reference": tool_trace(robot, path),
+                "anim": anim_data(run, with_tool=True),
             }
         )
-    robot.close()
     return out
 
 
-def example_case(label, runs, video, plots):
-    series = []
-    keys = ["t", *(plot[0] for plot in plots)]
-    for run in runs:
-        values = {key: r(run.samples[key], 4) for key in keys}
-        series.append({"label": run.label, "result": run.result, "duration": r(run.duration, 4), **values})
-    return {"label": label, "runs": series, "plots": plots, "video": video}
-
-
-def example_data(name, comparisons, plots=None):
-    cases = []
-    for i, comparison in enumerate(comparisons):
-        video = f"example-{name}-{i}.mp4"
-        try:
-            write_video(MEDIA / video, split_screen(comparison), fps=FPS)
-        finally:
-            comparison.robot.close()
-        print(f"viz media: {video}")
-        case_plots = plots or [["value", comparison.measure, comparison.threshold]]
-        cases.append(example_case(comparison.label, comparison.runs, video, case_plots))
-    return {"slow": SLOW, "cases": cases}
+def _example_run(label: str, duration: float, samples: dict, result: str, plot_keys, anim: dict) -> dict:
+    values = {key: r(samples[key], 4) for key in ("t", *plot_keys)}
+    return {"label": label, "result": result, "duration": r(duration, 4), **values, "anim": anim}
 
 
 def one_joint_data():
-    robot = UR5e(payload=0.2)
+    robot = UR5eModel()
     trajectory = one_joint.plan_move()
     start = np.array([-0.6, -1.5, 1.7, -1.75, -1.57, 0.0])
 
@@ -429,109 +398,318 @@ def one_joint_data():
         duration = trajectory.duration
 
         def eval_derivatives(self, t):
-            q, qd, qdd, qddd = (np.pad(v, (0, 5)) for v in trajectory.eval_derivatives(t))
-            return start + q, qd, qdd, qddd
+            t_arr = np.atleast_1d(np.asarray(t, dtype=float))
+            q, qd, qdd, qddd = trajectory.eval_derivatives(t_arr)
+            pad = np.zeros((len(t_arr), 5))
+            q_full = np.hstack([q, pad]) + start
+            qd_full = np.hstack([qd, pad])
+            qdd_full = np.hstack([qdd, pad])
+            qddd_full = np.hstack([qddd, pad])
+            if np.ndim(t) == 0:
+                return q_full[0], qd_full[0], qdd_full[0], qddd_full[0]
+            return q_full, qd_full, qdd_full, qddd_full
 
-    samples = robot.simulate(ArmJoint())
+    samples = robot.simulate_kinematic(ArmJoint())
     t = samples["t"]
     q, qd, qdd, _ = trajectory.eval_derivatives(np.minimum(t, trajectory.duration))
     samples.update(q_scalar=q[:, 0], qd=qd[:, 0], qdd=np.where(t <= trajectory.duration, qdd[:, 0], 0))
-    run = Run("Single-joint move", trajectory.duration, samples, "1.2 rad travelled")
     plots = [["q_scalar", "Position (rad)", None], ["qd", "Velocity (rad/s)", 1.5], ["qdd", "Acceleration (rad/s²)", 4]]
-    return example_data("one_joint", [Comparison(run.label, robot, (run,), "")], plots)
+    run = _example_run(
+        "Single-joint move",
+        trajectory.duration,
+        samples,
+        "1.2 rad travelled",
+        [p[0] for p in plots],
+        anim_data(samples),
+    )
+    return {
+        "slow": SLOW,
+        "cases": [{"label": "Single-joint move", "runs": [run], "plots": plots}],
+        "scene": {"type": "cell", "view": _view_list(FRONT_VIEW), "toolOffset": [0.0, 0.0, 0.06]},
+    }
 
 
 def controller_ticks_data():
-    robot = UR5e(payload=0.2)
+    robot = UR5eModel()
     _, on_time = controller_ticks.plan_move()
     trajectory = on_time.trajectory
     times, _, _, _, _ = trajectory.sample_at_cycle(controller_ticks.CYCLE_TIME)
-    samples = robot.simulate(trajectory)
+    samples = robot.simulate_kinematic(trajectory)
     samples["value"] = np.minimum(samples["t"], trajectory.duration) / trajectory.duration
-    run = Run("250 Hz controller clock", trajectory.duration, samples, f"Arrived on tick {len(times) - 1}")
-
-    def clock(image, run, index):
-        tick = min(np.searchsorted(times, run.samples["t"][index], side="right") - 1, len(times) - 1)
-        sticker(image, f"Tick {tick} / {len(times) - 1}", robot.width - 147, 12)
-
-    return example_data(
-        "controller_ticks", [Comparison(run.label, robot, (run,), "Elapsed move fraction", inset=clock)]
+    plots = [["value", "Elapsed move fraction", None]]
+    run = _example_run(
+        "250 Hz controller clock",
+        trajectory.duration,
+        samples,
+        f"Arrived on tick {len(times) - 1}",
+        ["value"],
+        anim_data(samples),
     )
+    return {
+        "slow": SLOW,
+        "cases": [{"label": "250 Hz controller clock", "runs": [run], "plots": plots}],
+        "scene": {
+            "type": "cell",
+            "view": _view_list(FRONT_VIEW),
+            "toolOffset": [0.0, 0.0, 0.06],
+            "cycleTime": float(controller_ticks.CYCLE_TIME),
+            "totalTicks": int(len(times) - 1),
+        },
+    }
 
 
 def stop_or_blend_data():
-    robot = UR5e(payload=0.2)
+    robot = UR5eModel()
     segments, path, blended = stop_or_blend.compare()
     boundaries = np.r_[0.0, np.cumsum([segment.duration for segment in segments])]
 
     class Stops:
-        duration = boundaries[-1]
+        duration = float(boundaries[-1])
 
         def eval_derivatives(self, t):
-            i = min(np.searchsorted(boundaries, t, side="right") - 1, len(segments) - 1)
-            return segments[i].eval_derivatives(t - boundaries[i])
+            t_arr = np.atleast_1d(np.asarray(t, dtype=float))
+            qs = np.empty((len(t_arr), 6))
+            qds = np.empty_like(qs)
+            qdds = np.empty_like(qs)
+            qddds = np.empty_like(qs)
+            for k, tk in enumerate(t_arr):
+                i = min(int(np.searchsorted(boundaries, tk, side="right")) - 1, len(segments) - 1)
+                q, qd, qdd, qddd = segments[i].eval_derivatives(float(tk - boundaries[i]))
+                qs[k], qds[k], qdds[k], qddds[k] = q, qd, qdd, qddd
+            if np.ndim(t) == 0:
+                return qs[0], qds[0], qdds[0], qddds[0]
+            return qs, qds, qdds, qddds
 
     runs = []
     for title, traj in (("Stop at waypoints", Stops()), ("Blend between waypoints", blended)):
-        samples = robot.simulate(traj)
+        samples = robot.simulate_kinematic(traj)
         samples["value"] = np.linalg.norm(np.gradient(samples["tool"], samples["t"], axis=0), axis=1)
-        runs.append(Run(title, traj.duration, samples, f"{traj.duration:.2f} s total"))
-    by_waypoint = [robot.tool_position(q) for q in path.waypoints]
-    markers = [(p, (0.18, 0.27, 0.31, 1)) for p in by_waypoint]
-    video = render_runs(robot, [(run.label, run.samples) for run in runs], "example-stop_or_blend-0",
-                        reference=by_waypoint, markers=markers, view=((-0.28, 0, 0.22), 1.6, 12, -74))  # fmt: skip
-    robot.close()
-    case = example_case("Stop or blend at a waypoint", runs, video, [["value", "Tool speed (m/s)", None]])
-    return {"slow": SLOW, "cases": [case]}
+        runs.append(
+            _example_run(
+                title,
+                traj.duration,
+                samples,
+                f"{traj.duration:.2f} s total",
+                ["value"],
+                anim_data(samples, with_tool=True),
+            )
+        )
+    by_waypoint = [r(robot.tool_position(q), 4) for q in path.waypoints]
+    return {
+        "slow": SLOW,
+        "cases": [
+            {
+                "label": "Stop or blend at a waypoint",
+                "runs": runs,
+                "plots": [["value", "Tool speed (m/s)", None]],
+            }
+        ],
+        "scene": {
+            "type": "cell",
+            "view": _view_list(STOP_OR_BLEND_VIEW),
+            "reference": by_waypoint,
+            "markers": by_waypoint,
+            "trace": True,
+            "toolOffset": [0.0, 0.0, 0.06],
+        },
+    }
 
 
-# Ordered roughly heaviest-first so parallel workers finish together.
+def inspection_gate_data():
+    """Path-varying tool speed limit for camera motion blur."""
+    zone = (0.44, 0.56)
+    speed = 0.08
+    full_speed = 2.5
+    ramp = 0.02
+    exposure = 0.048
+    part_offset = [0.14, 0.0, 0.082]  # TOOL + [0.14, 0.0, 0.022]
+    pattern = ("1110101", "1011010", "1110011", "0011110", "1100111", "0100101", "1010110")
+
+    robot = UR5eModel()
+    path = tabletop_path([(-0.82, -1.5, 1.7), (0, -1.5, 1.7), (0.9, -1.5, 1.7)])
+
+    def cap(s):
+        distance = max(zone[0] - s, s - zone[1], 0.0)
+        return speed + (full_speed - speed) * min(distance / ramp, 1.0)
+
+    gate = constraint.ToolVelocityNorm(robot.tool_velocity, cap, axes="x y z")
+    baseline = joint_limits()
+    runs = []
+    for label, traj in zip(
+        ("Joint limits", "Local tool speed cap"),
+        (plan(path, baseline), plan(path, [*baseline, gate])),
+        strict=False,
+    ):
+        samples = robot.simulate_kinematic(traj)
+        t = samples["t"]
+        samples["value"] = np.linalg.norm(np.gradient(samples["tool"], t, axis=0), axis=1)
+        center = float(traj.time_at_path_position(0.5))
+        endpoints = [np.interp([center - exposure / 2, center + exposure / 2], t, col) for col in samples["tool"].T]
+        smear = 1000 * np.linalg.norm(np.diff(endpoints, axis=1))
+        exposures = np.linspace(center - exposure / 2, center + exposure / 2, 15)
+        exposure_poses = np.column_stack([np.interp(exposures, t, q) for q in samples["q"].T])
+        anim = anim_data(samples)
+        anim["exposurePoses"] = r(exposure_poses, 4)
+        anim["captureTime"] = round(center + exposure / 2, 4)
+        runs.append(_example_run(label, traj.duration, samples, f"{smear:.1f} mm during exposure", ["value"], anim))
+    return {
+        "slow": SLOW,
+        "cases": [{"label": "The Inspection Gate", "runs": runs, "plots": [["value", "Tool speed (m/s)", speed]]}],
+        "scene": {
+            "type": "inspection_gate",
+            "view": _view_list(FRONT_VIEW),
+            "partOffset": part_offset,
+            "pattern": list(pattern),
+            "inspectionPos": [-0.514, 0.006, 0.63],
+            "inspectionFovy": 18.0,
+            "toolOffset": [0.0, 0.0, 0.06],
+        },
+    }
+
+
+def light_painting_data():
+    """Paint with light: constant tool speed produces an even spirograph exposure."""
+    speed = 0.4
+    center = np.array([-0.62, 0.0, 0.5])
+    size = 0.21
+    pen = 0.09
+    seed = np.array([0.0, -1.2, 1.2, 0.0, 1.57, 0.0])
+    view = (center + [0.1, 0, -0.03], 0.85, 0, -4)
+
+    robot = UR5eModel(tool_offset=(0.0, 0.0, pen - 0.06))
+    t_param = np.linspace(0, 6 * np.pi, 600)
+    u = 2 * np.cos(t_param) + 1.4 * np.cos(2 * t_param / 3)
+    v = 2 * np.sin(t_param) - 1.4 * np.sin(2 * t_param / 3)
+    scale = size / np.max(np.hypot(u, v))
+    points = center + scale * np.column_stack((np.zeros(len(t_param)), u, v))
+    q0 = robot.inverse_kinematics(points[:1], seed)[0]
+    q_ik = robot.inverse_kinematics(points, q0)
+    length = np.r_[0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+    path = vegam.SplineInterpolator(q_ik, length / length[-1], bc_type="clamped")
+
+    baseline = [*joint_limits(), constraint.JointJerk(np.full(6, 150.0))]
+    even = constraint.ToolVelocityNorm(robot.tool_velocity, speed, axes="x y z")
+    runs = []
+    for label, traj in zip(
+        ("Joint limits", "With a tool speed limit"),
+        (plan(path, baseline), plan(path, [*baseline, even])),
+        strict=False,
+    ):
+        samples = robot.simulate_kinematic(traj, hold=0.6)
+        t, tool = samples["t"], samples["tool"]
+        samples["value"] = np.linalg.norm(np.gradient(tool, t, axis=0), axis=1)
+        drawing = samples["value"][(t > 0.15 * traj.duration) & (t < 0.85 * traj.duration)]
+        low, high = np.percentile(drawing, [5, 95])
+        moving = t <= traj.duration + 1e-9
+        spacing = np.linalg.norm(np.diff(tool[moving], axis=0), axis=1)
+        light = np.diff(t[moving]) * speed / np.maximum(spacing, 1e-6)
+        glow = np.clip(0.7 * light**1.5, 0.04, 1.0)
+        anim = anim_data(samples)
+        # Keep stroke geometry at full 120 Hz for a crisp hypotrochoid ribbon.
+        anim["strokeT"] = r(t[moving], 4)
+        anim["strokePts"] = r(tool[moving], 4)
+        anim["strokeGlow"] = r(glow, 3)
+        runs.append(
+            _example_run(label, traj.duration, samples, f"Tool speed {low:.2f} to {high:.2f} m/s", ["value"], anim)
+        )
+    return {
+        "slow": SLOW,
+        "cases": [{"label": "Paint with Light", "runs": runs, "plots": [["value", "Tool speed (m/s)", speed]]}],
+        "scene": {
+            "type": "light_painting",
+            "view": _view_list(view),
+            "dark": True,
+            "pen": pen,
+            "toolOffset": [0.0, 0.0, pen - 0.06],
+        },
+    }
+
+
+def wobbling_probe_data():
+    """Reduce spring-hinged probe ringing with a Cartesian jerk bound."""
+    tolerance = 0.003
+    jerk_limit = 8.0
+    robot = UR5eModel(probe=True)
+    path = tabletop_path([(-0.82, -1.8, 1.55), (-0.14, -1.8, 1.55), (0.86, -1.8, 1.55)])
+    target = robot.tool_position(path(1.0)) - [0, 0, PROBE_LENGTH + 0.015]
+
+    def error(model: UR5eModel, q: np.ndarray, _qd: np.ndarray):
+        tool_p, tool_r = model.tool_pose(q)
+        nominal = tool_p + tool_r[:, 2] * (PROBE_LENGTH + 0.015)
+        tip = model.probe_tip_position(q)
+        return 1000.0 * np.array([np.linalg.norm(tip - target), np.linalg.norm(tip - nominal)])
+
+    baseline = joint_limits()
+    bound = constraint.ToolJerkNorm(robot.tool_jerk, jerk_limit, axes="x y z")
+    runs = []
+    for label, traj in zip(
+        ("Joint limits", "With tool jerk cap"),
+        (plan(path, baseline), plan(path, [*baseline, bound])),
+        strict=False,
+    ):
+        samples = robot.simulate(traj, hold=1.8, measure=error)
+        target_error, samples["value"] = samples["value"].T
+        invalid = np.flatnonzero(target_error > 1000.0 * tolerance)
+        last = int(invalid[-1]) + 1 if len(invalid) else 0
+        settled = max(traj.duration, float(samples["t"][last])) if last < len(samples["t"]) else None
+        result = f"Ready at {settled:.2f} s" if settled is not None else "Still settling"
+        anim = anim_data(samples)
+        anim["insetStart"] = round(traj.duration - 0.12, 4)
+        runs.append(_example_run(label, traj.duration, samples, result, ["value"], anim))
+    return {
+        "slow": SLOW,
+        "cases": [{"label": "The Wobbling Probe", "runs": runs, "plots": [["value", "Tip deflection (mm)", None]]}],
+        "scene": {
+            "type": "wobbling_probe",
+            "view": _view_list(FRONT_VIEW),
+            "inset": "wobbling_probe",
+            "probePos": PROBE_POS.tolist(),
+            "probeLength": PROBE_LENGTH,
+            "target": r(target, 5),
+            "toolOffset": [0.0, 0.0, 0.06],
+        },
+    }
+
+
 DATASETS = {
-    "example-light_painting": lambda: example_data("light_painting", light_painting.build()),
-    "example-spill": lambda: example_data("spill", spill.build()),
-    "example-suction": lambda: example_data("suction", suction.build()),
-    "example-stack": lambda: example_data("stack", stack.build()),
-    "blend": blend_data,
-    "ur5e": ur5e_data,
-    "torque": torque_data,
-    "example-inspection_gate": lambda: example_data("inspection_gate", inspection_gate.build()),
-    "example-wobbling_probe": lambda: example_data("wobbling_probe", wobbling_probe.build()),
-    "example-stop_or_blend": stop_or_blend_data,
-    "example-one_joint": one_joint_data,
-    "example-controller_ticks": controller_ticks_data,
     "phase": phase_data,
     "refine": refine_data,
     "enforcement": enforcement_data,
+    "ur5e": ur5e_data,
+    "torque": torque_data,
+    "blend": blend_data,
+    "example-one_joint": one_joint_data,
+    "example-controller_ticks": controller_ticks_data,
+    "example-stop_or_blend": stop_or_blend_data,
+    "example-inspection_gate": inspection_gate_data,
+    "example-light_painting": light_painting_data,
+    "example-wobbling_probe": wobbling_probe_data,
 }
 
 
-def _build_dataset(name, output):
-    global MEDIA
-    logging.getLogger("vegam").setLevel(logging.ERROR)  # expected failures of the partial runs
-    MEDIA = Path(output) / "viz-media"
-    directory = Path(output) / "viz-data"
-    payload = json.dumps(DATASETS[name](), separators=(",", ":"), allow_nan=False)
-    script = f"(window.VEGAM_VIZ_DATA=window.VEGAM_VIZ_DATA||{{}})[{json.dumps(name)}]={payload};\n"
-    (directory / f"{name}.js").write_text(script)
-    return name, len(script) // 1024
+def main(output: str) -> None:
+    logging.getLogger("vegam").setLevel(logging.ERROR)  # expected failures of partial runs
+    out_root = Path(output)
+    directory = out_root / "viz-data"
+    directory.mkdir(parents=True, exist_ok=True)
+    # Remove any legacy viz-media directory left over from older builds.
+    legacy_media = out_root / "viz-media"
+    if legacy_media.exists():
+        shutil.rmtree(legacy_media)
 
+    for name, builder in DATASETS.items():
+        payload = json.dumps(builder(), separators=(",", ":"), allow_nan=False)
+        script = f"(window.VEGAM_VIZ_DATA=window.VEGAM_VIZ_DATA||{{}})[{json.dumps(name)}]={payload};\n"
+        (directory / f"{name}.js").write_text(script)
+        print(f"viz data: {name}.js ({len(script) // 1024} KiB)", flush=True)
 
-def main(output):
-    (Path(output) / "viz-media").mkdir(parents=True, exist_ok=True)
-    (Path(output) / "viz-data").mkdir(parents=True, exist_ok=True)
-    fetch_menagerie()
-    workers = min(os.cpu_count() or 1, 4)
-    if workers <= 1:
-        for name in DATASETS:
-            _, size = _build_dataset(name, output)
-            print(f"viz data: {name}.js ({size} KiB)", flush=True)
-        return
-    ctx = multiprocessing.get_context("spawn")
-    with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as pool:
-        futures = [pool.submit(_build_dataset, name, str(output)) for name in DATASETS]
-        for future in as_completed(futures):
-            name, size = future.result()
-            print(f"viz data: {name}.js ({size} KiB)", flush=True)
+    for name in BAKED_DATASETS:
+        src = BAKED_DIR / f"{name}.js"
+        dst = directory / f"{name}.js"
+        if not src.exists():
+            raise FileNotFoundError(f"Missing baked dataset {src}; run python docs/viz/bake_mujoco.py")
+        shutil.copyfile(src, dst)
+        print(f"viz data (baked): {name}.js ({dst.stat().st_size // 1024} KiB)", flush=True)
 
 
 if __name__ == "__main__":

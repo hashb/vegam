@@ -5,6 +5,8 @@ Changelog for package vegam
 0.0.3 (2026-12-21)
 ------------------
 
+* Replace MuJoCo docs video rendering with an interactive Three.js 3D viewer,
+  dropping MuJoCo/EGL from docs builds.
 * Add dedicated ``plan()`` defaults (``vegam::defaultPlanOptions()`` in C++,
   ``vegam.default_plan_options()`` in Python, ``PlanOptions::for_plan()`` in
   Rust, and ``plan()`` in WebAssembly) tuned for fast, reliable out-of-the-box
