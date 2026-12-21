@@ -6,8 +6,8 @@ name: Debian packages
 # - with "Release version" set (on main): checks that every version number
 #   matches it, that CI passed on this commit, and that the tag does not exist
 #   or is on this commit. Only then does it push the tag v<version> (unless
-#   wheels.yml or rust.yml already did) and upload the .deb files to the GitHub
-#   Release v<version> (creating it if needed);
+#   wheels.yml or rust.yml already did) and upload the .deb files to the draft
+#   GitHub Release v<version> (creating the draft if needed);
 # - otherwise only builds and tests them.
 # Python wheels are published by wheels.yml and the Rust crate by rust.yml; all
 # three use release-checks.yml and release-tag.yml. Pushing a tag does not
@@ -89,9 +89,13 @@ jobs:
     secrets: inherit
 
   publish:
-    name: Publish to GitHub Release
+    name: Upload to draft GitHub Release
     needs: [deb, tag]
     runs-on: ubuntu-latest
+    # Serialize with wheels.yml so both workflows never race to create duplicate drafts.
+    concurrency:
+      group: github-release-${{ inputs.release }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -102,7 +106,7 @@ jobs:
           path: dist
           merge-multiple: true
       - run: ls -l dist
-      - name: Upload .deb packages to GitHub Release
+      - name: Upload .deb packages to draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ inputs.release }}
