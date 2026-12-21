@@ -7,10 +7,12 @@ Forthcoming
 
 * Improve ``TOPPRA3`` default gridpoint selection by removing the 400-interval
   density floor on multi-knot splines, allocating intervals per segment from
-  intrinsic turning, length share, and localized blend detection, and skipping
-  redundant ``C3`` interior spline knots while preserving ``C0``/``C1``
-  derivative jumps, ``q'''`` discontinuities, and blended-path switching
-  resolution for second-order ``TOPPRA``.
+  intrinsic turning, length share, and localized blend detection, using a
+  robust active-length reference speed and discontinuity-graded breakpoint
+  spacing so closely spaced waypoints stay well-resolved without inflating the
+  per-segment cap, and skipping redundant ``C3`` interior spline knots while
+  preserving ``C0``/``C1`` derivative jumps, ``q'''`` discontinuities, and
+  blended-path switching resolution for second-order ``TOPPRA``.
 
 0.0.3 (2026-12-21)
 ------------------

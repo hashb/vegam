@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 
 namespace vegam {
@@ -20,6 +21,10 @@ constexpr value_type kStraightPolyTol = 1e-9;
 constexpr value_type kMinBlendIntervals = 8.0;
 constexpr value_type kJerkJumpErrorTol = 1e-4;
 constexpr value_type kTurnScaleFraction = 2.0 / 3.0;
+constexpr value_type kRefSpeedQuantile = 0.90;
+constexpr value_type kActiveSpeedFraction = 1e-3;
+constexpr value_type kJumpGradingFactor = 0.5;
+constexpr value_type kMinJumpGradeFraction = 5e-4;
 
 struct GridCountProfile {
   std::vector<value_type> positions;
@@ -35,6 +40,7 @@ struct PolyAnalysis {
   std::vector<char> isBlend;  // curved segment adjacent to a straight segment
   std::vector<char> hasDerivJump;
   value_type peakDqMax = 0.0;
+  value_type refDqMax = 0.0;
   std::vector<value_type> ddqJumpMax;
   std::vector<value_type> dddqJumpMax;
 };
@@ -63,14 +69,74 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
   const value_type moving = vegam::detail::kNegligibleMotion * pa.peakDqMax;
   const value_type qSpan = std::max<value_type>(pa.peakDqMax * length, 1e-12);
 
+  std::vector<Vector> segPeak(segments, Vector::Zero(pp.dof()));
+  for (std::size_t i = 0; i < segments; ++i) {
+    for (int k = 0; k <= kTurnSamples; ++k)
+      segPeak[i] = segPeak[i].cwiseMax(dq[kTurnSamples * i + k].cwiseAbs());
+  }
+
+  // Robust per-joint reference speed: length-weighted quantile over active
+  // sub-intervals so a localized Runge spike from closely spaced waypoints
+  // cannot deflate turning estimates elsewhere, while joints that move only
+  // briefly keep their true active speed scale.
+  Vector ref = Vector::Zero(pp.dof());
+  const std::size_t numSub = kTurnSamples * segments;
+  std::vector<std::pair<value_type, value_type>> active;
+  active.reserve(numSub);
+  for (Eigen::Index j = 0; j < peak.size(); ++j) {
+    value_type weightedSum = 0.0;
+    for (std::size_t i = 0; i < segments; ++i) {
+      const value_type w = (pa.breaks[i + 1] - pa.breaks[i]) / kTurnSamples;
+      for (int k = 0; k < kTurnSamples; ++k) {
+        const std::size_t idx = kTurnSamples * i + k;
+        const value_type v = 0.5 * (std::abs(dq[idx][j]) + std::abs(dq[idx + 1][j]));
+        weightedSum += w * v;
+      }
+    }
+    const value_type meanSpeed = length > 0 ? weightedSum / length : 0.0;
+    const value_type activeFloor = kActiveSpeedFraction * meanSpeed;
+    active.clear();
+    value_type activeWeight = 0.0;
+    for (std::size_t i = 0; i < segments; ++i) {
+      const value_type w = (pa.breaks[i + 1] - pa.breaks[i]) / kTurnSamples;
+      for (int k = 0; k < kTurnSamples; ++k) {
+        const std::size_t idx = kTurnSamples * i + k;
+        const value_type v = 0.5 * (std::abs(dq[idx][j]) + std::abs(dq[idx + 1][j]));
+        if (v > activeFloor) {
+          active.emplace_back(v, w);
+          activeWeight += w;
+        }
+      }
+    }
+    if (active.empty() || activeWeight <= 0.0) {
+      ref[j] = peak[j];
+    } else {
+      std::sort(active.begin(), active.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+      const value_type target = kRefSpeedQuantile * activeWeight;
+      value_type acc = 0.0;
+      ref[j] = active.back().first;
+      for (const auto& [v, w] : active) {
+        acc += w;
+        if (acc >= target) {
+          ref[j] = v;
+          break;
+        }
+      }
+    }
+  }
+  pa.refDqMax = ref.maxCoeff();
+
   pa.turn.assign(segments, 0.0);
   pa.isCurved.assign(segments, 0);
   for (std::size_t i = 0; i < segments; ++i) {
     Vector change = Vector::Zero(pp.dof());
     for (int k = 0; k < kTurnSamples; ++k)
       change += (dq[kTurnSamples * i + k + 1] - dq[kTurnSamples * i + k]).cwiseAbs();
-    for (Eigen::Index j = 0; j < peak.size(); ++j)
-      if (peak[j] > moving) pa.turn[i] = std::max(pa.turn[i], change[j] / peak[j]);
+    for (Eigen::Index j = 0; j < peak.size(); ++j) {
+      const value_type denom = std::max(segPeak[i][j], ref[j]);
+      if (denom > moving) pa.turn[i] = std::max(pa.turn[i], change[j] / denom);
+    }
     if (!std::isfinite(pa.turn[i])) pa.turn[i] = 0;
 
     bool curved = pa.turn[i] > kTurnNoiseFloor;
@@ -105,8 +171,10 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
     pp.evalInto(sR, 1, dqR);
     for (std::size_t i = 1; i < segments; ++i) {
       value_type jump = 0;
-      for (Eigen::Index j = 0; j < peak.size(); ++j)
-        if (peak[j] > moving) jump = std::max(jump, std::abs(dqL[i][j] - dqR[i - 1][j]) / peak[j]);
+      for (Eigen::Index j = 0; j < peak.size(); ++j) {
+        const value_type denom = std::max({segPeak[i - 1][j], segPeak[i][j], ref[j]});
+        if (denom > moving) jump = std::max(jump, std::abs(dqL[i][j] - dqR[i - 1][j]) / denom);
+      }
       if (std::isfinite(jump) && jump > kTurnNoiseFloor) {
         pa.hasDerivJump[i] = 1;
         pa.turn[i - 1] += jump;
@@ -198,7 +266,20 @@ GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bo
   for (std::size_t i = 0; i < segments; ++i) h[i] = (breaks[i + 1] - breaks[i]) / intervals[i];
   H[0] = h[0];
   H[segments] = h[segments - 1];
-  for (std::size_t i = 1; i < segments; ++i) H[i] = std::min(h[i - 1], h[i]);
+  const value_type minJumpH = kMinJumpGradeFraction * length;
+  for (std::size_t i = 1; i < segments; ++i) {
+    H[i] = std::min(h[i - 1], h[i]);
+    if (pa.refDqMax > 0) {
+      if (pa.dddqJumpMax[i] > 0) {
+        const value_type hJump = kJumpGradingFactor * std::sqrt(pa.refDqMax / pa.dddqJumpMax[i]);
+        H[i] = std::min(H[i], std::max(hJump, minJumpH));
+      }
+      if (pa.ddqJumpMax[i] > 0) {
+        const value_type hJump = kJumpGradingFactor * (pa.refDqMax / pa.ddqJumpMax[i]);
+        H[i] = std::min(H[i], std::max(hJump, minJumpH));
+      }
+    }
+  }
   const value_type g = kGridGrading;
   for (std::size_t i = 0; i < segments; ++i)
     H[i + 1] = std::min(H[i + 1], H[i] + g * (breaks[i + 1] - breaks[i]));
@@ -243,13 +324,17 @@ GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bo
     if (!required) {
       if (pa.isCurved[i] != pa.isCurved[i + 1] || pa.hasDerivJump[i + 1]) {
         required = true;
-      } else if (pa.peakDqMax > 0) {
+      } else if (pa.refDqMax > 0) {
         const value_type hLoc = std::max(h[i], h[i + 1]);
-        required = pa.ddqJumpMax[i + 1] * hLoc > kJerkJumpErrorTol * pa.peakDqMax ||
-                   pa.dddqJumpMax[i + 1] * hLoc * hLoc > kJerkJumpErrorTol * pa.peakDqMax;
+        required = pa.ddqJumpMax[i + 1] * hLoc > kJerkJumpErrorTol * pa.refDqMax ||
+                   pa.dddqJumpMax[i + 1] * hLoc * hLoc > kJerkJumpErrorTol * pa.refDqMax;
       }
     }
     profile.anchorRequired.push_back(required);
+  }
+  if (!profile.count.empty() && profile.count.back() > maxIntervals) {
+    const value_type scale = static_cast<value_type>(maxIntervals) / profile.count.back();
+    for (value_type& c : profile.count) c *= scale;
   }
   return profile;
 }
@@ -407,13 +492,14 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
         for (std::size_t k = 1; k + 1 < nInt; ++k) {
           while (bi < breaks.size() && breaks[bi] < pa.breaks[k]) ++bi;
           if (bi >= breaks.size()) break;
-          if (pa.isCurved[k - 1] != pa.isCurved[k]) {
+          if (pa.isCurved[k - 1] != pa.isCurved[k] || pa.hasDerivJump[k]) {
             keepBreak[bi] = 1;
-          } else if (pa.peakDqMax > 0) {
+          } else if (pa.refDqMax > 0) {
             const auto it = std::lower_bound(g.data(), g.data() + g.size(), pa.breaks[k]);
             const Eigen::Index idx = std::clamp<Eigen::Index>(it - g.data(), 1, g.size() - 1);
             const value_type hLoc = g[idx] - g[idx - 1];
-            if (pa.dddqJumpMax[k] * hLoc * hLoc > kJerkJumpErrorTol * pa.peakDqMax)
+            if (pa.ddqJumpMax[k] * hLoc > kJerkJumpErrorTol * pa.refDqMax ||
+                pa.dddqJumpMax[k] * hLoc * hLoc > kJerkJumpErrorTol * pa.refDqMax)
               keepBreak[bi] = 1;
           }
         }

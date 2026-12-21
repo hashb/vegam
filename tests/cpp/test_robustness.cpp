@@ -648,6 +648,82 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
     EXPECT_LT(compact.makeParameterizer()->duration() / dense.makeParameterizer()->duration() - 1.0,
               0.01);
   }
+  // Random 6-DOF splines with close-waypoint pairs (1e-3 jitter, both
+  // chord-length parameterized and irregular s-knots) avoid peak poisoning and
+  // ungraded discontinuity jumps, matching a dense 400-interval solve closely
+  // while remaining invariant under path-parameter scaling.
+  {
+    std::minstd_rand rng(2026);
+    auto randUnit = [&]() {
+      return (rng() - rng.min()) / static_cast<double>(rng.max() - rng.min());
+    };
+    auto randVec = [&](int dof, double scale) {
+      Vector q(dof);
+      for (int d = 0; d < dof; ++d) q[d] = scale * (2.0 * randUnit() - 1.0);
+      return q;
+    };
+    auto buildSpline = [](const Vectors& w, const std::vector<value_type>& s) {
+      const Vector S = Eigen::Map<const Vector>(s.data(), static_cast<Eigen::Index>(s.size()));
+      return PiecewisePolyPath::cubicSpline(w, S, {BoundaryCond::Clamped, BoundaryCond::Clamped});
+    };
+    const Vector v = Vector::Constant(6, 2.0), a = Vector::Constant(6, 10.0),
+                 j = Vector::Constant(6, 50.0);
+    std::vector<double> overheads;
+    overheads.reserve(20);
+    GeometricPathPtr scaleUnit, scale2000;
+    for (int caseIdx = 0; caseIdx < 20; ++caseIdx) {
+      const bool irregularS = (caseIdx >= 10);
+      Vectors w;
+      std::vector<value_type> s;
+      if (!irregularS) {
+        for (int i = 0; i < 10; ++i) w.push_back(randVec(6, 1.5));
+        for (int c = 0; c < 2; ++c) {
+          const std::size_t idx = rng() % w.size();
+          w.insert(w.begin() + static_cast<std::ptrdiff_t>(idx + 1), w[idx] + randVec(6, 1e-3));
+        }
+        s.resize(w.size(), 0.0);
+        for (std::size_t i = 1; i < w.size(); ++i)
+          s[i] = s[i - 1] + std::max(1e-12, (w[i] - w[i - 1]).norm());
+        const double total = s.back();
+        for (value_type& si : s) si /= total;
+      } else {
+        for (int i = 0; i < 10; ++i) s.push_back(i / 9.0);
+        for (int c = 0; c < 2; ++c) {
+          const std::size_t idx = 1 + (rng() % (s.size() - 2));
+          s.insert(s.begin() + static_cast<std::ptrdiff_t>(idx + 1),
+                   s[idx] + 1e-3 * (0.5 + randUnit()));
+        }
+        std::sort(s.begin(), s.end());
+        for (std::size_t i = 0; i < s.size(); ++i) w.push_back(randVec(6, 1.5));
+      }
+      const GeometricPathPtr path = buildSpline(w, s);
+      if (caseIdx == 0) {
+        scaleUnit = path;
+        std::vector<value_type> sScaled = s;
+        for (value_type& si : sScaled) si *= 2000.0;
+        scale2000 = buildSpline(w, sScaled);
+      }
+      algorithm::TOPPRA3 def(path, limits(v, a, j));
+      algorithm::TOPPRA3 dense(path, limits(v, a, j), withIntervals(400));
+      EXPECT_EQ(def.computePathParameterization(), ReturnCode::OK);
+      EXPECT_EQ(dense.computePathParameterization(), ReturnCode::OK);
+      EXPECT_TRUE(def.parameterizationData().limits_satisfied);
+      EXPECT_LE(worstRatio(*def.makeParameterizer(), v, a, j), 1.001);
+      overheads.push_back(
+          def.makeParameterizer()->duration() / dense.makeParameterizer()->duration() - 1.0);
+    }
+    std::sort(overheads.begin(), overheads.end());
+    const double med = overheads[overheads.size() / 2];
+    const double maxOh = overheads.back();
+    EXPECT_LT(med, 0.01);
+    EXPECT_LT(maxOh, 0.05);
+    const Vector g1 = TOPPRA3::proposeGridpoints(*scaleUnit);
+    const Vector g2000 = TOPPRA3::proposeGridpoints(*scale2000);
+    EXPECT_EQ(g2000.size(), g1.size());
+    EXPECT_LT((g2000 / 2000.0 - g1).cwiseAbs().maxCoeff(), 1e-12);
+    std::cout << "    close-waypoint 1e-3 jitter (20 paths): median " << 100.0 * med << "%, max "
+              << 100.0 * maxOh << "% vs 400-interval dense\n";
+  }
   // A path that is not piecewise polynomial: intervals per turn of the path.
   {
     struct Wave : GeometricPath {
