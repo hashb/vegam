@@ -93,9 +93,9 @@ def default_plan_options(
 ) -> PlanOptions:
     """Return a fresh :class:`PlanOptions` populated with :func:`vegam.plan`'s defaults.
 
-    Uses ``enforcement`` (``max_iterations=5``, ``tolerance=5e-4``, ``grid_refinements=2``)
-    and ``toppra3`` (``max_iterations=30``, ``tolerance=5e-4``); struct defaults on
-    ``PlanOptions()`` remain unchanged.
+    Uses ``LimitEnforcementOptions(max_iterations=5, tolerance=5e-4, grid_refinements=2)``
+    for ``enforcement`` and ``TOPPRA3Options(max_iterations=30, tolerance=5e-4)`` for
+    ``toppra3``; struct defaults on ``PlanOptions()`` remain unchanged.
 
     Keyword arguments match :class:`PlanOptions` field names—specifically ``output``
     (unlike :func:`vegam.plan`'s ``parameterizer``)—with the same parsing and
