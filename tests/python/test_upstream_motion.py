@@ -28,13 +28,14 @@ def check_motion(path, velocity, acceleration, jerk=None, **options):
         np.testing.assert_allclose(traj(ends, 2), 0, atol=1e-7)
     times = np.linspace(*ends, 10001)
     assert np.isfinite(traj(times)).all()
+    scale = 1.0 + vg.default_plan_options().enforcement.tolerance + 1e-4
     for order, limit in enumerate((velocity, acceleration, jerk), 1):
         if limit is not None:
             values = traj(times, order)
             bounds = np.asarray(limit)
             lower, upper = bounds.T if bounds.ndim == 2 else (-bounds, bounds)
-            assert np.all(values >= lower * 1.0001 - 1e-10)
-            assert np.all(values <= upper * 1.0001 + 1e-10)
+            assert np.all(values >= lower * scale - 1e-10)
+            assert np.all(values <= upper * scale + 1e-10)
     return traj
 
 

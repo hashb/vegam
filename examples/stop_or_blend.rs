@@ -1,6 +1,6 @@
 //! Compare stopping at each waypoint with rounding the corners in one move.
 use std::f64::consts::PI;
-use vegam::{plan, Constraint, Path, PlanOptions};
+use vegam::{plan, Constraint, Path};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let points = [
@@ -14,18 +14,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Constraint::joint_acceleration(&[20.0; 6])?,
         Constraint::joint_jerk(&[150.0; 6])?,
     ];
-    let options = PlanOptions::default();
-
     // Each separate plan starts and ends at rest.
     let mut stopped_duration = 0.0;
     for pair in points.windows(2) {
         let segment = Path::cubic_spline(pair)?;
-        stopped_duration += plan(&segment, &limits, &options)?.trajectory.duration();
+        stopped_duration += plan(&segment, &limits)?.trajectory.duration();
     }
 
     let tolerance = 0.05; // radians per joint
     let path = Path::blended_waypoints(&points, &[tolerance])?;
-    let blended = plan(&path, &limits, &options)?.trajectory;
+    let blended = plan(&path, &limits)?.trajectory;
     let times: Vec<_> = path
         .waypoint_positions()
         .into_iter()

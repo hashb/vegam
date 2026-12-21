@@ -47,8 +47,8 @@ trajectory_msgs::msg::JointTrajectory planJointTrajectory(
       std::make_shared<vegam::constraint::JointJerk>(vegam::Vector::Constant(dof, limits.max_jerk)),
   };
 
-  vegam::PlanOptions options;
-  options.cycle_time = sample_period;  // the last sample lands on the end of the motion
+  // The last sample lands on the end of the motion.
+  const vegam::PlanOptions options = vegam::defaultPlanOptions().withCycleTime(sample_period);
   const vegam::PlanResult result = vegam::plan(path, constraints, options);
   if (!result.ok()) throw std::runtime_error("vegam could not plan: " + result.data.message);
 

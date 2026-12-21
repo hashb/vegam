@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include <vegam/constraint.hpp>
 #include <vegam/geometric_path.hpp>
@@ -149,6 +150,79 @@ struct PlanOptions {
   value_type duration = 0;    ///< Target duration [s] (0 = minimum time).
   value_type cycle_time = 0;  ///< Controller period [s] to quantize duration up to (0 = none).
   OutputType output = OutputType::Default;  ///< Output parameterizer type.
+
+  [[nodiscard]] PlanOptions withAlgorithm(Algorithm value) const& {
+    PlanOptions copy(*this);
+    copy.algorithm = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withAlgorithm(Algorithm value) && {
+    algorithm = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PlanOptions withGridpoints(Vector value) const& {
+    PlanOptions copy(*this);
+    copy.gridpoints = std::move(value);
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withGridpoints(Vector value) && {
+    gridpoints = std::move(value);
+    return std::move(*this);
+  }
+  [[nodiscard]] PlanOptions withIntervals(int value) const& {
+    PlanOptions copy(*this);
+    copy.intervals = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withIntervals(int value) && {
+    intervals = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PlanOptions withEnforcement(LimitEnforcementOptions value) const& {
+    PlanOptions copy(*this);
+    copy.enforcement = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withEnforcement(LimitEnforcementOptions value) && {
+    enforcement = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PlanOptions withToppra3(algorithm::TOPPRA3Options value) const& {
+    PlanOptions copy(*this);
+    copy.toppra3 = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withToppra3(algorithm::TOPPRA3Options value) && {
+    toppra3 = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PlanOptions withDuration(value_type value) const& {
+    PlanOptions copy(*this);
+    copy.duration = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withDuration(value_type value) && {
+    duration = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PlanOptions withCycleTime(value_type value) const& {
+    PlanOptions copy(*this);
+    copy.cycle_time = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withCycleTime(value_type value) && {
+    cycle_time = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PlanOptions withOutput(OutputType value) const& {
+    PlanOptions copy(*this);
+    copy.output = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withOutput(OutputType value) && {
+    output = value;
+    return std::move(*this);
+  }
 
   bool operator==(const PlanOptions& other) const {
     return algorithm == other.algorithm && gridpoints.size() == other.gridpoints.size() &&

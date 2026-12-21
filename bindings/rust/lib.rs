@@ -1,7 +1,7 @@
 //! Rest-to-rest timing of robot paths using vegam's C++ planner.
 //!
 //! ```
-//! use vegam::{plan, Constraint, Path, PlanOptions};
+//! use vegam::{plan, Constraint, Path};
 //!
 //! let path = Path::cubic_spline(&[[0.0, 0.0], [1.0, 0.5]])?;
 //! let limits = [
@@ -9,7 +9,7 @@
 //!     Constraint::joint_acceleration(&[5.0; 2])?,
 //!     Constraint::joint_jerk(&[30.0; 2])?,
 //! ];
-//! let result = plan(&path, &limits, &PlanOptions::default())?;
+//! let result = plan(&path, &limits)?;
 //! let samples = result.trajectory.sample_at_cycle(0.004)?;
 //! assert_eq!(samples[0].q, [0.0, 0.0]);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -159,7 +159,9 @@ impl From<ffi::ReturnCode> for ReturnCode {
     }
 }
 
-/// Rest-to-rest planning settings. Defaults come from the C++ planner.
+/// Rest-to-rest planning settings. [`plan`] uses [`PlanOptions::for_plan`]; pass
+/// custom options with [`plan_with`]. `PlanOptions::default()` reads the unchanged
+/// C++ struct defaults.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanOptions {
     /// Auto selects TOPPRA3 when any constraint is third order.
@@ -178,6 +180,61 @@ pub struct PlanOptions {
 }
 
 impl PlanOptions {
+    /// Return the `plan()`-specific defaults (balanced leaning toward performance).
+    /// Struct defaults from `PlanOptions::default()` remain unchanged.
+    #[must_use]
+    pub fn for_plan() -> Self {
+        ffi::default_plan_options().into()
+    }
+
+    #[must_use]
+    pub fn with_algorithm(mut self, algorithm: Algorithm) -> Self {
+        self.algorithm = algorithm;
+        self
+    }
+
+    #[must_use]
+    pub fn with_gridpoints(mut self, gridpoints: Vec<f64>) -> Self {
+        self.gridpoints = gridpoints;
+        self
+    }
+
+    #[must_use]
+    pub fn with_intervals(mut self, intervals: i32) -> Self {
+        self.intervals = intervals;
+        self
+    }
+
+    #[must_use]
+    pub fn with_enforcement(mut self, enforcement: LimitEnforcementOptions) -> Self {
+        self.enforcement = enforcement;
+        self
+    }
+
+    #[must_use]
+    pub fn with_toppra3(mut self, toppra3: Toppra3Options) -> Self {
+        self.toppra3 = toppra3;
+        self
+    }
+
+    #[must_use]
+    pub fn with_duration(mut self, duration: f64) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cycle_time(mut self, cycle_time: f64) -> Self {
+        self.cycle_time = cycle_time;
+        self
+    }
+
+    #[must_use]
+    pub fn with_output(mut self, output: OutputType) -> Self {
+        self.output = output;
+        self
+    }
+
     fn to_raw(&self) -> ffi::RawPlanOptions {
         ffi::RawPlanOptions {
             algorithm: self.algorithm.into(),
@@ -460,8 +517,15 @@ impl fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-/// Plan a rest-to-rest move. Solver failures retain the native status and diagnostics.
-pub fn plan(
+/// Plan a rest-to-rest move using [`PlanOptions::for_plan`] defaults.
+/// Use [`plan_with`] to pass custom [`PlanOptions`].
+pub fn plan(path: &Path, constraints: &[Constraint]) -> Result<Plan, PlanError> {
+    plan_with(path, constraints, &PlanOptions::for_plan())
+}
+
+/// Plan a rest-to-rest move with explicit [`PlanOptions`]. Solver failures retain
+/// the native status and diagnostics.
+pub fn plan_with(
     path: &Path,
     constraints: &[Constraint],
     options: &PlanOptions,

@@ -54,7 +54,7 @@ TEST(Planner, SelectsAlgorithmAndReturnsTrajectoryWithDiagnostics) {
   EXPECT_TRUE(jerk.data.limiting_position.has_value() && *jerk.data.limiting_position >= 0 &&
               *jerk.data.limiting_position <= 1);
   EXPECT_TRUE(jerk.data.max_limit_ratio.has_value() && *jerk.data.max_limit_ratio > 0.99 &&
-              *jerk.data.max_limit_ratio <= 1 + 1e-4);
+              *jerk.data.max_limit_ratio <= 1 + defaultPlanOptions().enforcement.tolerance);
 
   const PlanResult second = plan(path, jointLimits(6, false));
   ASSERT_TRUE(second.ok());
@@ -375,5 +375,145 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.lower_bound = Vector::Zero(2); });
     checkField([](auto& o) { o.upper_bound = Vector::Ones(2); });
     checkField([](auto& o) { o.collinear_tolerance = 0.0; });
+    checkField([](auto& o) { o.duplicate_tolerance = 0.0; });
   }
+}
+
+TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
+  // Struct defaults remain untouched for direct TOPPRA / TOPPRA3 users.
+  const PlanOptions raw;
+  EXPECT_EQ(raw.enforcement.max_iterations, 10);
+  EXPECT_DOUBLE_EQ(raw.enforcement.tolerance, 1e-4);
+  EXPECT_EQ(raw.enforcement.grid_refinements, 3);
+  EXPECT_TRUE(raw.enforcement.uniform_slowdown);
+  EXPECT_EQ(raw.toppra3.max_iterations, 50);
+  EXPECT_DOUBLE_EQ(raw.toppra3.tolerance, 1e-4);
+  EXPECT_TRUE(raw.toppra3.zero_end_acceleration);
+
+  // plan()-specific factory returns the fast-balanced preset.
+  const PlanOptions def = defaultPlanOptions();
+  EXPECT_EQ(def.enforcement.max_iterations, 5);
+  EXPECT_DOUBLE_EQ(def.enforcement.tolerance, 5e-4);
+  EXPECT_EQ(def.enforcement.grid_refinements, 2);
+  EXPECT_EQ(def.toppra3.max_iterations, 30);
+  EXPECT_DOUBLE_EQ(def.toppra3.tolerance, 5e-4);
+
+  // Fluent with* builders chain on rvalues and do not mutate lvalues.
+  const PlanOptions chained = defaultPlanOptions()
+                                  .withCycleTime(0.004)
+                                  .withDuration(2.0)
+                                  .withIntervals(80)
+                                  .withAlgorithm(PlanOptions::Algorithm::TOPPRA3)
+                                  .withOutput(OutputType::QuinticSpline);
+  EXPECT_DOUBLE_EQ(chained.cycle_time, 0.004);
+  EXPECT_DOUBLE_EQ(chained.duration, 2.0);
+  EXPECT_EQ(chained.intervals, 80);
+  EXPECT_EQ(chained.algorithm, PlanOptions::Algorithm::TOPPRA3);
+  EXPECT_EQ(chained.output, OutputType::QuinticSpline);
+  EXPECT_EQ(chained.enforcement.max_iterations, 5);
+  EXPECT_EQ(chained.toppra3.max_iterations, 30);
+  const PlanOptions copy = def.withCycleTime(0.004)
+                               .withGridpoints(Vector::LinSpaced(5, 0.0, 1.0))
+                               .withEnforcement(LimitEnforcementOptions{})
+                               .withToppra3(algorithm::TOPPRA3Options{});
+  EXPECT_DOUBLE_EQ(def.cycle_time, 0.0);
+  EXPECT_DOUBLE_EQ(copy.cycle_time, 0.004);
+  EXPECT_EQ(copy.gridpoints.size(), 5);
+  EXPECT_EQ(copy.enforcement, LimitEnforcementOptions{});
+  EXPECT_EQ(copy.toppra3, algorithm::TOPPRA3Options{});
+
+  const GeometricPathPtr cleanPath = spline(4, 5, 11);
+  const algorithm::TOPPRA3 directAlgo(cleanPath, jointLimits(4, true));
+  EXPECT_EQ(directAlgo.options(), PlanOptions());
+  const PlanResult cleanRes = plan(cleanPath, jointLimits(4, true));
+  ASSERT_TRUE(cleanRes.ok());
+  EXPECT_TRUE(cleanRes.data.warnings.empty());
+
+  // Exact 4-waypoint BlendedPath with a 4.43e-9 rad near-duplicate final segment.
+  Vectors microWps{
+      (Vector(2) << -2.30809143357843, -0.902173403561783).finished(),
+      (Vector(2) << -1.80068080838772, 0.0661203687149378).finished(),
+      (Vector(2) << -1.14145345862876, -0.818522665510496).finished(),
+      (Vector(2) << -1.14145345537546, -0.818522662507036).finished(),
+  };
+  const LinearConstraintPtrs microLims{
+      std::make_shared<constraint::JointVelocity>((Vector(2) << 1.810085, 1.346463).finished()),
+      std::make_shared<constraint::JointAcceleration>((Vector(2) << 6.765948, 8.427436).finished()),
+      std::make_shared<constraint::JointJerk>((Vector(2) << 59.35232, 99.38513).finished()),
+  };
+  // Default BlendedWaypoints collapses the 4.43e-9 rad near-duplicate cleanly at construction.
+  const auto microPathClean = PiecewisePolyPath::blendedWaypoints(microWps, 0.02);
+  const PlanResult cleanMicroRes = plan(microPathClean, microLims);
+  ASSERT_TRUE(cleanMicroRes.ok()) << cleanMicroRes.data.message;
+  EXPECT_TRUE(cleanMicroRes.data.warnings.empty());
+  const Bound mi = microPathClean->pathInterval();
+  const Vector q0 = cleanMicroRes.trajectory->evalSingle(0.0, 0);
+  const Vector q1 = cleanMicroRes.trajectory->evalSingle(cleanMicroRes.trajectory->duration(), 0);
+  EXPECT_LE((q0 - microPathClean->evalSingle(mi[0], 0)).cwiseAbs().maxCoeff(), 1e-7);
+  EXPECT_LE((q1 - microPathClean->evalSingle(mi[1], 0)).cwiseAbs().maxCoeff(), 1e-7);
+  const double tEnd = cleanMicroRes.trajectory->timeAtPathPosition(mi[1]);
+  EXPECT_TRUE(std::isfinite(tEnd));
+  EXPECT_NEAR(tEnd, cleanMicroRes.trajectory->duration(), 1e-6);
+
+  // Sharp path-varying slowdown zone: denser auto-grid keeps dense ratios <= 1.005.
+  auto scaleFn = [](value_type s) -> value_type {
+    if (s <= 0.25) return 1.0;
+    if (s < 0.30) return 1.0 + (0.17518 - 1.0) * (s - 0.25) / 0.05;
+    if (s <= 0.70) return 0.17518;
+    if (s < 0.75) return 0.17518 + (1.0 - 0.17518) * (s - 0.70) / 0.05;
+    return 1.0;
+  };
+  const GeometricPathPtr varyPath = spline(5, 4, 17);
+  const Vector vMax = Vector::Constant(5, 2.0);
+  const Vector aMax = Vector::Constant(5, 6.0);
+  const Vector jMax = Vector::Constant(5, 50.0);
+  const LinearConstraintPtrs varyLims{
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(
+          5,
+          constraint::symmetricLimits([=](value_type s) { return (vMax * scaleFn(s)).eval(); }))),
+      std::make_shared<constraint::JointAcceleration>(constraint::Limits(
+          5,
+          constraint::symmetricLimits([=](value_type s) { return (aMax * scaleFn(s)).eval(); }))),
+      std::make_shared<constraint::JointJerk>(constraint::Limits(
+          5,
+          constraint::symmetricLimits([=](value_type s) { return (jMax * scaleFn(s)).eval(); }))),
+  };
+  const PlanResult varyRes = plan(varyPath, varyLims);
+  ASSERT_TRUE(varyRes.ok()) << varyRes.data.message;
+  const Vector ts = Vector::LinSpaced(2001, 0.0, varyRes.trajectory->duration());
+  Matrix q(5, ts.size()), qd(5, ts.size()), qdd(5, ts.size()), qddd(5, ts.size());
+  Vector sVals(ts.size());
+  varyRes.trajectory->evalDerivatives(ts, q, qd, qdd, qddd, &sVals);
+  double maxVr = 0.0, maxAr = 0.0;
+  for (Eigen::Index k = 0; k < ts.size(); ++k) {
+    const double sc = scaleFn(sVals[k]);
+    maxVr = std::max(maxVr, qd.col(k).cwiseAbs().maxCoeff() / (2.0 * sc));
+    maxAr = std::max(maxAr, qdd.col(k).cwiseAbs().maxCoeff() / (6.0 * sc));
+  }
+  EXPECT_LE(maxVr, 1.005);
+  EXPECT_LE(maxAr, 1.005);
+
+  // Second-order TOPPRA with position-dependent constraints gets at least 100 intervals (101 pts).
+  const LinearConstraintPtrs varyLims2{varyLims[0], varyLims[1]};
+  const PlanResult varyRes2 = plan(varyPath, varyLims2);
+  ASSERT_TRUE(varyRes2.ok()) << varyRes2.data.message;
+  EXPECT_GE(varyRes2.data.gridpoints.size(), 101);
+
+  // Cycle quantization stays strictly within 1e-6 ticks even past 4500 cycles.
+  // 4.514 + 3e-9 s = 4514 + 3e-6 ticks: old 1e-9 * ratio tolerance (4.514e-6) wrongly
+  // snapped down to 4.514 s (< target); tightened tolerance rounds up to 4.515 s.
+  PlanOptions cycOpts = defaultPlanOptions();
+  cycOpts.cycle_time = 0.001;
+  cycOpts.duration = 4.514 + 3.0e-9;
+  const PlanResult cycRes = plan(cleanPath, jointLimits(4, true), cycOpts);
+  ASSERT_TRUE(cycRes.ok()) << cycRes.data.message;
+  EXPECT_GE(cycRes.trajectory->duration(), cycOpts.duration);
+  const double ticks = cycRes.trajectory->duration() / cycOpts.cycle_time;
+  EXPECT_NEAR(ticks, 4515.0, 1e-6);
+
+  // Within 1e-12 * ratio (~4.5e-9 ticks) is treated as already aligned.
+  cycOpts.duration = 4.514 + 1.0e-12;
+  const PlanResult alignedRes = plan(cleanPath, jointLimits(4, true), cycOpts);
+  ASSERT_TRUE(alignedRes.ok()) << alignedRes.data.message;
+  EXPECT_NEAR(alignedRes.trajectory->duration() / cycOpts.cycle_time, 4514.0, 1e-6);
 }

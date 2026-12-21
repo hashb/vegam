@@ -137,7 +137,11 @@ class BlendedPath(PiecewisePolyPath):
     """Linear segments through ``waypoints`` with C2 corner blends bounded by per-joint ``tolerance``.
 
     ``tolerance`` must be strictly positive (scalar or length ``dof``; ``inf``
-    limits blends by adjacent segment lengths only).
+    limits blends by adjacent segment lengths only). Interior collinear corners
+    within ``collinear_tolerance`` (default ``1e-6``) are pruned, and consecutive
+    waypoints within ``duplicate_tolerance`` (default ``1e-6`` of total path
+    length, capped by the minimum blend tolerance; ``0`` keeps the ``1e-12``
+    floor) are collapsed.
     """
 
     def __init__(
@@ -147,6 +151,7 @@ class BlendedPath(PiecewisePolyPath):
         lower_bound: ArrayLike | None = None,
         upper_bound: ArrayLike | None = None,
         collinear_tolerance: float = 1e-6,
+        duplicate_tolerance: float = 1e-6,
     ) -> None:
         wp = np.asarray(waypoints, dtype=float)
         if wp.ndim == 1:
@@ -156,6 +161,7 @@ class BlendedPath(PiecewisePolyPath):
             lower_bound=None if lower_bound is None else np.atleast_1d(np.asarray(lower_bound, dtype=float)),
             upper_bound=None if upper_bound is None else np.atleast_1d(np.asarray(upper_bound, dtype=float)),
             collinear_tolerance=float(collinear_tolerance),
+            duplicate_tolerance=float(duplicate_tolerance),
         )
         _init_blended_path(self, wp, tol, opts)
         self._waypoints: NDArray[np.float64] = wp

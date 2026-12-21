@@ -693,8 +693,29 @@ TEST(Path, BlendedWaypointsHandleRepeatedPointsReversalsAndShortLines) {
     const Vectors step{point(0, 0), point(1, 0), point(1, 1e-10), point(0, 1e-10)};
     BlendedWaypointsOptions keepAll;
     keepAll.collinear_tolerance = 0.0;
+    keepAll.duplicate_tolerance = 0.0;
     EXPECT_ANY_THROW(PiecewisePolyPath::blendedWaypoints(step, tolerance, keepAll));
+    BlendedWaypointsOptions keepCollinear;
+    keepCollinear.collinear_tolerance = 0.0;
+    const PiecewisePolyPathPtr dedupedStep =
+        PiecewisePolyPath::blendedWaypoints(step, tolerance, keepCollinear);
+    EXPECT_EQ(dedupedStep->numSegments(), 3);
+    EXPECT_EQ(dedupedStep->waypointPositions().size(), 4);
+    EXPECT_EQ((dedupedStep->evalSingle(0.0) - step.front()).norm(), 0.0);
+    EXPECT_EQ((dedupedStep->evalSingle(dedupedStep->pathInterval()[1]) - step.back()).norm(), 0.0);
     EXPECT_EQ(PiecewisePolyPath::blendedWaypoints(step, tolerance)->numSegments(), 3);
+    // Scale invariance: micro-motion path (1e-7 rad) must not collapse under default dedup.
+    const Vectors micro{point(0, 0), point(1e-7, 0), point(1e-7, 1e-7)};
+    const PiecewisePolyPathPtr microPath = PiecewisePolyPath::blendedWaypoints(micro, 1e-5);
+    EXPECT_GT(microPath->pathInterval()[1], 1e-7);
+    EXPECT_EQ((microPath->evalSingle(0.0) - micro.front()).norm(), 0.0);
+    EXPECT_EQ((microPath->evalSingle(microPath->pathInterval()[1]) - micro.back()).norm(), 0.0);
+    for (double bad : {-1.0, std::nan(""), std::numeric_limits<double>::infinity()}) {
+      BlendedWaypointsOptions badDup;
+      badDup.duplicate_tolerance = bad;
+      EXPECT_THROW(PiecewisePolyPath::blendedWaypoints(step, tolerance, badDup),
+                   std::invalid_argument);
+    }
   }
   // Invalid arguments.
   EXPECT_ANY_THROW(PiecewisePolyPath::blendedWaypoints({point(0, 0)}, tolerance));

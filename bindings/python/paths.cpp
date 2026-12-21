@@ -298,31 +298,40 @@ void bindPaths(nb::module_& m) {
         return os.str();
       });
 
+  const BlendedWaypointsOptions blendDefaults;
   auto blendOpts = nb::class_<BlendedWaypointsOptions>(
       m, "BlendedWaypointsOptions", "Options for PiecewisePolyPath.blended_waypoints.");
   blendOpts
       .def(
           "__init__",
           [](BlendedWaypointsOptions* self, std::optional<Vector> lower_bound,
-             std::optional<Vector> upper_bound, value_type collinear_tolerance) {
+             std::optional<Vector> upper_bound, value_type collinear_tolerance,
+             value_type duplicate_tolerance) {
             new (self) BlendedWaypointsOptions();
             if (lower_bound) self->lower_bound = std::move(*lower_bound);
             if (upper_bound) self->upper_bound = std::move(*upper_bound);
             self->collinear_tolerance = collinear_tolerance;
+            self->duplicate_tolerance = duplicate_tolerance;
           },
           nb::arg("lower_bound") = nb::none(), nb::arg("upper_bound") = nb::none(),
-          nb::arg("collinear_tolerance") = 1e-6)
+          nb::arg("collinear_tolerance") = blendDefaults.collinear_tolerance,
+          nb::arg("duplicate_tolerance") = blendDefaults.duplicate_tolerance)
       .def(nb::init<const BlendedWaypointsOptions&>(), nb::arg("other"))
       .def_rw("collinear_tolerance", &BlendedWaypointsOptions::collinear_tolerance,
               "Collapse interior collinear corners within this distance (0 keeps all "
               "non-duplicates).")
+      .def_rw("duplicate_tolerance", &BlendedWaypointsOptions::duplicate_tolerance,
+              "Collapse consecutive waypoints within this fraction of total path length, capped "
+              "by the minimum blend tolerance (0 collapses only within 1e-12 of total path "
+              "length).")
       .def(nb::self == nb::self)
       .def(nb::self != nb::self)
       .def("__repr__", [](const BlendedWaypointsOptions& o) {
         std::ostringstream os;
         os << "BlendedWaypointsOptions(lower_bound=" << optVectorRepr(o.lower_bound)
            << ", upper_bound=" << optVectorRepr(o.upper_bound)
-           << ", collinear_tolerance=" << o.collinear_tolerance << ")";
+           << ", collinear_tolerance=" << o.collinear_tolerance
+           << ", duplicate_tolerance=" << o.duplicate_tolerance << ")";
         return os.str();
       });
   bindOptionalVectorProp(blendOpts, "lower_bound", &BlendedWaypointsOptions::lower_bound,

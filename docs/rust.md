@@ -46,7 +46,7 @@ Each waypoint is a row of joint positions. Paths can be built from arrays,
 vectors, or slices, and constraints take one limit per joint:
 
 ```rust
-use vegam::{plan, Constraint, Path, PlanOptions};
+use vegam::{plan_with, Constraint, Path, PlanOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::cubic_spline(&[[0.0, 0.0], [1.0, 0.5]])?;
@@ -55,11 +55,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Constraint::joint_acceleration(&[5.0; 2])?,
         Constraint::joint_jerk(&[30.0; 2])?,
     ];
-    let options = PlanOptions {
-        cycle_time: 0.004,
-        ..Default::default()
-    };
-    let result = plan(&path, &limits, &options)?;
+    let options = PlanOptions::for_plan().with_cycle_time(0.004);
+    let result = plan_with(&path, &limits, &options)?;
     let traj = result.trajectory;
     println!("Duration {:.3} s", traj.duration());
     for sample in traj.sample_at_cycle(options.cycle_time)? {
@@ -78,7 +75,9 @@ time `t` [s] are distinct; `traj.time_at_path_position(s)` returns the arrival
 time at `s`.
 
 `Algorithm::Auto` selects `TOPPRA3` for jerk or torque-rate limits and
-`TOPPRA` otherwise. `PlanOptions::default()` reads the native defaults. Set
+`TOPPRA` otherwise. Use `plan(&path, &limits)` for the faster `plan()`-specific
+defaults (`PlanOptions::for_plan()`), or `plan_with(&path, &limits, &options)` to
+pass explicit options (`PlanOptions::default()` reads the unchanged C++ struct defaults). Set
 `duration` to request a longer move or `cycle_time` to round up the duration
 to controller ticks. The returned trajectory owns its path and remains usable
 after the input objects are dropped.

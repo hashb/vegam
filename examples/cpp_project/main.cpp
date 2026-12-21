@@ -30,8 +30,7 @@ int main(int argc, char** argv) {
                                    std::make_shared<constraint::JointAcceleration>(alim),
                                    std::make_shared<constraint::JointJerk>(jlim)};
 
-  PlanOptions options;
-  options.cycle_time = 0.004;  // 250 Hz
+  const PlanOptions options = defaultPlanOptions().withCycleTime(0.004);  // 250 Hz
   const PlanResult result = plan(path, constraints, options);
   if (!result.ok()) {
     std::cerr << "planning failed: " << result.data.message << "\n";

@@ -1,6 +1,6 @@
 //! Compare the same six-joint moves as examples/waypoints.py.
 use std::f64::consts::PI;
-use vegam::{plan, BoundaryCond, Constraint, Path, PlanOptions};
+use vegam::{plan, BoundaryCond, Constraint, Path};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let points = [
@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Constraint::joint_jerk(&[150.0; 6])?,
     ];
     for (name, constraints) in [("TOPPRA", &limits[..2]), ("TOPPRA3", &limits[..])] {
-        let traj = plan(&path, constraints, &PlanOptions::default())?.trajectory;
+        let traj = plan(&path, constraints)?.trajectory;
         let times: Vec<_> = positions
             .iter()
             .map(|&s| traj.time_at_path_position(s))

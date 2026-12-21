@@ -1,6 +1,6 @@
 use vegam::{
-    plan, Algorithm, BoundaryCond, Constraint, LimitEnforcementOptions, OutputType, Path, Plan,
-    PlanError, PlanOptions, ReturnCode, Trajectory,
+    plan, plan_with, Algorithm, BoundaryCond, Constraint, LimitEnforcementOptions, OutputType,
+    Path, Plan, PlanError, PlanOptions, ReturnCode, Trajectory,
 };
 
 fn line() -> Path {
@@ -43,7 +43,7 @@ fn second_order_solution_matches_a_triangular_velocity_profile() {
         intervals: 100,
         ..Default::default()
     };
-    let result = plan(&line(), &limits(), &opts).unwrap();
+    let result = plan_with(&line(), &limits(), &opts).unwrap();
     let data = result.data;
     assert!(data.limits_satisfied);
     assert!(!data.stationary);
@@ -86,7 +86,7 @@ fn jerk_selects_third_order_and_rounds_up_to_controller_ticks() {
         cycle_time: 0.004,
         ..Default::default()
     };
-    let result = plan(&path, &limits, &opts).unwrap();
+    let result = plan_with(&path, &limits, &opts).unwrap();
     assert!(result.data.limits_satisfied);
     assert_eq!(
         result.data.path_accelerations.len(),
@@ -109,7 +109,7 @@ fn jerk_selects_third_order_and_rounds_up_to_controller_ticks() {
         ..opts
     };
     assert_eq!(
-        plan(&path, &limits, &opts).unwrap_err().status,
+        plan_with(&path, &limits, &opts).unwrap_err().status,
         ReturnCode::InvalidInput
     );
 }
@@ -126,7 +126,7 @@ fn explicit_grid_timing_and_disabled_checks() {
         duration: 2.5,
         ..Default::default()
     };
-    let result = plan(&line(), &limits(), &opts).unwrap();
+    let result = plan_with(&line(), &limits(), &opts).unwrap();
     assert_eq!(result.data.gridpoints, opts.gridpoints);
     assert_eq!(result.data.max_limit_ratio, None);
     assert!(!result.data.limits_satisfied);
@@ -140,7 +140,7 @@ fn short_target_preserves_diagnostics_and_best_attempt() {
         duration: 0.001,
         ..Default::default()
     };
-    let err = plan(&line(), &limits(), &opts).unwrap_err();
+    let err = plan_with(&line(), &limits(), &opts).unwrap_err();
     assert_eq!(err.status, ReturnCode::TargetDuration);
     assert!(!err.data.message.is_empty());
     let best = err.trajectory.unwrap();
@@ -151,7 +151,7 @@ fn short_target_preserves_diagnostics_and_best_attempt() {
 #[test]
 fn stationary_trajectory_includes_one_sample() {
     let path = Path::cubic_spline(&[[3.0]; 3]).unwrap();
-    let result = plan(&path, &limits(), &PlanOptions::default()).unwrap();
+    let result = plan(&path, &limits()).unwrap();
     assert!(result.data.stationary);
     let samples = result.trajectory.sample_at_cycle(0.01).unwrap();
     assert_eq!(samples.len(), 1);
@@ -167,7 +167,7 @@ fn invalid_inputs_return_errors() {
     assert!(Constraint::joint_velocity(&[-1.0]).is_err());
     assert!(Constraint::joint_jerk_bounds(&[], &[1.0]).is_err());
     let bad = [Constraint::joint_velocity(&[1.0; 2]).unwrap()];
-    let err = plan(&line(), &bad, &PlanOptions::default()).unwrap_err();
+    let err = plan(&line(), &bad).unwrap_err();
     assert_eq!(err.status, ReturnCode::InvalidInput);
     assert!(err.trajectory.is_none());
     let opts = PlanOptions {
@@ -175,12 +175,10 @@ fn invalid_inputs_return_errors() {
         gridpoints: vec![0.0, 1.0],
         ..Default::default()
     };
-    let err = plan(&line(), &limits(), &opts).unwrap_err();
+    let err = plan_with(&line(), &limits(), &opts).unwrap_err();
     assert_eq!(err.status, ReturnCode::InvalidInput);
     assert!(err.data.message.contains("gridpoints"));
-    let traj = plan(&line(), &limits(), &PlanOptions::default())
-        .unwrap()
-        .trajectory;
+    let traj = plan(&line(), &limits()).unwrap().trajectory;
     assert!(traj.sample_at_cycle(0.0).is_err());
     assert!(traj.sample_at_cycle(1e-10).is_err());
     assert!(traj.time_at_path_position(2.0).is_err());
@@ -195,7 +193,7 @@ fn rust_models_constrain_motion() {
         Constraint::tool_velocity_norm(0.5, |_, qd| Ok(vec![qd[0], 0.0])).unwrap(),
         Constraint::joint_torque(&[2.0], move |_, _, qdd| Ok(vec![mass * qdd[0]])).unwrap(),
     ];
-    let traj = plan(&line(), &constraints, &PlanOptions::default())
+    let traj = plan_with(&line(), &constraints, &PlanOptions::default())
         .unwrap()
         .trajectory;
     assert!((2.49..2.51).contains(&traj.duration()));
@@ -216,7 +214,7 @@ fn model_failures_do_not_unwind_across_the_bridge() {
             Err("unavailable".into())
         })
         .unwrap();
-        let err = plan(&line(), &[model], &PlanOptions::default()).unwrap_err();
+        let err = plan(&line(), &[model]).unwrap_err();
         assert_eq!(err.status, ReturnCode::Unknown);
         assert!(err
             .data
@@ -250,7 +248,7 @@ fn norm_models_reject_changing_component_counts() {
         for model in [acceleration, jerk] {
             let mut constraints = limits().to_vec();
             constraints.push(model);
-            let err = plan(&line(), &constraints, &PlanOptions::default()).unwrap_err();
+            let err = plan(&line(), &constraints).unwrap_err();
             assert_eq!(err.status, ReturnCode::InvalidInput);
             assert!(err.data.message.contains("output size changed"), "{err}");
         }
@@ -270,7 +268,7 @@ fn varying_limits_and_reusable_buffers() {
     ];
     assert!(format!("{:?}", limits[0]).contains("order: 2"));
     assert!(format!("{:?}", limits[2]).contains("order: 3"));
-    let traj = plan(&path, &limits, &PlanOptions::default())
+    let traj = plan_with(&path, &limits, &PlanOptions::default())
         .unwrap()
         .trajectory;
     assert_eq!(traj.dof(), path.dof());
@@ -308,13 +306,13 @@ fn types_are_send_and_sync_across_threads() {
         intervals: 40,
         ..Default::default()
     };
-    let expected = plan(&path, &constraints, &opts).unwrap().trajectory;
+    let expected = plan_with(&path, &constraints, &opts).unwrap().trajectory;
 
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..4)
             .map(|_| {
                 scope.spawn(|| {
-                    let result = plan(&path, &constraints, &opts)?;
+                    let result = plan_with(&path, &constraints, &opts)?;
                     Ok::<Trajectory, PlanError>(result.trajectory)
                 })
             })
@@ -338,7 +336,7 @@ fn cartesian_and_torque_rate_models_use_the_right_derivatives() {
         Constraint::tool_jerk_norm(32.0, |_, _, _, j| Ok(j.to_vec())).unwrap(),
         Constraint::joint_torque_rate(&[20.0; 2], |_, _, _, j| Ok(j.to_vec())).unwrap(),
     ];
-    let result = plan(&path, &models, &PlanOptions::default()).unwrap();
+    let result = plan(&path, &models).unwrap();
     assert!(result.data.limits_satisfied);
     assert!(!result.data.path_accelerations.is_empty());
     let samples = result.trajectory.sample_at_cycle(0.004).unwrap();
@@ -400,7 +398,7 @@ fn enforcement_remedies_refine_and_slow_down() {
         Constraint::joint_jerk(&[30.0; 2]).unwrap(),
     ];
 
-    let slowed = plan(
+    let slowed = plan_with(
         &path,
         &constraints,
         &PlanOptions {
@@ -418,7 +416,7 @@ fn enforcement_remedies_refine_and_slow_down() {
     assert!(slowed.data.time_scaling > 1.0);
     assert!(slowed.data.message.contains("slowed down uniformly"));
 
-    let refined = plan(
+    let refined = plan_with(
         &path,
         &constraints,
         &PlanOptions {
@@ -435,6 +433,53 @@ fn enforcement_remedies_refine_and_slow_down() {
     assert!(refined.data.limits_satisfied);
     assert!(refined.data.gridpoints.len() > 7);
     assert!(refined.data.message.contains("bisected"));
+}
+
+#[test]
+fn plan_options_for_plan_differs_from_struct_defaults() {
+    let raw = PlanOptions::default();
+    assert_eq!(raw.enforcement.max_iterations, 10);
+    close(raw.enforcement.tolerance, 1e-4);
+    assert_eq!(raw.enforcement.grid_refinements, 3);
+    assert_eq!(raw.toppra3.max_iterations, 50);
+    close(raw.toppra3.tolerance, 1e-4);
+
+    let preset = PlanOptions::for_plan();
+    assert_eq!(preset.enforcement.max_iterations, 5);
+    close(preset.enforcement.tolerance, 5e-4);
+    assert_eq!(preset.enforcement.grid_refinements, 2);
+    assert_eq!(preset.toppra3.max_iterations, 30);
+    close(preset.toppra3.tolerance, 5e-4);
+
+    let result = plan(&line(), &limits()).unwrap();
+    assert!(result.data.limits_satisfied);
+    close(result.trajectory.duration(), 1.0);
+
+    let explicit = plan_with(&line(), &limits(), &preset).unwrap();
+    assert!(explicit.data.limits_satisfied);
+    close(explicit.trajectory.duration(), 1.0);
+
+    let chained = PlanOptions::for_plan()
+        .with_cycle_time(0.004)
+        .with_intervals(80)
+        .with_duration(2.0)
+        .with_algorithm(Algorithm::Toppra3)
+        .with_output(OutputType::QuinticSpline);
+    close(chained.cycle_time, 0.004);
+    assert_eq!(chained.intervals, 80);
+    close(chained.duration, 2.0);
+    assert_eq!(chained.algorithm, Algorithm::Toppra3);
+    assert_eq!(chained.output, OutputType::QuinticSpline);
+    assert_eq!(chained.enforcement.max_iterations, 5);
+    assert_eq!(chained.toppra3.max_iterations, 30);
+
+    let built = PlanOptions::for_plan()
+        .with_gridpoints(vec![0.0, 0.5, 1.0])
+        .with_enforcement(LimitEnforcementOptions::default())
+        .with_toppra3(vegam::Toppra3Options::default());
+    assert_eq!(built.gridpoints, vec![0.0, 0.5, 1.0]);
+    assert_eq!(built.enforcement, LimitEnforcementOptions::default());
+    assert_eq!(built.toppra3, vegam::Toppra3Options::default());
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Inspect a successful plan, an infeasible torque limit and invalid input.
-use vegam::{plan, BoundaryCond, Constraint, Path, PlanOptions, ReturnCode};
+use vegam::{plan, BoundaryCond, Constraint, Path, ReturnCode};
 
 // Vertical two-link arm with point masses at the ends of the links.
 fn inverse_dynamics(q: &[f64], qd: &[f64], qdd: &[f64]) -> Result<Vec<f64>, String> {
@@ -27,9 +27,8 @@ fn limits(shoulder_torque: f64) -> Result<[Constraint; 3], vegam::Error> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let points = [[-1.4, 0.3], [0.0, 0.5], [1.2, -0.4]];
     let path = Path::cubic_spline_with(&points, &[0.0, 0.5, 1.0], BoundaryCond::Clamped)?;
-    let options = PlanOptions::default();
 
-    let result = plan(&path, &limits(35.0)?, &options)?;
+    let result = plan(&path, &limits(35.0)?)?;
     let data = result.data;
     println!(
         "Planned a {:.3} s move in {:.1} ms",
@@ -49,7 +48,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Gravity alone requires about 32 N m of shoulder torque.
-    match plan(&path, &limits(25.0)?, &options) {
+    match plan(&path, &limits(25.0)?) {
         Err(err) if err.status == ReturnCode::FailControllable => {
             if let Some(s) = err.data.failure_position {
                 println!("The 25 N m shoulder limit is infeasible at s = {s:.3}");
@@ -62,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Three velocity limits for a two-joint arm are an input error.
     let invalid = [Constraint::joint_velocity(&[2.0; 3])?];
-    match plan(&path, &invalid, &options) {
+    match plan(&path, &invalid) {
         Err(err) if err.status == ReturnCode::InvalidInput => println!("{err}"),
         Err(err) => return Err(err.into()),
         Ok(_) => return Err("Expected a dimension mismatch".into()),

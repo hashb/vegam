@@ -516,7 +516,7 @@ std::string statusName(ReturnCode c) { return toString(c); }
 //           limitingConstraint, maxLimitRatio, timeScaling }. The trajectory is the best
 // attempt on ERR_LIMITS_NOT_SATISFIED and ERR_TARGET_DURATION: check ok first.
 em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::val& options) {
-  PlanOptions opt;
+  PlanOptions opt = defaultPlanOptions();
   auto has = [&](const char* k) {
     return !options.isUndefined() && !options.isNull() && !options[k].isUndefined() &&
            !options[k].isNull();

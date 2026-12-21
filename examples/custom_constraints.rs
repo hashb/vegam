@@ -1,5 +1,5 @@
 //! Limit a shared wrist drive and the arm's kinetic energy using Rust callbacks.
-use vegam::{plan, BoundaryCond, Constraint, Path, PlanOptions, Trajectory};
+use vegam::{plan, BoundaryCond, Constraint, Path, Trajectory};
 
 const ACCEL: f64 = 4.0;
 const ENERGY: f64 = 2.0;
@@ -55,9 +55,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?,
         Constraint::tool_jerk(&[JERK], |_, _, _, j| Ok(vec![wrist(j)]))?,
     ];
-    let options = PlanOptions::default();
-    let reference = plan(&path, &limits[..3], &options)?.trajectory;
-    let constrained = plan(&path, &limits, &options)?.trajectory;
+    let reference = plan(&path, &limits[..3])?.trajectory;
+    let constrained = plan(&path, &limits)?.trajectory;
     let before = peak_ratios(&reference)?;
     let after = peak_ratios(&constrained)?;
     println!("                          Joint limits    With custom limits");

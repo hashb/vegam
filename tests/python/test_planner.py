@@ -40,10 +40,14 @@ def test_plan_returns_trajectory_and_diagnostics():
     assert data.failure_position is None
     assert data.minimum_duration == pytest.approx(result.trajectory.duration, rel=1e-12)
     assert data.compute_time > 0
-    # The same as the algorithm class.
-    traj = algo.TOPPRA3(path, joint_limits(6)).compute_trajectory()
+    # plan() matches TOPPRA3 with default_plan_options(), and explicit PlanOptions() matches struct defaults.
+    traj = algo.TOPPRA3(path, joint_limits(6), ta.default_plan_options()).compute_trajectory()
     assert traj is not None
     assert result.trajectory.duration == pytest.approx(traj.duration, rel=1e-12)
+    raw_plan = ta.plan(path, joint_limits(6), options=ta.PlanOptions())
+    raw_traj = algo.TOPPRA3(path, joint_limits(6)).compute_trajectory()
+    assert raw_plan.ok and raw_traj is not None
+    assert raw_plan.trajectory.duration == pytest.approx(raw_traj.duration, rel=1e-12)
     second = ta.plan(path, joint_limits(6, jerk=False), intervals=80, cycle_time=0.004)
     assert second.ok
     assert second.trajectory.duration / 0.004 == pytest.approx(round(second.trajectory.duration / 0.004), abs=1e-6)
@@ -443,3 +447,89 @@ def test_paths_and_trajectories_round_trip(method):
         np.testing.assert_array_equal(clone.times, trajectory.times)
         times = np.linspace(0, trajectory.duration, 25)
         np.testing.assert_allclose(clone.eval_derivatives(times), trajectory.eval_derivatives(times))
+
+
+def test_default_plan_options_and_recovery():
+    # Struct defaults remain unchanged.
+    raw = ta.PlanOptions()
+    assert raw.enforcement.max_iterations == 10
+    assert raw.enforcement.tolerance == pytest.approx(1e-4)
+    assert raw.enforcement.grid_refinements == 3
+    assert raw.toppra3.max_iterations == 50
+    assert raw.toppra3.tolerance == pytest.approx(1e-4)
+
+    # default_plan_options() returns a fresh fast-balanced copy each call.
+    p = ta.default_plan_options()
+    assert p.enforcement.max_iterations == 5
+    assert p.enforcement.tolerance == pytest.approx(5e-4)
+    assert p.enforcement.grid_refinements == 2
+    assert p.toppra3.max_iterations == 30
+    assert p.toppra3.tolerance == pytest.approx(5e-4)
+    p.enforcement.max_iterations = 99
+    assert ta.default_plan_options().enforcement.max_iterations == 5
+
+    # default_plan_options accepts keyword overrides while keeping preset defaults.
+    custom = ta.default_plan_options(
+        cycle_time=0.004,
+        intervals=80,
+        algorithm="toppra3",
+        output="QuinticSpline",
+        duration=2.0,
+    )
+    assert custom.cycle_time == pytest.approx(0.004)
+    assert custom.intervals == 80
+    assert custom.algorithm == ta.PlanOptions.Algorithm.TOPPRA3
+    assert custom.output == ta.OutputType.QuinticSpline
+    assert custom.duration == pytest.approx(2.0)
+    assert custom.enforcement.max_iterations == 5
+    assert custom.toppra3.max_iterations == 30
+    with pytest.raises(ValueError, match="gridpoints or intervals"):
+        ta.default_plan_options(gridpoints=[0.0, 1.0], intervals=10)
+
+    # Exact 4-waypoint BlendedPath with a 4.43e-9 rad near-duplicate final segment recovers cleanly.
+    waypoints = np.array(
+        [
+            [-2.30809143357843, -0.902173403561783],
+            [-1.80068080838772, 0.0661203687149378],
+            [-1.14145345862876, -0.818522665510496],
+            [-1.14145345537546, -0.818522662507036],
+        ]
+    )
+    limits = [
+        constraint.JointVelocity([1.810085, 1.346463]),
+        constraint.JointAcceleration([6.765948, 8.427436]),
+        constraint.JointJerk([59.35232, 99.38513]),
+    ]
+    clean_path = ta.BlendedPath(waypoints, 0.02)
+    clean_result = ta.plan(clean_path, limits, algorithm="toppra3")
+    assert clean_result.ok, clean_result.data.message
+    assert clean_result.data.warnings == []
+    assert clean_result.trajectory is not None
+    s0, s1 = clean_path.path_interval
+    np.testing.assert_allclose(clean_result.trajectory(0.0), clean_path(s0), atol=1e-7)
+    np.testing.assert_allclose(clean_result.trajectory(clean_result.trajectory.duration), clean_path(s1), atol=1e-7)
+    t_end = clean_result.trajectory.time_at_path_position(float(s1))
+    assert np.isfinite(t_end)
+    assert t_end == pytest.approx(clean_result.trajectory.duration, abs=1e-6)
+
+    # Sharp path-varying slowdown zone stays within dense limits.
+    ks = np.array([0.0, 0.25, 0.30, 0.70, 0.75, 1.0])
+    kv = np.array([1.0, 1.0, 0.17518, 0.17518, 1.0, 1.0])
+    scale = lambda s: float(np.interp(s, ks, kv))
+    v_path = random_path(dof=5, n=4, seed=17)
+    vmax = np.full(5, 2.0)
+    amax = np.full(5, 6.0)
+    jmax = np.full(5, 50.0)
+    v_lims = [
+        constraint.JointVelocity(vmax, scale=scale),
+        constraint.JointAcceleration(amax, scale=scale),
+        constraint.JointJerk(jmax, scale=scale),
+    ]
+    v_res = ta.plan(v_path, v_lims)
+    assert v_res.ok, v_res.data.message
+    ts = np.linspace(0.0, v_res.trajectory.duration, 2001)
+    _, qd, qdd, _ = v_res.trajectory.eval_derivatives(ts)
+    s_vals = v_res.trajectory.eval_path_position(ts)[0]
+    sc = np.interp(s_vals, ks, kv)[:, None]
+    assert np.max(np.abs(qd) / (vmax * sc)) <= 1.005
+    assert np.max(np.abs(qdd) / (amax * sc)) <= 1.005

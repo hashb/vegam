@@ -161,8 +161,7 @@ int main() {
       std::make_shared<constraint::JointJerk>(Vector::Constant(dof, 30.0)),
   };
 
-  PlanOptions options;
-  options.cycle_time = 0.004;  // Optional: align duration to 250 Hz controller ticks.
+  PlanOptions options = defaultPlanOptions().withCycleTime(0.004);
 
   PlanResult result = plan(path, limits, options);
   if (!result.ok()) {
@@ -187,7 +186,8 @@ For C++20 designated initializers and direct solver reuse, see
 When `result.ok` is `True`, vegam has verified the output trajectory on dense
 samples between gridpoints (plus discretized model checks for custom
 constraints without a ratio callback) and confirmed every checked limit stays
-within `1 + tolerance` (`1.0001` by default, where `1.0` is the limit).
+within `1 + tolerance` (`1.0005` by default in `plan()`, or `1.0001` with direct
+solver `PlanOptions` struct defaults, where `1.0` is the limit).
 
 Because verification is sample-based, very narrow peaks or abrupt step changes
 in path-varying limits can occasionally fall between samples; see

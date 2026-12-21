@@ -1,5 +1,5 @@
 //! Choose a feasible duration and sample at 250 Hz.
-use vegam::{plan, Constraint, Path, PlanOptions, ReturnCode};
+use vegam::{plan_with, Constraint, Path, PlanOptions, ReturnCode};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = Path::cubic_spline(&[
@@ -13,11 +13,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
 
     // Deliberately request an infeasible move to find the minimum duration.
-    let mut options = PlanOptions {
-        duration: 0.1,
-        ..Default::default()
-    };
-    match plan(&path, &limits, &options) {
+    let mut options = PlanOptions::for_plan().with_duration(0.1);
+    match plan_with(&path, &limits, &options) {
         Err(err) if err.status == ReturnCode::TargetDuration => {
             println!("{err}");
             let minimum = err
@@ -32,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     options.duration = 1.6;
     options.cycle_time = 0.004;
-    let traj = plan(&path, &limits, &options)?.trajectory;
+    let traj = plan_with(&path, &limits, &options)?.trajectory;
     let samples = traj.sample_at_cycle(options.cycle_time)?;
     // The first sample is at t = 0, before the first tick.
     let last = samples.last().ok_or("No controller samples")?;

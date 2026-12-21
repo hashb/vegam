@@ -57,9 +57,13 @@ struct BlendedWaypointsOptions {
   Vector upper_bound{};  ///< Optional per-joint upper position bounds (empty or size dof).
   /// Collapse interior collinear corners within this distance (0 keeps all non-duplicates).
   value_type collinear_tolerance = 1e-6;
+  /// Collapse consecutive waypoints within this fraction of total path length, capped by the
+  /// minimum blend tolerance (0 collapses only within 1e-12 of total path length).
+  value_type duplicate_tolerance = 1e-6;
 
   bool operator==(const BlendedWaypointsOptions &other) const {
     return collinear_tolerance == other.collinear_tolerance &&
+           duplicate_tolerance == other.duplicate_tolerance &&
            lower_bound.size() == other.lower_bound.size() &&
            (lower_bound.size() == 0 || lower_bound == other.lower_bound) &&
            upper_bound.size() == other.upper_bound.size() &&

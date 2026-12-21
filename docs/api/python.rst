@@ -17,6 +17,8 @@ Planning in one call
 
 .. autofunction:: vegam.plan
 
+.. autofunction:: vegam.default_plan_options
+
 .. autoclass:: vegam.PlanResult
 
 .. autoclass:: vegam.PlanOptions
