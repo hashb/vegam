@@ -276,9 +276,9 @@ def test_toppra3_default_gridpoints_follow_the_segments_of_the_path():
         instance = algo.TOPPRA3(path, limits(*lims))
         np.testing.assert_array_equal(instance.gridpoints, grid)
         assert instance.compute_trajectory() is not None
-        # Adaptive endpoint refinement adds between 2 and 8 samples per end.
+        # Fixed endpoint refinement adds 8 geometric halving levels per end.
         used = len(instance.problem_data.gridpoints) - 1
-        assert len(grid) - 1 + 4 <= used <= len(grid) - 1 + 16
+        assert used == len(grid) - 1 + 16
     assert counts[0] == counts[1]
     # A straight move gets the minimum.
     line = ta.SplineInterpolator([[0.0, 0.0], [1.0, 2.0]], [0, 1])

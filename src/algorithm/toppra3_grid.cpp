@@ -5,10 +5,6 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
-#include <vegam/constraint/componentwise.hpp>
-#include <vegam/constraint/joint_acceleration.hpp>
-#include <vegam/constraint/joint_jerk.hpp>
-#include <vegam/constraint/joint_velocity.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 
 namespace vegam {
@@ -24,8 +20,6 @@ constexpr value_type kStraightPolyTol = 1e-9;
 constexpr value_type kMinBlendIntervals = 8.0;
 constexpr value_type kJerkJumpErrorTol = 1e-4;
 constexpr value_type kTurnScaleFraction = 2.0 / 3.0;
-constexpr int kMinAdaptiveEndpointRefinement = 2;
-constexpr value_type kEndpointRampFactor = 2.0;
 
 struct GridCountProfile {
   std::vector<value_type> positions;
@@ -153,21 +147,6 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
     }
   }
   return pa;
-}
-
-bool readComponentBoundsAt(const constraint::ComponentwiseConstraint& cc, value_type s,
-                           Vector& loOut, Vector& hiOut) {
-  const auto loOpt = cc.lowerLimit();
-  const auto hiOpt = cc.upperLimit();
-  if (loOpt && hiOpt) {
-    loOut = *loOpt;
-    hiOut = *hiOpt;
-    return true;
-  }
-  const auto bounds = cc.limitsAt(s);
-  loOut = bounds.first;
-  hiOut = bounds.second;
-  return true;
 }
 
 GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bound& I,
@@ -374,9 +353,8 @@ Vector Toppra3Core::refineForwardGrid() const {
                      m_baseGrid.data() + m_baseGrid.size()))
     return {};
   const Eigen::Map<const Vector> grid(knots.data(), n);
-  const Eigen::Index offset = endpointRefinementLevels(grid, 0);
-  const Eigen::Index endOffset = endpointRefinementLevels(grid, 1);
-  if (m_activeGrid.size() != n + offset + endOffset) return {};
+  const Eigen::Index offset = m_endpointRefinement;
+  if (m_activeGrid.size() != n + 2 * offset) return {};
   if (m_activeGrid.segment(offset + 1, n - 2) != grid.segment(1, n - 2)) return {};
 
   // A hard stop in the cheap forward pass predicts a poorly resolved turn.
@@ -392,63 +370,6 @@ Vector Toppra3Core::refineForwardGrid() const {
   }
   if (marked.empty()) return {};
   return bisectGrid(grid, std::move(marked));
-}
-
-int Toppra3Core::endpointRefinementLevels(const Vector& grid, int end) const {
-  if (m_endpointRefinementOverride) return m_endpointRefinement;
-  const int maxL = m_endpointRefinement;
-  const Eigen::Index n = grid.size();
-  if (maxL <= kMinAdaptiveEndpointRefinement || n < 2) return maxL;
-  const value_type sE = end == 0 ? grid[0] : grid[n - 1];
-  const value_type dE = end == 0 ? (grid[1] - grid[0]) : (grid[n - 1] - grid[n - 2]);
-  const value_type totalLen = grid[n - 1] - grid[0];
-  const Vector dq = m_path->evalSingle(sE, 1);
-  const Vector ddq = m_path->evalSingle(sE, 2);
-  // Clamped endpoint (q' ~ 0): keep full refinement because s(t) ~ t^(3/2).
-  if (dq.cwiseAbs().maxCoeff() <= 1e-6 * totalLen * ddq.cwiseAbs().maxCoeff()) return maxL;
-
-  value_type vMax = infty, aMax = infty, jMax = infty;
-  for (const auto& lc : m_constraints) {
-    Vector lo, hi;
-    if (const auto* jv = dynamic_cast<const constraint::JointVelocity*>(lc.get())) {
-      readComponentBoundsAt(*jv, sE, lo, hi);
-      for (Eigen::Index j = 0; j < dq.size(); ++j)
-        if (std::abs(dq[j]) > 1e-12)
-          vMax = std::min(vMax, std::min(hi[j], -lo[j]) / std::abs(dq[j]));
-    } else if (const auto* ja = dynamic_cast<const constraint::JointAcceleration*>(lc.get())) {
-      readComponentBoundsAt(*ja, sE, lo, hi);
-      for (Eigen::Index j = 0; j < dq.size(); ++j)
-        if (std::abs(dq[j]) > 1e-12)
-          aMax = std::min(aMax, std::min(hi[j], -lo[j]) / std::abs(dq[j]));
-    } else if (const auto* jj = dynamic_cast<const constraint::JointJerk*>(lc.get())) {
-      readComponentBoundsAt(*jj, sE, lo, hi);
-      for (Eigen::Index j = 0; j < dq.size(); ++j)
-        if (std::abs(dq[j]) > 1e-12)
-          jMax = std::min(jMax, std::min(hi[j], -lo[j]) / std::abs(dq[j]));
-    } else {
-      return maxL;
-    }
-  }
-  if (!std::isfinite(vMax) || !std::isfinite(aMax) || !std::isfinite(jMax) || vMax <= 0 ||
-      aMax <= 0 || jMax <= 0)
-    return maxL;
-
-  // Characteristic initial constant-jerk ramp distance from rest.
-  // With a single input interval, both ends share the same cell so keep full
-  // refinement to avoid under-resolving the interior peak.
-  if (n <= 2) return maxL;
-  const value_type aPeak = std::min(aMax, std::sqrt(vMax * jMax));
-  const value_type tJerk = aPeak / jMax;
-  const value_type tAccel =
-      (vMax >= aMax * aMax / jMax) ? (vMax / aMax + aMax / jMax) : (2.0 * std::sqrt(vMax / jMax));
-  const value_type sAccel = 0.5 * vMax * tAccel;
-  const value_type sJerk = (1.0 / 6.0) * jMax * tJerk * tJerk * tJerk;
-  const value_type sChar = std::min(sAccel, std::max(sJerk, 1e-4 * sAccel));
-  const value_type target = sChar / kEndpointRampFactor;
-  if (!(target > 0) || !std::isfinite(target)) return maxL;
-  if (dE <= target) return kMinAdaptiveEndpointRefinement;
-  const int need = static_cast<int>(std::ceil(std::log2(dE / target)));
-  return std::clamp(need, kMinAdaptiveEndpointRefinement, maxL);
 }
 
 Vector Toppra3Core::refineGridpoints(const Vector& input) const {
@@ -534,22 +455,19 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
     g = Eigen::Map<const Vector>(merged.data(), merged.size());
   }
   const Eigen::Index n = g.size();
-  if (n < 2) return g;
-  const int L0 = endpointRefinementLevels(g, 0);
-  const int L1 = endpointRefinementLevels(g, 1);
-  if (L0 == 0 && L1 == 0) return g;
+  if (m_endpointRefinement <= 0 || n < 2) return g;
   const value_type d0 = g[1] - g[0], d1 = g[n - 1] - g[n - 2];
   std::vector<value_type> out;
-  out.reserve(n + L0 + L1);
+  out.reserve(n + 2 * m_endpointRefinement);
   out.push_back(g[0]);
   auto appendInterior = [&](value_type point) {
     // With a single input interval, both refinements include its midpoint.
     // Very small endpoint offsets can also round to an existing point.
     if (point > out.back() && point < g[n - 1]) out.push_back(point);
   };
-  for (int l = L0; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
+  for (int l = m_endpointRefinement; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
   for (Eigen::Index i = 1; i + 1 < n; ++i) appendInterior(g[i]);
-  for (int l = 1; l <= L1; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
+  for (int l = 1; l <= m_endpointRefinement; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
   out.push_back(g[n - 1]);
   return Eigen::Map<const Vector>(out.data(), out.size());
 }
