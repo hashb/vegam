@@ -1,0 +1,68 @@
+name: Docs Worker
+
+# Tests and deploys the Cloudflare Worker (docs/worker/) that serves versioned
+# documentation from R2 at docs.vegam.fyi.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/worker/**"
+      - ".github/workflows/docs-worker.yml"
+  pull_request:
+    paths:
+      - "docs/worker/**"
+      - ".github/workflows/docs-worker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('docs-worker-pr-{0}', github.ref) || 'docs-worker' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test and dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: docs/worker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: docs/worker/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run dry-run
+
+  deploy:
+    name: Deploy
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: docs
+      url: https://docs.vegam.fyi/
+    defaults:
+      run:
+        working-directory: docs/worker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: docs/worker/package-lock.json
+      - run: npm ci
+      - name: Deploy Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy

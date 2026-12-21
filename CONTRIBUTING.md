@@ -89,6 +89,11 @@ sphinx-build -b html docs docs/_build/html
 
 - Sphinx runs Doxygen and `docs/viz/generate.py` (Three.js; no MuJoCo, EGL, or
   ffmpeg needed). Set `VEGAM_DOCS_SKIP_VIZ=1` to skip diagram regeneration.
+- Versioned docs are published to Cloudflare R2 and served by the Worker in
+  `docs/worker/`: pushes to `main` update `/latest/`, published GitHub Releases
+  publish `/vX.Y.Z/` and advance the `/stable/` alias (via `versions.json`),
+  and older tags can be backfilled from **Actions > Docs > Run workflow** by
+  setting `ref` (e.g. `v0.0.4`).
 - Pre-baked contact scenes (`spill`, `suction`, `stack`) live in
   `docs/viz/baked/`; regenerate with `python docs/viz/bake_mujoco.py` (requires
   `mujoco`). Refresh `docs/_static/viz/ur5e-meshes.js` with

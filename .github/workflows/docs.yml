@@ -1,10 +1,12 @@
 name: Docs
 
-# Builds the documentation (docs/, Sphinx) and publishes it on GitHub Pages:
-# on pushes to main that change what the documentation is built from, or when
-# started by hand (Actions > Docs > Run workflow). Pull requests that change
-# those files only build it (warnings are errors), so a broken build is caught
-# before it reaches main.
+# Builds the documentation (docs/, Sphinx) and publishes it to Cloudflare R2
+# under a versioned prefix:
+# - pushes to main publish to latest/;
+# - published GitHub Releases publish to vX.Y.Z/ (and update the stable alias);
+# - pull requests only build it (warnings are errors);
+# - manual runs (Actions > Docs > Run workflow) can build and publish any ref
+#   or backfill an older release tag (set ref to e.g. v0.0.4).
 on:
   push:
     branches: [main]
@@ -22,6 +24,9 @@ on:
       - "tools/ci/common.sh"
       - "tools/ci/install.sh"
       - "tools/ci/python.sh"
+      - "tools/ci/docs_publish.py"
+  release:
+    types: [published]
   pull_request:
     paths:
       - "docs/**"
@@ -37,15 +42,28 @@ on:
       - "tools/ci/common.sh"
       - "tools/ci/install.sh"
       - "tools/ci/python.sh"
+      - "tools/ci/docs_publish.py"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref or tag to build (leave empty for current branch)
+        type: string
+        default: ""
+      version:
+        description: Target docs version (latest or vX.Y.Z; leave empty for auto)
+        type: string
+        default: ""
+      force:
+        description: Overwrite an existing release version in R2
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# One deployment at a time; a newer push replaces a queued one. A pull
-# request's build is replaced by its next push.
+# One publish at a time so versions.json updates never race.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('docs-{0}', github.ref) || 'pages' }}
+  group: ${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.ref) || 'docs-publish' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -53,8 +71,62 @@ jobs:
     name: Build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      target_version: ${{ steps.resolve.outputs.target_version }}
+      url_path: ${{ steps.resolve.outputs.url_path }}
     steps:
+      - name: Resolve target ref and docs version
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ]; then
+            target_ref="$RELEASE_TAG"
+            target_version="$RELEASE_TAG"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            target_ref="${INPUT_REF:-$GITHUB_SHA}"
+            if [ -n "$INPUT_VERSION" ]; then
+              target_version="$INPUT_VERSION"
+            elif [[ "$INPUT_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              target_version="$INPUT_REF"
+            else
+              target_version="latest"
+            fi
+          else
+            target_ref="$GITHUB_SHA"
+            target_version="latest"
+          fi
+
+          if ! [[ "$target_version" =~ ^(latest|v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "::error::Invalid target docs version '$target_version'. Expected 'latest' or 'vX.Y.Z'." >&2
+            exit 1
+          fi
+
+          if [ "$target_version" = "latest" ]; then
+            git_ref="main"
+            url_path="latest/"
+          elif [[ "$target_version" == *-* ]]; then
+            git_ref="$target_version"
+            url_path="${target_version}/"
+          else
+            git_ref="$target_version"
+            url_path="stable/"
+          fi
+
+          echo "target_ref=$target_ref" >>"$GITHUB_OUTPUT"
+          echo "target_version=$target_version" >>"$GITHUB_OUTPUT"
+          echo "git_ref=$git_ref" >>"$GITHUB_OUTPUT"
+          echo "url_path=$url_path" >>"$GITHUB_OUTPUT"
+          echo "Resolved ref=$target_ref version=$target_version url_path=$url_path"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: ${{ steps.resolve.outputs.target_ref }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.12"
@@ -75,23 +147,49 @@ jobs:
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: 4
           VEGAM_DOCS_SKIP_VIZ: ${{ steps.viz-cache.outputs.cache-hit == 'true' && '1' || '0' }}
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5
+          VEGAM_DOCS_VERSION: ${{ steps.resolve.outputs.target_version }}
+          VEGAM_DOCS_GIT_REF: ${{ steps.resolve.outputs.git_ref }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: github.event_name != 'pull_request'
         with:
+          name: docs-html
           path: docs/_build/html
+          retention-days: 7
 
-  deploy:
-    name: Deploy
+  publish:
+    name: Publish (${{ needs.build.outputs.target_version }})
     needs: build
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
     environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      name: docs
+      url: https://docs.vegam.fyi/${{ needs.build.outputs.url_path }}
     steps:
-      - id: deployment
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5
+      # Always check out main so backfilling older tags uses the current publisher script.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          ref: main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: docs-html
+          path: docs-html
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Publish documentation to Cloudflare R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_DOCS_BUCKET: ${{ vars.R2_DOCS_BUCKET || 'vegam-docs' }}
+          DOCS_VERSION: ${{ needs.build.outputs.target_version }}
+          FORCE: ${{ inputs.force && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          args=(--source docs-html --version "$DOCS_VERSION")
+          if [ "$FORCE" = "true" ]; then
+            args+=(--force)
+          fi
+          uv run --with boto3 tools/ci/docs_publish.py "${args[@]}"

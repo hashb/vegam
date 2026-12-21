@@ -1,0 +1,56 @@
+/* Version switcher and non-stable version banner, themed with Furo variables. */
+
+.vegam-version-switcher {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 var(--sidebar-item-spacing-horizontal, 1rem);
+  margin: 0.25rem 0 0.5rem;
+}
+
+.vegam-version-label {
+  font-size: var(--sidebar-item-font-size, 0.875rem);
+  color: var(--color-foreground-muted);
+  white-space: nowrap;
+}
+
+.vegam-version-select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  padding: 0.25rem 0.5rem;
+  font-size: var(--sidebar-item-font-size, 0.875rem);
+  font-family: inherit;
+  color: var(--color-foreground-primary);
+  background-color: var(--color-background-secondary);
+  border: 1px solid var(--color-background-border);
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+
+.vegam-version-select:hover {
+  border-color: var(--color-brand-primary);
+}
+
+.vegam-version-select:focus-visible {
+  outline: 2px solid var(--color-brand-primary);
+  outline-offset: 1px;
+}
+
+.vegam-version-banner {
+  margin: 0 0 1.25rem;
+  padding: 0.65rem 0.9rem;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--color-foreground-primary);
+  background-color: var(--color-admonition-background, var(--color-background-secondary));
+  border: 1px solid var(--color-background-border);
+  border-left: 0.25rem solid var(--color-brand-primary);
+  border-radius: 0.2rem;
+}
+
+.vegam-version-banner a {
+  color: var(--color-brand-content, var(--color-brand-primary));
+  font-weight: 500;
+  text-decoration: underline;
+}

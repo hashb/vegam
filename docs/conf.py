@@ -53,7 +53,7 @@ extensions = [
 ]
 
 source_suffix = {".rst": "restructuredtext", ".md": "markdown"}
-exclude_patterns = ["_build", "_doxygen", "_generated", "README.md", "viz"]
+exclude_patterns = ["_build", "_doxygen", "_generated", "README.md", "viz", "worker"]
 templates_path = ["_templates"]
 
 myst_enable_extensions = ["colon_fence", "dollarmath", "deflist", "attrs_inline", "attrs_block"]
@@ -81,13 +81,33 @@ breathe_default_members = ("members",)
 breathe_show_include = True
 cpp_index_common_prefix = ["vegam::", "vegam::constraint::", "vegam::algorithm::", "vegam::parameterizer::"]
 
+docs_version = os.environ.get("VEGAM_DOCS_VERSION", "").strip()
+docs_git_ref = os.environ.get("VEGAM_DOCS_GIT_REF", "").strip() or (
+    "main" if docs_version in ("", "latest") else docs_version
+)
+
 html_theme = "furo"
-html_title = f"vegam {release}"
+html_title = f"vegam {release} (dev)" if docs_version == "latest" else f"vegam {release}"
 html_favicon = "_static/favicon.svg"
+html_context = {"vegam_docs_version": docs_version or f"v{release}"}
+html_sidebars = {
+    "**": [
+        "sidebar/brand.html",
+        "sidebar/version-switcher.html",
+        "sidebar/search.html",
+        "sidebar/scroll-start.html",
+        "sidebar/navigation.html",
+        "sidebar/ethical-ads.html",
+        "sidebar/scroll-end.html",
+        "sidebar/variant-selector.html",
+    ]
+}
 
 # Search and link previews: canonical URLs and sitemap.xml (html_baseurl),
 # and Open Graph and Twitter card tags with a meta description per page.
-html_baseurl = "https://docs.vegam.fyi/"
+# Release builds emit canonical /stable/ URLs; dev builds point to /latest/
+# (blocked from indexing by robots.txt and X-Robots-Tag).
+html_baseurl = "https://docs.vegam.fyi/latest/" if docs_version == "latest" else "https://docs.vegam.fyi/stable/"
 sitemap_url_scheme = "{link}"
 ogp_site_url = html_baseurl
 ogp_site_name = "vegam"
@@ -100,11 +120,11 @@ ogp_custom_meta_tags = ['<meta name="twitter:card" content="summary_large_image"
 # _generated/static/viz-data is written by docs/viz/generate.py at builder-inited.
 (DOCS / "_generated" / "static").mkdir(parents=True, exist_ok=True)
 html_static_path = ["_static", "_generated/static"]
-html_css_files = ["viz/vegam-viz.css"]
-html_js_files = ["viz/vegam-viz.js"]
+html_css_files = ["viz/vegam-viz.css", "version-switcher.css"]
+html_js_files = ["viz/vegam-viz.js", "version-switcher.js"]
 html_theme_options = {
     "source_repository": REPO_URL,
-    "source_branch": "main",
+    "source_branch": docs_git_ref,
     "source_directory": "docs/",
     "light_logo": "vegam-logo.svg",
     "dark_logo": "vegam-logo-dark.svg",
