@@ -101,7 +101,8 @@ Two design choices make vegam predictable out of the box:
    overshooting *between* them. vegam automatically samples the finished
    trajectory densely between gridpoints, tightens or refines where needed, and
    returns `result.ok == True` only when the checked samples pass within a
-   small tolerance (`0.01%` by default).
+   small tolerance (`0.05%` by default in `vegam.plan()`, or `0.01%` with
+   `PlanOptions()` struct defaults).
 
    And when something cannot be solved—say, gravity requires more torque than
    the shoulder motor can provide—`vegam.plan` never crashes with an unhandled

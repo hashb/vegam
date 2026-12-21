@@ -200,7 +200,8 @@ Key habits to take into production:
    (velocity, acceleration, jerk, torque, or tool limit) is actually holding
    your robot back.
 3. **Use `max_limit_ratio`** to confirm how close you came to the bound (`1.0`
-   means right on the limit; up to `1.0001` passes under default tolerance).
+   means right on the limit; up to `1.0005` passes under `vegam.plan()` default
+   tolerance, or `1.0001` with `PlanOptions()` struct defaults).
 
 For a complete runnable example that includes a gravity-loaded torque failure
 and live solver logs, run `python -m examples.diagnostics` (see

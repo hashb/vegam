@@ -34,8 +34,9 @@ slowdown):
    bound by $1 / (r (1 + \text{margin}))$ (measured in headroom units when a
    static term is present), with a fixed margin of `3e-3`, at gridpoints up to
    1 (velocity), 2 (second-order), or 3 (third-order) gridpoints away.
-3. **Intermediate tolerance and local re-solves.** Intermediate enforcement
-   iterations use a looser SLP tolerance (`3e-4` vs. `1e-4`). In `TOPPRA3`,
+3. **Intermediate tolerance and local re-solves.** Under `TOPPRA3Options`
+   struct defaults, intermediate enforcement iterations use a looser SLP
+   tolerance (`3e-4` vs. `1e-4`); `plan()` uses `5e-4` throughout. In `TOPPRA3`,
    re-solves freeze variables farther than 2 gridpoints from any tightened
    limit, inserted sample, warm-start drop, or nonzero model violation—falling
    back to a full-path solve if the local subproblem fails or triggers early

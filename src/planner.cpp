@@ -16,7 +16,7 @@ namespace vegam {
 
 namespace {
 
-constexpr int kPositionDependentMinIntervals = 120;
+constexpr int kPositionDependentMinIntervals = 100;
 
 std::unique_ptr<PathParameterizationAlgorithm> makeSolver(const GeometricPathPtr& path,
                                                           const LinearConstraintPtrs& constraints,

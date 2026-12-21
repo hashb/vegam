@@ -379,7 +379,7 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
   }
 }
 
-TEST(Planner, DefaultPlanOptionsAndIdiotProofRecovery) {
+TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   // Struct defaults remain untouched for direct TOPPRA / TOPPRA3 users.
   const PlanOptions raw;
   EXPECT_EQ(raw.enforcement.max_iterations, 10);
@@ -469,11 +469,11 @@ TEST(Planner, DefaultPlanOptionsAndIdiotProofRecovery) {
   EXPECT_LE(maxVr, 1.005);
   EXPECT_LE(maxAr, 1.005);
 
-  // Second-order TOPPRA with position-dependent constraints gets at least 120 intervals (121 pts).
+  // Second-order TOPPRA with position-dependent constraints gets at least 100 intervals (101 pts).
   const LinearConstraintPtrs varyLims2{varyLims[0], varyLims[1]};
   const PlanResult varyRes2 = plan(varyPath, varyLims2);
   ASSERT_TRUE(varyRes2.ok()) << varyRes2.data.message;
-  EXPECT_GE(varyRes2.data.gridpoints.size(), 121);
+  EXPECT_GE(varyRes2.data.gridpoints.size(), 101);
 
   // Cycle quantization stays strictly within 1e-6 ticks even past 4500 cycles.
   // 4.514 + 3e-9 s = 4514 + 3e-6 ticks: old 1e-9 * ratio tolerance (4.514e-6) wrongly

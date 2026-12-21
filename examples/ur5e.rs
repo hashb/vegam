@@ -4,7 +4,7 @@ use phyz_math::{DVec, SpatialInertia, SpatialTransformExt, Vec3};
 use phyz_model::{Model, State};
 use phyz_rigid::{forward_kinematics, forward_kinematics_acc, rnea};
 use std::{error::Error, sync::Arc};
-use vegam::{plan, BoundaryCond, Constraint, Path, PlanOptions};
+use vegam::{plan_with, BoundaryCond, Constraint, Path, PlanOptions};
 
 const URDF: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/ur5e/ur5e.urdf");
 const TOOL_SPEED: f64 = 1.0; // m/s per axis
@@ -84,7 +84,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ];
     let options = PlanOptions {
         intervals: 100,
-        ..Default::default()
+        ..PlanOptions::for_plan()
     };
     println!("UR5e with 5 kg payload       time [s]   torque/limit   max axis speed [m/s]   max axis accel [m/s²]");
     for (name, count) in [
@@ -92,7 +92,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ("+ torque", 4),
         ("+ torque and tool limits", 6),
     ] {
-        let traj = plan(&path, &limits[..count], &options)?.trajectory;
+        let traj = plan_with(&path, &limits[..count], &options)?.trajectory;
         let times: Vec<_> = (0..=2000)
             .map(|i| traj.duration() * i as f64 / 2000.0)
             .collect();

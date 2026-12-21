@@ -5,7 +5,7 @@ use std::{
     fs::File,
     io::{self, BufWriter, Write},
 };
-use vegam::{plan, Constraint, Path, PlanOptions, Sample};
+use vegam::{plan_with, Constraint, Path, PlanOptions, Sample};
 
 const PERIOD: f64 = 0.004;
 
@@ -35,9 +35,9 @@ fn setpoints() -> Result<Vec<Sample>, Box<dyn Error>> {
     ];
     let options = PlanOptions {
         cycle_time: PERIOD,
-        ..Default::default()
+        ..PlanOptions::for_plan()
     };
-    let result = plan(&path, &limits, &options)?;
+    let result = plan_with(&path, &limits, &options)?;
     let traj = result.trajectory;
     let times: Vec<_> = path
         .waypoint_positions()

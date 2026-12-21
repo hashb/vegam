@@ -161,7 +161,7 @@ int main() {
       std::make_shared<constraint::JointJerk>(Vector::Constant(dof, 30.0)),
   };
 
-  PlanOptions options;
+  PlanOptions options = defaultPlanOptions();
   options.cycle_time = 0.004;  // Optional: align duration to 250 Hz controller ticks.
 
   PlanResult result = plan(path, limits, options);

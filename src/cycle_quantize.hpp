@@ -16,7 +16,7 @@ struct QuantizedCycle {
 
 /// Quantizes `ratio = duration / dt` to a whole number of cycles (>= 1).
 /// Values within `max(1e-9, 1e-12 * ratio)` ticks of an integer count are treated
-/// as already aligned: well below 1e-6 ticks up to 1e6 cycles while staying far
+/// as already aligned: at most 1e-6 ticks up to 1e6 cycles while staying far
 /// above 1 ulp.
 inline QuantizedCycle quantizeCycleSteps(value_type ratio) {
   const value_type rounded = std::round(ratio);

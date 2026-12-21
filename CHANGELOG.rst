@@ -7,14 +7,16 @@ Changelog for package vegam
 
 * Add dedicated ``plan()`` defaults (``vegam::defaultPlanOptions()`` in C++,
   ``vegam.default_plan_options()`` in Python, ``PlanOptions::for_plan()`` in
-  Rust, and ``planJS`` in WebAssembly) tuned for fast, reliable out-of-the-box
+  Rust, and ``plan()`` in WebAssembly) tuned for fast, reliable out-of-the-box
   planning (``enforcement`` 5 iterations / ``5e-4`` tolerance / 2 grid
   refinements; ``toppra3`` 30 iterations / ``5e-4`` tolerance) while keeping
-  all struct defaults unchanged for direct solver construction.
+  all struct defaults unchanged for direct solver construction. In Rust,
+  ``plan(path, constraints)`` now uses ``PlanOptions::for_plan()``, and
+  ``plan_with(path, constraints, options)`` accepts explicit ``PlanOptions``.
 * Harden ``plan()`` against edge cases surfaced by a 1M-case fuzzing campaign:
-  raise the automatic grid floor to 120 intervals when position-dependent
-  constraints are present, and tighten ``cycle_time`` quantization alignment
-  tolerance to ``max(1e-9, 1e-12 * ratio)``.
+  raise the automatic grid proposal floor to a minimum-interval target of 100
+  when position-dependent constraints are present, and tighten ``cycle_time``
+  quantization alignment tolerance to ``max(1e-9, 1e-12 * ratio)``.
 * Add ``duplicate_tolerance`` (default ``1e-6`` of total path length, capped
   by the minimum blend tolerance; ``0`` keeps the ``1e-12`` floor) to
   ``BlendedWaypointsOptions`` and ``BlendedPath``, matching ``cubicSpline``'s
