@@ -265,16 +265,21 @@ def test_toppra3_default_gridpoints_follow_the_segments_of_the_path():
     for length in (1.0, 2000.0):
         path = ta.SplineInterpolator(waypoints, np.linspace(0, length, 7))
         grid = default_gridpoints(path, True)
-        # 15 uniform intervals on each of the 6 segments.
-        assert len(grid) - 1 == 90
-        np.testing.assert_allclose(np.diff(grid), length / 90, rtol=1e-9)
-        assert set(path.breakpoints) <= set(grid)
+        # Compact, unit-invariant grid scaled by intrinsic turning (up to 15
+        # intervals per segment, skipping not-a-knot zero-jump breakpoints).
+        assert 40 <= len(grid) - 1 <= 90
+        counts.append(len(grid) - 1)
+        if length == 1.0:
+            first_grid = grid
+        else:
+            np.testing.assert_allclose(grid / length, first_grid, atol=1e-12)
         instance = algo.TOPPRA3(path, limits(*lims))
         np.testing.assert_array_equal(instance.gridpoints, grid)
         assert instance.compute_trajectory() is not None
-        # The end intervals are refined (8 gridpoints each by default).
-        counts.append(len(instance.problem_data.gridpoints) - 1)
-    assert counts == [106, 106]
+        # Adaptive endpoint refinement adds between 2 and 8 samples per end.
+        used = len(instance.problem_data.gridpoints) - 1
+        assert len(grid) - 1 + 4 <= used <= len(grid) - 1 + 16
+    assert counts[0] == counts[1]
     # A straight move gets the minimum.
     line = ta.SplineInterpolator([[0.0, 0.0], [1.0, 2.0]], [0, 1])
     assert len(default_gridpoints(line, True)) - 1 == 40

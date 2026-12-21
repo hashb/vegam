@@ -217,7 +217,15 @@ def test_grid_selection_override():
     instance = algo.TOPPRA(cs, path, grid_selection="vegam")
     assert instance.grid_selection == "vegam"
     np.testing.assert_allclose(instance.gridpoints, vegam._vegam._default_gridpoints(path, False))
-    assert set(ss) <= set(instance.gridpoints)
+    # All genuine breakpoints with a nonzero q''' jump are preserved (not-a-knot
+    # interior knots at the first and last interior positions are C3).
+    for s in ss:
+        if s == ss[0] or s == ss[-1]:
+            assert s in instance.gridpoints
+        else:
+            jump = np.max(np.abs(path(s + 1e-9, 3) - path(s - 1e-9, 3)))
+            if jump > 1e-6:
+                assert np.any(np.isclose(instance.gridpoints, s, atol=1e-12))
     assert not set(ss[1:-1]) <= set(algo.toppra_gridpoints(path))
     assert instance.limit_enforcement.grid_refinements == vegam.LimitEnforcementOptions().grid_refinements
     assert not instance.limit_enforcement.enabled

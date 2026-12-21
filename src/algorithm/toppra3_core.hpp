@@ -48,6 +48,7 @@ class Toppra3Core : public ToppraCore {
   // Test-only overrides for fixed internal SLP tuning.
   void setEndpointRefinement(int levels) {
     m_endpointRefinement = levels;
+    m_endpointRefinementOverride = true;
     m_initialized = false;
     invalidateResult();
   }
@@ -169,6 +170,7 @@ class Toppra3Core : public ToppraCore {
   value_type m_jerkRegularization = kJerkRegularization;
   value_type m_accelerationRegularization = kAccelerationRegularization;
   int m_endpointRefinement = kEndpointRefinement;
+  bool m_endpointRefinementOverride = false;
   value_type m_regularizationTime = 1;
   Vector m_jerkWeight, m_accelWeight;
   Vector m_previousX, m_previousA;
@@ -198,6 +200,7 @@ class Toppra3Core : public ToppraCore {
   std::vector<std::pair<value_type, value_type>> m_pendingSamples;
   bool m_samplesDirty = true;
   void initialPoint(Vector& x, Vector& a) const;
+  int endpointRefinementLevels(const Vector& grid, int end) const;
   bool zeroDerivativeEnd(Eigen::Index e) const;
   void buildSamplePoints();
   Matrix m_jlo, m_jhi;  // (N, dof) combined scaled jerk bounds per interval
