@@ -16,6 +16,8 @@ Changelog for package vegam
   blended-path switching resolution for second-order ``TOPPRA``.
 * Fix release workflows for immutable GitHub Releases by keeping releases in
   draft state until assets finish uploading.
+* Publish versioned documentation (``/stable/``, ``/latest/``, ``/vX.Y.Z/``)
+  to Cloudflare R2 behind a Cloudflare Worker with a sidebar version switcher.
 
 0.0.3 (2026-12-21)
 ------------------
