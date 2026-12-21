@@ -8,10 +8,13 @@
 #include "algorithm/toppra_core.hpp"
 
 namespace vegam {
+class PiecewisePolyPath;
 namespace solver {
 class BandedLP;
 }  // namespace solver
 namespace algorithm {
+
+std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path);
 
 class Toppra3Core : public ToppraCore {
  public:

@@ -45,7 +45,7 @@ struct PolyAnalysis {
   std::vector<value_type> dddqJumpMax;
 };
 
-PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, bool needJumps) {
+PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, bool fullAnalysis) {
   PolyAnalysis pa;
   pa.breaks.push_back(I[0]);
   for (value_type b : pp.breakpoints())
@@ -67,7 +67,6 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
   for (const Vector& d : dq) peak = peak.cwiseMax(d.cwiseAbs());
   pa.peakDqMax = peak.maxCoeff();
   const value_type moving = vegam::detail::kNegligibleMotion * pa.peakDqMax;
-  const value_type qSpan = std::max<value_type>(pa.peakDqMax * length, 1e-12);
 
   std::vector<Vector> segPeak(segments, Vector::Zero(pp.dof()));
   for (std::size_t i = 0; i < segments; ++i) {
@@ -126,6 +125,7 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
     }
   }
   pa.refDqMax = ref.maxCoeff();
+  const value_type qSpan = std::max<value_type>(pa.refDqMax * length, 1e-12);
 
   pa.turn.assign(segments, 0.0);
   pa.isCurved.assign(segments, 0);
@@ -154,6 +154,7 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
     }
     pa.isCurved[i] = curved;
   }
+  if (!fullAnalysis) return pa;
 
   // Include normalized q' jumps at interior breakpoints (e.g. polyline corners)
   // so sharp corners between straight segments receive turning resolution while
@@ -197,7 +198,7 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
 
   pa.ddqJumpMax.assign(segments + 1, 0.0);
   pa.dddqJumpMax.assign(segments + 1, 0.0);
-  if (needJumps && segments > 1) {
+  if (segments > 1) {
     Vector sL(segments), sR(segments);
     for (std::size_t i = 0; i < segments; ++i) {
       const value_type h = pa.breaks[i + 1] - pa.breaks[i];
@@ -361,6 +362,10 @@ GridCountProfile genericPathCountProfile(const GeometricPath& path, const Bound&
 }
 
 }  // namespace
+
+std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path) {
+  return analyzePiecewisePoly(path, path.pathInterval(), false).isCurved;
+}
 
 Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPerSegment,
                                       int minIntervals, int maxIntervals) {

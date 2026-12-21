@@ -464,29 +464,16 @@ Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, doubl
     const std::size_t nSeg = pp->numSegments();
     if (nSeg > 1 && seed.size() >= 2) {
       const auto& bp = pp->breakpoints();
-      std::vector<char> curved(nSeg, 0);
-      for (std::size_t i = 0; i < nSeg; ++i) {
-        const value_type h = bp[i + 1] - bp[i];
-        if (!(h > 0)) continue;
-        const auto coef = pp->segmentCoefficients(i);
-        const Eigen::Index deg = coef.rows() - 1;
-        if (deg < 2) continue;
-        const value_type linScale =
-            std::max<value_type>(coef.row(deg - 1).cwiseAbs().maxCoeff() * h, 1e-12);
-        for (Eigen::Index r = 0; r + 1 < deg; ++r) {
-          if (coef.row(r).cwiseAbs().maxCoeff() * std::pow(h, deg - r) > 1e-9 * linScale) {
-            curved[i] = 1;
-            break;
-          }
-        }
-      }
+      const std::vector<char> curved = algorithm::classifyCurvedSegments(*pp);
       std::vector<char> needSwitch(nSeg, 0);
       int straightLegs = 0;
-      for (std::size_t i = 0; i < nSeg; ++i) {
-        if (!curved[i] && bp[i + 1] > bp[i] &&
-            ((i > 0 && curved[i - 1]) || (i + 1 < nSeg && curved[i + 1]))) {
-          needSwitch[i] = 1;
-          ++straightLegs;
+      if (curved.size() == nSeg) {
+        for (std::size_t i = 0; i < nSeg; ++i) {
+          if (!curved[i] && bp[i + 1] > bp[i] &&
+              ((i > 0 && curved[i - 1]) || (i + 1 < nSeg && curved[i + 1]))) {
+            needSwitch[i] = 1;
+            ++straightLegs;
+          }
         }
       }
       if (straightLegs > 0) {
