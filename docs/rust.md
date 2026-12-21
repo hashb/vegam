@@ -55,10 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Constraint::joint_acceleration(&[5.0; 2])?,
         Constraint::joint_jerk(&[30.0; 2])?,
     ];
-    let options = PlanOptions {
-        cycle_time: 0.004,
-        ..PlanOptions::for_plan()
-    };
+    let options = PlanOptions::for_plan().with_cycle_time(0.004);
     let result = plan_with(&path, &limits, &options)?;
     let traj = result.trajectory;
     println!("Duration {:.3} s", traj.duration());

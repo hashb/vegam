@@ -468,6 +468,24 @@ def test_default_plan_options_and_recovery():
     p.enforcement.max_iterations = 99
     assert ta.default_plan_options().enforcement.max_iterations == 5
 
+    # default_plan_options accepts keyword overrides while keeping preset defaults.
+    custom = ta.default_plan_options(
+        cycle_time=0.004,
+        intervals=80,
+        algorithm="toppra3",
+        output="QuinticSpline",
+        duration=2.0,
+    )
+    assert custom.cycle_time == pytest.approx(0.004)
+    assert custom.intervals == 80
+    assert custom.algorithm == ta.PlanOptions.Algorithm.TOPPRA3
+    assert custom.output == ta.OutputType.QuinticSpline
+    assert custom.duration == pytest.approx(2.0)
+    assert custom.enforcement.max_iterations == 5
+    assert custom.toppra3.max_iterations == 30
+    with pytest.raises(ValueError, match="gridpoints or intervals"):
+        ta.default_plan_options(gridpoints=[0.0, 1.0], intervals=10)
+
     # Exact 4-waypoint BlendedPath with a 4.43e-9 rad near-duplicate final segment recovers cleanly.
     waypoints = np.array(
         [

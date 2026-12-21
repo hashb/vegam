@@ -13,6 +13,8 @@ Changelog for package vegam
   all struct defaults unchanged for direct solver construction. In Rust,
   ``plan(path, constraints)`` now uses ``PlanOptions::for_plan()``, and
   ``plan_with(path, constraints, options)`` accepts explicit ``PlanOptions``.
+  Add fluent ``with*`` / ``with_*`` builders on C++ and Rust ``PlanOptions``
+  and keyword arguments on Python ``default_plan_options(**kwargs)``.
 * Harden ``plan()`` against edge cases surfaced by a 1M-case fuzzing campaign:
   raise the automatic grid proposal floor to a minimum-interval target of 100
   when position-dependent constraints are present, and tighten ``cycle_time``

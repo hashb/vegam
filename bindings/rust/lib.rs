@@ -186,6 +186,46 @@ impl PlanOptions {
         ffi::default_plan_options().into()
     }
 
+    pub fn with_algorithm(mut self, algorithm: Algorithm) -> Self {
+        self.algorithm = algorithm;
+        self
+    }
+
+    pub fn with_gridpoints(mut self, gridpoints: Vec<f64>) -> Self {
+        self.gridpoints = gridpoints;
+        self
+    }
+
+    pub fn with_intervals(mut self, intervals: i32) -> Self {
+        self.intervals = intervals;
+        self
+    }
+
+    pub fn with_enforcement(mut self, enforcement: LimitEnforcementOptions) -> Self {
+        self.enforcement = enforcement;
+        self
+    }
+
+    pub fn with_toppra3(mut self, toppra3: Toppra3Options) -> Self {
+        self.toppra3 = toppra3;
+        self
+    }
+
+    pub fn with_duration(mut self, duration: f64) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    pub fn with_cycle_time(mut self, cycle_time: f64) -> Self {
+        self.cycle_time = cycle_time;
+        self
+    }
+
+    pub fn with_output(mut self, output: OutputType) -> Self {
+        self.output = output;
+        self
+    }
+
     fn to_raw(&self) -> ffi::RawPlanOptions {
         ffi::RawPlanOptions {
             algorithm: self.algorithm.into(),

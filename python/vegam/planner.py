@@ -16,7 +16,9 @@ from ._vegam import (
     TOPPRA3Options,
     _invalid_plan_result,
     _plan_with_cause,
-    default_plan_options,
+)
+from ._vegam import (
+    default_plan_options as _default_plan_options,
 )
 from .algorithm import ParameterizerOption, _parse_output_type
 from .constraint import _constraint_tuple
@@ -40,6 +42,46 @@ def _parse_algorithm(algorithm: AlgorithmOption) -> PlanOptions.Algorithm:
         if key in _ALGORITHMS:
             return _ALGORITHMS[key]
     raise ValueError(f"algorithm must be 'auto', 'toppra', 'toppra3', or PlanOptions.Algorithm, got {algorithm!r}")
+
+
+def default_plan_options(
+    *,
+    algorithm: AlgorithmOption | None = None,
+    gridpoints: ArrayLike | None = None,
+    intervals: int | None = None,
+    enforcement: LimitEnforcementOptions | None = None,
+    toppra3: TOPPRA3Options | None = None,
+    duration: float | None = None,
+    cycle_time: float | None = None,
+    output: ParameterizerOption | None = None,
+) -> PlanOptions:
+    """Return a fresh :class:`PlanOptions` populated with :func:`vegam.plan`'s defaults.
+
+    Keyword arguments override the corresponding fields (same semantics as :func:`vegam.plan`).
+    """
+    opts = _default_plan_options()
+    if algorithm is not None:
+        opts.algorithm = _parse_algorithm(algorithm)
+    if output is not None:
+        opts.output = _parse_output_type(output)
+    if gridpoints is not None and intervals is not None:
+        raise ValueError("specify either gridpoints or intervals, not both.")
+    if gridpoints is not None:
+        opts.gridpoints = np.asarray(gridpoints, dtype=float)
+        if opts.gridpoints.size > 0:
+            opts.intervals = 0
+    if intervals is not None:
+        opts.intervals = int(intervals)
+        opts.gridpoints = np.empty(0, dtype=float)
+    if enforcement is not None:
+        opts.enforcement = enforcement
+    if toppra3 is not None:
+        opts.toppra3 = toppra3
+    if duration is not None:
+        opts.duration = float(duration)
+    if cycle_time is not None:
+        opts.cycle_time = float(cycle_time)
+    return opts
 
 
 def plan(
@@ -87,7 +129,7 @@ def plan(
     """
     try:
         if options is None:
-            opts = default_plan_options()
+            opts = _default_plan_options()
         elif isinstance(options, PlanOptions):
             opts = PlanOptions(options)
         else:

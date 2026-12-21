@@ -398,6 +398,30 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   EXPECT_EQ(def.toppra3.max_iterations, 30);
   EXPECT_DOUBLE_EQ(def.toppra3.tolerance, 5e-4);
 
+  // Fluent with* builders chain on rvalues and do not mutate lvalues.
+  const PlanOptions chained = defaultPlanOptions()
+                                  .withCycleTime(0.004)
+                                  .withDuration(2.0)
+                                  .withIntervals(80)
+                                  .withAlgorithm(PlanOptions::Algorithm::TOPPRA3)
+                                  .withOutput(OutputType::QuinticSpline);
+  EXPECT_DOUBLE_EQ(chained.cycle_time, 0.004);
+  EXPECT_DOUBLE_EQ(chained.duration, 2.0);
+  EXPECT_EQ(chained.intervals, 80);
+  EXPECT_EQ(chained.algorithm, PlanOptions::Algorithm::TOPPRA3);
+  EXPECT_EQ(chained.output, OutputType::QuinticSpline);
+  EXPECT_EQ(chained.enforcement.max_iterations, 5);
+  EXPECT_EQ(chained.toppra3.max_iterations, 30);
+  const PlanOptions copy = def.withCycleTime(0.004)
+                               .withGridpoints(Vector::LinSpaced(5, 0.0, 1.0))
+                               .withEnforcement(LimitEnforcementOptions{})
+                               .withToppra3(algorithm::TOPPRA3Options{});
+  EXPECT_DOUBLE_EQ(def.cycle_time, 0.0);
+  EXPECT_DOUBLE_EQ(copy.cycle_time, 0.004);
+  EXPECT_EQ(copy.gridpoints.size(), 5);
+  EXPECT_EQ(copy.enforcement, LimitEnforcementOptions{});
+  EXPECT_EQ(copy.toppra3, algorithm::TOPPRA3Options{});
+
   const GeometricPathPtr cleanPath = spline(4, 5, 11);
   const algorithm::TOPPRA3 directAlgo(cleanPath, jointLimits(4, true));
   EXPECT_EQ(directAlgo.options(), PlanOptions());

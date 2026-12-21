@@ -82,10 +82,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Ok(accel.acceleration(q, v, a).as_array().to_vec())
         })?,
     ];
-    let options = PlanOptions {
-        intervals: 100,
-        ..PlanOptions::for_plan()
-    };
+    let options = PlanOptions::for_plan().with_intervals(100);
     println!("UR5e with 5 kg payload       time [s]   torque/limit   max axis speed [m/s]   max axis accel [m/s²]");
     for (name, count) in [
         ("Joint limits", 3),

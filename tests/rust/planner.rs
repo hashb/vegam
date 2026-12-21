@@ -458,6 +458,28 @@ fn plan_options_for_plan_differs_from_struct_defaults() {
     let explicit = plan_with(&line(), &limits(), &preset).unwrap();
     assert!(explicit.data.limits_satisfied);
     close(explicit.trajectory.duration(), 1.0);
+
+    let chained = PlanOptions::for_plan()
+        .with_cycle_time(0.004)
+        .with_intervals(80)
+        .with_duration(2.0)
+        .with_algorithm(Algorithm::Toppra3)
+        .with_output(OutputType::QuinticSpline);
+    close(chained.cycle_time, 0.004);
+    assert_eq!(chained.intervals, 80);
+    close(chained.duration, 2.0);
+    assert_eq!(chained.algorithm, Algorithm::Toppra3);
+    assert_eq!(chained.output, OutputType::QuinticSpline);
+    assert_eq!(chained.enforcement.max_iterations, 5);
+    assert_eq!(chained.toppra3.max_iterations, 30);
+
+    let built = PlanOptions::for_plan()
+        .with_gridpoints(vec![0.0, 0.5, 1.0])
+        .with_enforcement(LimitEnforcementOptions::default())
+        .with_toppra3(vegam::Toppra3Options::default());
+    assert_eq!(built.gridpoints, vec![0.0, 0.5, 1.0]);
+    assert_eq!(built.enforcement, LimitEnforcementOptions::default());
+    assert_eq!(built.toppra3, vegam::Toppra3Options::default());
 }
 
 #[test]

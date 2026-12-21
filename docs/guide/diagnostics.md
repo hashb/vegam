@@ -115,9 +115,7 @@ defaults, whereas `defaultPlanOptions()` returns `plan()`'s preset:
 
 ```cpp
 PlanResult result = plan(path, limits, {.cycle_time = 0.004});
-auto options = defaultPlanOptions();
-options.cycle_time = 0.004;
-PlanResult presetResult = plan(path, limits, options);
+PlanResult presetResult = plan(path, limits, defaultPlanOptions().withCycleTime(0.004));
 algorithm::TOPPRA3 solver(path, limits, {.intervals = 100, .enforcement = {.tolerance = 1e-3}});
 ```
 
