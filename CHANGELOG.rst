@@ -5,6 +5,7 @@ Changelog for package vegam
 0.0.4 (2026-12-22)
 ------------------
 
+* Speed up ROS 2 CI job by adding SCCACHE build caching.
 * Improve ``TOPPRA3`` default gridpoint selection by removing the 400-interval
   density floor on multi-knot splines, allocating intervals per segment from
   intrinsic turning, length share, and localized blend detection, using a
