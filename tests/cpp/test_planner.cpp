@@ -444,12 +444,15 @@ TEST(Planner, DefaultPlanOptionsAndIdiotProofRecovery) {
   const Vector aMax = Vector::Constant(5, 6.0);
   const Vector jMax = Vector::Constant(5, 50.0);
   const LinearConstraintPtrs varyLims{
-      std::make_shared<constraint::JointVelocity>(
-          constraint::Limits(5, constraint::symmetricLimits([=](value_type s) { return (vMax * scaleFn(s)).eval(); }))),
-      std::make_shared<constraint::JointAcceleration>(
-          constraint::Limits(5, constraint::symmetricLimits([=](value_type s) { return (aMax * scaleFn(s)).eval(); }))),
-      std::make_shared<constraint::JointJerk>(
-          constraint::Limits(5, constraint::symmetricLimits([=](value_type s) { return (jMax * scaleFn(s)).eval(); }))),
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(
+          5,
+          constraint::symmetricLimits([=](value_type s) { return (vMax * scaleFn(s)).eval(); }))),
+      std::make_shared<constraint::JointAcceleration>(constraint::Limits(
+          5,
+          constraint::symmetricLimits([=](value_type s) { return (aMax * scaleFn(s)).eval(); }))),
+      std::make_shared<constraint::JointJerk>(constraint::Limits(
+          5,
+          constraint::symmetricLimits([=](value_type s) { return (jMax * scaleFn(s)).eval(); }))),
   };
   const PlanResult varyRes = plan(varyPath, varyLims);
   ASSERT_TRUE(varyRes.ok()) << varyRes.data.message;

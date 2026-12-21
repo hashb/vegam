@@ -469,12 +469,14 @@ def test_default_plan_options_and_recovery():
     assert ta.default_plan_options().enforcement.max_iterations == 5
 
     # Exact 4-waypoint BlendedPath with a 4.43e-9 rad near-duplicate final segment recovers cleanly.
-    waypoints = np.array([
-        [-2.30809143357843, -0.902173403561783],
-        [-1.80068080838772, 0.0661203687149378],
-        [-1.14145345862876, -0.818522665510496],
-        [-1.14145345537546, -0.818522662507036],
-    ])
+    waypoints = np.array(
+        [
+            [-2.30809143357843, -0.902173403561783],
+            [-1.80068080838772, 0.0661203687149378],
+            [-1.14145345862876, -0.818522665510496],
+            [-1.14145345537546, -0.818522662507036],
+        ]
+    )
     path = ta.BlendedPath(waypoints, 0.02)
     limits = [
         constraint.JointVelocity([1.810085, 1.346463]),

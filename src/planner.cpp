@@ -100,7 +100,8 @@ PiecewisePolyPathPtr cleanMicroSegmentPath(const PiecewisePolyPath& pp) {
   for (Eigen::Index k = 1; k + 1 < M; ++k) {
     if (deg == 6) {
       const auto it = std::upper_bound(breaks.begin(), breaks.end(), wpPos[k]);
-      std::size_t seg = it == breaks.begin() ? 0 : static_cast<std::size_t>((it - breaks.begin()) - 1);
+      std::size_t seg =
+          it == breaks.begin() ? 0 : static_cast<std::size_t>((it - breaks.begin()) - 1);
       if (seg >= nSeg) seg = nSeg - 1;
       const auto c = pp.segmentCoefficients(seg);
       if (c.rows() == 7 && c.topRows(5).cwiseAbs().maxCoeff() > 0) {
@@ -108,8 +109,7 @@ PiecewisePolyPathPtr cleanMicroSegmentPath(const PiecewisePolyPath& pp) {
         const value_type h = 0.5 * segLen;
         Vector corner = c.row(6).transpose() + h * c.row(5).transpose();
         if (segLen >= kMicroSegmentRatio * L) {
-          const value_type dev =
-              (pp.evalSingle(breaks[seg] + h, 0) - corner).cwiseAbs().maxCoeff();
+          const value_type dev = (pp.evalSingle(breaks[seg] + h, 0) - corner).cwiseAbs().maxCoeff();
           tolEst = std::max(tolEst, dev);
         }
         recovered[static_cast<std::size_t>(k)] = std::move(corner);
@@ -133,11 +133,12 @@ PiecewisePolyPathPtr cleanMicroSegmentPath(const PiecewisePolyPath& pp) {
   PiecewisePolyPathPtr rebuilt;
   if (deg == 6) {
     const value_type tol =
-        tolEst > 1e-9 ? tolEst : std::min<value_type>(1e-2, 0.1 * std::max<value_type>(polyLen, 1e-6));
+        tolEst > 1e-9 ? tolEst
+                      : std::min<value_type>(1e-2, 0.1 * std::max<value_type>(polyLen, 1e-6));
     rebuilt = PiecewisePolyPath::blendedWaypoints(cleaned, tol);
   } else {
-    rebuilt = PiecewisePolyPath::cubicSpline(
-        cleaned, Vector(), {BoundaryCond::Clamped, BoundaryCond::Clamped});
+    rebuilt = PiecewisePolyPath::cubicSpline(cleaned, Vector(),
+                                             {BoundaryCond::Clamped, BoundaryCond::Clamped});
   }
   if (!rebuilt) return nullptr;
   const Bound rb = rebuilt->pathInterval();
@@ -148,13 +149,13 @@ PiecewisePolyPathPtr cleanMicroSegmentPath(const PiecewisePolyPath& pp) {
   return rebuilt;
 }
 
-std::unique_ptr<PathParameterizationAlgorithm> makeSolver(
-    const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
-    const PlanOptions& options, bool useThirdOrder) {
+std::unique_ptr<PathParameterizationAlgorithm> makeSolver(const GeometricPathPtr& path,
+                                                          const LinearConstraintPtrs& constraints,
+                                                          const PlanOptions& options,
+                                                          bool useThirdOrder) {
   switch (options.algorithm) {
     case PlanOptions::Algorithm::Auto:
-      if (useThirdOrder)
-        return std::make_unique<algorithm::TOPPRA3>(path, constraints, options);
+      if (useThirdOrder) return std::make_unique<algorithm::TOPPRA3>(path, constraints, options);
       return std::make_unique<algorithm::TOPPRA>(path, constraints, options);
     case PlanOptions::Algorithm::TOPPRA:
       return std::make_unique<algorithm::TOPPRA>(path, constraints, options);
@@ -183,6 +184,7 @@ void applyPositionDependentGrid(const GeometricPathPtr& path, PlanOptions& optio
           detail::AlgorithmCore::proposeGridpoints(*path, 1e-4, kPositionDependentMinIntervals);
     }
   } catch (...) {
+    options.gridpoints.resize(0);
   }
 }
 
