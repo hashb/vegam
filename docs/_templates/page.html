@@ -1,0 +1,4 @@
+{% extends "!page.html" %}
+{% block footer %}
+{{ super() | replace(copyright|e, '2026, <a href="https://chenna.me">Chenna Kautilya</a>'|safe) }}
+{% endblock %}

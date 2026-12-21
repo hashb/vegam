@@ -30,8 +30,8 @@ DOCS = Path(__file__).resolve().parent
 ROOT = DOCS.parent
 
 project = "vegam"
-author = "vegam contributors"
-copyright = "2026, vegam contributors"
+author = "Chenna Kautilya"
+copyright = "2026, Chenna Kautilya"
 release = (ROOT / "VERSION").read_text().strip()
 version = release
 
