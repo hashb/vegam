@@ -5,6 +5,22 @@ Changelog for package vegam
 0.0.3 (2026-12-21)
 ------------------
 
+* Add dedicated ``plan()`` defaults (``vegam::defaultPlanOptions()`` in C++,
+  ``vegam.default_plan_options()`` in Python, ``PlanOptions::for_plan()`` in
+  Rust, and ``planJS`` in WebAssembly) tuned for fast, reliable out-of-the-box
+  planning (``enforcement`` 5 iterations / ``5e-4`` tolerance / 2 grid
+  refinements; ``toppra3`` 30 iterations / ``5e-4`` tolerance) while keeping
+  all struct defaults unchanged for direct solver construction.
+* Harden ``plan()`` against edge cases surfaced by a 1M-case fuzzing campaign:
+  automatically recover paths with microscopic segments (``< 1e-5`` of path
+  length) on third-order solve failure with a warning, raise the automatic
+  grid floor to 120 intervals when position-dependent constraints are present,
+  and tighten ``cycle_time`` quantization alignment tolerance to
+  ``max(1e-9, 1e-12 * ratio)``.
+* Add ``duplicate_tolerance`` (default ``1e-6`` of total path length, capped
+  by the minimum blend tolerance; ``0`` keeps the ``1e-12`` floor) to
+  ``BlendedWaypointsOptions`` and ``BlendedPath``, matching ``cubicSpline``'s
+  near-duplicate collapsing while preserving micro-motions.
 * Build ``vegam`` as a shared library (``BUILD_SHARED_LIBS=ON``) by default for
   top-level Unix installs, including ROS 2 Debian packages, while keeping
   static linking for Python wheels, Rust, WebAssembly, Windows, and
