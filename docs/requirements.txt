@@ -7,8 +7,3 @@ breathe>=4.35
 sphinx-copybutton>=0.5
 sphinxext-opengraph>=0.9
 sphinx-sitemap>=2.6
-# The animated diagrams: a UR5e simulated and rendered in MuJoCo (docs/viz).
-mujoco>=4.1
-imageio>=2.31
-imageio-ffmpeg>=0.5
-pillow>=10.1

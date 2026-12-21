@@ -59,10 +59,9 @@ jobs:
         with:
           python-version: "3.12"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      # EGL and Mesa: MuJoCo renders the videos of the diagrams headless.
-      - name: Install doxygen, Eigen and EGL
+      - name: Install doxygen and Eigen
         run: tools/ci/install.sh docs
-      # Cache the generated MuJoCo videos and diagram data when only docs text changes.
+      # Cache the generated diagram data when only docs text changes.
       - name: Cache visualization data
         id: viz-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
@@ -70,13 +69,11 @@ jobs:
           path: docs/_generated/static
           key: docs-viz-${{ hashFiles('src/**', 'include/**', 'bindings/**', 'python/**', 'examples/**', 'docs/viz/**', 'docs/requirements.txt', 'CMakeLists.txt') }}
       # Installs vegam, whose Python reference and data of the animated
-      # diagrams the docs use, with Sphinx. Also downloads the UR5e model of
-      # MuJoCo Menagerie, at a fixed commit.
+      # diagrams the docs use, with Sphinx.
       - name: Build the documentation
         run: tools/ci/python.sh docs
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: 4
-          MUJOCO_GL: egl
           VEGAM_DOCS_SKIP_VIZ: ${{ steps.viz-cache.outputs.cache-hit == 'true' && '1' || '0' }}
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5
         if: github.event_name != 'pull_request'

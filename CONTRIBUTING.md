@@ -107,10 +107,14 @@ sphinx-build -b html docs docs/_build/html
 ```
 
 During the build, Sphinx runs Doxygen for the C++ API reference and executes
-`docs/viz/generate.py` to generate the interactive diagrams and MuJoCo UR5e
-videos using your installed copy of vegam. On Linux, headless video rendering
-needs EGL (`apt install libegl1 libgl1-mesa-dri`), and the first build caches
-the MuJoCo Menagerie UR5e model under `~/.cache/vegam`. Set
+`docs/viz/generate.py` to generate the interactive diagram data using your
+installed copy of vegam. The 3D UR5e animations run directly in the browser
+with Three.js (no MuJoCo, EGL, or ffmpeg required). The three multi-body
+contact gallery scenes (`spill`, `suction`, `stack`) are loaded from pre-baked
+pose traces in `docs/viz/baked/`; regenerate them with
+`python docs/viz/bake_mujoco.py` (requires `mujoco`) whenever those examples
+change, and refresh the quantized mesh bundle in
+`docs/_static/viz/ur5e-meshes.js` with `docs/viz/build_assets.py`. Set
 `VEGAM_DOCS_SKIP_VIZ=1` to skip regenerating animations on subsequent builds.
 
 Configure CMake with `-DVEGAM_BUILD_PINOCCHIO_EXAMPLES=ON` to build the C++

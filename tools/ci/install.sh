@@ -20,8 +20,7 @@
 #   references  toppra and ruckig with uv (the reference checks of the
 #               Python tests), and check that both import.
 #   ty          ty with uv.
-#   docs        doxygen, Eigen, Ninja and EGL (for MuJoCo's headless
-#               rendering) from apt.
+#   docs        doxygen, Eigen and Ninja from apt.
 #   deb         Debian packaging build and test tools from apt (CMake, g++,
 #               Eigen, GoogleTest, Ninja, dpkg-dev, file).
 #   emscripten  Emscripten EMSDK_VERSION (default 7.0.5) into $EMSDK
@@ -142,7 +141,7 @@ cmd_ty() {
 }
 
 cmd_docs() {
-  apt_install doxygen libeigen3-dev ninja-build libegl1 libgl1-mesa-dri libegl-mesa0
+  apt_install doxygen libeigen3-dev ninja-build
 }
 
 cmd_deb() {

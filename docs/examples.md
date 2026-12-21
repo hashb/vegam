@@ -20,8 +20,8 @@ python -m examples.one_joint
 
 The first four scripts need only `vegam` and `numpy` (and are walked through
 step by step in the [5-step Python tutorial](tutorial.md)). The animations
-alongside them were rendered during the documentation build by replaying each
-trajectory on a simulated UR5e in MuJoCo.
+alongside them run interactively in the browser with Three.js using
+trajectories computed during the documentation build.
 
 Looking for more?
 

@@ -146,13 +146,29 @@ body[data-theme="dark"] .vviz {
   background: var(--vz-s1-soft);
 }
 
-.vviz-video video {
+.vviz-stage {
+  margin: 0.25rem auto 0.5rem;
+}
+
+.vviz-3d-canvas {
   display: block;
   width: 100%;
   height: auto;
-  margin: 0.25rem auto 0.5rem;
   border-radius: 6px;
   background: var(--vz-fill);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.vviz-3d-canvas:active {
+  cursor: grabbing;
+}
+
+.vviz-controls button.vviz-reset {
+  min-width: 0;
+  font-size: 0.8rem;
+  color: var(--vz-ink2);
 }
 
 .vviz-controls input[type="range"] {
