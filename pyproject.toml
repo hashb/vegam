@@ -42,7 +42,7 @@ metadata.version.provider = "scikit_build_core.metadata.regex"
 metadata.version.input = "VERSION"
 metadata.version.regex = '(?P<value>\S+)'
 sdist.exclude = [
-  ".github", "examples",
+  ".github", "examples", "docs/worker",
   "Cargo.toml", "Cargo.lock", "bindings/rust", "tests/rust",
 ]
 
@@ -80,6 +80,7 @@ python-version = "3.12"
 [tool.ty.analysis]
 # Optional dependencies of the examples and the docs.
 allowed-unresolved-imports = [
+  "boto3", "boto3.**", "botocore", "botocore.**",
   "docutils", "docutils.**", "fast_simplification", "imageio", "imageio.**", "matplotlib", "matplotlib.**",
   "mujoco", "PIL", "PIL.**", "pinocchio", "ruckig", "sphinx", "sphinx.**", "toppra", "toppra.**", "trimesh",
 ]

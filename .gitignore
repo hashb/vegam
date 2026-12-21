@@ -87,3 +87,9 @@ result-*
 target/
 Cargo.lock
 python/vegam/_vegam.pyi
+
+# Docs Worker
+docs/worker/node_modules/
+docs/worker/.wrangler/
+docs/worker/.dev.vars
+docs/worker/worker-configuration.d.ts
