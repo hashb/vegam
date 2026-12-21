@@ -369,6 +369,8 @@ void bindSolversAndPlanner(nb::module_& m) {
         return os.str();
       });
 
+  m.def("default_plan_options", &defaultPlanOptions,
+        "Return a fresh PlanOptions populated with vegam.plan()'s default settings.");
   m.def("_plan_with_cause",
         [](const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
            const PlanOptions& options) {

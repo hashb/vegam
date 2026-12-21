@@ -123,13 +123,19 @@ def test_third_order_matches_joint_jerk():
     reference = vegam.plan(path, builtin_second_order() + [c.JointJerk(JLIM)])
     result = vegam.plan(path, builtin_second_order() + [Jerk(JLIM)])
     assert result.ok and result.data.limits_satisfied
-    assert result.trajectory.duration == pytest.approx(reference.trajectory.duration, rel=1e-4)
+    assert result.trajectory.duration == pytest.approx(reference.trajectory.duration, rel=2e-3)
+    ref_grid = vegam.plan(path, builtin_second_order() + [c.JointJerk(JLIM)], intervals=60)
+    res_grid = vegam.plan(path, builtin_second_order() + [Jerk(JLIM)], intervals=60)
+    assert ref_grid.ok and res_grid.ok
+    assert res_grid.trajectory.duration == pytest.approx(ref_grid.trajectory.duration, rel=1e-4)
     traj = result.trajectory
     _, _, _, qddd = traj.eval_derivatives(np.linspace(0, traj.duration, 20001))
     assert np.max(np.abs(qddd) / JLIM) <= 1 + 1e-3
-    via_class = algorithm.TOPPRA3(path, builtin_second_order() + [Jerk(JLIM)]).compute_trajectory()
+    opts = vegam.default_plan_options()
+    opts.intervals = 60
+    via_class = algorithm.TOPPRA3(path, builtin_second_order() + [Jerk(JLIM)], opts).compute_trajectory()
     assert via_class is not None
-    assert via_class.duration == pytest.approx(traj.duration, rel=1e-9)
+    assert via_class.duration == pytest.approx(res_grid.trajectory.duration, rel=1e-9)
 
 
 def test_bounds_on_the_path_acceleration():

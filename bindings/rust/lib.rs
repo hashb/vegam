@@ -178,6 +178,12 @@ pub struct PlanOptions {
 }
 
 impl PlanOptions {
+    /// Return the `plan()`-specific defaults (balanced leaning toward performance).
+    /// Struct defaults from `PlanOptions::default()` remain unchanged.
+    pub fn for_plan() -> Self {
+        ffi::default_plan_options().into()
+    }
+
     fn to_raw(&self) -> ffi::RawPlanOptions {
         ffi::RawPlanOptions {
             algorithm: self.algorithm.into(),

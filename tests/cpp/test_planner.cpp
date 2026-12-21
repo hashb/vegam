@@ -54,7 +54,7 @@ TEST(Planner, SelectsAlgorithmAndReturnsTrajectoryWithDiagnostics) {
   EXPECT_TRUE(jerk.data.limiting_position.has_value() && *jerk.data.limiting_position >= 0 &&
               *jerk.data.limiting_position <= 1);
   EXPECT_TRUE(jerk.data.max_limit_ratio.has_value() && *jerk.data.max_limit_ratio > 0.99 &&
-              *jerk.data.max_limit_ratio <= 1 + 1e-4);
+              *jerk.data.max_limit_ratio <= 1 + defaultPlanOptions().enforcement.tolerance);
 
   const PlanResult second = plan(path, jointLimits(6, false));
   ASSERT_TRUE(second.ok());
@@ -376,4 +376,102 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.upper_bound = Vector::Ones(2); });
     checkField([](auto& o) { o.collinear_tolerance = 0.0; });
   }
+}
+
+TEST(Planner, DefaultPlanOptionsAndIdiotProofRecovery) {
+  // Struct defaults remain untouched for direct TOPPRA / TOPPRA3 users.
+  const PlanOptions raw;
+  EXPECT_EQ(raw.enforcement.max_iterations, 10);
+  EXPECT_DOUBLE_EQ(raw.enforcement.tolerance, 1e-4);
+  EXPECT_EQ(raw.enforcement.grid_refinements, 3);
+  EXPECT_TRUE(raw.enforcement.uniform_slowdown);
+  EXPECT_EQ(raw.toppra3.max_iterations, 50);
+  EXPECT_DOUBLE_EQ(raw.toppra3.tolerance, 1e-4);
+  EXPECT_TRUE(raw.toppra3.zero_end_acceleration);
+
+  // plan()-specific factory returns the fast-balanced preset.
+  const PlanOptions def = defaultPlanOptions();
+  EXPECT_EQ(def.enforcement.max_iterations, 5);
+  EXPECT_DOUBLE_EQ(def.enforcement.tolerance, 5e-4);
+  EXPECT_EQ(def.enforcement.grid_refinements, 2);
+  EXPECT_EQ(def.toppra3.max_iterations, 30);
+  EXPECT_DOUBLE_EQ(def.toppra3.tolerance, 5e-4);
+
+  const GeometricPathPtr cleanPath = spline(4, 5, 11);
+  const algorithm::TOPPRA3 directAlgo(cleanPath, jointLimits(4, true));
+  EXPECT_EQ(directAlgo.options(), PlanOptions());
+  const PlanResult cleanRes = plan(cleanPath, jointLimits(4, true));
+  ASSERT_TRUE(cleanRes.ok());
+  EXPECT_TRUE(cleanRes.data.warnings.empty());
+
+  // Exact 4-waypoint BlendedPath with a 4.43e-9 rad near-duplicate final segment.
+  Vectors microWps{
+      (Vector(2) << -2.30809143357843, -0.902173403561783).finished(),
+      (Vector(2) << -1.80068080838772, 0.0661203687149378).finished(),
+      (Vector(2) << -1.14145345862876, -0.818522665510496).finished(),
+      (Vector(2) << -1.14145345537546, -0.818522662507036).finished(),
+  };
+  const auto microPath = PiecewisePolyPath::blendedWaypoints(microWps, 0.02);
+  const LinearConstraintPtrs microLims{
+      std::make_shared<constraint::JointVelocity>((Vector(2) << 1.810085, 1.346463).finished()),
+      std::make_shared<constraint::JointAcceleration>((Vector(2) << 6.765948, 8.427436).finished()),
+      std::make_shared<constraint::JointJerk>((Vector(2) << 59.35232, 99.38513).finished()),
+  };
+  const PlanResult recovered = plan(microPath, microLims);
+  ASSERT_TRUE(recovered.ok()) << recovered.data.message;
+  ASSERT_NE(recovered.trajectory, nullptr);
+  EXPECT_FALSE(recovered.data.warnings.empty());
+  EXPECT_NE(recovered.data.message.find("near-duplicate"), std::string::npos);
+  const Bound mi = microPath->pathInterval();
+  const Vector q0 = recovered.trajectory->evalSingle(0.0, 0);
+  const Vector q1 = recovered.trajectory->evalSingle(recovered.trajectory->duration(), 0);
+  EXPECT_LE((q0 - microPath->evalSingle(mi[0], 0)).cwiseAbs().maxCoeff(), 1e-7);
+  EXPECT_LE((q1 - microPath->evalSingle(mi[1], 0)).cwiseAbs().maxCoeff(), 1e-7);
+  const double tEnd = recovered.trajectory->timeAtPathPosition(mi[1]);
+  EXPECT_TRUE(std::isfinite(tEnd));
+  EXPECT_NEAR(tEnd, recovered.trajectory->duration(), 1e-6);
+
+  // Sharp path-varying slowdown zone: denser auto-grid keeps dense ratios <= 1.005.
+  auto scaleFn = [](value_type s) -> value_type {
+    if (s <= 0.25) return 1.0;
+    if (s < 0.30) return 1.0 + (0.17518 - 1.0) * (s - 0.25) / 0.05;
+    if (s <= 0.70) return 0.17518;
+    if (s < 0.75) return 0.17518 + (1.0 - 0.17518) * (s - 0.70) / 0.05;
+    return 1.0;
+  };
+  const GeometricPathPtr varyPath = spline(5, 4, 17);
+  const Vector vMax = Vector::Constant(5, 2.0);
+  const Vector aMax = Vector::Constant(5, 6.0);
+  const Vector jMax = Vector::Constant(5, 50.0);
+  const LinearConstraintPtrs varyLims{
+      std::make_shared<constraint::JointVelocity>(
+          constraint::Limits(5, constraint::symmetricLimits([=](value_type s) { return (vMax * scaleFn(s)).eval(); }))),
+      std::make_shared<constraint::JointAcceleration>(
+          constraint::Limits(5, constraint::symmetricLimits([=](value_type s) { return (aMax * scaleFn(s)).eval(); }))),
+      std::make_shared<constraint::JointJerk>(
+          constraint::Limits(5, constraint::symmetricLimits([=](value_type s) { return (jMax * scaleFn(s)).eval(); }))),
+  };
+  const PlanResult varyRes = plan(varyPath, varyLims);
+  ASSERT_TRUE(varyRes.ok()) << varyRes.data.message;
+  const Vector ts = Vector::LinSpaced(2001, 0.0, varyRes.trajectory->duration());
+  Matrix q(5, ts.size()), qd(5, ts.size()), qdd(5, ts.size()), qddd(5, ts.size());
+  Vector sVals(ts.size());
+  varyRes.trajectory->evalDerivatives(ts, q, qd, qdd, qddd, &sVals);
+  double maxVr = 0.0, maxAr = 0.0;
+  for (Eigen::Index k = 0; k < ts.size(); ++k) {
+    const double sc = scaleFn(sVals[k]);
+    maxVr = std::max(maxVr, qd.col(k).cwiseAbs().maxCoeff() / (2.0 * sc));
+    maxAr = std::max(maxAr, qdd.col(k).cwiseAbs().maxCoeff() / (6.0 * sc));
+  }
+  EXPECT_LE(maxVr, 1.005);
+  EXPECT_LE(maxAr, 1.005);
+
+  // Cycle quantization stays strictly within 1e-6 ticks even past 4500 cycles.
+  PlanOptions cycOpts = defaultPlanOptions();
+  cycOpts.cycle_time = 0.001;
+  cycOpts.duration = 4.514 + 9.0e-13;
+  const PlanResult cycRes = plan(cleanPath, jointLimits(4, true), cycOpts);
+  ASSERT_TRUE(cycRes.ok()) << cycRes.data.message;
+  const double ticks = cycRes.trajectory->duration() / cycOpts.cycle_time;
+  EXPECT_LE(std::abs(ticks - std::round(ticks)), 1e-6);
 }

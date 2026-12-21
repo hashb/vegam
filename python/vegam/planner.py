@@ -16,11 +16,12 @@ from ._vegam import (
     TOPPRA3Options,
     _invalid_plan_result,
     _plan_with_cause,
+    default_plan_options,
 )
 from .algorithm import ParameterizerOption, _parse_output_type
 from .constraint import _constraint_tuple
 
-__all__ = ["plan", "PlanOptions", "PlanResult"]
+__all__ = ["plan", "default_plan_options", "PlanOptions", "PlanResult"]
 
 AlgorithmName = Literal["auto", "toppra", "toppra3"]
 AlgorithmOption = AlgorithmName | PlanOptions.Algorithm
@@ -61,6 +62,8 @@ def plan(
     :func:`vegam.smooth_path`.
 
     :param options: Base :class:`PlanOptions`; keyword arguments below override its fields.
+        When ``None``, starts from :func:`vegam.default_plan_options` (balanced leaning
+        toward performance). Pass ``PlanOptions()`` explicitly to use the struct defaults.
     :param algorithm: ``"auto"`` selects ``TOPPRA3`` when any third-order constraint is
         present and ``TOPPRA`` otherwise. Also accepts ``"toppra"``, ``"toppra3"``, or
         :class:`PlanOptions.Algorithm`.
@@ -82,7 +85,7 @@ def plan(
     """
     try:
         if options is None:
-            opts = PlanOptions()
+            opts = default_plan_options()
         elif isinstance(options, PlanOptions):
             opts = PlanOptions(options)
         else:
