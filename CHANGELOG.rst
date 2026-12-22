@@ -23,6 +23,7 @@ Forthcoming
   spline ``path_positions`` (``np.linspace``, ``Vector::LinSpaced``, uniform
   slices) in favor of default chord-length spacing and
   ``path.waypoint_positions``.
+* Add pronunciation guide for vegam
 
 0.0.4 (2026-12-22)
 ------------------

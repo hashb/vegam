@@ -33,7 +33,8 @@
   </a>
 </p>
 
-vegam is a C++17 library (with Python, Rust, and WebAssembly bindings) for
+vegam (VAY-gum, from Telugu వేగం, "speed") is a C++17 library 
+(with Python, Rust, and WebAssembly bindings) for
 time-optimal path parameterization (TOPP) of robot trajectories. Given a
 geometric path $q(s)$ in joint space and kinematic or dynamic constraints,
 vegam computes a rest-to-rest time parameterization $s(t)$ that minimizes
