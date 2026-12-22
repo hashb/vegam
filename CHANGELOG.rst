@@ -8,6 +8,8 @@ Forthcoming
 * Add a conservative ``plan()`` options preset (``conservativePlanOptions()``
   in C++, ``conservative_plan_options()`` in Python,
   ``PlanOptions::conservative()`` in Rust, and ``conservative: true`` in WASM).
+* Guard ``PiecewisePolyPath::deserialize`` against integer overflow and
+  oversized header allocations.
 
 0.0.4 (2026-12-22)
 ------------------
