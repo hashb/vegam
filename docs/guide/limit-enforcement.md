@@ -20,12 +20,13 @@ struct default `10` solves per grid; `max_iterations = 1` verifies the first sol
 without tightening retries while keeping grid refinement and uniform
 slowdown):
 
-1. **Sample the output trajectory.** `OutputSamples` evaluates 16 base samples
-   per grid interval, one-sided samples on both sides of interior gridpoints,
-   samples near polynomial breakpoints, and predicted parabolic peaks across
-   consecutive samples. Physical checks evaluate joint/tool quantities on the
-   output trajectory; custom constraints without `compute_limit_ratios` are
-   checked against their discretized rows (see
+1. **Sample the output trajectory.** `OutputSamples` evaluates
+   `samples_per_segment` base samples per grid interval (`16` by default, `32`
+   in `conservativePlanOptions()`), one-sided samples on both sides of interior
+   gridpoints, samples near polynomial breakpoints, and predicted parabolic
+   peaks across consecutive samples. Physical checks evaluate joint/tool
+   quantities on the output trajectory; custom constraints without
+   `compute_limit_ratios` are checked against their discretized rows (see
    [Custom constraints](constraints.md#custom-constraints)).
 2. **Targeted tightening and collocation insertion.** When a limit ratio
    exceeds $1 + \text{tolerance}$, `TOPPRA3` inserts the violating time

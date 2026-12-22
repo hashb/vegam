@@ -187,6 +187,13 @@ impl PlanOptions {
         ffi::default_plan_options().into()
     }
 
+    /// Return conservative planning options prioritizing strict continuous-output
+    /// limit adherence and solver convergence over solve speed.
+    #[must_use]
+    pub fn conservative() -> Self {
+        ffi::conservative_plan_options().into()
+    }
+
     #[must_use]
     pub fn with_algorithm(mut self, algorithm: Algorithm) -> Self {
         self.algorithm = algorithm;

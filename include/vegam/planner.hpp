@@ -25,6 +25,10 @@ struct PlanResult {
 /// remain unchanged for direct TOPPRA and TOPPRA3 construction.
 [[nodiscard]] PlanOptions defaultPlanOptions();
 
+/// Return conservative planning options prioritizing strict continuous-output limit
+/// adherence and solver convergence over solve speed.
+[[nodiscard]] PlanOptions conservativePlanOptions();
+
 /// Plan a rest-to-rest trajectory without throwing (invalid inputs yield
 /// ERR_INVALID_INPUT; callback exceptions yield ERR_UNKNOWN). The solver is TOPPRA or
 /// TOPPRA3 as options.algorithm selects. When both options.gridpoints and options.intervals

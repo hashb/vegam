@@ -154,10 +154,22 @@ this call reports).
 ## Tuning limit enforcement
 
 `plan()` uses `defaultPlanOptions()` (`max_iterations=5`,
-`grid_refinements=2`, `tolerance=5e-4`, `uniform_slowdown=True`), while the
-`LimitEnforcementOptions` struct default (used by direct `TOPPRA`/`TOPPRA3`
-construction and explicit `PlanOptions()`) is `max_iterations=10`,
-`grid_refinements=3`, `tolerance=1e-4`, `uniform_slowdown=True`.
+`grid_refinements=2`, `tolerance=5e-4`, `uniform_slowdown=True`,
+`samples_per_segment=16`), while the `LimitEnforcementOptions` struct default
+(used by direct `TOPPRA`/`TOPPRA3` construction and explicit `PlanOptions()`)
+is `max_iterations=10`, `grid_refinements=3`, `tolerance=1e-4`,
+`uniform_slowdown=True`, `samples_per_segment=16`.
+
+When strict continuous-output verification and convergence matter more than
+solve speed—for example on sharp path-varying limit ramps or complex smoothed
+paths—use `conservativePlanOptions()` in C++ (`vegam.conservative_plan_options()`
+in Python, `PlanOptions::conservative()` in Rust), which sets
+`enforcement(max_iterations=15, tolerance=1e-4, grid_refinements=5,
+samples_per_segment=32)` and `toppra3(max_iterations=80, tolerance=1e-4)`:
+
+```python
+result = vegam.plan(path, limits, options=vegam.conservative_plan_options())
+```
 
 ```python
 opts = vegam.LimitEnforcementOptions(
@@ -165,6 +177,7 @@ opts = vegam.LimitEnforcementOptions(
     grid_refinements=3,
     uniform_slowdown=True,
     tolerance=1e-4,
+    samples_per_segment=16,
 )
 
 result = vegam.plan(path, limits, enforcement=opts)
@@ -187,9 +200,10 @@ works internally.
 
 {py:class}`~vegam.TOPPRA3Options` configures the third-order SLP solver:
 
-- **`max_iterations`** (`30` in `plan()`, struct default `50`) and
-  **`tolerance`** (`5e-4` in `plan()`, struct default `1e-4`): SLP
-  iteration budget and relative objective convergence threshold.
+- **`max_iterations`** (`30` in `plan()`, struct default `50`, `80` in
+  `conservativePlanOptions()`) and **`tolerance`** (`5e-4` in `plan()`, struct
+  default `1e-4`, `1e-4` in `conservativePlanOptions()`): SLP iteration budget
+  and relative objective convergence threshold.
 - **`zero_end_acceleration`** (default `True`): fixes path acceleration
   $a_0 = a_N = 0$ at rest endpoints, except where $\|q'\| \approx 0$ (where
   $\ddot q = q' \ddot s + q'' \dot s^2 = 0$ at rest regardless of $a$).

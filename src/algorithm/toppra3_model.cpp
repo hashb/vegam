@@ -4,7 +4,6 @@
 // No code from intrinsic-core is included.
 
 #include "algorithm/toppra3_core.hpp"
-#include "algorithm/output_samples.hpp"
 
 #include "log_internal.hpp"
 
@@ -556,8 +555,8 @@ void Toppra3Core::checkModelRows(const Parameterizer& trajectory, std::size_t ci
                                  value_type& worst) {
   if (m_constraints[cid]->order() == 2) return ToppraCore::checkModelRows(trajectory, cid, worst);
   const Vector& knots = trajectory.times();
-  const int segments = std::max(
-      {2, vegam::detail::OutputSamples::kSamplesPerSegment, kJerkSamples, kEndpointJerkSamples});
+  const int segments =
+      std::max({2, m_enforcement.samples_per_segment, kJerkSamples, kEndpointJerkSamples});
   for (Eigen::Index k = 0; k < m_N; ++k) {
     Vector times = Vector::LinSpaced(segments + 1, knots[k], knots[k + 1]);
     // Evaluate both one-sided jerks at an interior gridpoint.

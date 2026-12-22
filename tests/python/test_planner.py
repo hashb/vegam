@@ -533,3 +533,54 @@ def test_default_plan_options_and_recovery():
     sc = np.interp(s_vals, ks, kv)[:, None]
     assert np.max(np.abs(qd) / (vmax * sc)) <= 1.005
     assert np.max(np.abs(qdd) / (amax * sc)) <= 1.005
+
+
+def test_conservative_plan_options():
+    # Struct defaults and default_plan_options() keep samples_per_segment=16.
+    assert ta.PlanOptions().enforcement.samples_per_segment == 16
+    assert ta.default_plan_options().enforcement.samples_per_segment == 16
+
+    # conservative_plan_options() returns a fresh copy with higher budgets and denser verification.
+    c = ta.conservative_plan_options()
+    assert c.enforcement.enabled is True
+    assert c.enforcement.max_iterations == 15
+    assert c.enforcement.tolerance == pytest.approx(1e-4)
+    assert c.enforcement.grid_refinements == 5
+    assert c.enforcement.uniform_slowdown is True
+    assert c.enforcement.samples_per_segment == 32
+    assert c.toppra3.max_iterations == 80
+    assert c.toppra3.tolerance == pytest.approx(1e-4)
+    assert c.toppra3.zero_end_acceleration is True
+    c.enforcement.samples_per_segment = 128
+    assert ta.conservative_plan_options().enforcement.samples_per_segment == 32
+
+    # Keyword overrides match default_plan_options semantics.
+    custom = ta.conservative_plan_options(
+        cycle_time=0.004,
+        intervals=80,
+        algorithm="toppra3",
+        output="QuinticSpline",
+        duration=2.0,
+    )
+    assert custom.cycle_time == pytest.approx(0.004)
+    assert custom.intervals == 80
+    assert custom.algorithm == ta.PlanOptions.Algorithm.TOPPRA3
+    assert custom.output == ta.OutputType.QuinticSpline
+    assert custom.duration == pytest.approx(2.0)
+    assert custom.enforcement.max_iterations == 15
+    assert custom.enforcement.samples_per_segment == 32
+    assert custom.toppra3.max_iterations == 80
+    with pytest.raises(ValueError, match="gridpoints or intervals"):
+        ta.conservative_plan_options(gridpoints=[0.0, 1.0], intervals=10)
+
+    # Validation rejects non-positive samples_per_segment.
+    path = random_path(dof=3, n=4, seed=7)
+    bad = ta.plan(path, joint_limits(3, True), enforcement=ta.LimitEnforcementOptions(samples_per_segment=0))
+    assert bad.status == ta.ReturnCode.ERR_INVALID_INPUT
+
+    # Planning with conservative_plan_options() succeeds cleanly.
+    res = ta.plan(path, joint_limits(3, True), options=ta.conservative_plan_options())
+    assert res.ok, res.data.message
+    assert res.data.limits_satisfied
+    assert res.data.max_limit_ratio is not None
+    assert res.data.max_limit_ratio <= 1.0 + ta.conservative_plan_options().enforcement.tolerance

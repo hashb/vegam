@@ -1330,4 +1330,6 @@ TEST(Algorithm, ValidatesToppra3AndLimitEnforcementOptions) {
   badEnf([&](auto& e) { e.tolerance = nan; });
   badEnf([&](auto& e) { e.tolerance = inf; });
   badEnf([](auto& e) { e.grid_refinements = -1; });
+  badEnf([](auto& e) { e.samples_per_segment = 0; });
+  badEnf([](auto& e) { e.samples_per_segment = -4; });
 }

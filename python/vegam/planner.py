@@ -18,12 +18,15 @@ from ._vegam import (
     _plan_with_cause,
 )
 from ._vegam import (
+    conservative_plan_options as _conservative_plan_options,
+)
+from ._vegam import (
     default_plan_options as _default_plan_options,
 )
 from .algorithm import ParameterizerOption, _parse_output_type
 from .constraint import _constraint_tuple
 
-__all__ = ["plan", "default_plan_options", "PlanOptions", "PlanResult"]
+__all__ = ["plan", "default_plan_options", "conservative_plan_options", "PlanOptions", "PlanResult"]
 
 AlgorithmName = Literal["auto", "toppra", "toppra3"]
 AlgorithmOption = AlgorithmName | PlanOptions.Algorithm
@@ -103,6 +106,41 @@ def default_plan_options(
     """
     return _apply_plan_overrides(
         _default_plan_options(),
+        algorithm=algorithm,
+        gridpoints=gridpoints,
+        intervals=intervals,
+        enforcement=enforcement,
+        toppra3=toppra3,
+        duration=duration,
+        cycle_time=cycle_time,
+        output=output,
+    )
+
+
+def conservative_plan_options(
+    *,
+    algorithm: AlgorithmOption | None = None,
+    gridpoints: ArrayLike | None = None,
+    intervals: int | None = None,
+    enforcement: LimitEnforcementOptions | None = None,
+    toppra3: TOPPRA3Options | None = None,
+    duration: float | None = None,
+    cycle_time: float | None = None,
+    output: ParameterizerOption | None = None,
+) -> PlanOptions:
+    """Return a fresh :class:`PlanOptions` prioritizing strict limit adherence and convergence.
+
+    Uses ``LimitEnforcementOptions(max_iterations=15, tolerance=1e-4, grid_refinements=5,
+    samples_per_segment=32)`` for ``enforcement`` and ``TOPPRA3Options(max_iterations=80,
+    tolerance=1e-4)`` for ``toppra3``; trades extra verification and solver work for tighter
+    continuous-output bounds and higher robustness on challenging paths.
+
+    Keyword arguments match :class:`PlanOptions` field names—specifically ``output``
+    (unlike :func:`vegam.plan`'s ``parameterizer``)—with the same parsing and
+    mutual-exclusion semantics as :func:`vegam.plan`.
+    """
+    return _apply_plan_overrides(
+        _conservative_plan_options(),
         algorithm=algorithm,
         gridpoints=gridpoints,
         intervals=intervals,

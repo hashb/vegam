@@ -38,8 +38,8 @@ To optionsFrom(const From& from) {
   to.output = from.output;
 
   const auto& e = from.enforcement;
-  to.enforcement = {e.enabled, e.max_iterations, e.tolerance, e.grid_refinements,
-                    e.uniform_slowdown};
+  to.enforcement = {e.enabled,          e.max_iterations,   e.tolerance,
+                    e.grid_refinements, e.uniform_slowdown, e.samples_per_segment};
   const auto& t = from.toppra3;
   to.toppra3 = {t.max_iterations, t.tolerance, t.zero_end_acceleration};
   return to;
@@ -177,6 +177,9 @@ PathSmoothingOptions default_smoothing() {
 RawPlanOptions default_options() { return optionsFrom<RawPlanOptions>(vegam::PlanOptions{}); }
 RawPlanOptions default_plan_options() {
   return optionsFrom<RawPlanOptions>(vegam::defaultPlanOptions());
+}
+RawPlanOptions conservative_plan_options() {
+  return optionsFrom<RawPlanOptions>(vegam::conservativePlanOptions());
 }
 
 RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> constraints,

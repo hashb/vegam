@@ -138,17 +138,20 @@ void bindOptions(nb::module_& m) {
         .def(
             "__init__",
             [](LimitEnforcementOptions* self, bool enabled, int max_iterations,
-               value_type tolerance, int grid_refinements, bool uniform_slowdown) {
+               value_type tolerance, int grid_refinements, bool uniform_slowdown,
+               int samples_per_segment) {
               new (self) LimitEnforcementOptions();
               self->enabled = enabled;
               self->max_iterations = max_iterations;
               self->tolerance = tolerance;
               self->grid_refinements = grid_refinements;
               self->uniform_slowdown = uniform_slowdown;
+              self->samples_per_segment = samples_per_segment;
             },
             nb::arg("enabled") = d.enabled, nb::arg("max_iterations") = d.max_iterations,
             nb::arg("tolerance") = d.tolerance, nb::arg("grid_refinements") = d.grid_refinements,
-            nb::arg("uniform_slowdown") = d.uniform_slowdown)
+            nb::arg("uniform_slowdown") = d.uniform_slowdown,
+            nb::arg("samples_per_segment") = d.samples_per_segment)
         .def(nb::init<const LimitEnforcementOptions&>(), nb::arg("other"))
         .def_rw("enabled", &LimitEnforcementOptions::enabled,
                 "False disables continuous output checking and enforcement.")
@@ -161,6 +164,8 @@ void bindOptions(nb::module_& m) {
                 "Maximum adaptive bisection passes on coarse grids.")
         .def_rw("uniform_slowdown", &LimitEnforcementOptions::uniform_slowdown,
                 "Allow uniform time scaling as a last resort.")
+        .def_rw("samples_per_segment", &LimitEnforcementOptions::samples_per_segment,
+                "Base verification samples per grid interval (>= 1).")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const LimitEnforcementOptions& o) {
@@ -168,7 +173,8 @@ void bindOptions(nb::module_& m) {
           os << "LimitEnforcementOptions(enabled=" << boolStr(o.enabled)
              << ", max_iterations=" << o.max_iterations << ", tolerance=" << o.tolerance
              << ", grid_refinements=" << o.grid_refinements
-             << ", uniform_slowdown=" << boolStr(o.uniform_slowdown) << ")";
+             << ", uniform_slowdown=" << boolStr(o.uniform_slowdown)
+             << ", samples_per_segment=" << o.samples_per_segment << ")";
           return os.str();
         });
   }
@@ -371,6 +377,8 @@ void bindSolversAndPlanner(nb::module_& m) {
 
   m.def("default_plan_options", &defaultPlanOptions,
         "Return a fresh PlanOptions populated with vegam.plan()'s default settings.");
+  m.def("conservative_plan_options", &conservativePlanOptions,
+        "Return a fresh PlanOptions populated with conservative verification and solver settings.");
   m.def("_plan_with_cause",
         [](const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
            const PlanOptions& options) {

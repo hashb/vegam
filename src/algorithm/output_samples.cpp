@@ -318,7 +318,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
                            const GeometricPath& path, const LinearConstraintPtrs& constraints,
                            const LimitEnforcementOptions& options) {
   m_count = 0;
-  append(traj, baseTimes(traj, gridpoints, path, kSamplesPerSegment));
+  append(traj, baseTimes(traj, gridpoints, path, options.samples_per_segment));
   const std::size_t n0 = m_frac.size();
   PeakSearch peaks(m_seg, m_frac, traj.times(), options.tolerance, m_peakShare, m_peakMiddle,
                    m_peakTimes, m_peakFractions, m_peakIntervals);

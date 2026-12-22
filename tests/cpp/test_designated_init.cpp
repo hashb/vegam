@@ -39,13 +39,14 @@ LinearConstraintPtrs limits(bool jerk) {
 TEST(DesignatedInit, MatchesFieldAssignment) {
   const PlanOptions named{.algorithm = PlanOptions::Algorithm::TOPPRA3,
                           .intervals = 80,
-                          .enforcement = {.tolerance = 1e-3},
+                          .enforcement = {.tolerance = 1e-3, .samples_per_segment = 32},
                           .toppra3 = {.max_iterations = 20},
                           .cycle_time = 0.004};
   PlanOptions assigned;
   assigned.algorithm = PlanOptions::Algorithm::TOPPRA3;
   assigned.intervals = 80;
   assigned.enforcement.tolerance = 1e-3;
+  assigned.enforcement.samples_per_segment = 32;
   assigned.toppra3.max_iterations = 20;
   assigned.cycle_time = 0.004;
   EXPECT_EQ(named, assigned);
