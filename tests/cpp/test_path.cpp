@@ -1233,6 +1233,16 @@ TEST(Path, PiecewisePolyPathValidatesConstructionAndDeserialization) {
   }
 }
 
+TEST(Path, DeserializeRejectsOverflowAndTruncatedHeaders) {
+  std::istringstream is("8 2147483647 1073741824\n0 1 2 3 4 5 6 7 8\n1 2 3 4 5 6 7 8 9");
+  EXPECT_THROW(vegam::PiecewisePolyPath::deserialize(is), std::runtime_error);
+
+  for (const char* hugeTruncated : {"1000000000 1 1\n0 1\n", "1 1000000000 1\n0 1\n1 2\n"}) {
+    std::istringstream ts(hugeTruncated);
+    EXPECT_THROW(vegam::PiecewisePolyPath::deserialize(ts), std::runtime_error);
+  }
+}
+
 TEST(Path, ScalarToleranceMatchesConstantVector) {
   const Vectors w = randomWaypoints(5, 3, 42);
   const auto path = PiecewisePolyPath::cubicSpline(w, Vector::LinSpaced(5, 0, 1),

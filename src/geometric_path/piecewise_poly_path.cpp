@@ -392,19 +392,41 @@ PiecewisePolyPathPtr PiecewisePolyPath::deserialize(std::istream &is) {
     throw std::runtime_error("PiecewisePolyPath: cannot read header.");
   if (nsegIn <= 0 || degree < 0 || dof <= 0)
     throw std::runtime_error("PiecewisePolyPath: invalid header dimensions.");
-  const std::size_t nseg = static_cast<std::size_t>(nsegIn);
-  std::vector<value_type> breakpoints(nseg + 1);
-  for (value_type &b : breakpoints) is >> b;
-  const std::size_t rows = static_cast<std::size_t>(degree) + 1;
+  const std::size_t maxElems = std::vector<value_type>().max_size();
+  const unsigned long long nsegRaw = static_cast<unsigned long long>(nsegIn);
+  const std::size_t degreeSz = static_cast<std::size_t>(degree);
+  if (nsegRaw >= maxElems || degreeSz >= maxElems)
+    throw std::runtime_error("PiecewisePolyPath: invalid header dimensions.");
+  const std::size_t nseg = static_cast<std::size_t>(nsegRaw);
+  const std::size_t rows = degreeSz + 1;
   const std::size_t cols = static_cast<std::size_t>(dof);
+  if (cols > maxElems / rows)
+    throw std::runtime_error("PiecewisePolyPath: invalid header dimensions.");
   const std::size_t segStride = rows * cols;
-  std::vector<value_type> coeffsFlat(nseg * segStride);
-  for (std::size_t i = 0; i < nseg; ++i) {
-    value_type *seg = coeffsFlat.data() + i * segStride;
-    for (std::size_t r = 0; r < rows; ++r)
-      for (std::size_t k = 0; k < cols; ++k) is >> seg[k * rows + r];
+  if (nseg > maxElems / segStride)
+    throw std::runtime_error("PiecewisePolyPath: invalid header dimensions.");
+  std::vector<value_type> breakpoints;
+  for (std::size_t i = 0; i <= nseg; ++i) {
+    value_type b = 0;
+    if (!(is >> b)) throw std::runtime_error("PiecewisePolyPath: truncated stream.");
+    breakpoints.push_back(b);
   }
-  if (!is) throw std::runtime_error("PiecewisePolyPath: truncated stream.");
+  std::vector<value_type> coeffsFlat;
+  std::vector<value_type> rawSeg;
+  for (std::size_t i = 0; i < nseg; ++i) {
+    rawSeg.clear();
+    for (std::size_t r = 0; r < rows; ++r) {
+      for (std::size_t k = 0; k < cols; ++k) {
+        value_type val = 0;
+        if (!(is >> val)) throw std::runtime_error("PiecewisePolyPath: truncated stream.");
+        rawSeg.push_back(val);
+      }
+    }
+    const std::size_t base = coeffsFlat.size();
+    coeffsFlat.resize(base + segStride);
+    for (std::size_t r = 0; r < rows; ++r)
+      for (std::size_t k = 0; k < cols; ++k) coeffsFlat[base + k * rows + r] = rawSeg[r * cols + k];
+  }
   return std::make_shared<PiecewisePolyPath>(std::move(coeffsFlat), degree, dof,
                                              std::move(breakpoints));
 }
