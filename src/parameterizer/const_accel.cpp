@@ -6,6 +6,8 @@
 
 #include <vegam/parameterizer/const_accel.hpp>
 
+#include "parameterizer_internal.hpp"
+
 #include <algorithm>
 
 namespace vegam {
@@ -78,4 +80,29 @@ void ConstAccel::evalInInterval(Eigen::Index k, value_type t, value_type& s, val
 }
 
 }  // namespace parameterizer
+
+void detail::ParameterizerAccess::evalConstAccel(const parameterizer::ConstAccel& ca,
+                                                 const Eigen::Ref<const Vector>& times,
+                                                 const Eigen::Index* intervals, bool needSddd,
+                                                 PathPositionScratch& scratch) {
+  const Eigen::Index n = times.size();
+  scratch.s.resize(n);
+  scratch.sd.resize(n);
+  scratch.sdd.resize(n);
+  if (needSddd) scratch.sddd.setZero(n);
+  value_type* const s = scratch.s.data();
+  value_type* const sd = scratch.sd.data();
+  value_type* const sdd = scratch.sdd.data();
+  for (Eigen::Index j = 0; j < n; ++j)
+    ca.evalInInterval(intervals[j], times[j], s[j], sd[j], sdd[j]);
+}
+
+void detail::ParameterizerAccess::evalConstAccelSingle(const parameterizer::ConstAccel& ca,
+                                                       value_type time, Eigen::Index interval,
+                                                       value_type& s, value_type& sd,
+                                                       value_type& sdd, value_type& sddd) {
+  ca.evalInInterval(interval, time, s, sd, sdd);
+  sddd = 0.0;
+}
+
 }  // namespace vegam

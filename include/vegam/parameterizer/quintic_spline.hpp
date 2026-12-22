@@ -4,6 +4,11 @@
 #include <vegam/parameterizer.hpp>
 
 namespace vegam {
+
+namespace detail {
+struct ParameterizerAccess;
+}  // namespace detail
+
 namespace parameterizer {
 
 /// C2 quintic time parameterization (default output of TOPPRA3).
@@ -33,6 +38,8 @@ class QuinticSpline : public Parameterizer {
   }  ///< Path accelerations sdd at gridpoints.
 
  private:
+  friend struct detail::ParameterizerAccess;
+
   void evalPathPositionImpl(const Vector& times, Vector& s, Vector& sd, Vector& sdd,
                             Vector& sddd) const override;
   void evalPathPositionSingleImpl(value_type t, value_type& s, value_type& sd, value_type& sdd,

@@ -5,11 +5,14 @@
 #include <vector>
 #include <vegam/algorithm.hpp>
 
+#include "parameterizer_internal.hpp"
+
 namespace vegam {
 namespace detail {
 
 // Reusable sample buffers for continuous-output limit enforcement.
-// Buffers grow monotonically across calls to avoid repeated page-fault overhead.
+// Trajectory derivatives and per-component constraint ratios are evaluated in
+// cache-resident chunks so fresh solves avoid large allocations and page faults.
 class OutputSamples {
  public:
   void sample(const Parameterizer& traj, const Vector& gridpoints, const GeometricPath& path,
@@ -20,57 +23,40 @@ class OutputSamples {
   void checkAvailability(std::size_t constraint, bool physical);
 
   Eigen::Index count() const { return m_count; }
+  unsigned derivMask() const { return m_derivMask; }
   value_type position(Eigen::Index t) const { return m_s[static_cast<std::size_t>(t)]; }
+  value_type time(Eigen::Index t) const { return m_timesScratch[static_cast<std::size_t>(t)]; }
   Eigen::Index interval(Eigen::Index t) const { return m_seg[static_cast<std::size_t>(t)]; }
   value_type fraction(Eigen::Index t) const { return m_frac[static_cast<std::size_t>(t)]; }
   value_type ratio(std::size_t c, Eigen::Index t) const {
     return m_ratio[c][static_cast<std::size_t>(t)];
   }
-  const Matrix& q() const { return m_q; }
-  const Matrix& qd() const { return m_qd; }
-  const Matrix& qdd() const { return m_qdd; }
-  const Matrix& qddd() const { return m_qddd; }
 
   struct Derivatives {
     const Vector &q, &qd, &qdd, &qddd;
   };
-  // The returned references point to reusable buffers. Consume them before
-  // the next load() on this sampler overwrites the four vectors.
-  Derivatives load(Eigen::Index t) {
-    if (m_q.rows() > 0)
-      m_oneQ = m_q.col(t);
-    else
-      m_oneQ.resize(0);
-    if (m_qd.rows() > 0)
-      m_oneQd = m_qd.col(t);
-    else
-      m_oneQd.resize(0);
-    if (m_qdd.rows() > 0)
-      m_oneQdd = m_qdd.col(t);
-    else
-      m_oneQdd.resize(0);
-    if (m_qddd.rows() > 0)
-      m_oneQddd = m_qddd.col(t);
-    else
-      m_oneQddd.resize(0);
-    return {m_oneQ, m_oneQd, m_oneQdd, m_oneQddd};
-  }
+  // Evaluate derivatives at sample `t` into reusable buffers on demand (used only for
+  // constraints with a static part). Consume before the next load() overwrites them.
+  Derivatives load(const Parameterizer& traj, Eigen::Index t);
+
+  // Evaluate max limit ratios across all sampled points when time is stretched by 1 / c1
+  // (scaling qd by c1, qdd by c1^2, qddd by c1^3). Reuses the chunk scratch buffers.
+  const std::vector<std::vector<value_type>>& evaluateStretched(
+      const Parameterizer& traj, const LinearConstraintPtrs& constraints, value_type c1);
 
  private:
-  Vector baseTimes(const Parameterizer& traj, const Vector& gridpoints, const GeometricPath& path,
-                   int samplesPerSegment);
-  void breakpointKinks(const Parameterizer& traj, const Vector& gridpoints,
-                       const GeometricPath& path, std::vector<std::vector<value_type>>& kinks,
-                       std::vector<Eigen::Index>& firstPiece);
-  void addPieceFractions(const std::vector<value_type>& kinks, Eigen::Index firstPiece, int M,
-                         int Mk);
-  void append(const Parameterizer& traj, const Vector& times);
+  void buildBaseSamples(const Parameterizer& traj, const Vector& gridpoints,
+                        const GeometricPath& path, int samplesPerSegment);
+  void findBreakpointKinks(const Parameterizer& traj, const Vector& gridpoints,
+                           const GeometricPath& path);
+  void addPieceFractions(const value_type* kinks, std::size_t numKinks, Eigen::Index firstPiece,
+                         int M, int Mk);
   class PeakSearch;
-  void evaluateRatios(const LinearConstraintPtrs& constraints, std::size_t first,
-                      PeakSearch* peaks);
-  void reserve(Eigen::Index n, Eigen::Index configSize, Eigen::Index dof);
+  void evaluateChunk(const Parameterizer& traj, const LinearConstraintPtrs& constraints,
+                     std::size_t first, std::size_t count, PeakSearch* peaks);
+  void reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof);
 
-  Matrix m_q, m_qd, m_qdd, m_qddd;
+  Matrix m_chunkQ, m_chunkQd, m_chunkQdd, m_chunkQddd;
   Eigen::Index m_count = 0;
   unsigned m_derivMask = LinearConstraint::kNeedAllDerivatives;
   std::vector<Eigen::Index> m_seg;
@@ -78,14 +64,17 @@ class OutputSamples {
   std::vector<value_type> m_s;
   std::vector<value_type> m_segmentTurn;
   std::vector<std::vector<value_type>> m_ratio;
+  std::vector<std::vector<value_type>> m_stretchedRatio;
   std::vector<std::optional<bool>> m_physical;
   Vector m_oneQ, m_oneQd, m_oneQdd, m_oneQddd;
-  Vector m_positionsScratch;
+  PathPositionScratch m_posScratch;
   std::vector<value_type> m_timesScratch;
+  std::vector<Eigen::Index> m_kinkOwner, m_kinkFirstPiece;
+  std::vector<value_type> m_kinkTarget, m_kinkFractions;
   std::vector<value_type> m_peakShare, m_peakTimes, m_peakFractions;
   std::vector<char> m_peakMiddle;
   std::vector<Eigen::Index> m_peakIntervals;
-  Matrix m_batch;  // limit ratios of one constraint
+  Matrix m_batch;  // limit ratios of one constraint for one chunk
 };
 
 }  // namespace detail

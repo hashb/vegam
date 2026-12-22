@@ -1,6 +1,7 @@
 #include <vegam/parameterizer/quintic_spline.hpp>
 
 #include "parameterizer/quintic_helpers.hpp"
+#include "parameterizer_internal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -230,4 +231,29 @@ void QuinticSpline::evalInInterval(Eigen::Index k, value_type t, value_type& s, 
 bool QuinticSpline::validateImpl() const { return m_coeffs.allFinite(); }
 
 }  // namespace parameterizer
+
+void detail::ParameterizerAccess::evalQuintic(const parameterizer::QuinticSpline& qs,
+                                              const Eigen::Ref<const Vector>& times,
+                                              const Eigen::Index* intervals,
+                                              PathPositionScratch& scratch) {
+  const Eigen::Index n = times.size();
+  scratch.s.resize(n);
+  scratch.sd.resize(n);
+  scratch.sdd.resize(n);
+  scratch.sddd.resize(n);
+  value_type* const s = scratch.s.data();
+  value_type* const sd = scratch.sd.data();
+  value_type* const sdd = scratch.sdd.data();
+  value_type* const sddd = scratch.sddd.data();
+  for (Eigen::Index j = 0; j < n; ++j)
+    qs.evalInInterval(intervals[j], times[j], s[j], sd[j], sdd[j], sddd[j]);
+}
+
+void detail::ParameterizerAccess::evalQuinticSingle(const parameterizer::QuinticSpline& qs,
+                                                    value_type time, Eigen::Index interval,
+                                                    value_type& s, value_type& sd, value_type& sdd,
+                                                    value_type& sddd) {
+  qs.evalInInterval(interval, time, s, sd, sdd, sddd);
+}
+
 }  // namespace vegam
