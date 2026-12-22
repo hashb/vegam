@@ -335,20 +335,28 @@ TEST(LimitGuarantees, IncrementalEnforcementSkipsUnchangedIntervals) {
   const Vector jmax = Vector::Constant(6, 60.0);
 
   // TOPPRA (ConstAccel) multi-iteration solve skips unchanged clean intervals.
-  auto acc1 = std::make_shared<CountingAcc>(amax);
   PlanOptions opt1 = defaultPlanOptions();
   opt1.algorithm = PlanOptions::Algorithm::TOPPRA;
   opt1.intervals = 200;
   opt1.enforcement.grid_refinements = 0;
+  auto acc1Once = std::make_shared<CountingAcc>(amax);
+  PlanOptions opt1Once = opt1;
+  opt1Once.enforcement.max_iterations = 1;
+  algorithm::ToppraCore algo1Once(path,
+                                  {std::make_shared<constraint::JointVelocity>(vmax), acc1Once});
+  algo1Once.configure(opt1Once);
+  ASSERT_EQ(algo1Once.computePathParameterization(), ReturnCode::OK);
+  const Eigen::Index firstPass1 = acc1Once->totalSamples;
+
+  auto acc1 = std::make_shared<CountingAcc>(amax);
   algorithm::ToppraCore algo1(path, {std::make_shared<constraint::JointVelocity>(vmax), acc1});
   algo1.configure(opt1);
   ASSERT_EQ(algo1.computePathParameterization(), ReturnCode::OK);
   const int solves1 = algo1.enforcementSolves();
   ASSERT_GT(solves1, 1);
-  // A full pass samples at least N * (M + 1) points; incremental passes evaluate strictly fewer.
-  const Eigen::Index fullPassMin1 =
-      static_cast<Eigen::Index>(opt1.intervals) * (opt1.enforcement.samples_per_segment + 1);
-  EXPECT_LT(acc1->totalSamples, fullPassMin1 * solves1);
+  // Incremental passes skip unchanged clean intervals and evaluate strictly fewer samples than
+  // repeating the first pass on every enforcement solve.
+  EXPECT_LT(acc1->totalSamples, firstPass1 * solves1);
   const auto traj1 = algo1.makeParameterizer();
   EXPECT_LE(denseLimitRatio(*traj1, {std::make_shared<constraint::JointVelocity>(vmax), acc1}),
             1.0 + 2e-3);
@@ -366,7 +374,8 @@ TEST(LimitGuarantees, IncrementalEnforcementSkipsUnchangedIntervals) {
   const Eigen::Index acc2Samples = acc2->totalSamples;
   if (solves2 > 1) {
     const Eigen::Index N2 = algo2.parameterizationData().gridpoints.size() - 1;
-    const Eigen::Index fullPassMin2 = N2 * (opt2.enforcement.samples_per_segment + 1);
+    const int effM2 = std::max(16, opt2.enforcement.samples_per_segment);
+    const Eigen::Index fullPassMin2 = N2 * (effM2 + 1);
     EXPECT_LT(acc2Samples, fullPassMin2 * solves2);
   }
   const auto traj2 = algo2.makeParameterizer();
@@ -427,17 +436,25 @@ TEST(LimitGuarantees, AdaptiveSamplingReducesSamplesWithoutViolations) {
   PlanOptions opt = defaultPlanOptions();
   opt.algorithm = PlanOptions::Algorithm::TOPPRA;
   opt.intervals = 400;
-  opt.enforcement.samples_per_segment = 16;
+  opt.enforcement.samples_per_segment = 4;
   opt.enforcement.grid_refinements = 0;
   algorithm::ToppraCore algo(path, {std::make_shared<constraint::JointVelocity>(vmax), acc});
   algo.configure(opt);
   ASSERT_EQ(algo.computePathParameterization(), ReturnCode::OK);
-  // Full non-adaptive pass evaluates at least N * (M + 1) = 6800 samples per solve;
-  // adaptive coarse-to-fine skips refining intervals away from concave-down limit overshoots.
-  const Eigen::Index fullPassMin =
-      static_cast<Eigen::Index>(opt.intervals) * (opt.enforcement.samples_per_segment + 1);
-  EXPECT_LT(acc->totalSamples, fullPassMin);
   const auto traj = algo.makeParameterizer();
+  // Compute the exact non-adaptive base sample count sum(Mk + 1) per solve;
+  // adaptive coarse-to-fine skips refining intervals away from concave-down limit overshoots.
+  const Vector& times = traj->times();
+  const Eigen::Index N = times.size() - 1;
+  const int M = opt.enforcement.samples_per_segment;
+  const value_type mean_dt = times[N] / (N * M);
+  Eigen::Index fullPassBase = 0;
+  for (Eigen::Index k = 0; k < N; ++k) {
+    const int Mk = std::max<int>(M, static_cast<int>(std::min<value_type>(
+                                        64.0 * M, std::ceil((times[k + 1] - times[k]) / mean_dt))));
+    fullPassBase += Mk + 1;
+  }
+  EXPECT_LT(acc->totalSamples, fullPassBase * algo.enforcementSolves());
   EXPECT_LE(denseLimitRatio(*traj, {std::make_shared<constraint::JointVelocity>(vmax), acc}),
             1.0 + 2e-3);
 
@@ -470,6 +487,39 @@ TEST(LimitGuarantees, AdaptiveSamplingReducesSamplesWithoutViolations) {
   const PlanResult wavyRes = plan(wavy, wavyCs, optWavy);
   ASSERT_TRUE(wavyRes.ok());
   EXPECT_LE(denseLimitRatio(*wavyRes.trajectory, wavyCs), 1.0 + 2e-3);
+
+  // Short-blend path with default samples_per_segment = 4 must keep full blend resolution.
+  Vectors corner(3);
+  corner[0] = (Vector(2) << 0.0, 0.0).finished();
+  corner[1] = (Vector(2) << 1.0, 0.0).finished();
+  corner[2] = (Vector(2) << 1.0, 1.0).finished();
+  const auto blended = PiecewisePolyPath::blendedWaypoints(corner, 0.02);
+  const LinearConstraintPtrs blendCs{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 2.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0))};
+  PlanOptions optBlend = defaultPlanOptions();
+  optBlend.intervals = 40;
+  const PlanResult blendRes = plan(blended, blendCs, optBlend);
+  ASSERT_TRUE(blendRes.ok());
+  EXPECT_LE(denseLimitRatio(*blendRes.trajectory, blendCs), 1.0 + 2e-3);
+
+  // Path-varying slow zone wider than 2 * delta (0.5% of path) must be enforced even on a
+  // coarse 10-interval grid (delta = 0.25% resolution rule).
+  Vectors lineW(2);
+  lineW[0] = Vector::Zero(1);
+  lineW[1] = Vector::Ones(1);
+  const auto line = PiecewisePolyPath::cubicSpline(lineW, Vector::LinSpaced(2, 0.0, 1.0));
+  auto zoneScale = [](value_type s) { return (s > 0.52 && s < 0.53) ? 0.25 : 1.0; };
+  auto slowVel = std::make_shared<constraint::JointVelocity>(
+      constraint::Limits(Vector::Constant(1, 1.0)).scaled(zoneScale));
+  auto lineAcc = std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 20.0));
+  PlanOptions optCoarse = defaultPlanOptions();
+  optCoarse.intervals = 10;
+  const PlanResult coarseRes = plan(line, {slowVel, lineAcc}, optCoarse);
+  ASSERT_TRUE(coarseRes.ok());
+  // Check well inside the 1% zone (0.0025 margin from each step edge): speed must be <= 0.25.
+  const value_type tMid = coarseRes.trajectory->timeAtPathPosition(0.525);
+  EXPECT_LE(coarseRes.trajectory->evalSingle(tMid, 1).cwiseAbs().maxCoeff(), 0.25 * (1.0 + 2e-3));
 }
 
 TEST(LimitGuarantees, AdaptiveSamplingRefinesSignReversalsAndExcludesNonlinearConstraints) {

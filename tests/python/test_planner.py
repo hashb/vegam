@@ -536,9 +536,9 @@ def test_default_plan_options_and_recovery():
 
 
 def test_conservative_plan_options():
-    # Struct defaults and default_plan_options() keep samples_per_segment=16.
-    assert ta.PlanOptions().enforcement.samples_per_segment == 16
-    assert ta.default_plan_options().enforcement.samples_per_segment == 16
+    # Struct defaults and default_plan_options() keep samples_per_segment=4.
+    assert ta.PlanOptions().enforcement.samples_per_segment == 4
+    assert ta.default_plan_options().enforcement.samples_per_segment == 4
 
     # conservative_plan_options() returns a fresh copy with higher budgets and denser verification.
     c = ta.conservative_plan_options()

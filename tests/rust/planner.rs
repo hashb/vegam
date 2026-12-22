@@ -441,7 +441,7 @@ fn plan_options_for_plan_differs_from_struct_defaults() {
     assert_eq!(raw.enforcement.max_iterations, 10);
     close(raw.enforcement.tolerance, 1e-4);
     assert_eq!(raw.enforcement.grid_refinements, 3);
-    assert_eq!(raw.enforcement.samples_per_segment, 16);
+    assert_eq!(raw.enforcement.samples_per_segment, 4);
     assert_eq!(raw.toppra3.max_iterations, 50);
     close(raw.toppra3.tolerance, 1e-4);
 
@@ -449,7 +449,7 @@ fn plan_options_for_plan_differs_from_struct_defaults() {
     assert_eq!(preset.enforcement.max_iterations, 5);
     close(preset.enforcement.tolerance, 5e-4);
     assert_eq!(preset.enforcement.grid_refinements, 2);
-    assert_eq!(preset.enforcement.samples_per_segment, 16);
+    assert_eq!(preset.enforcement.samples_per_segment, 4);
     assert_eq!(preset.toppra3.max_iterations, 30);
     close(preset.toppra3.tolerance, 5e-4);
 

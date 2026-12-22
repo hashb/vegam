@@ -21,8 +21,10 @@ without tightening retries while keeping grid refinement and uniform
 slowdown):
 
 1. **Sample the output trajectory.** `OutputSamples` evaluates
-   `samples_per_segment` base samples per grid interval (`16` by default, `32`
-   in `conservativePlanOptions()`), one-sided samples on both sides of interior
+   `samples_per_segment` base samples per grid interval (`4` by default for
+   `ConstAccel` on cubic `PiecewisePolyPath`, at least `16` for `QuinticSpline`,
+   higher-degree or custom paths, and tolerances below `5e-4`, and `32` in
+   `conservativePlanOptions()`), one-sided samples on both sides of interior
    gridpoints, samples near polynomial breakpoints, and predicted parabolic
    peaks across consecutive samples. Physical checks evaluate joint/tool
    quantities on the output trajectory; custom constraints without
@@ -73,21 +75,32 @@ slowdown):
 
 ## Path-varying limits
 
-:::{warning}
-**Because verification is sample-based, a plan can return `OK` even if a limit
-is exceeded between samples.** For example, a speed cap dropping from `1.0` to
-`0.05` over $s \in (0.501, 0.502)$ is invisible if no gridpoint or verification
-sample lands inside that interval, and violations near step edges of wider
-zones can be missed.
-:::
+Verification enforces path-varying limits with a path-position resolution
+$\delta = 0.25\%$ of the path interval ($0.0025 \cdot (s_{\max} - s_{\min})$):
 
-Increasing grid density reduces this risk, and ramping limits over a short
-transition distance keeps changes visible to samples (see
-[The inspection gate](../mujoco-examples.md#the-inspection-gate)).
+> At each position $s$, the limit that applies is the loosest limit found
+> within $\delta$ of $s$. A plan violates its limits only if a value exceeds
+> that limit by more than `tolerance`.
+
+- **Narrow zones:** any zone wider than $2\delta$ ($0.5\%$ of the path) is
+  always enforced. Missing a narrower zone is not a violation.
+- **Step edges:** the trajectory may use the looser limit for up to $\delta$
+  inside a discontinuous edge.
+- **Coarse grids:** a coarse grid makes the plan slower, but does not excuse a
+  violation—verification subdivides coarse intervals so consecutive samples
+  stay within $2\delta$ along $s$.
+- **Strict zones:** if a zone must be respected across its full width, widen it
+  by $\delta$ on each side (or ramp transitions over a short distance, as in
+  [The inspection gate](../mujoco-examples.md#the-inspection-gate)) so the
+  original zone is fully covered.
 
 By default, `constraint.max_limit_ratio(trajectory)` also samples at regular
-intervals per grid segment. To verify a specific path position $s$, map it
-with `time_at_path_position`:
+intervals per grid segment, but evaluates the limit at each exact path position
+without the $\delta$ step-edge allowance—so it may report a ratio above `1.0`
+immediately inside a discontinuous slow-zone edge on a trajectory that `plan()`
+accepted (use `samples_per_segment=16` or widen/ramp the zone if strict step
+edges are required). To verify a specific path position $s$, map it with
+`time_at_path_position`:
 
 ```python
 t = trajectory.time_at_path_position(0.5015)

@@ -522,9 +522,9 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
 TEST(Planner, ConservativePlanOptionsAndNearBreakpointSnap) {
   // Struct defaults and defaultPlanOptions() remain untouched.
   const PlanOptions raw;
-  EXPECT_EQ(raw.enforcement.samples_per_segment, 16);
+  EXPECT_EQ(raw.enforcement.samples_per_segment, 4);
   const PlanOptions def = defaultPlanOptions();
-  EXPECT_EQ(def.enforcement.samples_per_segment, 16);
+  EXPECT_EQ(def.enforcement.samples_per_segment, 4);
 
   // conservativePlanOptions() returns the higher-budget, denser-verification preset.
   const PlanOptions cons = conservativePlanOptions();
