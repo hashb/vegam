@@ -1776,3 +1776,77 @@ TEST(Constraints, DirectScaledLimitsMatchCallbackOnEdgeCases) {
   EXPECT_THROW(vDirect.limitsInto(0.0, outLo, wrongHi), std::invalid_argument);
   EXPECT_THROW(vGeneral.limitsInto(0.0, wrongLo, wrongHi), std::invalid_argument);
 }
+
+TEST(Constraints, PiecewiseLinearScalePointsAndSteps) {
+  Vector pos(6), fac(6);
+  // Ramp up [0.2, 0.3], flat [0.3, 0.7], step down at 0.7, flat [0.7, 1.0].
+  pos << 0.2, 0.3, 0.7, 0.7, 0.9, 1.0;
+  fac << 0.3, 1.0, 1.0, 0.4, 0.4, 0.2;
+  const Vector vlim = Vector::Constant(2, 4.0);
+  const constraint::Limits lim = constraint::Limits(vlim).scaled(pos, fac);
+  EXPECT_TRUE(lim.varies());
+  EXPECT_TRUE(lim.isScaled());
+  EXPECT_TRUE(lim.hasScalePoints());
+  const constraint::JointVelocity vel(lim);
+
+  // Clamped outside range, linear inside ramp, right-hand side at step knot.
+  EXPECT_NEAR(vel.limitsAt(0.0).second[0], 1.2, 1e-12);
+  EXPECT_NEAR(vel.limitsAt(0.25).second[0], 2.6, 1e-12);
+  EXPECT_NEAR(vel.limitsAt(0.5).second[0], 4.0, 1e-12);
+  EXPECT_NEAR(vel.limitsAt(0.7).second[0], 1.6, 1e-12);
+  EXPECT_NEAR(vel.limitsAt(0.95).second[0], 1.2, 1e-12);
+  EXPECT_NEAR(vel.limitsAt(1.5).second[0], 0.8, 1e-12);
+
+  // Batched ratios match scalar limitsAt for both sorted and unsorted s.
+  Vector s(6);
+  s << 0.0, 0.25, 0.5, 0.7, 0.95, 1.5;
+  Matrix q = Matrix::Zero(2, 6), qd = Matrix::Constant(2, 6, 2.0), qdd = Matrix::Zero(2, 6),
+         qddd = Matrix::Zero(2, 6), ratios;
+  vel.limitRatios(s, q, qd, qdd, qddd, ratios);
+  for (Eigen::Index i = 0; i < s.size(); ++i)
+    EXPECT_NEAR(ratios(0, i), 2.0 / vel.limitsAt(s[i]).second[0], 1e-12);
+
+  Vector sUnsorted(6);
+  sUnsorted << 0.95, 0.0, 0.7, 0.25, 1.5, 0.5;
+  vel.limitRatios(sUnsorted, q, qd, qdd, qddd, ratios);
+  for (Eigen::Index i = 0; i < sUnsorted.size(); ++i)
+    EXPECT_NEAR(ratios(0, i), 2.0 / vel.limitsAt(sUnsorted[i]).second[0], 1e-12);
+
+  // Norm scaledLimit overload.
+  auto normFn = constraint::scaledLimit(10.0, pos, fac);
+  EXPECT_NEAR(normFn(0.25), 6.5, 1e-12);
+  EXPECT_NEAR(normFn(0.7), 4.0, 1e-12);
+
+  // Validation errors.
+  EXPECT_THROW(constraint::piecewiseLinearScale(Vector(), Vector()), std::invalid_argument);
+  EXPECT_THROW(constraint::piecewiseLinearScale(Vector::Zero(2), Vector::Ones(3)),
+               std::invalid_argument);
+  Vector badOrder(2);
+  badOrder << 1.0, 0.5;
+  EXPECT_THROW(constraint::piecewiseLinearScale(badOrder, Vector::Ones(2)), std::invalid_argument);
+  Vector negFac(2);
+  negFac << 1.0, -0.1;
+  EXPECT_THROW(constraint::piecewiseLinearScale(Vector::LinSpaced(2, 0, 1), negFac),
+               std::invalid_argument);
+
+  // NaN path positions must throw cleanly rather than reading past the knot arrays.
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(vel.limitsAt(nan), std::invalid_argument);
+  EXPECT_THROW(normFn(nan), std::invalid_argument);
+  Vector sNan(2);
+  sNan << 0.5, nan;
+  Matrix q2 = Matrix::Zero(2, 2), qd2 = Matrix::Ones(2, 2);
+  EXPECT_THROW(vel.limitRatios(sNan, q2, qd2, q2, q2, ratios), std::invalid_argument);
+
+  // Precondition checks on evalScales / writeScaledBounds.
+  const constraint::JointVelocity unscaled(vlim);
+  Vector scalesOut;
+  EXPECT_THROW(unscaled.evalScales(s, scalesOut), std::logic_error);
+  Vector lo2(2), hi2(2), badLo(1);
+  EXPECT_THROW(vel.writeScaledBounds(-0.5, lo2, hi2), std::invalid_argument);
+  EXPECT_THROW(vel.writeScaledBounds(nan, lo2, hi2), std::invalid_argument);
+  EXPECT_THROW(vel.writeScaledBounds(1.0, badLo, hi2), std::invalid_argument);
+  const constraint::JointVelocity generalVarying(
+      constraint::Limits(2, [&](value_type) { return std::make_pair(Vector(-vlim), vlim); }));
+  EXPECT_THROW(generalVarying.writeScaledBounds(1.0, lo2, hi2), std::logic_error);
+}

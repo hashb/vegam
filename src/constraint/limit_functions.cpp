@@ -2,6 +2,7 @@
 
 #include "bounds_helpers.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -19,7 +20,47 @@ Vector scaleVector(const Vector& v, value_type scale) {
   return out;
 }
 
+void validateScalePoints(const Vector& positions, const Vector& factors) {
+  if (positions.size() == 0)
+    throw std::invalid_argument("piecewiseLinearScale: at least one point is required.");
+  if (positions.size() != factors.size())
+    throw std::invalid_argument(
+        "piecewiseLinearScale: positions and factors must have the same length.");
+  for (Eigen::Index i = 0; i < positions.size(); ++i) {
+    if (!std::isfinite(positions[i]))
+      throw std::invalid_argument("piecewiseLinearScale: positions must be finite.");
+    if (i > 0 && !(positions[i] >= positions[i - 1]))
+      throw std::invalid_argument("piecewiseLinearScale: positions must be non-decreasing.");
+    if (!std::isfinite(factors[i]) || factors[i] < 0)
+      throw std::invalid_argument(
+          "piecewiseLinearScale: scale factors must be finite and non-negative.");
+  }
+}
+
+inline value_type evalPiecewiseLinearAt(const value_type* kp, const value_type* kv, Eigen::Index nk,
+                                        value_type x) {
+  if (std::isnan(x))
+    throw std::invalid_argument("piecewiseLinearScale: path position must not be NaN.");
+  if (x <= kp[0]) return kv[0];
+  if (x >= kp[nk - 1]) return kv[nk - 1];
+  const value_type* it = std::upper_bound(kp, kp + nk, x);
+  const Eigen::Index i = static_cast<Eigen::Index>(it - kp);
+  const value_type s0 = kp[i - 1], s1 = kp[i];
+  if (s1 <= s0) return kv[i];
+  const value_type ds = s1 - s0;
+  const value_type w =
+      std::isfinite(ds) ? (x - s0) / ds : (0.5 * x - 0.5 * s0) / (0.5 * s1 - 0.5 * s0);
+  return (1 - w) * kv[i - 1] + w * kv[i];
+}
+
 }  // namespace
+
+ScalarLimitFn piecewiseLinearScale(const Vector& positions, const Vector& factors) {
+  validateScalePoints(positions, factors);
+  return [kp = positions, kv = factors](value_type s) {
+    return evalPiecewiseLinearAt(kp.data(), kv.data(), kp.size(), s);
+  };
+}
 
 BoundsLimitFn symmetricLimits(VectorLimitFn limitFn) {
   if (!limitFn) throw std::invalid_argument("symmetricLimits: limit function must not be null.");
@@ -45,6 +86,10 @@ ScalarLimitFn scaledLimit(value_type nominal, ScalarLimitFn scale) {
       throw std::invalid_argument("scaledLimit: scale factor must be finite and non-negative.");
     return std::isfinite(nominal) ? factor * nominal : nominal;
   };
+}
+
+ScalarLimitFn scaledLimit(value_type nominal, const Vector& positions, const Vector& factors) {
+  return scaledLimit(nominal, piecewiseLinearScale(positions, factors));
 }
 
 BoundsLimitFn scaledLimits(const Vector& lower, const Vector& upper, ScalarLimitFn scaleFn) {
@@ -101,6 +146,15 @@ Limits Limits::scaled(ScalarLimitFn scaleFn) const {
   Limits out(m_lower, m_upper);
   out.m_scaleFn = scaleFn;
   out.m_limitFn = scaledLimits(m_lower, m_upper, std::move(scaleFn));
+  return out;
+}
+
+Limits Limits::scaled(const Vector& positions, const Vector& factors) const {
+  if (varies()) throw std::invalid_argument("Limits: only constant limits can be scaled.");
+  validateScalePoints(positions, factors);
+  Limits out = scaled(piecewiseLinearScale(positions, factors));
+  out.m_scalePositions = positions;
+  out.m_scaleFactors = factors;
   return out;
 }
 

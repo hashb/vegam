@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "constraint/batch_scale.hpp"
 #include "constraint/limit_ratios.hpp"
 
 namespace vegam::py {
@@ -281,13 +282,48 @@ void bindConstraints(nb::module_& m) {
       .def(nb::init<const Vector&, const Vector&>(), nb::arg("lower"), nb::arg("upper"))
       .def(nb::init<Eigen::Index, constraint::BoundsLimitFn>(), nb::arg("size"),
            nb::arg("limit_fn"))
-      .def("scaled", &constraint::Limits::scaled, nb::arg("scale_fn"),
-           "These constant limits multiplied by the non-negative factor `scale_fn(s)`.")
+      .def(
+          "scaled",
+          [](const constraint::Limits& self, constraint::ScalarLimitFn scaleFn) {
+            return self.scaled(std::move(scaleFn));
+          },
+          nb::arg("scale_fn"),
+          "These constant limits multiplied by the non-negative factor `scale_fn(s)`.")
+      .def(
+          "scaled",
+          [](const constraint::Limits& self, const Vector& positions, const Vector& factors) {
+            return self.scaled(positions, factors);
+          },
+          nb::arg("positions"), nb::arg("factors"),
+          "These constant limits multiplied by a piecewise-linear scale at `(positions, factors)`.")
       .def_prop_ro("size", &constraint::Limits::size, "Number of limited components.")
       .def_prop_ro("varies", &constraint::Limits::varies,
                    "Whether the limits vary with the path position.");
-  m.def("scaled_limit", &constraint::scaledLimit, nb::arg("nominal"), nb::arg("scale_fn"),
-        "The limit `nominal * scale_fn(s)` (both non-negative).");
+  m.def(
+      "_scaled_limits_batch",
+      [](const constraint::Limits& limits, constraint::ScalarLimitFn scaleFn,
+         std::function<Vector(const Vector&)> batchFn) {
+        return vegam::detail::LimitsAccess::scaledWithBatch(
+            limits, std::move(scaleFn),
+            [fn = std::move(batchFn)](const Eigen::Ref<const Vector>& s, Vector& out) {
+              out = fn(s);
+            });
+      },
+      nb::arg("limits"), nb::arg("scale_fn"), nb::arg("batch_scale_fn"));
+  m.def(
+      "scaled_limit",
+      [](value_type nominal, constraint::ScalarLimitFn scaleFn) {
+        return constraint::scaledLimit(nominal, std::move(scaleFn));
+      },
+      nb::arg("nominal"), nb::arg("scale_fn"),
+      "The limit `nominal * scale_fn(s)` (both non-negative).");
+  m.def(
+      "scaled_limit",
+      [](value_type nominal, const Vector& positions, const Vector& factors) {
+        return constraint::scaledLimit(nominal, positions, factors);
+      },
+      nb::arg("nominal"), nb::arg("positions"), nb::arg("factors"),
+      "The limit `nominal` scaled piecewise-linearly at `(positions, factors)`.");
 
   bindJointBoundsConstraint<constraint::JointVelocity>(m, "JointVelocity");
   bindJointBoundsConstraint<constraint::JointAcceleration>(m, "JointAcceleration");
