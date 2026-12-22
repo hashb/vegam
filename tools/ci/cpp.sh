@@ -13,6 +13,10 @@
 #                          compile_commands.json for tools/run_clang_tidy.sh.
 #   asan                   Build and run the C++ tests in build-asan/ under
 #                          AddressSanitizer and UndefinedBehaviorSanitizer.
+#   fuzz                   Build and run vegam_fuzz_1m in build-fuzz/
+#                          (FUZZ_TOTAL=6000, FUZZ_SEED=777000000, FUZZ_THREADS=4).
+#   asan-fuzz              Build and run vegam_fuzz_1m in build-asan-fuzz/
+#                          under ASan and UBSan (FUZZ_TOTAL=4000, FUZZ_THREADS=2).
 #   tsan                   Build and run the concurrency tests in build-tsan/
 #                          under ThreadSanitizer.
 #   wasm                   Build the WebAssembly module in build-wasm/ and
@@ -67,6 +71,37 @@ sanitizer_build() {
 cmd_asan() {
   sanitizer_build build-asan "-fsanitize=address,undefined -fno-sanitize-recover=undefined"
   run ctest --test-dir build-asan --output-on-failure --parallel 4
+}
+
+cmd_fuzz() {
+  local total=${FUZZ_TOTAL:-6000} seed=${FUZZ_SEED:-777000000}
+  local threads=${FUZZ_THREADS:-4} out=${FUZZ_OUT:-build-fuzz/out}
+  local preset=${FUZZ_PRESET:---conservative}
+  run cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DVEGAM_BUILD_EXAMPLES=OFF -DVEGAM_WARNINGS_AS_ERRORS=ON
+  run cmake --build build-fuzz --target vegam_fuzz_1m
+  run build-fuzz/tests/fuzz/vegam_fuzz_1m \
+    --total "$total" --seed "$seed" --threads "$threads" \
+    "$preset" --skip-narrow-drops --output-dir "$out" "$@"
+}
+
+cmd_asan_fuzz() {
+  local total=${FUZZ_TOTAL:-4000} seed=${FUZZ_SEED:-777000000}
+  local threads=${FUZZ_THREADS:-2} out=${FUZZ_OUT:-build-asan-fuzz/out}
+  sanitizer_build build-asan-fuzz "-fsanitize=address,undefined -fno-sanitize-recover=undefined" vegam_fuzz_1m
+  run build-asan-fuzz/tests/fuzz/vegam_fuzz_1m \
+    --total "$total" --seed "$seed" --threads "$threads" \
+    --conservative --skip-narrow-drops --output-dir "$out"
+}
+
+cmd_libfuzzer() {
+  local seconds=${LIBFUZZER_TIME:-10}
+  run env CXX="${CLANG_CXX:-clang++-18}" cmake -S . -B build-libfuzzer -G Ninja \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_SHARED_LIBS=OFF \
+    -DVEGAM_BUILD_LIBFUZZER=ON -DVEGAM_BUILD_EXAMPLES=OFF \
+    -DCMAKE_DISABLE_FIND_PACKAGE_GTest=ON
+  run cmake --build build-libfuzzer --target vegam_fuzz_deserialize
+  run build-libfuzzer/tests/fuzz/vegam_fuzz_deserialize -max_total_time="$seconds" "$@"
 }
 
 # The tests that run solves and the log handler concurrently.

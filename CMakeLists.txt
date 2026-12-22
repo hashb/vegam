@@ -46,6 +46,9 @@ set(VEGAM_MARCH "" CACHE STRING
   "Target microarchitecture for -march=<value> (e.g. x86-64-v3)")
 # Turns the warnings of the library into errors (the lint job of the CI).
 option(VEGAM_WARNINGS_AS_ERRORS "Treat warnings of the library as errors" OFF)
+# Instrument the vegam library for optional Clang libFuzzer targets.
+option(VEGAM_BUILD_LIBFUZZER
+  "Build optional libFuzzer targets with library instrumentation (requires Clang)" OFF)
 
 # Eigen (and, for the tests and the Python bindings, GoogleTest and nanobind):
 # used when installed, otherwise downloaded (VEGAM_FETCH_DEPENDENCIES).
@@ -136,9 +139,19 @@ elseif(MSVC)
   endif()
 endif()
 
+if(VEGAM_BUILD_LIBFUZZER)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "VEGAM_BUILD_LIBFUZZER requires Clang.")
+  endif()
+  target_compile_options(vegam PRIVATE
+    -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer)
+  target_link_options(vegam PUBLIC -fsanitize=address,undefined)
+endif()
+
 if(VEGAM_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests/cpp)
+  add_subdirectory(tests/fuzz)
 endif()
 
 if(VEGAM_BUILD_EXAMPLES)
