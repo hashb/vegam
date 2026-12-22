@@ -479,7 +479,7 @@ Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, doubl
         }
       }
       if (straightLegs > 0) {
-        const int perLeg = std::max(1, std::min(15, 1800 / straightLegs));
+        const int perLeg = 15;
         std::vector<value_type> refined;
         refined.reserve(static_cast<std::size_t>(seed.size()) +
                         static_cast<std::size_t>(straightLegs) * perLeg);

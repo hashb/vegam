@@ -575,6 +575,9 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
     const Eigen::Index shared = intervals(TOPPRA3::proposeGridpoints(*path, 15, 40, 400));
     EXPECT_GT(shared, 360);
     EXPECT_LE(shared, 400);
+    const GeometricPathPtr longPath = splinePath(portableWaypoints(6, 200, 3));
+    EXPECT_GT(intervals(TOPPRA3::proposeGridpoints(*longPath)), 2000);
+    EXPECT_LE(intervals(TOPPRA3::proposeGridpoints(*longPath, 15, 40, 400)), 400);
   }
   // Breakpoints at irregular positions, some of them much closer than the
   // spacing: redundant smooth knots stay compact instead of blowing up to
@@ -747,7 +750,7 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
     // half period: two turns.
     EXPECT_EQ(intervals(TOPPRA3::proposeGridpoints(Wave(1e-9))), 40);
     EXPECT_LE(std::abs(intervals(TOPPRA3::proposeGridpoints(Wave(4))) - 15 * (1 + 8)), 1);
-    EXPECT_EQ(intervals(TOPPRA3::proposeGridpoints(Wave(200))), 2000);
+    EXPECT_GT(intervals(TOPPRA3::proposeGridpoints(Wave(200))), 2000);
     EXPECT_EQ(intervals(TOPPRA3::proposeGridpoints(Wave(200), 15, 40, 400)), 400);
     EXPECT_TRUE(isUniform(TOPPRA3::proposeGridpoints(Wave(4))));
 
@@ -767,6 +770,7 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
   const GeometricPathPtr path = splinePath(portableWaypoints(6, 9, 3));
   EXPECT_ANY_THROW(TOPPRA3::proposeGridpoints(*path, 0));
   EXPECT_ANY_THROW(TOPPRA3::proposeGridpoints(*path, 15, 0));
+  EXPECT_ANY_THROW(TOPPRA3::proposeGridpoints(*path, 15, 40, -1));
   EXPECT_ANY_THROW(TOPPRA3::proposeGridpoints(*path, 15, 40, 39));
 
   // The proposal is the default of TOPPRA3 (with its refined end intervals);

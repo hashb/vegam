@@ -31,7 +31,7 @@ class Toppra3Core : public ToppraCore {
   std::size_t localLpSolves() const { return m_localLpSolves; }
 
   static Vector proposeGridpoints(const GeometricPath& path, int intervalsPerSegment = 15,
-                                  int minIntervals = 40, int maxIntervals = 2000);
+                                  int minIntervals = 40, int maxIntervals = 0);
 
   // Fixed SLP tuning (not part of TOPPRA3Options; see docs/design.md).
   static constexpr value_type kContinuationFactor = 4.0;  // per-step divisor for initial violations
