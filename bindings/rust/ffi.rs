@@ -62,6 +62,7 @@ pub mod ffi {
         tolerance: f64,
         grid_refinements: i32,
         uniform_slowdown: bool,
+        samples_per_segment: i32,
     }
 
     /// Third-order refinement settings for the jerk-limited solver.
@@ -218,6 +219,7 @@ pub mod ffi {
         fn constraint_order(constraint: &LinearConstraint) -> i32;
         fn default_options() -> RawPlanOptions;
         fn default_plan_options() -> RawPlanOptions;
+        fn conservative_plan_options() -> RawPlanOptions;
         fn solve(
             path: &SharedPtr<GeometricPath>,
             constraints: &[Constraint],

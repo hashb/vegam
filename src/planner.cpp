@@ -69,6 +69,17 @@ PlanOptions defaultPlanOptions() {
   return options;
 }
 
+PlanOptions conservativePlanOptions() {
+  PlanOptions options;
+  options.enforcement.max_iterations = 15;
+  options.enforcement.tolerance = 1e-4;
+  options.enforcement.grid_refinements = 5;
+  options.enforcement.samples_per_segment = 32;
+  options.toppra3.max_iterations = 80;
+  options.toppra3.tolerance = 1e-4;
+  return options;
+}
+
 PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
                 const PlanOptions& options) {
   std::exception_ptr cause;

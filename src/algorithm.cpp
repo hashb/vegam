@@ -192,6 +192,8 @@ void detail::AlgorithmCore::setLimitEnforcement(const LimitEnforcementOptions& o
         "LimitEnforcementOptions: tolerance must be finite and nonnegative.");
   if (options.grid_refinements < 0)
     throw std::invalid_argument("LimitEnforcementOptions: grid_refinements must be nonnegative.");
+  if (options.samples_per_segment < 1)
+    throw std::invalid_argument("LimitEnforcementOptions: samples_per_segment must be at least 1.");
   if (options != m_enforcement) {
     m_enforcement = options;
     invalidateResult();

@@ -546,21 +546,40 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
     g = Eigen::Map<const Vector>(merged.data(), merged.size());
   }
   const Eigen::Index n = g.size();
-  if (m_endpointRefinement <= 0 || n < 2) return g;
-  const value_type d0 = g[1] - g[0], d1 = g[n - 1] - g[n - 2];
-  std::vector<value_type> out;
-  out.reserve(n + 2 * m_endpointRefinement);
-  out.push_back(g[0]);
-  auto appendInterior = [&](value_type point) {
-    // With a single input interval, both refinements include its midpoint.
-    // Very small endpoint offsets can also round to an existing point.
-    if (point > out.back() && point < g[n - 1]) out.push_back(point);
-  };
-  for (int l = m_endpointRefinement; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
-  for (Eigen::Index i = 1; i + 1 < n; ++i) appendInterior(g[i]);
-  for (int l = 1; l <= m_endpointRefinement; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
-  out.push_back(g[n - 1]);
-  return Eigen::Map<const Vector>(out.data(), out.size());
+  if (m_endpointRefinement > 0 && n >= 2) {
+    const value_type d0 = g[1] - g[0], d1 = g[n - 1] - g[n - 2];
+    std::vector<value_type> out;
+    out.reserve(n + 2 * m_endpointRefinement);
+    out.push_back(g[0]);
+    auto appendInterior = [&](value_type point) {
+      // With a single input interval, both refinements include its midpoint.
+      // Very small endpoint offsets can also round to an existing point.
+      if (point > out.back() && point < g[n - 1]) out.push_back(point);
+    };
+    for (int l = m_endpointRefinement; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
+    for (Eigen::Index i = 1; i + 1 < n; ++i) appendInterior(g[i]);
+    for (int l = 1; l <= m_endpointRefinement; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
+    out.push_back(g[n - 1]);
+    g = Eigen::Map<const Vector>(out.data(), out.size());
+  }
+  // Snap any interior gridpoint landing inside OutputSamples::breakpointKinks'
+  // 1e-6 * h endpoint exclusion zone of a polynomial breakpoint (including
+  // filtered smooth knots or endpoint-refined points) onto the exact breakpoint
+  // so exact-knot evaluations never mix left q''' with right s''' across a ULP.
+  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get())) {
+    const auto& breaks = pp->breakpoints();
+    std::size_t bi = 0;
+    for (Eigen::Index i = 1; i + 1 < g.size(); ++i) {
+      const value_type snapL = 1e-6 * (g[i] - g[i - 1]);
+      const value_type snapR = 1e-6 * (g[i + 1] - g[i]);
+      while (bi < breaks.size() && breaks[bi] < g[i] - snapL) ++bi;
+      if (bi < breaks.size() && breaks[bi] <= g[i] + snapR && breaks[bi] > g[i - 1] &&
+          breaks[bi] < g[i + 1]) {
+        g[i] = breaks[bi];
+      }
+    }
+  }
+  return g;
 }
 
 }  // namespace algorithm

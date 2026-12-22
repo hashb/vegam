@@ -344,6 +344,7 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.tolerance *= 2; });
     checkField([](auto& o) { o.grid_refinements += 1; });
     checkField([](auto& o) { o.uniform_slowdown = !o.uniform_slowdown; });
+    checkField([](auto& o) { o.samples_per_segment += 8; });
   }
   {
     auto checkField = checkFields(algorithm::TOPPRA3Options{});
@@ -516,4 +517,97 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   const PlanResult alignedRes = plan(cleanPath, jointLimits(4, true), cycOpts);
   ASSERT_TRUE(alignedRes.ok()) << alignedRes.data.message;
   EXPECT_NEAR(alignedRes.trajectory->duration() / cycOpts.cycle_time, 4514.0, 1e-6);
+}
+
+TEST(Planner, ConservativePlanOptionsAndNearBreakpointSnap) {
+  // Struct defaults and defaultPlanOptions() remain untouched.
+  const PlanOptions raw;
+  EXPECT_EQ(raw.enforcement.samples_per_segment, 16);
+  const PlanOptions def = defaultPlanOptions();
+  EXPECT_EQ(def.enforcement.samples_per_segment, 16);
+
+  // conservativePlanOptions() returns the higher-budget, denser-verification preset.
+  const PlanOptions cons = conservativePlanOptions();
+  EXPECT_TRUE(cons.enforcement.enabled);
+  EXPECT_EQ(cons.enforcement.max_iterations, 15);
+  EXPECT_DOUBLE_EQ(cons.enforcement.tolerance, 1e-4);
+  EXPECT_EQ(cons.enforcement.grid_refinements, 5);
+  EXPECT_TRUE(cons.enforcement.uniform_slowdown);
+  EXPECT_EQ(cons.enforcement.samples_per_segment, 32);
+  EXPECT_EQ(cons.toppra3.max_iterations, 80);
+  EXPECT_DOUBLE_EQ(cons.toppra3.tolerance, 1e-4);
+  EXPECT_TRUE(cons.toppra3.zero_end_acceleration);
+
+  // Fluent with* builders chain cleanly on conservativePlanOptions().
+  const PlanOptions chained =
+      conservativePlanOptions().withCycleTime(0.004).withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
+  EXPECT_DOUBLE_EQ(chained.cycle_time, 0.004);
+  EXPECT_EQ(chained.algorithm, PlanOptions::Algorithm::TOPPRA3);
+  EXPECT_EQ(chained.enforcement.samples_per_segment, 32);
+  EXPECT_EQ(chained.toppra3.max_iterations, 80);
+
+  // Sharp path-varying slowdown ramp: conservativePlanOptions() catches the cusp
+  // between gridpoints and stays tightly within limits on dense verification.
+  auto scaleFn = [](value_type s) -> value_type {
+    if (s <= 0.25) return 1.0;
+    if (s < 0.30) return 1.0 + (0.12 - 1.0) * (s - 0.25) / 0.05;
+    if (s <= 0.70) return 0.12;
+    if (s < 0.75) return 0.12 + (1.0 - 0.12) * (s - 0.70) / 0.05;
+    return 1.0;
+  };
+  const GeometricPathPtr varyPath = spline(5, 6, 42);
+  const Vector vMax = Vector::Constant(5, 2.5);
+  const Vector aMax = Vector::Constant(5, 8.0);
+  const Vector jMax = Vector::Constant(5, 60.0);
+  const LinearConstraintPtrs varyLims{
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(
+          5,
+          constraint::symmetricLimits([=](value_type s) { return (vMax * scaleFn(s)).eval(); }))),
+      std::make_shared<constraint::JointAcceleration>(constraint::Limits(
+          5,
+          constraint::symmetricLimits([=](value_type s) { return (aMax * scaleFn(s)).eval(); }))),
+      std::make_shared<constraint::JointJerk>(constraint::Limits(
+          5,
+          constraint::symmetricLimits([=](value_type s) { return (jMax * scaleFn(s)).eval(); }))),
+  };
+  const PlanResult varyRes = plan(varyPath, varyLims, conservativePlanOptions());
+  ASSERT_TRUE(varyRes.ok()) << varyRes.data.message;
+  const Vector ts = Vector::LinSpaced(2001, 0.0, varyRes.trajectory->duration());
+  Matrix q(5, ts.size()), qd(5, ts.size()), qdd(5, ts.size()), qddd(5, ts.size());
+  Vector sVals(ts.size());
+  varyRes.trajectory->evalDerivatives(ts, q, qd, qdd, qddd, &sVals);
+  double maxVr = 0.0, maxAr = 0.0, maxJr = 0.0;
+  for (Eigen::Index k = 0; k < ts.size(); ++k) {
+    const double sc = scaleFn(sVals[k]);
+    maxVr = std::max(maxVr, qd.col(k).cwiseAbs().maxCoeff() / (2.5 * sc));
+    maxAr = std::max(maxAr, qdd.col(k).cwiseAbs().maxCoeff() / (8.0 * sc));
+    maxJr = std::max(maxJr, qddd.col(k).cwiseAbs().maxCoeff() / (60.0 * sc));
+  }
+  EXPECT_LE(maxVr, 1.001);
+  EXPECT_LE(maxAr, 1.001);
+  EXPECT_LE(maxJr, 1.001);
+
+  // Near-breakpoint gridpoint snap: a gridpoint placed 1 ULP before an interior
+  // piecewise-polynomial breakpoint snaps onto the exact breakpoint so exact-knot
+  // evaluation does not mix left q''' with right s'''.
+  const auto pp = std::dynamic_pointer_cast<PiecewisePolyPath>(varyPath);
+  ASSERT_TRUE(pp != nullptr);
+  ASSERT_GE(pp->breakpoints().size(), 3u);
+  const double bp = pp->breakpoints()[2];
+  Vector nearBpGrid = Vector::LinSpaced(41, 0.0, 1.0);
+  Eigen::Index nearest = 1;
+  for (Eigen::Index i = 2; i + 1 < nearBpGrid.size(); ++i) {
+    if (std::abs(nearBpGrid[i] - bp) < std::abs(nearBpGrid[nearest] - bp)) nearest = i;
+  }
+  nearBpGrid[nearest] = std::nextafter(bp, 0.0);
+  const PlanResult snapRes =
+      plan(varyPath, jointLimits(5, true), conservativePlanOptions().withGridpoints(nearBpGrid));
+  ASSERT_TRUE(snapRes.ok()) << snapRes.data.message;
+  bool foundExactBp = false;
+  for (Eigen::Index i = 0; i < snapRes.data.gridpoints.size(); ++i) {
+    const double gp = snapRes.data.gridpoints[i];
+    if (gp == bp) foundExactBp = true;
+    EXPECT_FALSE(gp < bp && bp - gp < 1e-12);
+  }
+  EXPECT_TRUE(foundExactBp);
 }

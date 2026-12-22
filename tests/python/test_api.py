@@ -734,10 +734,11 @@ def test_non_callable_constraint_callbacks_fail_eagerly():
 
 
 def test_options_keyword_constructors_equality_and_repr():
-    e1 = ta.LimitEnforcementOptions(enabled=False, max_iterations=4, tolerance=2e-4)
-    e2 = ta.LimitEnforcementOptions(enabled=False, max_iterations=4, tolerance=2e-4)
+    e1 = ta.LimitEnforcementOptions(enabled=False, max_iterations=4, tolerance=2e-4, samples_per_segment=32)
+    e2 = ta.LimitEnforcementOptions(enabled=False, max_iterations=4, tolerance=2e-4, samples_per_segment=32)
     assert e1 == e2 and e1 != ta.LimitEnforcementOptions()
-    assert "max_iterations=4" in repr(e1) and "enabled=False" in repr(e1)
+    assert e1 != ta.LimitEnforcementOptions(enabled=False, max_iterations=4, tolerance=2e-4, samples_per_segment=16)
+    assert "max_iterations=4" in repr(e1) and "enabled=False" in repr(e1) and "samples_per_segment=32" in repr(e1)
 
     t1 = ta.TOPPRA3Options(max_iterations=30, tolerance=5e-4, zero_end_acceleration=False)
     t2 = ta.TOPPRA3Options(max_iterations=30, tolerance=5e-4, zero_end_acceleration=False)

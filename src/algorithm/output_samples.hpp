@@ -12,8 +12,6 @@ namespace detail {
 // Buffers grow monotonically across calls to avoid repeated page-fault overhead.
 class OutputSamples {
  public:
-  static constexpr int kSamplesPerSegment = 16;  // base verification samples per grid interval
-
   void sample(const Parameterizer& traj, const Vector& gridpoints, const GeometricPath& path,
               const LinearConstraintPtrs& constraints, const LimitEnforcementOptions& options);
 

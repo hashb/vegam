@@ -77,10 +77,11 @@ time at `s`.
 `Algorithm::Auto` selects `TOPPRA3` for jerk or torque-rate limits and
 `TOPPRA` otherwise. Use `plan(&path, &limits)` for the faster `plan()`-specific
 defaults (`PlanOptions::for_plan()`), or `plan_with(&path, &limits, &options)` to
-pass explicit options (`PlanOptions::default()` reads the unchanged C++ struct defaults). Set
-`duration` to request a longer move or `cycle_time` to round up the duration
-to controller ticks. The returned trajectory owns its path and remains usable
-after the input objects are dropped.
+pass explicit options (`PlanOptions::conservative()` for stricter verification
+and higher solver budgets, or `PlanOptions::default()` for the unchanged C++
+struct defaults). Set `duration` to request a longer move or `cycle_time` to
+round up the duration to controller ticks. The returned trajectory owns its path
+and remains usable after the input objects are dropped.
 
 `eval_derivatives(&times)` and `sample_at_cycle(dt)` return samples with time,
 path position, and joint position, velocity, acceleration, and jerk (`q`, `qd`,
