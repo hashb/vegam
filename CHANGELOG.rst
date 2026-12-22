@@ -19,6 +19,10 @@ Forthcoming
 * Make ``proposeGridpoints`` uncapped by default (``maxIntervals = 0``; pass a
   positive value to cap total intervals) for both piecewise polynomial and
   generic paths, and remove the ``1800 / straightLegs`` cap in ``TOPPRA``.
+* Update docs and Python/C++/Rust examples to omit explicit evenly spaced
+  spline ``path_positions`` (``np.linspace``, ``Vector::LinSpaced``, uniform
+  slices) in favor of default chord-length spacing and
+  ``path.waypoint_positions``.
 
 0.0.4 (2026-12-22)
 ------------------
