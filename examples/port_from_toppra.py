@@ -37,7 +37,7 @@ def with_native_api():
     import vegam
     from vegam import constraint
 
-    path = vegam.SplineInterpolator(WAYPOINTS, SS)
+    path = vegam.SplineInterpolator(WAYPOINTS, SS)  # same knots as toppra; omit SS in new code
     limits = [constraint.JointVelocity(VELOCITY), constraint.JointAcceleration(ACCELERATION)]  # symmetric
     second_order = vegam.plan(path, limits)
     jerk_limited = vegam.plan(path, [*limits, constraint.JointJerk(10 * ACCELERATION)])

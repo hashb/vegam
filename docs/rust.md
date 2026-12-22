@@ -67,7 +67,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 `Path::cubic_spline` uses chord-length spacing on `[0, 1]`. Use
-`cubic_spline_with` for explicit path positions or boundary conditions,
+`cubic_spline_with` for custom boundary conditions or explicit path positions
+(pass `&[]` for positions to keep chord-length spacing, e.g. with
+`BoundaryCond::Clamped`, and read them back with `path.waypoint_positions()`),
 `cubic_hermite_spline` for specified tangents, and `blended_waypoints` for
 straight segments with rounded corners. `path.smooth(&tolerance, &options)`
 smooths a path within a per-joint tube before planning. Path position `s` and

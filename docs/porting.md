@@ -74,7 +74,10 @@ Key differences from `vegam.compat.toppra`:
   `(dof,)` for symmetric bounds `[-lim, +lim]` (or `(dof, 2)` for asymmetric
   `[lower, upper]`).
 - **Path-first argument order:**
-  `SplineInterpolator(waypoints, path_positions=None, bc_type=...)`,
+  `SplineInterpolator(waypoints, path_positions=None, bc_type=...)` (omit
+  `path_positions` in almost all cases so vegam spaces positions by the
+  distance between waypoints, and read them back from
+  `path.waypoint_positions`),
   `vegam.plan(path, constraints)`, `algorithm.TOPPRA(path, constraints, options)`,
   and `algorithm.TOPPRA3(path, constraints, options)`, where `options` is a
   `vegam.PlanOptions`.

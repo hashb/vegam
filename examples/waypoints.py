@@ -17,7 +17,7 @@ JERK = np.full(6, 150.0)
 
 
 def make_path():
-    return vegam.SplineInterpolator(WAYPOINTS, np.linspace(0, 1, len(WAYPOINTS)), bc_type="clamped")
+    return vegam.SplineInterpolator(WAYPOINTS, bc_type="clamped")
 
 
 def joint_limits(jerk_limited=False):

@@ -46,8 +46,9 @@ A few details worth noticing:
 - **`bc_type="clamped"`** sets the slope $q'(s) = 0$ at both endpoints, which
   pairs cleanly with rest-to-rest motion and keeps the curve flat at the start
   and finish.
-- **`path.waypoint_positions`** holds the path coordinate $s$ of each input
-  waypoint (scaled between `0` and `1` by default).
+- **`path.waypoint_positions`** returns the path coordinate $s$ of each input
+  waypoint—vegam spaces them automatically by the distance between waypoints on
+  `[0, 1]`, so you rarely need to pass `path_positions` yourself.
 - **`traj.time_at_path_position(...)`** converts those path coordinates into
   exact arrival timestamps in seconds—handy for triggering a gripper or camera
   right as the arm passes a waypoint.
@@ -73,15 +74,11 @@ print("Waypoint times:", np.round(smooth.trajectory.time_at_path_position(path.w
 Running `python -m examples.waypoints` compares the two plans side by side:
 
 ```text
-TOPPRA: 1.055 s
-Waypoint times: [0.    0.307 0.638 1.055]
-TOPPRA3: 1.193 s
-Waypoint times: [0.    0.37  0.706 1.193]
+TOPPRA: 1.043 s
+Waypoint times: [0.    0.307 0.603 1.043]
+TOPPRA3: 1.178 s
+Waypoint times: [0.    0.371 0.668 1.178]
 ```
-
-*(Note: `examples/waypoints.py` passes evenly spaced `np.linspace(0, 1, 4)`
-path positions; omitting `path_positions` uses chord-length spacing, which
-slightly changes the curve shape and duration.)*
 
 Watch the acceleration curve in the UR5e animation below: adding `JointJerk`
 turns sharp vertical cliffs into smooth ramps for just ~0.14 s of extra time.
