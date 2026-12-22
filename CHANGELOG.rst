@@ -10,6 +10,8 @@ Forthcoming
   ``PlanOptions::conservative()`` in Rust, and ``conservative: true`` in WASM).
 * Guard ``PiecewisePolyPath::deserialize`` against integer overflow and
   oversized header allocations.
+* Add C++ property unit tests for limit monotonicity, ``TOPPRA``/``TOPPRA3``
+  duration parity, and inverse path-position lookup.
 
 0.0.4 (2026-12-22)
 ------------------

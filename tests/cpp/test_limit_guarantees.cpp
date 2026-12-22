@@ -6,6 +6,8 @@
 
 #include "limit_ratio_helpers.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <random>
 
 #include "algorithm/toppra3_core.hpp"
@@ -21,6 +23,21 @@ struct Portable {
   double operator()() { return (g() - g.min()) / static_cast<double>(g.max() - g.min() + 1.0); }
   std::minstd_rand g;
 };
+
+// Waypoints in [-1, 1] that are the same on every platform (matches test_robustness.cpp).
+Vectors portableWaypoints(int dof, int nwp, unsigned seed) {
+  std::minstd_rand generator(seed);
+  Vectors w;
+  for (int i = 0; i < nwp; ++i) {
+    Vector q(dof);
+    for (int j = 0; j < dof; ++j)
+      q[j] = 2.0 * (generator() - generator.min()) /
+                 static_cast<double>(generator.max() - generator.min()) -
+             1;
+    w.push_back(q);
+  }
+  return w;
+}
 
 // Largest limit ratio of the constraints over n samples uniform in time,
 // with the path position of each sample for position-dependent limits.
@@ -176,4 +193,123 @@ TEST(LimitGuarantees, LocalResolvesUseNoMoreProgramsThanWholePath) {
   }
   EXPECT_GT(localPrograms, 0u);
   EXPECT_LE(programs[1], programs[0]);
+}
+
+TEST(LimitGuarantees, TighterLimitsNeverShortenMotion) {
+  constexpr int kTrials = 20;
+  for (int i = 0; i < kTrials; ++i) {
+    SCOPED_TRACE(i);
+    const unsigned seed = static_cast<unsigned>(1001 + i);
+    Portable rnd(seed);
+    const int dof = 3 + static_cast<int>(rnd() * 5.0);
+    const int nwp = 4 + static_cast<int>(rnd() * 7.0);
+    const bool useToppra3 = (i % 2 == 1);
+    const Vectors w = portableWaypoints(dof, nwp, seed + 5000u);
+    const auto path =
+        PiecewisePolyPath::cubicSpline(w, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped});
+    Vector vmax(dof), amax(dof), jmax(dof);
+    for (int j = 0; j < dof; ++j) {
+      vmax[j] = 1.5 + 2.0 * rnd();
+      amax[j] = 4.0 + 8.0 * rnd();
+      jmax[j] = 30.0 + 90.0 * rnd();
+    }
+    LinearConstraintPtrs base = {std::make_shared<constraint::JointVelocity>(vmax),
+                                 std::make_shared<constraint::JointAcceleration>(amax)};
+    LinearConstraintPtrs tight = {std::make_shared<constraint::JointVelocity>(0.99 * vmax),
+                                  std::make_shared<constraint::JointAcceleration>(0.99 * amax)};
+    if (useToppra3) {
+      base.push_back(std::make_shared<constraint::JointJerk>(jmax));
+      tight.push_back(std::make_shared<constraint::JointJerk>(0.99 * jmax));
+    }
+    PlanOptions opts = defaultPlanOptions();
+    opts.algorithm = useToppra3 ? PlanOptions::Algorithm::TOPPRA3 : PlanOptions::Algorithm::TOPPRA;
+    const PlanResult rBase = plan(path, base, opts);
+    ASSERT_TRUE(rBase.ok() && rBase.trajectory) << rBase.data.message;
+    const PlanResult rTight = plan(path, tight, opts);
+    ASSERT_TRUE(rTight.ok() && rTight.trajectory) << rTight.data.message;
+    EXPECT_GE(rTight.trajectory->duration(), rBase.trajectory->duration() * (1.0 - 5e-3));
+  }
+}
+
+TEST(LimitGuarantees, Toppra3NeverFasterThanToppra) {
+  constexpr int kTrials = 20;
+  for (int i = 0; i < kTrials; ++i) {
+    SCOPED_TRACE(i);
+    const unsigned seed = static_cast<unsigned>(2001 + i);
+    Portable rnd(seed);
+    const int dof = 3 + static_cast<int>(rnd() * 5.0);
+    const int nwp = 4 + static_cast<int>(rnd() * 7.0);
+    const Vectors w = portableWaypoints(dof, nwp, seed + 5000u);
+    const GeometricPathPtr path =
+        (i % 2 == 1) ? GeometricPathPtr(PiecewisePolyPath::blendedWaypoints(w, 0.05))
+                     : GeometricPathPtr(PiecewisePolyPath::cubicSpline(
+                           w, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped}));
+    Vector vmax(dof), amax(dof), jmax(dof);
+    for (int j = 0; j < dof; ++j) {
+      vmax[j] = 1.2 + 2.3 * rnd();
+      amax[j] = 3.0 + 9.0 * rnd();
+      jmax[j] = 20.0 + 130.0 * rnd();
+    }
+    LinearConstraintPtrs lims2 = {std::make_shared<constraint::JointVelocity>(vmax),
+                                  std::make_shared<constraint::JointAcceleration>(amax)};
+    LinearConstraintPtrs lims3 = lims2;
+    lims3.push_back(std::make_shared<constraint::JointJerk>(jmax));
+    PlanOptions opts2 = defaultPlanOptions();
+    opts2.algorithm = PlanOptions::Algorithm::TOPPRA;
+    PlanOptions opts3 = defaultPlanOptions();
+    opts3.algorithm = PlanOptions::Algorithm::TOPPRA3;
+    const PlanResult r2 = plan(path, lims2, opts2);
+    ASSERT_TRUE(r2.ok() && r2.trajectory) << r2.data.message;
+    const PlanResult r3 = plan(path, lims3, opts3);
+    ASSERT_TRUE(r3.ok() && r3.trajectory) << r3.data.message;
+    EXPECT_GE(r3.trajectory->duration(), r2.trajectory->duration() * (1.0 - 5e-3));
+  }
+}
+
+TEST(LimitGuarantees, TimeAtPathPositionRoundTrips) {
+  constexpr int kTrials = 20;
+  for (int i = 0; i < kTrials; ++i) {
+    SCOPED_TRACE(i);
+    const unsigned seed = static_cast<unsigned>(3001 + i);
+    Portable rnd(seed);
+    const int dof = 3 + static_cast<int>(rnd() * 5.0);
+    const int nwp = 4 + static_cast<int>(rnd() * 7.0);
+    const bool useBlend = (i % 2 == 1);
+    const bool useToppra3 = ((i / 2) % 2 == 1);
+    const Vectors w = portableWaypoints(dof, nwp, seed + 5000u);
+    const GeometricPathPtr path =
+        useBlend ? GeometricPathPtr(PiecewisePolyPath::blendedWaypoints(w, 0.05))
+                 : GeometricPathPtr(PiecewisePolyPath::cubicSpline(
+                       w, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped}));
+    Vector vmax(dof), amax(dof), jmax(dof);
+    for (int j = 0; j < dof; ++j) {
+      vmax[j] = 1.5 + 2.0 * rnd();
+      amax[j] = 4.0 + 8.0 * rnd();
+      jmax[j] = 30.0 + 90.0 * rnd();
+    }
+    LinearConstraintPtrs lims = {std::make_shared<constraint::JointVelocity>(vmax),
+                                 std::make_shared<constraint::JointAcceleration>(amax)};
+    if (useToppra3) lims.push_back(std::make_shared<constraint::JointJerk>(jmax));
+    PlanOptions opts = defaultPlanOptions();
+    opts.algorithm = useToppra3 ? PlanOptions::Algorithm::TOPPRA3 : PlanOptions::Algorithm::TOPPRA;
+    const PlanResult r = plan(path, lims, opts);
+    ASSERT_TRUE(r.ok() && r.trajectory) << r.data.message;
+
+    const auto& traj = *r.trajectory;
+    const double T = traj.duration();
+    const Bound iv = path->pathInterval();
+    const double s0 = iv[0], L = iv[1] - iv[0];
+    ASSERT_GT(L, 0.0);
+    const double tol = std::max(1e-4 * L, 1e-6);
+    for (int k = 1; k <= 6; ++k) {
+      const double s = s0 + (L * k) / 7.0;
+      const double t = traj.timeAtPathPosition(s);
+      ASSERT_TRUE(std::isfinite(t));
+      EXPECT_GE(t, -1e-9);
+      EXPECT_LE(t, T + 1e-9);
+      double sRt = 0.0, sd = 0.0, sdd = 0.0, sddd = 0.0;
+      traj.evalPathPositionSingle(std::clamp(t, 0.0, T), sRt, sd, sdd, sddd);
+      EXPECT_LE(std::abs(sRt - s), tol);
+    }
+  }
 }
