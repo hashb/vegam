@@ -200,17 +200,22 @@ void detail::AlgorithmCore::checkModelRows(const Parameterizer& trajectory, std:
       value_type r = 0;
       if (p.hasXbounds) r = std::max(ratio(x[i], p.xbound[i][1]), ratio(-x[i], -p.xbound[i][0]));
       if (p.hasUbounds) r = std::max({r, ratio(u, p.ubound[i][1]), ratio(-u, -p.ubound[i][0])});
-      if (!p.G.empty()) {
+      if (p.hasLinear()) {
         // compileStages enforces each gridpoint's linear inequality rows against both the
         // incoming and outgoing interval accelerations; direct u bounds above apply only to
         // the outgoing interval at interior gridpoints.
         const bool both = !spline && i > 0 && i < m_N;
         const value_type incoming = both ? intervalAcceleration(i - 1) : u;
-        for (Eigen::Index j = 0; j < p.G[i].size(); ++j) {
-          value_type offset = p.Fb[i][j] * x[i] + p.Fc[i][j];
-          const value_type fa = p.Fa[i][j];
-          r = std::max(r, ratio(fa * u + offset, p.G[i][j]));
-          if (both) r = std::max(r, ratio(fa * incoming + offset, p.G[i][j]));
+        const Eigen::Index kRows = p.G.rows();
+        const value_type* faCol = p.Fa.col(i).data();
+        const value_type* fbCol = p.Fb.col(i).data();
+        const value_type* fcCol = p.hasStaticFc() ? p.Fc.col(i).data() : nullptr;
+        const value_type* gCol = p.G.col(i).data();
+        for (Eigen::Index j = 0; j < kRows; ++j) {
+          const value_type offset = fbCol[j] * x[i] + (fcCol ? fcCol[j] : value_type(0));
+          const value_type fa = faCol[j];
+          r = std::max(r, ratio(fa * u + offset, gCol[j]));
+          if (both) r = std::max(r, ratio(fa * incoming + offset, gCol[j]));
         }
       }
       noteLimitRatio(cid, m_data.gridpoints[i], r, worst);
@@ -241,7 +246,7 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
       bool pureXBound = !lc.hasLinearInequalities() && lc.hasXbounds();
       for (const ConstraintParams& p : m_params) {
         if (p.cid == c) {
-          pureXBound = p.G.empty() && p.hasXbounds && !p.hasUbounds;
+          pureXBound = !p.hasLinear() && p.hasXbounds && !p.hasUbounds;
           break;
         }
       }
@@ -301,8 +306,17 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
       const Eigen::Index i1 = std::min<Eigen::Index>(N, k + 1 + window);
       for (Eigen::Index i = i0; i <= i1; ++i) factor[i] = std::max(factor[i], f);
     }
-    for (Eigen::Index i = 0; i <= N; ++i)
-      if (factor[i] > 1) m_limitScale[c][i] /= factor[i] * (1 + m_tuning.margin);
+    for (Eigen::Index i = 0; i <= N; ++i) {
+      if (factor[i] > 1) {
+        m_limitScale[c][i] /= factor[i] * (1 + m_tuning.margin);
+        if (m_stagesCompiled) {
+          // Stage j uses limitScale at j, j + 1 (rows & terminal u-bound), and j +/- 1 (x tangent cap).
+          if (i > 0) m_stageDirty[static_cast<std::size_t>(i - 1)] = 1;
+          m_stageDirty[static_cast<std::size_t>(i)] = 1;
+          if (i < N) m_stageDirty[static_cast<std::size_t>(i + 1)] = 1;
+        }
+      }
+    }
   }
   return max_ratio;
 }

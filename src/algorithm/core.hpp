@@ -174,6 +174,7 @@ class AlgorithmCore {
   void invalidateResult() {
     m_data = {};
     m_messages.clear();
+    m_stagesCompiled = false;
   }
   void invalidateGrid() {
     m_adaptedGrid.resize(0);
@@ -208,7 +209,8 @@ class AlgorithmCore {
   ReturnCode computeStationary();
   void reportOutputWarnings();
   virtual value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const;
-  static value_type staticRowRatio(const Vector& lhs, const Vector& rhs);
+  static value_type staticRowRatio(const Eigen::Ref<const Vector>& lhs,
+                                   const Eigen::Ref<const Vector>& rhs);
   ParameterizerPtr makeStationaryParameterizer() const;
   int m_worstConstraint = -1;
   value_type m_worstPosition = std::numeric_limits<value_type>::quiet_NaN();
@@ -288,13 +290,16 @@ class AlgorithmCore {
   struct AccelerationInterval;
 
   // Per-gridpoint coefficients of Fa u + Fb x + Fc <= G (enforcement scales
-  // positive headroom G - Fc via scaledHeadroom()).
+  // positive headroom G - Fc via scaledHeadroom()). Stored column-major (k x N1);
+  // Fc is left empty (0 x 0) when all static entries are zero.
   struct ConstraintParams {
     std::size_t cid;
-    Vectors Fa, Fb, Fc, G;
+    Matrix Fa, Fb, Fc, G;
     Bounds ubound, xbound;
     bool hasUbounds, hasXbounds;
     bool constantF = true;
+    bool hasLinear() const { return G.rows() > 0; }
+    bool hasStaticFc() const { return Fc.rows() > 0; }
   };
   std::vector<char> m_hasStaticPart;
   Vector m_scaledQd, m_scaledQdd, m_scaledQddd;
@@ -335,10 +340,15 @@ class AlgorithmCore {
   std::vector<ConstraintParams> m_params;
   std::vector<Vector> m_limitScale;  // [constraint][gridpoint]
 
-  std::vector<solver::RowsX3> m_stageRows;
+  solver::RowsX3 m_stageRows;
+  std::vector<Eigen::Index> m_stageRowOffset;
   std::vector<Eigen::Index> m_stageNbRows;
+  std::vector<char> m_stageCoeffInfeasible;
   std::vector<char> m_stageInfeasible;
   std::vector<char> m_stageRestFeasible;
+  std::vector<char> m_stageDirty;
+  bool m_stagesCompiled = false;
+  bool m_compiledBetween = false;
   bool m_anyStageExcludesRest = false;
   Bounds m_xBounds, m_uBounds;
   Vector m_xUpperAtGridpoints;  // un-capped gridpoint upper bounds on x

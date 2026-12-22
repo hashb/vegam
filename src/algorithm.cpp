@@ -71,11 +71,8 @@ bool keepFirstAttempt(const ParameterizationData& first, const ParameterizationD
   return false;
 }
 
-value_type weightedQuantile(std::vector<std::pair<value_type, value_type>>& vw,
-                            value_type quantile) {
-  std::sort(vw.begin(), vw.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  value_type total = 0;
-  for (const auto& p : vw) total += p.second;
+value_type weightedQuantileSorted(const std::vector<std::pair<value_type, value_type>>& vw,
+                                  value_type total, value_type quantile) {
   const value_type target = quantile * total;
   value_type acc = 0;
   for (const auto& p : vw) {
@@ -83,6 +80,14 @@ value_type weightedQuantile(std::vector<std::pair<value_type, value_type>>& vw,
     if (acc >= target) return p.first;
   }
   return vw.back().first;
+}
+
+value_type weightedQuantile(std::vector<std::pair<value_type, value_type>>& vw,
+                            value_type quantile) {
+  std::sort(vw.begin(), vw.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  value_type total = 0;
+  for (const auto& p : vw) total += p.second;
+  return weightedQuantileSorted(vw, total, quantile);
 }
 
 void checkVectors(const Vectors& v, std::size_t n, Eigen::Index size, const std::string& what) {
@@ -277,10 +282,9 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
       p.hasUbounds = false;
       p.hasXbounds = false;
       p.constantF = acc.constantF();
-      p.Fa.resize(N1);
-      p.Fb.resize(N1);
-      p.Fc.resize(N1);
-      p.G.resize(N1);
+      p.Fa.resize(2 * ndofs, N1);
+      p.Fb.resize(2 * ndofs, N1);
+      p.G.resize(2 * ndofs, N1);
       Vector lo(ndofs), hi(ndofs), scales;
       const bool varies = acc.isPositionDependent();
       const bool scaled = acc.isScaled();
@@ -289,20 +293,16 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
       else if (scaled)
         acc.evalScales(grid, scales);
       for (Eigen::Index i = 0; i < N1; ++i) {
-        p.Fa[i].resize(2 * ndofs);
-        p.Fa[i].head(ndofs) = m_dq[i];
-        p.Fa[i].tail(ndofs) = -m_dq[i];
-        p.Fb[i].resize(2 * ndofs);
-        p.Fb[i].head(ndofs) = m_ddq[i];
-        p.Fb[i].tail(ndofs) = -m_ddq[i];
-        p.Fc[i].setZero(2 * ndofs);
+        p.Fa.col(i).head(ndofs) = m_dq[i];
+        p.Fa.col(i).tail(ndofs) = -m_dq[i];
+        p.Fb.col(i).head(ndofs) = m_ddq[i];
+        p.Fb.col(i).tail(ndofs) = -m_ddq[i];
         if (scaled)
           acc.writeScaledBounds(scales[i], lo, hi);
         else if (varies)
           acc.limitsInto(grid[i], lo, hi);
-        p.G[i].resize(2 * ndofs);
-        p.G[i].head(ndofs) = hi;
-        p.G[i].tail(ndofs) = -lo;
+        p.G.col(i).head(ndofs) = hi;
+        p.G.col(i).tail(ndofs) = -lo;
       }
       m_params.push_back(std::move(p));
       continue;
@@ -346,20 +346,25 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
         if (bound.hasNaN()) throw std::invalid_argument(name + ": a bound is not a number.");
     }
     if (hasLinear) {
-      p.Fa.resize(N1);
-      p.Fb.resize(N1);
-      p.Fc.resize(N1);
-      p.G.resize(N1);
+      p.Fa.resize(k, N1);
+      p.Fb.resize(k, N1);
+      p.Fc.resize(k, N1);
+      p.G.resize(k, N1);
+      bool anyNonZeroFc = false;
       for (Eigen::Index i = 0; i < N1; ++i) {
         const std::size_t idxF = constF ? 0 : i;
-        p.Fa[i].noalias() = F[idxF] * a[i];
-        p.Fb[i].noalias() = F[idxF] * b[i];
-        p.Fc[i].noalias() = F[idxF] * cc[i];
-        if (!p.Fa[i].allFinite() || !p.Fb[i].allFinite() || !p.Fc[i].allFinite())
+        p.Fa.col(i).noalias() = F[idxF] * a[i];
+        p.Fb.col(i).noalias() = F[idxF] * b[i];
+        p.Fc.col(i).noalias() = F[idxF] * cc[i];
+        if (!p.Fa.col(i).allFinite() || !p.Fb.col(i).allFinite() || !p.Fc.col(i).allFinite())
           throw std::invalid_argument(name + ": constraint coefficients are not finite.");
-        p.G[i] = g[idxF];
-        if ((p.Fc[i].array() != 0).any()) m_hasStaticPart[c] = 1;
+        p.G.col(i) = g[idxF];
+        if ((p.Fc.col(i).array() != 0).any()) {
+          anyNonZeroFc = true;
+          m_hasStaticPart[c] = 1;
+        }
       }
+      if (!anyNonZeroFc) p.Fc.resize(0, 0);
     }
     m_params.push_back(std::move(p));
   }
@@ -381,16 +386,25 @@ void detail::AlgorithmCore::estimateVelocityScale() {
       if (p.hasXbounds) x = std::min(x, p.xbound[i][1]);
       if (p.hasUbounds)
         u = std::min(u, std::max(std::abs(p.ubound[i][0]), std::abs(p.ubound[i][1])));
-      if (p.G.empty()) continue;
-      for (Eigen::Index r = 0; r < p.G[i].size(); ++r) {
-        const value_type headroom = p.G[i][r] - p.Fc[i][r];
+      if (!p.hasLinear()) continue;
+      const Eigen::Index k = p.G.rows();
+      const value_type* faCol = p.Fa.col(i).data();
+      const value_type* fbCol = p.Fb.col(i).data();
+      const value_type* gCol = p.G.col(i).data();
+      const value_type* fcCol = p.hasStaticFc() ? p.Fc.col(i).data() : nullptr;
+      for (Eigen::Index r = 0; r < k; ++r) {
+        const value_type gv = gCol[r];
+        const value_type fcv = fcCol ? fcCol[r] : value_type(0);
+        const value_type headroom = gv - fcv;
         if (!std::isfinite(headroom)) continue;
-        const value_type mag = std::abs(p.G[i][r]) + std::abs(p.Fc[i][r]);
+        const value_type mag = std::abs(gv) + std::abs(fcv);
         if (std::abs(headroom) <= detail::kRelativeZero * mag) continue;
         // A row Fb x <= headroom bounds x > 0 only when Fb and headroom have
         // the same sign (Fb < 0 with headroom > 0 holds for all x >= 0).
-        if (p.Fb[i][r] != 0 && (headroom / p.Fb[i][r]) > 0) x = std::min(x, headroom / p.Fb[i][r]);
-        if (p.Fa[i][r] != 0) u = std::min(u, std::abs(headroom / p.Fa[i][r]));
+        const value_type fb = fbCol[r];
+        if (fb != 0 && (headroom / fb) > 0) x = std::min(x, headroom / fb);
+        const value_type fa = faCol[r];
+        if (fa != 0) u = std::min(u, std::abs(headroom / fa));
       }
     }
     xGrid[static_cast<std::size_t>(i)] = x;
@@ -398,8 +412,15 @@ void detail::AlgorithmCore::estimateVelocityScale() {
                                 (i + 1 < N1 ? m_deltas[i] : value_type(0)));
     if (std::isfinite(u) && u > 0) us.emplace_back(u, w);
   }
-  const value_type uScale = us.empty() ? infty : 2 * weightedQuantile(us, 0.5) * pathLength;
-  const value_type uCapScale = us.empty() ? infty : 2 * weightedQuantile(us, 0.95) * pathLength;
+  value_type uScale = infty;
+  value_type uCapScale = infty;
+  if (!us.empty()) {
+    std::sort(us.begin(), us.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    value_type totalU = 0;
+    for (const auto& p : us) totalU += p.second;
+    uScale = 2 * weightedQuantileSorted(us, totalU, 0.5) * pathLength;
+    uCapScale = 2 * weightedQuantileSorted(us, totalU, 0.95) * pathLength;
+  }
   for (Eigen::Index i = 0; i < N1; ++i) {
     const value_type xe = std::min(xGrid[static_cast<std::size_t>(i)], uScale);
     if (std::isfinite(xe) && xe > 0) {
@@ -440,10 +461,13 @@ void detail::AlgorithmCore::initialize() {
 
   const Eigen::Index N1 = m_data.gridpoints.size();
   m_limitScale.assign(m_constraints.size(), Vector::Ones(N1));
-  m_stageRows.resize(N1);
+  m_stageRowOffset.assign(N1, 0);
   m_stageNbRows.assign(N1, 0);
+  m_stageCoeffInfeasible.assign(N1, 0);
   m_stageInfeasible.assign(N1, 0);
   m_stageRestFeasible.assign(N1, 0);
+  m_stageDirty.assign(N1, 1);
+  m_stagesCompiled = false;
   m_anyStageExcludesRest = false;
   m_xBounds.assign(N1, Bound(0, infty));
   m_xUpperAtGridpoints.setConstant(N1, infty);
@@ -558,6 +582,7 @@ void detail::AlgorithmCore::restoreSolution(ParameterizationData data) { m_data 
 
 ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
   for (Vector& s : m_limitScale) s.setOnes();
+  m_stagesCompiled = false;
   const bool enforce = limitsEnforced();
   const int iterations = enforce ? m_enforcement.max_iterations : 1;
   m_data.max_limit_ratio.reset();
@@ -1180,7 +1205,8 @@ bool detail::AlgorithmCore::pathIsStationary() const {
 
 // A signed inequality L <= R at rest. For a negative upper bound the
 // utilization is |R| / |L|, since a larger negative load is feasible.
-value_type detail::AlgorithmCore::staticRowRatio(const Vector& lhs, const Vector& rhs) {
+value_type detail::AlgorithmCore::staticRowRatio(const Eigen::Ref<const Vector>& lhs,
+                                                 const Eigen::Ref<const Vector>& rhs) {
   value_type worst = 0;
   for (Eigen::Index j = 0; j < rhs.size(); ++j) {
     if (!std::isfinite(lhs[j])) return std::numeric_limits<value_type>::quiet_NaN();
@@ -1199,7 +1225,9 @@ value_type detail::AlgorithmCore::stationaryRowRatio(std::size_t cid, Eigen::Ind
         (p.hasXbounds && (p.xbound[i][0] > 0 || p.xbound[i][1] < 0)))
       return infty;
     // At rest (u = x = 0), Fa*u + Fb*x + Fc <= G reduces to Fc <= G.
-    return p.G.empty() ? 0 : staticRowRatio(p.Fc[i], p.G[i]);
+    if (!p.hasLinear()) return 0;
+    if (!p.hasStaticFc()) return (p.G.col(i).array() < 0).any() ? infty : value_type(0);
+    return staticRowRatio(p.Fc.col(i), p.G.col(i));
   }
   return -1;
 }

@@ -265,25 +265,27 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
     return 0;
   };
 
-  auto emitFiniteDiffRows = [&](Eigen::Index nrows, value_type kP, const Vector& GP,
-                                const Vector& GL, const Vector& GR, bool hasLeftPos, value_type dL,
-                                value_type kL, bool hasRightPos, value_type dR, value_type kR,
-                                auto&& evalP, auto&& evalL, auto&& evalR) {
-    for (Eigen::Index r = 0; r < nrows; ++r) {
-      const value_type Gv = GP[r];
-      if (std::isinf(Gv) && Gv > 0) continue;
-      value_type Fa, Fb, FcP;
-      evalP(r, Fa, Fb, FcP);
-      const value_type hP = Fa * sdd + Fb * sd2 - tightenedRhs(kP, Gv, FcP);
-      const bool hasL = hasLeftPos && !(std::isinf(GL[r]) && GL[r] > 0);
-      const bool hasR = hasRightPos && !(std::isinf(GR[r]) && GR[r] > 0);
-      const value_type hL = hasL ? evalL(r, kL, GL[r]) : 0.0;
-      const value_type hR = hasR ? evalR(r, kR, GR[r]) : 0.0;
-      const value_type dhds = deriv3(hasL, dL, hL, hP, hasR, dR, hR);
-      f(hP, Fa, 2 * Fb * sd, dhds, std::abs(kP * Gv));
-    }
-  };
+  auto emitFiniteDiffRows =
+      [&](Eigen::Index nrows, value_type kP, const Eigen::Ref<const Vector>& GP,
+          const Eigen::Ref<const Vector>& GL, const Eigen::Ref<const Vector>& GR, bool hasLeftPos,
+          value_type dL, value_type kL, bool hasRightPos, value_type dR, value_type kR,
+          auto&& evalP, auto&& evalL, auto&& evalR) {
+        for (Eigen::Index r = 0; r < nrows; ++r) {
+          const value_type Gv = GP[r];
+          if (std::isinf(Gv) && Gv > 0) continue;
+          value_type Fa, Fb, FcP;
+          evalP(r, Fa, Fb, FcP);
+          const value_type hP = Fa * sdd + Fb * sd2 - tightenedRhs(kP, Gv, FcP);
+          const bool hasL = hasLeftPos && !(std::isinf(GL[r]) && GL[r] > 0);
+          const bool hasR = hasRightPos && !(std::isinf(GR[r]) && GR[r] > 0);
+          const value_type hL = hasL ? evalL(r, kL, GL[r]) : 0.0;
+          const value_type hR = hasR ? evalR(r, kR, GR[r]) : 0.0;
+          const value_type dhds = deriv3(hasL, dL, hL, hP, hasR, dR, hR);
+          f(hP, Fa, 2 * Fb * sd, dhds, std::abs(kP * Gv));
+        }
+      };
 
+  static const Vector kEmptyVec;
   for (const InteriorConstraintEval& ev : m_interiorCache->evals) {
     const ConstraintParams& prm = m_params[ev.paramIdx];
     const value_type k0 = limitScale(prm.cid, k);
@@ -296,10 +298,17 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
       const Eigen::Index dof = m_path->dof();
       const value_type sL = leftInt ? m_interiorCache->s[interiorIdx - 1] : g[k];
       const value_type sR = rightInt ? m_interiorCache->s[interiorIdx + 1] : g[k + 1];
-      const Vector& GP = ev.constantF ? prm.G[0] : ev.G[interiorIdx];
-      const Vector& GL = ev.constantF ? prm.G[0] : (leftInt ? ev.G[interiorIdx - 1] : prm.G[k]);
-      const Vector& GR =
-          ev.constantF ? prm.G[0] : (rightInt ? ev.G[interiorIdx + 1] : prm.G[k + 1]);
+      const Eigen::Ref<const Vector> GP = ev.constantF
+                                              ? Eigen::Ref<const Vector>(prm.G.col(0))
+                                              : Eigen::Ref<const Vector>(ev.G[interiorIdx]);
+      const Eigen::Ref<const Vector> GL =
+          ev.constantF ? Eigen::Ref<const Vector>(prm.G.col(0))
+                       : (leftInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx - 1])
+                                  : Eigen::Ref<const Vector>(prm.G.col(k)));
+      const Eigen::Ref<const Vector> GR =
+          ev.constantF ? Eigen::Ref<const Vector>(prm.G.col(0))
+                       : (rightInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx + 1])
+                                   : Eigen::Ref<const Vector>(prm.G.col(k + 1)));
       const Vector& dqP = m_interiorCache->dq[interiorIdx];
       const Vector& ddqP = m_interiorCache->ddq[interiorIdx];
       const Vector& dqL = leftInt ? m_interiorCache->dq[interiorIdx - 1] : m_dq[k];
@@ -335,38 +344,58 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
 
     const Vector &FaP = ev.Fa[interiorIdx], &FbP = ev.Fb[interiorIdx], &FcP = ev.Fc[interiorIdx],
                  &GP = ev.G[interiorIdx];
-    auto emitMatrixRows = [&](bool hasLeftPos, value_type dL, value_type kL, const Vector& FaL,
-                              const Vector& FbL, const Vector& FcL, const Vector& GL,
-                              bool hasRightPos, value_type dR, value_type kR, const Vector& FaR,
-                              const Vector& FbR, const Vector& FcR, const Vector& GR) {
-      emitFiniteDiffRows(
-          GP.size(), kP, GP, GL, GR, hasLeftPos, dL, kL, hasRightPos, dR, kR,
-          [&](Eigen::Index r, value_type& Fa, value_type& Fb, value_type& fcP) {
-            Fa = FaP[r];
-            Fb = FbP[r];
-            fcP = FcP[r];
-          },
-          [&](Eigen::Index r, value_type sK, value_type gL) {
-            return FaL[r] * sdd + FbL[r] * sd2 - tightenedRhs(sK, gL, FcL[r]);
-          },
-          [&](Eigen::Index r, value_type sK, value_type gR) {
-            return FaR[r] * sdd + FbR[r] * sd2 - tightenedRhs(sK, gR, FcR[r]);
-          });
-    };
+    auto emitMatrixRows =
+        [&](bool hasLeftPos, value_type dL, value_type kL, const Eigen::Ref<const Vector>& FaL,
+            const Eigen::Ref<const Vector>& FbL, const Eigen::Ref<const Vector>& FcL,
+            const Eigen::Ref<const Vector>& GL, bool hasRightPos, value_type dR, value_type kR,
+            const Eigen::Ref<const Vector>& FaR, const Eigen::Ref<const Vector>& FbR,
+            const Eigen::Ref<const Vector>& FcR, const Eigen::Ref<const Vector>& GR) {
+          emitFiniteDiffRows(
+              GP.size(), kP, GP, GL, GR, hasLeftPos, dL, kL, hasRightPos, dR, kR,
+              [&](Eigen::Index r, value_type& Fa, value_type& Fb, value_type& fcP) {
+                Fa = FaP[r];
+                Fb = FbP[r];
+                fcP = FcP[r];
+              },
+              [&](Eigen::Index r, value_type sK, value_type gL) {
+                const value_type fc = FcL.size() > 0 ? FcL[r] : value_type(0);
+                return FaL[r] * sdd + FbL[r] * sd2 - tightenedRhs(sK, gL, fc);
+              },
+              [&](Eigen::Index r, value_type sK, value_type gR) {
+                const value_type fc = FcR.size() > 0 ? FcR[r] : value_type(0);
+                return FaR[r] * sdd + FbR[r] * sd2 - tightenedRhs(sK, gR, fc);
+              });
+        };
     if (ev.constantF) {
       const value_type sL = leftInt ? m_interiorCache->s[interiorIdx - 1] : g[k];
       const value_type sR = rightInt ? m_interiorCache->s[interiorIdx + 1] : g[k + 1];
       const value_type dL = sp - sL, dR = sR - sp;
       const value_type kL = k0 + ((sL - g[k]) / D) * (k1 - k0);
       const value_type kR = k0 + ((sR - g[k]) / D) * (k1 - k0);
-      emitMatrixRows(dL > 0, dL, kL, leftInt ? ev.Fa[interiorIdx - 1] : prm.Fa[k],
-                     leftInt ? ev.Fb[interiorIdx - 1] : prm.Fb[k],
-                     leftInt ? ev.Fc[interiorIdx - 1] : prm.Fc[k],
-                     leftInt ? ev.G[interiorIdx - 1] : prm.G[k], dR > 0, dR, kR,
-                     rightInt ? ev.Fa[interiorIdx + 1] : prm.Fa[k + 1],
-                     rightInt ? ev.Fb[interiorIdx + 1] : prm.Fb[k + 1],
-                     rightInt ? ev.Fc[interiorIdx + 1] : prm.Fc[k + 1],
-                     rightInt ? ev.G[interiorIdx + 1] : prm.G[k + 1]);
+      const Eigen::Ref<const Vector> fcL =
+          leftInt ? Eigen::Ref<const Vector>(ev.Fc[interiorIdx - 1])
+                  : (prm.hasStaticFc() ? Eigen::Ref<const Vector>(prm.Fc.col(k))
+                                       : Eigen::Ref<const Vector>(kEmptyVec));
+      const Eigen::Ref<const Vector> fcR =
+          rightInt ? Eigen::Ref<const Vector>(ev.Fc[interiorIdx + 1])
+                   : (prm.hasStaticFc() ? Eigen::Ref<const Vector>(prm.Fc.col(k + 1))
+                                        : Eigen::Ref<const Vector>(kEmptyVec));
+      emitMatrixRows(dL > 0, dL, kL,
+                     leftInt ? Eigen::Ref<const Vector>(ev.Fa[interiorIdx - 1])
+                             : Eigen::Ref<const Vector>(prm.Fa.col(k)),
+                     leftInt ? Eigen::Ref<const Vector>(ev.Fb[interiorIdx - 1])
+                             : Eigen::Ref<const Vector>(prm.Fb.col(k)),
+                     fcL,
+                     leftInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx - 1])
+                             : Eigen::Ref<const Vector>(prm.G.col(k)),
+                     dR > 0, dR, kR,
+                     rightInt ? Eigen::Ref<const Vector>(ev.Fa[interiorIdx + 1])
+                              : Eigen::Ref<const Vector>(prm.Fa.col(k + 1)),
+                     rightInt ? Eigen::Ref<const Vector>(ev.Fb[interiorIdx + 1])
+                              : Eigen::Ref<const Vector>(prm.Fb.col(k + 1)),
+                     fcR,
+                     rightInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx + 1])
+                              : Eigen::Ref<const Vector>(prm.G.col(k + 1)));
     } else {
       // Non-constant F (e.g. ToolAccelerationNorm): differentiate using
       // neighboring interior evaluations from the same computeRawParams pass

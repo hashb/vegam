@@ -250,7 +250,7 @@ bool Toppra3Core::handleViolation(std::size_t c, Eigen::Index k, value_type thet
     bool interiorRows = lc.hasLinearInequalities();
     for (const ConstraintParams& p : m_params) {
       if (p.cid == c) {
-        interiorRows = !p.G.empty();
+        interiorRows = p.hasLinear();
         break;
       }
     }
@@ -389,7 +389,7 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   m_interiorCache->hasNonDirect = false;
   for (std::size_t idx = 0; idx < m_params.size(); ++idx) {
     const ConstraintParams& prm = m_params[idx];
-    if (prm.G.empty()) continue;
+    if (!prm.hasLinear()) continue;
     InteriorConstraintEval ev;
     ev.paramIdx = idx;
     const LinearConstraint& lc = *m_constraints[prm.cid];
@@ -505,11 +505,17 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   m_knotRows.clear();
   for (Eigen::Index k = 0; k <= N; ++k) {
     for (const ConstraintParams& p : m_params) {
-      if (p.G.empty()) continue;
+      if (!p.hasLinear()) continue;
       const value_type kappa = limitScale(p.cid, k);
-      for (Eigen::Index r = 0; r < p.G[k].size(); ++r)
-        m_knotRows.push_back({p.Fb[k][r], p.Fa[k][r], scaledHeadroom(kappa, p.G[k][r], p.Fc[k][r]),
-                              std::abs(kappa * p.G[k][r]), k});
+      const Eigen::Index kRows = p.G.rows();
+      const value_type* faCol = p.Fa.col(k).data();
+      const value_type* fbCol = p.Fb.col(k).data();
+      const value_type* fcCol = p.hasStaticFc() ? p.Fc.col(k).data() : nullptr;
+      const value_type* gCol = p.G.col(k).data();
+      for (Eigen::Index r = 0; r < kRows; ++r)
+        m_knotRows.push_back({fbCol[r], faCol[r],
+                              scaledHeadroom(kappa, gCol[r], fcCol ? fcCol[r] : value_type(0)),
+                              std::abs(kappa * gCol[r]), k});
     }
     if (m_uBounds[k][0] > -kUBoundInactive)
       m_knotRows.push_back({0, -1, -m_uBounds[k][0], std::abs(m_uBounds[k][0]), k});
