@@ -14,6 +14,8 @@ Forthcoming
   duration parity, and inverse path-position lookup.
 * Add a Linux duration-regression baseline test covering demo spline/blended
   paths, generated cases, and noisy action chunks.
+* Add native C++17 fuzzing to CI (PR dual-preset runs, nightly 100k and
+  ASan/UBSan runs) and a ``PiecewisePolyPath::deserialize`` libFuzzer target.
 
 0.0.4 (2026-12-22)
 ------------------
