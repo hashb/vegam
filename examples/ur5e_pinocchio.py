@@ -64,8 +64,7 @@ def main():
             [2.8, -2.0, 1.4, -1.0, -1.6, 2.0],
         ]
     )
-    path = vegam.SplineInterpolator(waypoints, np.linspace(0, 1, len(waypoints)), bc_type="clamped")
-    gridpoints = np.linspace(0, 1, args.N + 1)
+    path = vegam.SplineInterpolator(waypoints, bc_type="clamped")
 
     def inverse_dynamics(q, qd, qdd):
         return pin.rnea(model, data, q, qd, qdd)
@@ -102,7 +101,7 @@ def main():
     results = []
     for name, constraints in cases:
         t0 = time.perf_counter()
-        instance = algo.TOPPRA3(path, constraints, vegam.PlanOptions(gridpoints=gridpoints))
+        instance = algo.TOPPRA3(path, constraints, vegam.PlanOptions(intervals=args.N))
         traj = instance.compute_trajectory()
         elapsed = time.perf_counter() - t0
         if traj is None:

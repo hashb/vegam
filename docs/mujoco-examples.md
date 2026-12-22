@@ -77,7 +77,7 @@ zone.
 ```{literalinclude} ../examples/mujoco_ur5e/inspection_gate.py
 :language: python
 :dedent: 4
-:start-at: def cap(s):
+:start-at: gate_s =
 :end-at: gate = constraint.ToolVelocityNorm
 ```
 

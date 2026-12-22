@@ -232,8 +232,8 @@ tool kinematics callbacks; see [Constraints](https://docs.vegam.fyi/guide/constr
 ### Examples
 
 The [6-DOF waypoint example](https://github.com/hashb/vegam/blob/main/examples/waypoints.py) parameterizes the same
-spline twice: with joint velocity and acceleration limits (`TOPPRA`, ~1.06 s)
-and with an added joint jerk limit (`TOPPRA3`, ~1.19 s).
+spline twice: with joint velocity and acceleration limits (`TOPPRA`, ~1.04 s)
+and with an added joint jerk limit (`TOPPRA3`, ~1.18 s).
 
 ```bash
 python -m examples.waypoints   # Python

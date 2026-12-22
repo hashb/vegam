@@ -56,8 +56,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         [2.2, -1.5, 0.8, -0.9, -1.4, 1.5],
         [2.8, -2.0, 1.4, -1.0, -1.6, 2.0],
     ];
-    let path =
-        Path::cubic_spline_with(&points, &[0.0, 0.25, 0.5, 0.75, 1.0], BoundaryCond::Clamped)?;
+    let path = Path::cubic_spline_with(&points, &[], BoundaryCond::Clamped)?;
     let joints = arm.model.joints.iter().filter(|joint| joint.ndof() > 0);
     let mut velocity = Vec::new();
     let mut torque = Vec::new();

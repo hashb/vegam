@@ -36,7 +36,7 @@ def limits(shoulder_torque):
 
 
 def report():
-    path = vegam.SplineInterpolator(WAYPOINTS, np.linspace(0, 1, len(WAYPOINTS)), bc_type="clamped")
+    path = vegam.SplineInterpolator(WAYPOINTS, bc_type="clamped")
 
     # With enough torque, result.data names the binding constraint and where it binds.
     strong = limits(35.0)

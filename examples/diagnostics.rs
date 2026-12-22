@@ -26,7 +26,7 @@ fn limits(shoulder_torque: f64) -> Result<[Constraint; 3], vegam::Error> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let points = [[-1.4, 0.3], [0.0, 0.5], [1.2, -0.4]];
-    let path = Path::cubic_spline_with(&points, &[0.0, 0.5, 1.0], BoundaryCond::Clamped)?;
+    let path = Path::cubic_spline_with(&points, &[], BoundaryCond::Clamped)?;
 
     let result = plan(&path, &limits(35.0)?)?;
     let data = result.data;

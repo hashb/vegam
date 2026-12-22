@@ -517,7 +517,7 @@ def stop_or_blend_data():
 
 def inspection_gate_data():
     """Path-varying tool speed limit for camera motion blur."""
-    zone = (0.44, 0.56)
+    zone_half_width = 0.06
     speed = 0.08
     full_speed = 2.5
     ramp = 0.02
@@ -527,6 +527,8 @@ def inspection_gate_data():
 
     robot = UR5eModel()
     path = tabletop_path([(-0.82, -1.5, 1.7), (0, -1.5, 1.7), (0.9, -1.5, 1.7)])
+    gate_s = float(path.waypoint_positions[1])
+    zone = (gate_s - zone_half_width, gate_s + zone_half_width)
 
     def cap(s):
         distance = max(zone[0] - s, s - zone[1], 0.0)
@@ -543,7 +545,7 @@ def inspection_gate_data():
         samples = robot.simulate_kinematic(traj)
         t = samples["t"]
         samples["value"] = np.linalg.norm(np.gradient(samples["tool"], t, axis=0), axis=1)
-        center = float(traj.time_at_path_position(0.5))
+        center = float(traj.time_at_path_position(gate_s))
         endpoints = [np.interp([center - exposure / 2, center + exposure / 2], t, col) for col in samples["tool"].T]
         smear = 1000 * np.linalg.norm(np.diff(endpoints, axis=1))
         exposures = np.linspace(center - exposure / 2, center + exposure / 2, 15)

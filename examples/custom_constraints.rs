@@ -38,11 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [1.2, -0.6, 0.4, -1.4, -1.0, 0.9],
         [1.6, -0.9, 0.9, -1.8, -1.4, 1.2],
     ];
-    let path = Path::cubic_spline_with(
-        &points,
-        &[0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0],
-        BoundaryCond::Clamped,
-    )?;
+    let path = Path::cubic_spline_with(&points, &[], BoundaryCond::Clamped)?;
     let limits = [
         Constraint::joint_velocity(&[2.0; 6])?,
         Constraint::joint_acceleration(&[6.0; 6])?,

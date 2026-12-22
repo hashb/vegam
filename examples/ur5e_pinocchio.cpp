@@ -35,8 +35,8 @@ int main(int argc, char** argv) {
                            {2.2, -1.5, 0.8, -0.9, -1.4, 1.5},
                            {2.8, -2.0, 1.4, -1.0, -1.6, 2.0}};
   for (const auto& w : wp) waypoints.push_back(Eigen::Map<const Vector>(w, 6));
-  auto path = PiecewisePolyPath::cubicSpline(waypoints, Vector::LinSpaced(5, 0, 1),
-                                             {BoundaryCond::Clamped, BoundaryCond::Clamped});
+  auto path =
+      PiecewisePolyPath::cubicSpline(waypoints, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped});
 
   auto inverseDynamics = [&](const Vector& q, const Vector& qd, const Vector& qdd) {
     return Vector(pinocchio::rnea(model, data, q, qd, qdd));

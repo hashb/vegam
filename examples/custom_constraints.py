@@ -116,7 +116,7 @@ def main():
             [1.6, -0.9, 0.9, -1.8, -1.4, 1.2],
         ]
     )
-    path = vegam.SplineInterpolator(waypoints, np.linspace(0, 1, len(waypoints)), bc_type="clamped")
+    path = vegam.SplineInterpolator(waypoints, bc_type="clamped")
     dof = waypoints.shape[1]
     wrist = np.array([0, 0, 0, 1.0, 1.0, 0])  # joints 4 and 5 share a drive
 

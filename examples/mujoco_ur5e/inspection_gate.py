@@ -20,7 +20,7 @@ from .showcase import (
 )
 from .ur5e import UR5e
 
-ZONE = (0.44, 0.56)
+ZONE_HALF_WIDTH = 0.06  # path-position half-width around the middle waypoint
 SPEED = 0.08  # m/s inside the inspection gate
 FULL_SPEED = 2.5  # m/s away from the gate
 RAMP = 0.02  # path length over which the cap returns to full speed
@@ -70,11 +70,13 @@ def decorate(spec, mount):
 def build():
     robot = UR5e(payload=0.2, decorate=decorate)
     path = tabletop_path([(-0.82, -1.5, 1.7), (0, -1.5, 1.7), (0.9, -1.5, 1.7)])
+    gate_s = float(path.waypoint_positions[1])
+    zone = (gate_s - ZONE_HALF_WIDTH, gate_s + ZONE_HALF_WIDTH)
 
     def cap(s):
         # Hold SPEED across the whole zone and ramp back outside it. A step would
         # change between the solver's samples, where a violation can go unseen.
-        distance = max(ZONE[0] - s, s - ZONE[1], 0.0)
+        distance = max(zone[0] - s, s - zone[1], 0.0)
         return SPEED + (FULL_SPEED - SPEED) * min(distance / RAMP, 1.0)
 
     gate = constraint.ToolVelocityNorm(robot.tool_velocity, cap, axes="x y z")
@@ -86,7 +88,7 @@ def build():
         t = samples["t"]
         speed = np.linalg.norm(np.gradient(samples["tool"], t, axis=0), axis=1)
         samples["value"] = speed
-        center = float(traj.time_at_path_position(0.5))
+        center = float(traj.time_at_path_position(gate_s))
         centers[label] = center
         endpoints = [np.interp([center - EXPOSURE / 2, center + EXPOSURE / 2], t, col) for col in samples["tool"].T]
         smear = 1000 * np.linalg.norm(np.diff(endpoints, axis=1))

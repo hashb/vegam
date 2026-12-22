@@ -33,9 +33,10 @@ behave identically outside `[0, duration]`.
 ## Waypoint splines and boundary conditions
 
 {py:class}`vegam.SplineInterpolator` (C++: `PiecewisePolyPath::cubicSpline`)
-fits a $C^2$ cubic spline through your waypoints. By default, `path_positions`
-uses normalized chord-length spacing on `[0, 1]`, which works well when
-waypoints are unevenly spaced.
+fits a $C^2$ cubic spline through your waypoints. In almost all cases, omit
+`path_positions`: vegam spaces the positions automatically by the distance
+between waypoints (normalized chord length on `[0, 1]`), and
+`path.waypoint_positions` returns them if you need them later.
 
 Use `bc_type="clamped"` for rest-to-rest moves that should start and finish
 with zero tangent $q'(s) = 0$:

@@ -674,7 +674,7 @@ def tabletop_path(knots):
     pitch = -np.pi / 2 - shoulder - elbow
     wrist = np.full_like(base, -np.pi / 2)
     points = np.column_stack((base, shoulder, elbow, pitch, wrist, base))
-    return vegam.SplineInterpolator(points, np.linspace(0, 1, len(points)), bc_type="clamped")
+    return vegam.SplineInterpolator(points, bc_type="clamped")
 
 
 def joint_limits():

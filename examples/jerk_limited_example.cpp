@@ -13,8 +13,8 @@ int main() {
     for (int j = 0; j < dof; ++j) q[j] = std::sin(0.7 * i + 0.4 * j) * (1 + 0.1 * j);
     waypoints.push_back(q);
   }
-  auto path = PiecewisePolyPath::cubicSpline(waypoints, Vector::LinSpaced(6, 0, 1),
-                                             {BoundaryCond::Clamped, BoundaryCond::Clamped});
+  auto path =
+      PiecewisePolyPath::cubicSpline(waypoints, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped});
 
   const Vector vlim = Vector::Constant(dof, 2.0);
   const Vector alim = Vector::Constant(dof, 5.0);

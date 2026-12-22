@@ -86,10 +86,12 @@ def remove_duplicate_waypoints(
 class SplineInterpolator(PiecewisePolyPath):
     """C2 cubic spline interpolating ``waypoints``.
 
-    ``path_positions`` gives strictly increasing path positions for the
-    waypoints; when omitted, normalized chord-length coordinates on ``[0, 1]``
-    are used (consecutive waypoints within 1e-6 of total path length share a
-    position). Filter repeated waypoints beforehand with
+    In almost all cases, omit ``path_positions``: vegam spaces the positions by
+    the distance between waypoints (normalized chord length on ``[0, 1]``, with
+    consecutive waypoints within 1e-6 of total path length sharing a position),
+    and :attr:`waypoint_positions` returns them if needed later. Pass strictly
+    increasing ``path_positions`` explicitly only when custom knot spacing is
+    required. Filter repeated waypoints beforehand with
     :func:`remove_duplicate_waypoints`.
     """
 
