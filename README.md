@@ -33,6 +33,9 @@
   </a>
 </p>
 
+> [!WARNING]
+> Under active development. Expect breaking changes until version 0.1.0
+
 vegam (VAY-gum, from Telugu వేగం, "speed") is a C++17 library 
 (with Python, Rust, and WebAssembly bindings) for
 time-optimal path parameterization (TOPP) of robot trajectories. Given a
