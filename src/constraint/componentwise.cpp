@@ -259,11 +259,15 @@ void ComponentwiseConstraint::limitRatios(const Eigen::Ref<const Vector>& s,
   detail::checkSampleCounts(n, q, qd, qdd, qddd);
   Matrix values(m_count, n);
   Vector qi, qdi, qddi, qdddi;
+  const bool hasQ = q.rows() > 0;
+  const bool hasQd = qd.rows() > 0;
+  const bool hasQdd = qdd.rows() > 0;
+  const bool hasQddd = qddd.rows() > 0;
   for (Eigen::Index i = 0; i < n; ++i) {
-    qi = q.col(i);
-    qdi = qd.col(i);
-    qddi = qdd.col(i);
-    qdddi = qddd.col(i);
+    if (hasQ) qi = q.col(i);
+    if (hasQd) qdi = qd.col(i);
+    if (hasQdd) qddi = qdd.col(i);
+    if (hasQddd) qdddi = qddd.col(i);
     const Vector value = boundedValue(qi, qdi, qddi, qdddi);
     if (value.size() != m_count)
       throw std::invalid_argument("Limit ratios: value and bounds must have the same size.");

@@ -49,6 +49,11 @@ class ToolAccelerationNorm : public LinearConstraint {
                    const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
                    const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const override;
 
+  unsigned requiredDerivatives() const override {
+    return typeid(*this) == typeid(ToolAccelerationNorm) ? (kNeedQ | kNeedQd | kNeedQdd)
+                                                         : kNeedAllDerivatives;
+  }
+
   std::ostream& print(std::ostream& os) const override;
 
  protected:

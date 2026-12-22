@@ -9,6 +9,7 @@
 #include "constraint/limit_ratios.hpp"
 #include "constraint/path_derivative_cache.hpp"
 #include "constraint/raw_params.hpp"
+#include "parameterizer_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -152,9 +153,13 @@ void LinearConstraint::limitRatios(const Eigen::Ref<const Vector>& s,
 Matrix LinearConstraint::limitRatios(const Parameterizer& traj, const Vector& times) const {
   const Eigen::Index n = times.size();
   if (n == 0) return Matrix(0, 0);
-  Matrix q(traj.configSize(), n), qd(traj.dof(), n), qdd(traj.dof(), n), qddd(traj.dof(), n);
+  const unsigned mask = requiredDerivatives() & kNeedAllDerivatives;
+  Matrix q((mask & kNeedQ) ? traj.configSize() : 0, n);
+  Matrix qd((mask & kNeedQd) ? traj.dof() : 0, n);
+  Matrix qdd((mask & kNeedQdd) ? traj.dof() : 0, n);
+  Matrix qddd((mask & kNeedQddd) ? traj.dof() : 0, n);
   Vector s;
-  traj.evalDerivatives(times, q, qd, qdd, qddd, &s);
+  detail::evalDerivativesMasked(traj, times, mask, q, qd, qdd, qddd, &s);
   if (s.size() != n) {
     if (isPositionDependent())
       throw std::logic_error(

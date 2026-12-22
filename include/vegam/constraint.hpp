@@ -9,6 +9,7 @@
 #define VEGAM_CONSTRAINT_HPP
 
 #include <ostream>
+#include <typeinfo>
 #include <vegam/vegam.hpp>
 
 namespace vegam {
@@ -81,6 +82,19 @@ class LinearConstraint {
   /// interval (NaN if any ratio is NaN; negative if the constraint has no limit ratios).
   /// Narrow changes between samples can be missed.
   value_type maxLimitRatio(const Parameterizer& traj, int samplesPerSegment = 16) const;
+
+  /// Bitmask of trajectory derivatives read by `limitRatios()`.
+  enum DerivativeMask : unsigned {
+    kNeedQ = 1u << 0,
+    kNeedQd = 1u << 1,
+    kNeedQdd = 1u << 2,
+    kNeedQddd = 1u << 3,
+    kNeedAllDerivatives = kNeedQ | kNeedQd | kNeedQdd | kNeedQddd,
+  };
+
+  /// Bitmask of derivatives (`q`, `qd`, `qdd`, `qddd`) read by `limitRatios()`. Unneeded
+  /// derivatives may be passed with 0 rows and `s.size()` columns during enforcement.
+  virtual unsigned requiredDerivatives() const { return kNeedAllDerivatives; }
 
   /// Whether limits vary with path position `s` (default true for custom subclasses).
   virtual bool isPositionDependent() const { return true; }

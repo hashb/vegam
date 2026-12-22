@@ -25,6 +25,10 @@ class ToolVelocity : public ComponentwiseConstraint {
   /// The tool velocity function at (q, qd).
   Vector toolVelocity(const Vector& q, const Vector& qd) const;
 
+  unsigned requiredDerivatives() const override {
+    return typeid(*this) == typeid(ToolVelocity) ? (kNeedQ | kNeedQd) : kNeedAllDerivatives;
+  }
+
   std::ostream& print(std::ostream& os) const override;
 
  protected:

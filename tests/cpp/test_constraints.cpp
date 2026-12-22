@@ -1850,3 +1850,177 @@ TEST(Constraints, PiecewiseLinearScalePointsAndSteps) {
       constraint::Limits(2, [&](value_type) { return std::make_pair(Vector(-vlim), vlim); }));
   EXPECT_THROW(generalVarying.writeScaledBounds(1.0, lo2, hi2), std::logic_error);
 }
+
+TEST(Constraints, RequiredDerivativesSkipsUnusedOrders) {
+  const Vector lim = Vector::Ones(3);
+  const constraint::JointVelocity vel(lim);
+  const constraint::JointAcceleration acc(lim);
+  const constraint::JointJerk jerk(lim);
+  auto idyn = [](const Vector& q, const Vector& qd, const Vector& qdd) {
+    return Vector(q + qd + qdd);
+  };
+  const constraint::JointTorque torque(idyn, lim);
+  auto tvel = [](const Vector&, const Vector& qd) { return qd; };
+  auto tacc = [](const Vector&, const Vector&, const Vector& qdd) { return qdd; };
+  const constraint::ToolVelocity toolVel(tvel, lim);
+  const constraint::ToolVelocityNorm toolVelNorm(tvel, 1.0);
+  const constraint::ToolAcceleration toolAcc(tacc, lim);
+  const constraint::ToolAccelerationNorm toolAccNorm(tacc, 1.0);
+
+  EXPECT_EQ(vel.requiredDerivatives(), LinearConstraint::kNeedQd);
+  EXPECT_EQ(acc.requiredDerivatives(), LinearConstraint::kNeedQdd);
+  EXPECT_EQ(jerk.requiredDerivatives(), LinearConstraint::kNeedQddd);
+  EXPECT_EQ(torque.requiredDerivatives(),
+            LinearConstraint::kNeedQ | LinearConstraint::kNeedQd | LinearConstraint::kNeedQdd);
+  EXPECT_EQ(toolVel.requiredDerivatives(), LinearConstraint::kNeedQ | LinearConstraint::kNeedQd);
+  EXPECT_EQ(toolVelNorm.requiredDerivatives(),
+            LinearConstraint::kNeedQ | LinearConstraint::kNeedQd);
+  EXPECT_EQ(toolAcc.requiredDerivatives(),
+            LinearConstraint::kNeedQ | LinearConstraint::kNeedQd | LinearConstraint::kNeedQdd);
+  EXPECT_EQ(toolAccNorm.requiredDerivatives(),
+            LinearConstraint::kNeedQ | LinearConstraint::kNeedQd | LinearConstraint::kNeedQdd);
+
+  // Custom path counting evalColumns calls by derivative order.
+  struct CountingPath : GeometricPath {
+    explicit CountingPath(GeometricPathPtr inner)
+        : GeometricPath(inner->dof(), inner->configSize()), inner(std::move(inner)) {}
+    Bound pathInterval() const override { return inner->pathInterval(); }
+    Vector evalSingle(value_type pos, int order) const override {
+      return inner->evalSingle(pos, order);
+    }
+    void evalColumns(const Vector& positions, int order, Eigen::Ref<Matrix> out) const override {
+      ++columnCalls[order];
+      inner->evalColumns(positions, order, out);
+    }
+    GeometricPathPtr inner;
+    mutable int columnCalls[4] = {0, 0, 0, 0};
+  };
+
+  const GeometricPathPtr poly = randomPath(3, 5, 42);
+  auto counting = std::make_shared<CountingPath>(poly);
+  auto velPtr = std::make_shared<constraint::JointVelocity>(Vector::Constant(3, 1.5));
+  auto accPtr = std::make_shared<constraint::JointAcceleration>(Vector::Constant(3, 3.0));
+  PlanOptions opt;
+  opt.intervals = 40;
+  algorithm::TOPPRA algo(counting, {velPtr, accPtr}, opt);
+  ASSERT_EQ(algo.computePathParameterization(), ReturnCode::OK);
+  EXPECT_EQ(counting->columnCalls[0], 0);
+  EXPECT_GT(counting->columnCalls[1], 0);
+  EXPECT_GT(counting->columnCalls[2], 0);
+  EXPECT_EQ(counting->columnCalls[3], 0);
+
+  // Masked limitRatios(traj, times) matches full evalDerivatives on PiecewisePolyPath too.
+  algorithm::TOPPRA algoPoly(poly, {velPtr, accPtr}, opt);
+  ASSERT_EQ(algoPoly.computePathParameterization(), ReturnCode::OK);
+  const auto traj = algoPoly.makeParameterizer();
+  const Vector times = Vector::LinSpaced(51, -0.05, traj->duration() + 0.05);
+  Matrix q(3, times.size()), qd(3, times.size()), qdd(3, times.size()), qddd(3, times.size());
+  Vector s;
+  traj->evalDerivatives(times, q, qd, qdd, qddd, &s);
+  Matrix refVel, refAcc, refJerk;
+  velPtr->limitRatios(s, q, qd, qdd, qddd, refVel);
+  accPtr->limitRatios(s, q, qd, qdd, qddd, refAcc);
+  jerk.limitRatios(s, q, qd, qdd, qddd, refJerk);
+  EXPECT_TRUE(velPtr->limitRatios(*traj, times).isApprox(refVel, 1e-12));
+  EXPECT_TRUE(accPtr->limitRatios(*traj, times).isApprox(refAcc, 1e-12));
+  EXPECT_TRUE(jerk.limitRatios(*traj, times).isApprox(refJerk, 1e-12));
+
+  // Custom LinearConstraint without requiredDerivatives override still receives all four matrices.
+  struct InspectingConstraint : LinearConstraint {
+    InspectingConstraint() : LinearConstraint(0, 0, true, false, false) {}
+    using LinearConstraint::limitRatios;
+    void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
+                     const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
+                     const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const override {
+      sawAllFour =
+          sawAllFour && q.rows() == 3 && qd.rows() == 3 && qdd.rows() == 3 && qddd.rows() == 3;
+      ratios.setConstant(1, s.size(), 0.25);
+    }
+    void computeParamsImpl(const GeometricPath&, const Vector&, Vectors&, Vectors&, Vectors&,
+                           Matrices&, Vectors&, Bounds&, Bounds&) const override {}
+    mutable bool sawAllFour = true;
+  };
+  auto custom = std::make_shared<InspectingConstraint>();
+  PlanOptions opt2;
+  opt2.intervals = 20;
+  algorithm::TOPPRA algoCustom(poly, {velPtr, accPtr, custom}, opt2);
+  ASSERT_EQ(algoCustom.computePathParameterization(), ReturnCode::OK);
+  EXPECT_TRUE(custom->sawAllFour);
+
+  // Velocity-only plan over a custom (non-PiecewisePolyPath) path: must not touch p2 scratch
+  // (aborted in Debug builds under Eigen column bounds checks).
+  auto countingVelOnly = std::make_shared<CountingPath>(poly);
+  algorithm::TOPPRA algoVelOnly(countingVelOnly, {velPtr}, opt2);
+  ASSERT_EQ(algoVelOnly.computePathParameterization(), ReturnCode::OK);
+  EXPECT_EQ(countingVelOnly->columnCalls[0], 0);
+  EXPECT_GT(countingVelOnly->columnCalls[1], 0);
+  EXPECT_EQ(countingVelOnly->columnCalls[2], 0);
+  EXPECT_EQ(countingVelOnly->columnCalls[3], 0);
+
+  // Custom constraint requesting any 4-bit derivative mask (in particular kNeedQ combined with
+  // JointAcceleration's kNeedQdd, hitting evalPolyBatchMaskedRuntime without sddd) on both
+  // PiecewisePolyPath and a custom GeometricPath.
+  struct MaskedConstraint : LinearConstraint {
+    explicit MaskedConstraint(unsigned mask)
+        : LinearConstraint(0, 0, true, false, false), mask(mask) {}
+    unsigned requiredDerivatives() const override { return mask; }
+    using LinearConstraint::limitRatios;
+    void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
+                     const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
+                     const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const override {
+      seenQ = seenQ && (!(mask & kNeedQ) || (q.rows() == 3 && q.allFinite()));
+      seenQd = seenQd && (!(mask & kNeedQd) || (qd.rows() == 3 && qd.allFinite()));
+      seenQdd = seenQdd && (!(mask & kNeedQdd) || (qdd.rows() == 3 && qdd.allFinite()));
+      seenQddd = seenQddd && (!(mask & kNeedQddd) || (qddd.rows() == 3 && qddd.allFinite()));
+      ratios.setConstant(1, s.size(), 0.25);
+    }
+    void computeParamsImpl(const GeometricPath&, const Vector&, Vectors&, Vectors&, Vectors&,
+                           Matrices&, Vectors&, Bounds&, Bounds&) const override {}
+    unsigned mask;
+    mutable bool seenQ = true, seenQd = true, seenQdd = true, seenQddd = true;
+  };
+
+  for (const GeometricPathPtr& testPath :
+       {poly, GeometricPathPtr(std::make_shared<CountingPath>(poly))}) {
+    auto qOnly = std::make_shared<MaskedConstraint>(LinearConstraint::kNeedQ);
+    algorithm::TOPPRA algoQAcc(testPath, {qOnly, accPtr}, opt2);
+    ASSERT_EQ(algoQAcc.computePathParameterization(), ReturnCode::OK);
+    EXPECT_TRUE(qOnly->seenQ);
+
+    // Exercise all 16 mask combinations via TOPPRA OutputSamples + limitRatios(traj, times).
+    const auto testTraj = algoQAcc.makeParameterizer();
+    const Vector ts = Vector::LinSpaced(11, 0.0, testTraj->duration());
+    for (unsigned mask = 0; mask <= LinearConstraint::kNeedAllDerivatives; ++mask) {
+      auto mc = std::make_shared<MaskedConstraint>(mask);
+      const LinearConstraintPtr base = (mask & LinearConstraint::kNeedQd)
+                                           ? LinearConstraintPtr(velPtr)
+                                           : LinearConstraintPtr(accPtr);
+      algorithm::TOPPRA algoMask(testPath, {base, mc}, opt2);
+      ASSERT_EQ(algoMask.computePathParameterization(), ReturnCode::OK) << "mask=" << mask;
+      const Matrix mr = mc->limitRatios(*testTraj, ts);
+      EXPECT_EQ(mr.cols(), ts.size()) << "mask=" << mask;
+      EXPECT_TRUE(mc->seenQ && mc->seenQd && mc->seenQdd && mc->seenQddd) << "mask=" << mask;
+    }
+  }
+
+  // C++ subclass of a built-in constraint that overrides limitRatios without overriding
+  // requiredDerivatives() must still receive all four derivative matrices.
+  struct AccSubclass : constraint::JointAcceleration {
+    explicit AccSubclass(const Vector& alim) : JointAcceleration(alim) {}
+    using JointAcceleration::limitRatios;
+    void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
+                     const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
+                     const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const override {
+      sawAllFour = sawAllFour && q.rows() == 3 && qd.rows() == 3 && qdd.rows() == 3 &&
+                   qddd.rows() == 3 && q.allFinite() && qd.allFinite() && qdd.allFinite() &&
+                   qddd.allFinite();
+      JointAcceleration::limitRatios(s, q, qd, qdd, qddd, ratios);
+    }
+    mutable bool sawAllFour = true;
+  };
+  auto accSub = std::make_shared<AccSubclass>(Vector::Constant(3, 3.0));
+  EXPECT_EQ(accSub->requiredDerivatives(), LinearConstraint::kNeedAllDerivatives);
+  algorithm::TOPPRA algoSub(poly, {velPtr, accSub}, opt2);
+  ASSERT_EQ(algoSub.computePathParameterization(), ReturnCode::OK);
+  EXPECT_TRUE(accSub->sawAllFour);
+}
