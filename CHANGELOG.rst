@@ -12,6 +12,8 @@ Forthcoming
   oversized header allocations.
 * Add C++ property unit tests for limit monotonicity, ``TOPPRA``/``TOPPRA3``
   duration parity, and inverse path-position lookup.
+* Add a Linux duration-regression baseline test covering demo spline/blended
+  paths, generated cases, and noisy action chunks.
 
 0.0.4 (2026-12-22)
 ------------------
