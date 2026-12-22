@@ -89,7 +89,8 @@ When neither explicit `gridpoints` nor `intervals` is specified, `TOPPRA3`
 constructs a unit-invariant grid from path geometry:
 
 - Each segment of a `PiecewisePolyPath` receives `intervalsPerSegment` (`15`)
-  intervals, clamped globally to `[minIntervals, maxIntervals]` (`[40, 2000]`).
+  intervals, with global floor `minIntervals` (`40`) and optional cap
+  `maxIntervals` (default `0`, uncapped).
 - Segments shorter than `15 / 400` of total path length receive intervals
   proportional to length or angular turn in $q'$ (whichever is larger),
   keeping tight blends resolved without oversampling dense splines.

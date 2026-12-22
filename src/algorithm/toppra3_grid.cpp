@@ -256,7 +256,7 @@ GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bo
     return sum;
   };
   const value_type total = assign(1.0);
-  if (total > maxIntervals) {
+  if (maxIntervals > 0 && total > maxIntervals) {
     assign(maxIntervals / total);
   } else if (total < baseTotal && total > 0) {
     assign(baseTotal / total);
@@ -333,7 +333,7 @@ GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bo
     }
     profile.anchorRequired.push_back(required);
   }
-  if (!profile.count.empty() && profile.count.back() > maxIntervals) {
+  if (maxIntervals > 0 && !profile.count.empty() && profile.count.back() > maxIntervals) {
     const value_type scale = static_cast<value_type>(maxIntervals) / profile.count.back();
     for (value_type& c : profile.count) c *= scale;
   }
@@ -356,8 +356,8 @@ GridCountProfile genericPathCountProfile(const GeometricPath& path, const Bound&
       if (peak[j] > moving) turn = std::max(turn, std::abs(dq[i + 1][j] - dq[i][j]) / peak[j]);
     if (std::isfinite(turn)) turns += turn;
   }
-  const value_type count = std::min<value_type>(
-      std::max<value_type>(intervalsPerSegment * (1 + turns), minIntervals), maxIntervals);
+  value_type count = std::max<value_type>(intervalsPerSegment * (1 + turns), minIntervals);
+  if (maxIntervals > 0) count = std::min<value_type>(count, maxIntervals);
   return {{I[0], I[1]}, {0.0, count}, {0, 1}, {1, 1}};
 }
 
@@ -369,10 +369,11 @@ std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path) {
 
 Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPerSegment,
                                       int minIntervals, int maxIntervals) {
-  if (intervalsPerSegment < 1 || minIntervals < 1 || maxIntervals < minIntervals)
+  if (intervalsPerSegment < 1 || minIntervals < 1 || maxIntervals < 0 ||
+      (maxIntervals > 0 && maxIntervals < minIntervals))
     throw std::invalid_argument(
         "proposeGridpoints: intervalsPerSegment and minIntervals must be at least 1, "
-        "and maxIntervals at least minIntervals.");
+        "and maxIntervals must be 0 (uncapped) or at least minIntervals.");
   const Bound I = path.pathInterval();
   const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path);
   const GridCountProfile profile =

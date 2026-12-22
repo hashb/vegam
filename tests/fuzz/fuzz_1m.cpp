@@ -270,7 +270,8 @@ void writeSpecimenJson(std::ostream& os, const SpecimenData& s) {
   os << ",\"cycle_time\":";
   writeNum(os, s.cycle_time, param_prec);
   if (!s.output_type.empty()) os << ",\"output\":\"" << jsonEscape(s.output_type) << "\"";
-  os << ",\"enforcement\":true}";
+  os << ",\"enforcement\":true,\"conservative\":" << (useConservativeOptions() ? "true" : "false")
+     << '}';
   if (s.has_sym_v) {
     os << ",\"vmax\":";
     writeDoubleArr(os, s.vmax, param_prec);
@@ -945,8 +946,10 @@ int main(int argc, char** argv) {
   {
     std::ofstream out(fs::path(out_dir) / "raw_summary.json");
     out << "{\n\"meta\":{" << "\"vegam_version\":\"" VEGAM_VERSION "\""
-        << ",\"engine\":\"C++17 native\"" << ",\"timestamp_utc\":\"" << ts_utc << "\""
-        << ",\"platform\":\"" << jsonEscape(platform_str) << "\"" << ",\"python_version\":\"C++17\""
+        << ",\"engine\":\"C++17 native\"" << ",\"preset\":\""
+        << (useConservativeOptions() ? "conservative" : "default") << "\""
+        << ",\"timestamp_utc\":\"" << ts_utc << "\"" << ",\"platform\":\""
+        << jsonEscape(platform_str) << "\"" << ",\"python_version\":\"C++17\""
         << ",\"workers\":" << num_threads << ",\"base_seed\":" << base_seed
         << ",\"total_cases\":" << tasks.size() << ",\"total_families\":" << selected.size()
         << ",\"elapsed_s\":";
