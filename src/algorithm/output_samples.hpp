@@ -13,17 +13,41 @@ namespace detail {
 // Reusable sample buffers for continuous-output limit enforcement.
 // Trajectory derivatives and per-component constraint ratios are evaluated in
 // cache-resident chunks so fresh solves avoid large allocations and page faults.
+// On subsequent enforcement iterations of the same grid (incremental = true),
+// intervals whose endpoint velocities (and accelerations for QuinticSpline) did
+// not change and were previously clean reuse their cached per-interval summary.
 class OutputSamples {
  public:
   void sample(const Parameterizer& traj, const Vector& gridpoints, const GeometricPath& path,
-              const LinearConstraintPtrs& constraints, const LimitEnforcementOptions& options);
+              const LinearConstraintPtrs& constraints, const LimitEnforcementOptions& options,
+              bool incremental = false);
 
-  void pathChanged() { m_segmentTurn.clear(); }
-  void beginSolve(std::size_t count) { m_physical.assign(count, std::nullopt); }
+  void pathChanged() {
+    m_segmentTurn.clear();
+    invalidateCache();
+  }
+  void beginSolve(std::size_t count) {
+    m_physical.assign(count, std::nullopt);
+    invalidateCache();
+  }
   void checkAvailability(std::size_t constraint, bool physical);
+  bool hasPhysical(std::size_t constraint) const {
+    return constraint < m_physical.size() ? m_physical[constraint].value_or(true) : true;
+  }
 
   Eigen::Index count() const { return m_count; }
   unsigned derivMask() const { return m_derivMask; }
+  bool isPartial() const { return m_isPartial; }
+  bool intervalSkipped(Eigen::Index k) const {
+    return m_intervalSkipped[static_cast<std::size_t>(k)] != 0;
+  }
+  value_type cachedMaxRatio(std::size_t c, Eigen::Index k) const {
+    return m_cachedMaxRatio[c][static_cast<std::size_t>(k)];
+  }
+  value_type cachedWorstPos(std::size_t c, Eigen::Index k) const {
+    return m_cachedWorstPos[c][static_cast<std::size_t>(k)];
+  }
+
   value_type position(Eigen::Index t) const { return m_s[static_cast<std::size_t>(t)]; }
   value_type time(Eigen::Index t) const { return m_timesScratch[static_cast<std::size_t>(t)]; }
   Eigen::Index interval(Eigen::Index t) const { return m_seg[static_cast<std::size_t>(t)]; }
@@ -45,10 +69,16 @@ class OutputSamples {
       const Parameterizer& traj, const LinearConstraintPtrs& constraints, value_type c1);
 
  private:
+  enum class ParamKind { Other, ConstAccel, QuinticSpline };
+
+  void invalidateCache() {
+    m_intervalCacheValid = false;
+    m_isPartial = false;
+  }
   void buildBaseSamples(const Parameterizer& traj, const Vector& gridpoints,
-                        const GeometricPath& path, int samplesPerSegment);
+                        const GeometricPath& path, int samplesPerSegment, bool useSkipMask);
   void findBreakpointKinks(const Parameterizer& traj, const Vector& gridpoints,
-                           const GeometricPath& path);
+                           const GeometricPath& path, bool useSkipMask);
   void addPieceFractions(const value_type* kinks, std::size_t numKinks, Eigen::Index firstPiece,
                          int M, int Mk);
   class PeakSearch;
@@ -75,6 +105,21 @@ class OutputSamples {
   std::vector<char> m_peakMiddle;
   std::vector<Eigen::Index> m_peakIntervals;
   Matrix m_batch;  // limit ratios of one constraint for one chunk
+
+  // Per-interval incremental check cache.
+  bool m_intervalCacheValid = false;
+  bool m_isPartial = false;
+  ParamKind m_cachedKind = ParamKind::Other;
+  Eigen::Index m_cachedN = 0;
+  std::size_t m_cachedNc = 0;
+  int m_cachedSamplesPerSeg = 0;
+  value_type m_cachedTol = 0;
+  Vector m_cachedVs, m_cachedAs;
+  std::vector<int> m_cachedMk;
+  std::vector<char> m_intervalClean;
+  std::vector<char> m_intervalSkipped;
+  std::vector<std::vector<value_type>> m_cachedMaxRatio;
+  std::vector<std::vector<value_type>> m_cachedWorstPos;
 };
 
 }  // namespace detail

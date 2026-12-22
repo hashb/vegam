@@ -53,14 +53,17 @@ value_type detail::AlgorithmCore::slowDownToLimits(value_type largest) {
   return reached;
 }
 
-ParameterizerPtr detail::AlgorithmCore::sampleOutput() {
+ParameterizerPtr detail::AlgorithmCore::sampleOutput(bool incremental) {
   auto trajectory = makeParameterizer();
-  m_samples->sample(*trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement);
+  m_samples->sample(*trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement,
+                    incremental);
   return trajectory;
 }
 
 value_type detail::AlgorithmCore::requiredStretch(const Parameterizer& trajectory,
                                                   value_type largest, value_type* reached) {
+  if (m_samples->isPartial())
+    m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement, false);
   const detail::OutputSamples& samples = *m_samples;
   const std::size_t nsamples = static_cast<std::size_t>(samples.count());
   std::vector<std::pair<std::size_t, std::size_t>> violations;
@@ -242,28 +245,40 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
     bool checkable = true;
     // Worst sample of each interval among those that tighten the limit.
     worst.assign(static_cast<std::size_t>(N), -1);
-    for (Eigen::Index t = 0; t < nsamples; ++t) {
-      const value_type r = samples.ratio(c, t);
-      if (std::isnan(r)) return r;
-      if (r < 0) {
-        checkModelRows(trajectory, c, max_ratio);
-        checkable = false;
-        break;
+    if (!samples.hasPhysical(c)) {
+      checkModelRows(trajectory, c, max_ratio);
+      checkable = false;
+    } else {
+      for (Eigen::Index t = 0; t < nsamples; ++t) {
+        const value_type r = samples.ratio(c, t);
+        if (std::isnan(r)) return r;
+        if (r < 0) {
+          checkModelRows(trajectory, c, max_ratio);
+          checkable = false;
+          break;
+        }
+        noteLimitRatio(c, samples.position(t), r, max_ratio);
+        if (r > 1 + tol) {
+          const Eigen::Index k = samples.interval(t);
+          const value_type frac = samples.fraction(t);
+          const char level = r > detail::kSignificantViolation ? detail::kViolatedSignificantly
+                                                               : detail::kViolated;
+          m_violatedIntervals[k] = std::max(m_violatedIntervals[k], level);
+          if (frac < kNearIntervalEnd && k > 0)
+            m_violatedIntervals[k - 1] = std::max(m_violatedIntervals[k - 1], level);
+          if (frac > 1 - kNearIntervalEnd && k + 1 < N)
+            m_violatedIntervals[k + 1] = std::max(m_violatedIntervals[k + 1], level);
+          if (tighten) {
+            if (handleViolation(c, k, frac, r)) continue;
+            if (worst[k] < 0 || r > samples.ratio(c, worst[k])) worst[k] = t;
+          }
+        }
       }
-      noteLimitRatio(c, samples.position(t), r, max_ratio);
-      if (r > 1 + tol) {
-        const Eigen::Index k = samples.interval(t);
-        const value_type frac = samples.fraction(t);
-        const char level =
-            r > detail::kSignificantViolation ? detail::kViolatedSignificantly : detail::kViolated;
-        m_violatedIntervals[k] = std::max(m_violatedIntervals[k], level);
-        if (frac < kNearIntervalEnd && k > 0)
-          m_violatedIntervals[k - 1] = std::max(m_violatedIntervals[k - 1], level);
-        if (frac > 1 - kNearIntervalEnd && k + 1 < N)
-          m_violatedIntervals[k + 1] = std::max(m_violatedIntervals[k + 1], level);
-        if (tighten) {
-          if (handleViolation(c, k, frac, r)) continue;
-          if (worst[k] < 0 || r > samples.ratio(c, worst[k])) worst[k] = t;
+      if (checkable && samples.isPartial()) {
+        for (Eigen::Index k = 0; k < N; ++k) {
+          if (!samples.intervalSkipped(k)) continue;
+          const value_type r = samples.cachedMaxRatio(c, k);
+          if (r >= 0) noteLimitRatio(c, samples.cachedWorstPos(c, k), r, max_ratio);
         }
       }
     }

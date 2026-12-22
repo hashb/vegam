@@ -201,7 +201,7 @@ class AlgorithmCore {
   virtual int requiredPathContinuity() const { return 1; }
 
   void stretchTime(value_type c);
-  ParameterizerPtr sampleOutput();
+  ParameterizerPtr sampleOutput(bool incremental = false);
   ReturnCode applyTargetDuration();
   value_type requestedDuration(value_type optimal) const;
   bool pathIsStationary() const;
