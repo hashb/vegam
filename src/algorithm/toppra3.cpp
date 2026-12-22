@@ -401,6 +401,7 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   if (!m_jointJerkConstraints.empty()) {
     m_jlo.setConstant(N, dof, -infty);
     m_jhi.setConstant(N, dof, infty);
+    Vector lo0(dof), hi0(dof), lom(dof), him(dof), lo1(dof), hi1(dof);
     for (Eigen::Index k = 0; k < N; ++k) {
       for (std::size_t c : m_jointJerkConstraints) {
         const auto& jc = static_cast<const constraint::JointJerk&>(*m_constraints[c]);
@@ -414,18 +415,19 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
             m_jhi(k, j) = std::min(m_jhi(k, j), tHi);
           }
         };
-        if (const auto loOpt = jc.lowerLimit()) {
-          tightenBound(*loOpt, *jc.upperLimit());
+        if (!jc.isPositionDependent()) {
+          jc.limitsInto(m_data.gridpoints[k], lo0, hi0);
+          tightenBound(lo0, hi0);
         } else {
           const value_type s0 = m_data.gridpoints[k];
           const value_type s1 = m_data.gridpoints[k + 1];
           const value_type sm = 0.5 * (s0 + s1);
-          const auto b0 = jc.limitsAt(s0);
-          const auto bm = jc.limitsAt(sm);
-          const auto b1 = jc.limitsAt(s1);
-          const Vector lo = b0.first.cwiseMax(bm.first).cwiseMax(b1.first);
-          const Vector hi = b0.second.cwiseMin(bm.second).cwiseMin(b1.second);
-          tightenBound(lo, hi);
+          jc.limitsInto(s0, lo0, hi0);
+          jc.limitsInto(sm, lom, him);
+          jc.limitsInto(s1, lo1, hi1);
+          lo0 = lo0.cwiseMax(lom).cwiseMax(lo1);
+          hi0 = hi0.cwiseMin(him).cwiseMin(hi1);
+          tightenBound(lo0, hi0);
         }
       }
       if ((m_jlo.row(k).array() > m_jhi.row(k).array()).any()) {

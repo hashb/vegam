@@ -97,7 +97,7 @@ Vector JointTorqueRate::torqueRate(const Vector& q, const Vector& qd, const Vect
 std::ostream& JointTorqueRate::print(std::ostream& os) const {
   os << "JointTorqueRate\n";
   LinearConstraint::print(os);
-  if (m_limitFn)
+  if (hasVaryingLimits())
     os << "    Path-dependent torque rate limits (dof = " << m_count << ")\n";
   else
     os << "    Lower torque rate limit: " << m_lower.transpose() << "\n"

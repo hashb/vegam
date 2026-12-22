@@ -20,7 +20,7 @@ std::ostream& ToolVelocity::print(std::ostream& os) const {
   os << "ToolVelocity\n";
   LinearConstraint::print(os);
   printToolAxes(os, m_axes);
-  if (m_limitFn) return os << "    Path-dependent component limits\n";
+  if (hasVaryingLimits()) return os << "    Path-dependent component limits\n";
   return os << "    Lower velocity limit: " << m_lower.transpose() << "\n"
             << "    Upper velocity limit: " << m_upper.transpose() << "\n";
 }
@@ -36,10 +36,15 @@ void ToolVelocity::computeParamsImpl(const GeometricPath& path, const Vector& gr
   const detail::PathDerivativeCache& pathData = detail::activePathDerivatives(local);
   const Vectors& qs = pathData.eval(0);
   const Vectors& dqs = pathData.eval(1);
+  Vector lo, hi;
+  if (hasVaryingLimits()) {
+    lo.resize(m_count);
+    hi.resize(m_count);
+  }
   for (std::size_t i = 0; i < qs.size(); ++i) {
     const Vector v = toolVelocity(qs[i], dqs[i]);
-    if (m_limitFn) {
-      const auto [lo, hi] = limitsAt(gridpoints[i]);
+    if (hasVaryingLimits()) {
+      limitsInto(gridpoints[i], lo, hi);
       xbound[i] = velocityBound(v, lo, hi);
     } else {
       xbound[i] = velocityBound(v, m_lower, m_upper);

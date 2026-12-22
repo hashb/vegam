@@ -81,9 +81,27 @@ Limits Limits::symmetric(const Eigen::Ref<const Matrix>& limit) {
   return Limits(-upper, upper);
 }
 
+const Vector& Limits::lower() const {
+  static const Vector kEmpty;
+  return varies() ? kEmpty : m_lower;
+}
+
+const Vector& Limits::upper() const {
+  static const Vector kEmpty;
+  return varies() ? kEmpty : m_upper;
+}
+
 Limits Limits::scaled(ScalarLimitFn scaleFn) const {
   if (varies()) throw std::invalid_argument("Limits: only constant limits can be scaled.");
-  return Limits(m_size, scaledLimits(m_lower, m_upper, std::move(scaleFn)));
+  if (m_lower.size() == 0 || m_lower.size() != m_upper.size())
+    throw std::invalid_argument(
+        "scaledLimits: lower and upper limits must be non-empty and of equal size.");
+  checkOrderedLimits(m_lower, m_upper, m_lower.size(), "scaled");
+  if (!scaleFn) throw std::invalid_argument("scaledLimits: scale function must not be null.");
+  Limits out(m_lower, m_upper);
+  out.m_scaleFn = scaleFn;
+  out.m_limitFn = scaledLimits(m_lower, m_upper, std::move(scaleFn));
+  return out;
 }
 
 }  // namespace constraint

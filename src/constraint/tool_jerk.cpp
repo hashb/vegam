@@ -19,7 +19,7 @@ std::ostream& ToolJerk::print(std::ostream& os) const {
   os << "ToolJerk\n";
   LinearConstraint::print(os);
   printToolAxes(os, m_axes);
-  if (m_limitFn) return os << "    Path-dependent component limits\n";
+  if (hasVaryingLimits()) return os << "    Path-dependent component limits\n";
   return os << "    Lower jerk limit: " << m_lower.transpose() << "\n"
             << "    Upper jerk limit: " << m_upper.transpose() << "\n";
 }

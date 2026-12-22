@@ -1692,3 +1692,87 @@ TEST(Constraints, JointJerkSupportsZeroBoundsSubclassesAndScaledOverloads) {
   EXPECT_TRUE(!jtr1.lowerLimit().has_value() && jtr1.limitsAt(0.5).second == 0.5 * lim);
   EXPECT_TRUE(!jtr2.lowerLimit().has_value() && jtr2.limitsAt(0.5).second == 0.5 * lim);
 }
+
+TEST(Constraints, DirectScaledLimitsMatchCallbackOnEdgeCases) {
+  // Asymmetric bounds including infinite, zero, and zero-excluding components.
+  Vector lo(4), hi(4);
+  lo << -4.0, -infty, 0.0, 2.0;
+  hi << 8.0, 5.0, 0.0, 6.0;
+  auto scaleFn = [](value_type s) {
+    if (s < 0.25) return value_type(0.0);
+    if (s < 0.5) return std::numeric_limits<value_type>::denorm_min();
+    return 0.5 + s;
+  };
+  const constraint::Limits direct = constraint::Limits(lo, hi).scaled(scaleFn);
+  EXPECT_TRUE(direct.varies());
+  EXPECT_TRUE(direct.isScaled());
+  EXPECT_EQ(direct.lower().size(), 0);
+  EXPECT_EQ(direct.upper().size(), 0);
+  EXPECT_EQ(direct.baseLower(), lo);
+  EXPECT_EQ(direct.baseUpper(), hi);
+
+  // Compare direct scaled path against a general BoundsLimitFn callback.
+  const constraint::Limits general(4, constraint::scaledLimits(lo, hi, scaleFn));
+  const constraint::JointVelocity vDirect(direct);
+  const constraint::JointVelocity vGeneral(general);
+
+  Vector s(5);
+  s << 0.1, 0.3, 0.5, 0.75, 1.0;
+  Matrix q = Matrix::Zero(4, 5), qd(4, 5), qdd = Matrix::Zero(4, 5), qddd = Matrix::Zero(4, 5);
+  qd.col(0) << 0.0, -10.0, 0.0, 0.0;
+  qd.col(1) << 1.0, -2.0, 1.0, 3.0;
+  qd.col(2) << 4.0, -100.0, 0.0, 3.0;
+  qd.col(3) << -5.0, 6.25, 0.0, 5.0;
+  qd.col(4) << 12.0, 7.5, 0.0, 1.5;
+
+  Matrix rDirect, rGeneral;
+  vDirect.limitRatios(s, q, qd, qdd, qddd, rDirect);
+  vGeneral.limitRatios(s, q, qd, qdd, qddd, rGeneral);
+  ASSERT_EQ(rDirect.rows(), rGeneral.rows());
+  ASSERT_EQ(rDirect.cols(), rGeneral.cols());
+  for (Eigen::Index i = 0; i < rDirect.cols(); ++i) {
+    for (Eigen::Index j = 0; j < rDirect.rows(); ++j) {
+      if (std::isinf(rGeneral(j, i)))
+        EXPECT_TRUE(std::isinf(rDirect(j, i))) << "at (" << j << ", " << i << ")";
+      else
+        EXPECT_NEAR(rDirect(j, i), rGeneral(j, i), 1e-12) << "at (" << j << ", " << i << ")";
+    }
+  }
+
+  // Also test the fast reciprocal path (bounds containing zero) with infinite + zero bounds.
+  Vector lo2(3), hi2(3);
+  lo2 << -4.0, -infty, 0.0;
+  hi2 << 8.0, 5.0, 6.0;
+  const constraint::JointAcceleration aDirect(constraint::Limits(lo2, hi2).scaled(scaleFn));
+  const constraint::JointAcceleration aGeneral(
+      constraint::Limits(3, constraint::scaledLimits(lo2, hi2, scaleFn)));
+  Matrix q2 = Matrix::Zero(3, 5), qdd2(3, 5);
+  qdd2.col(0) << 0.0, -10.0, 0.0;
+  qdd2.col(1) << 1.0, -2.0, 1.0;
+  qdd2.col(2) << 4.0, -100.0, -1.0;
+  qdd2.col(3) << -5.0, 6.25, 3.0;
+  qdd2.col(4) << 12.0, 7.5, 0.0;
+  aDirect.limitRatios(s, q2, q2, qdd2, q2, rDirect);
+  aGeneral.limitRatios(s, q2, q2, qdd2, q2, rGeneral);
+  for (Eigen::Index i = 0; i < rDirect.cols(); ++i) {
+    for (Eigen::Index j = 0; j < rDirect.rows(); ++j) {
+      if (std::isinf(rGeneral(j, i)))
+        EXPECT_TRUE(std::isinf(rDirect(j, i))) << "at (" << j << ", " << i << ")";
+      else
+        EXPECT_NEAR(rDirect(j, i), rGeneral(j, i), 1e-12) << "at (" << j << ", " << i << ")";
+    }
+  }
+
+  // limitsInto matches limitsAt and rejects mismatched output buffer sizes.
+  Vector outLo(4), outHi(4);
+  for (Eigen::Index i = 0; i < s.size(); ++i) {
+    vDirect.limitsInto(s[i], outLo, outHi);
+    const auto expected = vDirect.limitsAt(s[i]);
+    EXPECT_EQ(outLo, expected.first);
+    EXPECT_EQ(outHi, expected.second);
+  }
+  Vector wrongLo, wrongHi(3);
+  EXPECT_THROW(vDirect.limitsInto(0.0, wrongLo, outHi), std::invalid_argument);
+  EXPECT_THROW(vDirect.limitsInto(0.0, outLo, wrongHi), std::invalid_argument);
+  EXPECT_THROW(vGeneral.limitsInto(0.0, wrongLo, wrongHi), std::invalid_argument);
+}

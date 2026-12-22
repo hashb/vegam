@@ -13,7 +13,8 @@ JointJerk::JointJerk(const Limits& limits)
 std::ostream& JointJerk::print(std::ostream& os) const {
   os << "JointJerk\n";
   LinearConstraint::print(os);
-  if (m_limitFn) return os << "    Path-position-dependent jerk limits (dof = " << m_count << ")\n";
+  if (hasVaryingLimits())
+    return os << "    Path-position-dependent jerk limits (dof = " << m_count << ")\n";
   return os << "    Lower jerk limit: " << m_lower.transpose() << "\n"
             << "    Upper jerk limit: " << m_upper.transpose() << "\n";
 }
@@ -52,8 +53,9 @@ void JointJerk::computeThirdOrderParams(value_type s, const Vector&, const Vecto
                                         const Vector& ddq, const Vector& dddq, Vector& Fa,
                                         Vector& Fb, Vector& Fc, Vector& Fe, Vector& Fd,
                                         Vector& G) const {
-  if (!m_limitFn) return jerkRows(dq, ddq, dddq, m_lower, m_upper, Fa, Fb, Fc, Fe, Fd, G);
-  const auto [lo, hi] = limitsAt(s);
+  if (!hasVaryingLimits()) return jerkRows(dq, ddq, dddq, m_lower, m_upper, Fa, Fb, Fc, Fe, Fd, G);
+  Vector lo(m_count), hi(m_count);
+  limitsInto(s, lo, hi);
   jerkRows(dq, ddq, dddq, lo, hi, Fa, Fb, Fc, Fe, Fd, G);
 }
 
