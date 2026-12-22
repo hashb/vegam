@@ -55,15 +55,21 @@ value_type detail::AlgorithmCore::slowDownToLimits(value_type largest) {
 
 ParameterizerPtr detail::AlgorithmCore::sampleOutput(bool incremental) {
   auto trajectory = makeParameterizer();
+  const bool anyStatic =
+      std::any_of(m_hasStaticPart.begin(), m_hasStaticPart.end(), [](char s) { return s != 0; });
   m_samples->sample(*trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement,
-                    incremental);
+                    incremental, !(anyStatic || m_anyStageExcludesRest));
   return trajectory;
 }
 
 value_type detail::AlgorithmCore::requiredStretch(const Parameterizer& trajectory,
                                                   value_type largest, value_type* reached) {
-  if (m_samples->isPartial())
-    m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement, false);
+  if (m_samples->isPartial()) {
+    const bool anyStatic =
+        std::any_of(m_hasStaticPart.begin(), m_hasStaticPart.end(), [](char s) { return s != 0; });
+    m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement, false,
+                      !(anyStatic || m_anyStageExcludesRest));
+  }
   const detail::OutputSamples& samples = *m_samples;
   const std::size_t nsamples = static_cast<std::size_t>(samples.count());
   std::vector<std::pair<std::size_t, std::size_t>> violations;

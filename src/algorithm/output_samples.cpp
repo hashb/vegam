@@ -14,6 +14,8 @@
 #include <stdexcept>
 #include <typeinfo>
 #include <vegam/constraint/componentwise.hpp>
+#include <vegam/constraint/joint_acceleration.hpp>
+#include <vegam/constraint/joint_velocity.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer.hpp>
 #include <vegam/parameterizer/const_accel.hpp>
@@ -26,6 +28,12 @@ namespace {
 constexpr value_type kSamplesPerTurn = 64;
 constexpr std::size_t kChunkSize = 512;
 constexpr std::size_t kLargeChunkSize = 65536;
+// Overshoot safety multiplier above max(a, b, c) for concave-down coarse triples.
+// (An exact parabola through 3 uniform points overshoots by at most 1/8 * (max - min).)
+constexpr value_type kAdaptiveOvershootShare = 0.5;
+// Signed ratio swing above which a 3-point coarse check cannot rule out a degree-4 S-curve
+// inflection peak near the limit (e.g. clamped-end deceleration intervals) and must refine.
+constexpr value_type kAdaptiveLargeSwing = 0.35;
 
 // Stream built-in componentwise constraints (constant or C++ scale points) in L2-resident chunks;
 // give custom or callback-backed constraints large batches to avoid repeated Python round-trips.
@@ -133,9 +141,10 @@ void OutputSamples::addPieceFractions(const value_type* kinks, std::size_t numKi
 
 void OutputSamples::buildBaseSamples(const Parameterizer& traj, const Vector& gridpoints,
                                      const GeometricPath& path, int samplesPerSegment,
-                                     bool useSkipMask) {
+                                     bool useSkipMask, int coarseDivisions) {
   const Vector& times = traj.times();
   const Eigen::Index N = gridpoints.size() - 1;
+  const std::size_t uN = static_cast<std::size_t>(N);
   const int M = std::max(1, samplesPerSegment);
   const value_type mean_dt = times[N] / (N * M);
   findBreakpointKinks(traj, gridpoints, path, useSkipMask);
@@ -146,8 +155,13 @@ void OutputSamples::buildBaseSamples(const Parameterizer& traj, const Vector& gr
   tv.clear();
   frac.clear();
   seg.clear();
+  m_intervalCoarse.assign(uN, 0);
+  m_needsRefine.assign(uN, 0);
+  m_anyNeedsRefine = false;
   if (!useSkipMask) {
-    const std::size_t hint = static_cast<std::size_t>(2 * N * (M + 1));
+    const std::size_t perSeg =
+        static_cast<std::size_t>(coarseDivisions > 0 ? coarseDivisions : M) + 1;
+    const std::size_t hint = static_cast<std::size_t>(N) * perSeg + static_cast<std::size_t>(N);
     tv.reserve(hint);
     frac.reserve(hint);
     seg.reserve(hint);
@@ -162,13 +176,18 @@ void OutputSamples::buildBaseSamples(const Parameterizer& traj, const Vector& gr
     const int Mk =
         std::max<int>(M, static_cast<int>(std::min<value_type>(64.0 * M, std::ceil(dt / mean_dt))));
     m_cachedMk[uk] = Mk;
+    const bool hasKink = kinkPos < nKinks && m_kinkOwner[kinkPos] == k;
     const std::size_t first = frac.size();
+    const bool useCoarse =
+        coarseDivisions > 0 && !hasKink && Mk >= 2 * coarseDivisions && Mk <= 2 * M;
+    const int divisions = useCoarse ? coarseDivisions : Mk;
+    if (useCoarse) m_intervalCoarse[uk] = 1;
     // Sample one-sided limits at interval ends to catch derivative jumps at gridpoints.
-    for (int j = 0; j <= Mk; ++j)
-      frac.push_back(j == 0   ? detail::kOneSidedOffset
-                     : j < Mk ? value_type(j) / Mk
-                              : 1 - detail::kOneSidedOffset);
-    if (kinkPos < nKinks && m_kinkOwner[kinkPos] == k) {
+    for (int j = 0; j <= divisions; ++j)
+      frac.push_back(j == 0          ? detail::kOneSidedOffset
+                     : j < divisions ? value_type(j) / divisions
+                                     : 1 - detail::kOneSidedOffset);
+    if (hasKink) {
       std::size_t kinkEnd = kinkPos + 1;
       while (kinkEnd < nKinks && m_kinkOwner[kinkEnd] == k) ++kinkEnd;
       addPieceFractions(m_kinkFractions.data() + kinkPos, kinkEnd - kinkPos,
@@ -186,14 +205,37 @@ void OutputSamples::buildBaseSamples(const Parameterizer& traj, const Vector& gr
   }
 }
 
+void OutputSamples::buildRefinedSamples(const Parameterizer& traj, Eigen::Index N) {
+  const Vector& times = traj.times();
+  std::vector<value_type>& tv = m_timesScratch;
+  std::vector<value_type>& frac = m_frac;
+  std::vector<Eigen::Index>& seg = m_seg;
+  for (Eigen::Index k = 0; k < N; ++k) {
+    const std::size_t uk = static_cast<std::size_t>(k);
+    if (!m_needsRefine[uk]) continue;
+    const value_type t0 = times[k];
+    const value_type dt = times[k + 1] - t0;
+    const int Mk = m_cachedMk[uk];
+    for (int j = 0; j <= Mk; ++j) {
+      const value_type f = j == 0   ? detail::kOneSidedOffset
+                           : j < Mk ? value_type(j) / Mk
+                                    : 1 - detail::kOneSidedOffset;
+      frac.push_back(f);
+      tv.push_back(t0 + dt * f);
+      seg.push_back(k);
+    }
+  }
+}
+
 // Fits a parabola through three consecutive smooth samples per bounded
 // quantity and queues its vertex when the predicted peak exceeds 1.
 class OutputSamples::PeakSearch {
  public:
   PeakSearch(const std::vector<Eigen::Index>& seg, const std::vector<value_type>& frac,
-             const Vector& gridTimes, value_type tol, std::vector<value_type>& share,
-             std::vector<char>& middle, std::vector<value_type>& timesOut,
-             std::vector<value_type>& fractionsOut, std::vector<Eigen::Index>& intervalsOut)
+             const Vector& gridTimes, value_type tol, std::size_t begin, std::size_t end,
+             std::vector<value_type>& share, std::vector<char>& middle,
+             std::vector<value_type>& timesOut, std::vector<value_type>& fractionsOut,
+             std::vector<Eigen::Index>& intervalsOut, const std::vector<char>* skipCoarse)
       : times(timesOut),
         fractions(fractionsOut),
         intervals(intervalsOut),
@@ -201,44 +243,50 @@ class OutputSamples::PeakSearch {
         m_frac(frac),
         m_times(gridTimes),
         m_tol(tol),
-        m_n0(frac.size()),
+        m_begin(begin),
+        m_end(end),
         m_share(share),
         m_middle(middle) {
     // Upper bound on a parabola's overshoot above max(a, b, c) as a fraction of
     // (max - min): 1/8 for uniform spacing (padded to 1/7 for safety), 1/3 when
     // adjacent step ratio h1/h0 is in [0.5, 2]. Used to skip triples far below 1.
-    const std::size_t n0 = m_n0;
-    m_share.assign(n0, -1);
-    m_middle.assign(n0, 0);
+    const std::size_t len = end > begin ? end - begin : 0;
+    m_share.assign(len, -1);
+    m_middle.assign(len, 0);
     times.clear();
     fractions.clear();
     intervals.clear();
     auto spacing = [&](std::size_t t) {
-      return t >= 1 && t < n0 && seg[t - 1] == seg[t] && frac[t] - frac[t - 1] >= 1e-7
+      return t > begin && t < end && seg[t - 1] == seg[t] && frac[t] - frac[t - 1] >= 1e-7
                  ? frac[t] - frac[t - 1]
                  : 0.0;
     };
-    for (std::size_t t = 1; t + 1 < n0; ++t) {
+    for (std::size_t t = begin + 1; t + 1 < end; ++t) {
+      if (skipCoarse && (*skipCoarse)[static_cast<std::size_t>(seg[t])]) continue;
       const value_type h0 = spacing(t), h1 = spacing(t + 1);
       if (h0 == 0 || h1 == 0) continue;
       const value_type ratio = h1 / h0;
       const bool equal = std::abs(ratio - 1) <= 1e-6;
-      m_share[t] = equal ? 1.0 / 7 : ratio <= 2 && ratio >= 0.5 ? 1.0 / 3 : infty;
-      m_middle[t] = equal && spacing(t - 1) > 0 && spacing(t + 2) > 0;
+      m_share[t - begin] = equal ? 1.0 / 7 : ratio <= 2 && ratio >= 0.5 ? 1.0 / 3 : infty;
+      m_middle[t - begin] = equal && spacing(t - 1) > 0 && spacing(t + 2) > 0;
     }
   }
 
-  bool mayPeak(std::size_t t, value_type largest) const { return largest * (1 + m_share[t]) > 1; }
+  bool mayPeak(std::size_t t, value_type largest) const {
+    return largest * (1 + m_share[t - m_begin]) > 1;
+  }
 
   void find(std::size_t t, const value_type* rm, const value_type* r0, const value_type* rp,
             std::size_t nk) {
-    const value_type shareT = m_share[t];
+    const std::size_t rel = t - m_begin;
+    const value_type shareT = m_share[rel];
     const value_type tol = m_tol;
-    const value_type least = m_middle[t] ? 1 / (1 + shareT) : -infty;
+    const value_type least = m_middle[rel] ? 1 / (1 + shareT) : -infty;
     const value_type fracT = m_frac[t];
     const value_type h0 = fracT - m_frac[t - 1], h1 = m_frac[t + 1] - fracT;
     const value_type invSumH = 1.0 / (h0 + h1);
-    const bool first = t < 2 || m_share[t - 1] < 0, last = t + 2 >= m_n0 || m_share[t + 1] < 0;
+    const bool first = rel < 2 || m_share[rel - 1] < 0;
+    const bool last = t + 2 >= m_end || m_share[rel + 1] < 0;
     const value_type loX = first ? -h0 : -0.5 * h0;
     const value_type hiX = last ? h1 : 0.5 * h1;
     const value_type peakFloor = 1 + 0.5 * tol;
@@ -276,7 +324,8 @@ class OutputSamples::PeakSearch {
   const std::vector<value_type>& m_frac;
   const Vector& m_times;
   value_type m_tol;
-  std::size_t m_n0;
+  std::size_t m_begin;
+  std::size_t m_end;
   std::vector<value_type>& m_share;
   std::vector<char>& m_middle;
 };
@@ -291,7 +340,8 @@ void OutputSamples::checkAvailability(std::size_t constraint, bool physical) {
 
 void OutputSamples::evaluateChunk(const Parameterizer& traj,
                                   const LinearConstraintPtrs& constraints, std::size_t first,
-                                  std::size_t count, PeakSearch* peaks) {
+                                  std::size_t count, PeakSearch* peaks, bool checkCoarseRefine,
+                                  value_type tol) {
   if (count == 0) return;
   const Eigen::Index eCount = static_cast<Eigen::Index>(count);
   reserveChunk(eCount, traj.configSize(), traj.dof());
@@ -305,6 +355,7 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj,
                                 qddSlice, qdddSlice, m_posScratch);
   std::copy_n(m_posScratch.s.data(), eCount, m_s.data() + first);
 
+  const value_type refineLimit = 1 + 0.5 * tol;
   const std::size_t nc = constraints.size();
   for (std::size_t c = 0; c < nc; ++c) {
     std::vector<value_type>& r = m_ratio[c];
@@ -315,6 +366,16 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj,
       continue;
     }
     const std::size_t nr = static_cast<std::size_t>(batch.rows());
+    const Matrix* signedVals = nullptr;
+    if (checkCoarseRefine) {
+      if ((m_derivMask & LinearConstraint::kNeedQd) &&
+          dynamic_cast<const constraint::JointVelocity*>(constraints[c].get()) != nullptr)
+        signedVals = &m_chunkQd;
+      else if ((m_derivMask & LinearConstraint::kNeedQdd) &&
+               dynamic_cast<const constraint::JointAcceleration*>(constraints[c].get()) != nullptr)
+        signedVals = &m_chunkQdd;
+      if (signedVals && static_cast<std::size_t>(signedVals->rows()) != nr) signedVals = nullptr;
+    }
     bool anyNeg = false;
     for (std::size_t col = 0; col < count; ++col) {
       const std::size_t t = first + col;
@@ -330,11 +391,61 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj,
       }
       if (std::isnan(sum)) v = sum;
       r[t] = v;
-      // Chunks for base samples are interval-aligned, so any same-interval triple
-      // (t-2, t-1, t) lies completely inside this chunk (col >= 2).
-      if (peaks && col >= 2 && peaks->mayPeak(t - 1, std::max({r[t - 2], r[t - 1], v})))
-        peaks->find(t - 1, batch.col(static_cast<Eigen::Index>(col - 2)).data(),
-                    batch.col(static_cast<Eigen::Index>(col - 1)).data(), each, nr);
+      // Chunks for base and refined samples are interval-aligned, so any same-interval
+      // triple (t-2, t-1, t) lies completely inside this chunk (col >= 2).
+      if (col >= 2) {
+        const Eigen::Index segId = m_seg[t];
+        const std::size_t uSeg = static_cast<std::size_t>(segId);
+        if (checkCoarseRefine && m_intervalCoarse[uSeg] && !m_needsRefine[uSeg] &&
+            m_seg[t - 2] == segId) {
+          // Refine a coarse interval if any component exceeds refineLimit, is nonfinite,
+          // reverses sign or swings widely enough for a degree-4 inflection near the limit,
+          // or is concave away from zero (2*b > a + c) with overshoot plausibly above limit.
+          const value_type rMax3 = std::max({r[t - 2], r[t - 1], v});
+          if (!(rMax3 * (1 + 2 * kAdaptiveOvershootShare) <= refineLimit)) {
+            if (!signedVals) {
+              m_needsRefine[uSeg] = 1;
+              m_anyNeedsRefine = true;
+            } else {
+              const value_type* rm = batch.col(static_cast<Eigen::Index>(col - 2)).data();
+              const value_type* r0 = batch.col(static_cast<Eigen::Index>(col - 1)).data();
+              const value_type* vm = signedVals->col(static_cast<Eigen::Index>(col - 2)).data();
+              const value_type* v0 = signedVals->col(static_cast<Eigen::Index>(col - 1)).data();
+              const value_type* vc = signedVals->col(static_cast<Eigen::Index>(col)).data();
+              for (std::size_t k = 0; k < nr; ++k) {
+                const value_type a = rm[k], b = r0[k], cv = each[k];
+                if (!std::isfinite(a + b + cv)) {
+                  m_needsRefine[uSeg] = 1;
+                  m_anyNeedsRefine = true;
+                  break;
+                }
+                const value_type top = std::max({a, b, cv});
+                if (top > refineLimit) {
+                  m_needsRefine[uSeg] = 1;
+                  m_anyNeedsRefine = true;
+                  break;
+                }
+                const value_type sa = vm[k] < 0 ? -a : a;
+                const value_type sb = v0[k] < 0 ? -b : b;
+                const value_type sc = vc[k] < 0 ? -cv : cv;
+                const value_type sHi = std::max({sa, sb, sc});
+                const value_type sLo = std::min({sa, sb, sc});
+                const value_type sSpan = sHi - sLo;
+                const bool signFlip = sLo < 0 && sHi > 0;
+                if ((signFlip || sSpan > kAdaptiveLargeSwing || 2 * b > a + cv) &&
+                    top + kAdaptiveOvershootShare * sSpan > refineLimit) {
+                  m_needsRefine[uSeg] = 1;
+                  m_anyNeedsRefine = true;
+                  break;
+                }
+              }
+            }
+          }
+        } else if (peaks && peaks->mayPeak(t - 1, std::max({r[t - 2], r[t - 1], v}))) {
+          peaks->find(t - 1, batch.col(static_cast<Eigen::Index>(col - 2)).data(),
+                      batch.col(static_cast<Eigen::Index>(col - 1)).data(), each, nr);
+        }
+      }
     }
     const bool physical = anyNeg ? hasPhysicalRatios(batch, eCount) : true;
     checkAvailability(c, physical);
@@ -346,7 +457,8 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj,
 
 void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
                            const GeometricPath& path, const LinearConstraintPtrs& constraints,
-                           const LimitEnforcementOptions& options, bool incremental) {
+                           const LimitEnforcementOptions& options, bool incremental,
+                           bool allowAdaptive) {
   unsigned mask = 0;
   for (const LinearConstraintPtr& c : constraints)
     mask |= c->requiredDerivatives() & LinearConstraint::kNeedAllDerivatives;
@@ -366,12 +478,38 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
     spline = static_cast<const parameterizer::QuinticSpline*>(&traj);
   }
 
+  const auto* pp = typeid(path) == typeid(PiecewisePolyPath)
+                       ? static_cast<const PiecewisePolyPath*>(&path)
+                       : nullptr;
+  const bool cubicPolyPath = pp != nullptr && pp->degree() <= 3;
+  const bool anyPositionDependent =
+      std::any_of(constraints.begin(), constraints.end(),
+                  [](const LinearConstraintPtr& c) { return c->isPositionDependent(); });
+  const bool allJointKinematics =
+      std::all_of(constraints.begin(), constraints.end(), [](const LinearConstraintPtr& c) {
+        return dynamic_cast<const constraint::JointVelocity*>(c.get()) != nullptr ||
+               dynamic_cast<const constraint::JointAcceleration*>(c.get()) != nullptr;
+      });
+
+  // Use coarse-to-fine adaptive sampling only on ConstAccel over cubic (degree <= 3)
+  // PiecewisePolyPath with constant joint velocity/acceleration limits and no static or
+  // rest-excluding terms. Nonlinear constraints, higher-degree or custom paths,
+  // position-dependent limits, and conservative modes stay at full Mk everywhere.
+  const bool conservativeMode = options.samples_per_segment > 16 || options.tolerance < 5e-4;
+  const int coarseDivisions =
+      (allowAdaptive && !conservativeMode && !anyPositionDependent && cubicPolyPath &&
+       allJointKinematics && kind == ParamKind::ConstAccel && N >= 40)
+          ? 2
+          : 0;
+
   const Vector& vs = traj.pathVelocities();
   const Vector* as = spline ? &spline->pathAccelerations() : nullptr;
   const bool canReuse = incremental && m_intervalCacheValid && kind != ParamKind::Other &&
                         kind == m_cachedKind && N == m_cachedN && nc == m_cachedNc &&
-                        M == m_cachedSamplesPerSeg && options.tolerance == m_cachedTol &&
-                        vs.size() == N + 1 && m_cachedVs.size() == N + 1 &&
+                        M == m_cachedSamplesPerSeg && coarseDivisions == m_cachedCoarseDivisions &&
+                        anyPositionDependent == m_cachedPositionDependent &&
+                        options.tolerance == m_cachedTol && vs.size() == N + 1 &&
+                        m_cachedVs.size() == N + 1 &&
                         (!as || (as->size() == N + 1 && m_cachedAs.size() == N + 1));
 
   m_intervalSkipped.assign(uN, 0);
@@ -403,41 +541,71 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   }
   m_isPartial = anySkipped;
 
-  buildBaseSamples(traj, gridpoints, path, options.samples_per_segment, anySkipped);
+  buildBaseSamples(traj, gridpoints, path, options.samples_per_segment, anySkipped,
+                   coarseDivisions);
   const std::size_t n0 = m_timesScratch.size();
   m_count = static_cast<Eigen::Index>(n0);
   m_s.resize(n0);
   m_ratio.resize(nc);
   for (auto& r : m_ratio) r.assign(n0, -1.0);
 
+  const std::size_t chunkSize = chunkSizeFor(constraints);
+
+  auto appendAndEvalPeaks = [&](PeakSearch& peaks) {
+    if (peaks.times.empty()) return;
+    const std::size_t peakStart = m_timesScratch.size();
+    const std::size_t nPeaks = peaks.times.size();
+    m_timesScratch.insert(m_timesScratch.end(), peaks.times.begin(), peaks.times.end());
+    m_frac.insert(m_frac.end(), peaks.fractions.begin(), peaks.fractions.end());
+    m_seg.insert(m_seg.end(), peaks.intervals.begin(), peaks.intervals.end());
+    const std::size_t total = peakStart + nPeaks;
+    m_count = static_cast<Eigen::Index>(total);
+    m_s.resize(total);
+    for (auto& r : m_ratio) r.resize(total, -1.0);
+    for (std::size_t chunkStart = peakStart; chunkStart < total; chunkStart += chunkSize) {
+      const std::size_t chunkEnd = std::min(total, chunkStart + chunkSize);
+      evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, nullptr, false,
+                    options.tolerance);
+    }
+  };
+
   if (n0 > 0) {
-    PeakSearch peaks(m_seg, m_frac, traj.times(), options.tolerance, m_peakShare, m_peakMiddle,
-                     m_peakTimes, m_peakFractions, m_peakIntervals);
+    PeakSearch peaks(m_seg, m_frac, traj.times(), options.tolerance, 0, n0, m_peakShare,
+                     m_peakMiddle, m_peakTimes, m_peakFractions, m_peakIntervals,
+                     coarseDivisions > 0 ? &m_intervalCoarse : nullptr);
 
-    const std::size_t chunkSize = chunkSizeFor(constraints);
-
-    // Process base samples in interval-aligned chunks so PeakSearch triples never span chunks.
+    // Stage 1: evaluate coarse and non-coarse intervals in interval-aligned chunks.
     for (std::size_t chunkStart = 0; chunkStart < n0;) {
       std::size_t chunkEnd = std::min(n0, chunkStart + chunkSize);
       while (chunkEnd < n0 && m_seg[chunkEnd] == m_seg[chunkEnd - 1]) ++chunkEnd;
       if (n0 - chunkEnd < chunkSize / 4) chunkEnd = n0;
-      evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, &peaks);
+      evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, &peaks,
+                    coarseDivisions > 0, options.tolerance);
       chunkStart = chunkEnd;
     }
+    appendAndEvalPeaks(peaks);
 
-    if (!peaks.times.empty()) {
-      const std::size_t nPeaks = peaks.times.size();
-      m_timesScratch.insert(m_timesScratch.end(), peaks.times.begin(), peaks.times.end());
-      m_frac.insert(m_frac.end(), peaks.fractions.begin(), peaks.fractions.end());
-      m_seg.insert(m_seg.end(), peaks.intervals.begin(), peaks.intervals.end());
-      const std::size_t total = n0 + nPeaks;
-      m_count = static_cast<Eigen::Index>(total);
-      m_s.resize(total);
-      for (auto& r : m_ratio) r.resize(total, -1.0);
-      for (std::size_t chunkStart = n0; chunkStart < total; chunkStart += chunkSize) {
-        const std::size_t chunkEnd = std::min(total, chunkStart + chunkSize);
-        evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, nullptr);
+    // Stage 2: refine only the coarse intervals whose components came close to or exceeded 1.
+    if (m_anyNeedsRefine) {
+      const std::size_t refStart = m_timesScratch.size();
+      buildRefinedSamples(traj, N);
+      const std::size_t refEnd = m_timesScratch.size();
+      m_count = static_cast<Eigen::Index>(refEnd);
+      m_s.resize(refEnd);
+      for (auto& r : m_ratio) r.resize(refEnd, -1.0);
+
+      PeakSearch refPeaks(m_seg, m_frac, traj.times(), options.tolerance, refStart, refEnd,
+                          m_peakShare, m_peakMiddle, m_peakTimes, m_peakFractions, m_peakIntervals,
+                          nullptr);
+      for (std::size_t chunkStart = refStart; chunkStart < refEnd;) {
+        std::size_t chunkEnd = std::min(refEnd, chunkStart + chunkSize);
+        while (chunkEnd < refEnd && m_seg[chunkEnd] == m_seg[chunkEnd - 1]) ++chunkEnd;
+        if (refEnd - chunkEnd < chunkSize / 4) chunkEnd = refEnd;
+        evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, &refPeaks, false,
+                      options.tolerance);
+        chunkStart = chunkEnd;
       }
+      appendAndEvalPeaks(refPeaks);
     }
   }
 
@@ -476,6 +644,8 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
     m_cachedN = N;
     m_cachedNc = nc;
     m_cachedSamplesPerSeg = M;
+    m_cachedCoarseDivisions = coarseDivisions;
+    m_cachedPositionDependent = anyPositionDependent;
     m_cachedTol = options.tolerance;
     m_intervalCacheValid = true;
   } else {

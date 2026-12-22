@@ -404,3 +404,151 @@ TEST(LimitGuarantees, IncrementalCheckReevaluatesWhenSubdivisionCountShrinks) {
   ASSERT_TRUE(res.ok()) << res.data.message;
   EXPECT_LE(res.data.max_limit_ratio.value_or(0.0), 1.0 + 1e-3);
 }
+
+TEST(LimitGuarantees, AdaptiveSamplingReducesSamplesWithoutViolations) {
+  struct CountingAcc : constraint::JointAcceleration {
+    explicit CountingAcc(const Vector& lim) : JointAcceleration(lim) {}
+    using JointAcceleration::limitRatios;
+    void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
+                     const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
+                     const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const override {
+      totalSamples += s.size();
+      JointAcceleration::limitRatios(s, q, qd, qdd, qddd, ratios);
+    }
+    mutable Eigen::Index totalSamples = 0;
+  };
+
+  const Vectors w = portableWaypoints(6, 5, 4242u);
+  const GeometricPathPtr path =
+      PiecewisePolyPath::cubicSpline(w, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped});
+  const Vector vmax = Vector::Constant(6, 1.0);
+  const Vector amax = Vector::Constant(6, 5.0);
+  auto acc = std::make_shared<CountingAcc>(amax);
+  PlanOptions opt = defaultPlanOptions();
+  opt.algorithm = PlanOptions::Algorithm::TOPPRA;
+  opt.intervals = 400;
+  opt.enforcement.samples_per_segment = 16;
+  opt.enforcement.grid_refinements = 0;
+  algorithm::ToppraCore algo(path, {std::make_shared<constraint::JointVelocity>(vmax), acc});
+  algo.configure(opt);
+  ASSERT_EQ(algo.computePathParameterization(), ReturnCode::OK);
+  // Full non-adaptive pass evaluates at least N * (M + 1) = 6800 samples per solve;
+  // adaptive coarse-to-fine skips refining intervals away from concave-down limit overshoots.
+  const Eigen::Index fullPassMin =
+      static_cast<Eigen::Index>(opt.intervals) * (opt.enforcement.samples_per_segment + 1);
+  EXPECT_LT(acc->totalSamples, fullPassMin);
+  const auto traj = algo.makeParameterizer();
+  EXPECT_LE(denseLimitRatio(*traj, {std::make_shared<constraint::JointVelocity>(vmax), acc}),
+            1.0 + 2e-3);
+
+  // Custom smooth GeometricPath with high-frequency interior curvature must NOT be skipped
+  // by coarse 3-point probing (would miss >5x acceleration violations).
+  struct WavyCustomPath : GeometricPath {
+    WavyCustomPath() : GeometricPath(1, 1) {}
+    Bound pathInterval() const override { return Bound(0.0, 1.0); }
+    Vector evalSingle(value_type s, int order) const override {
+      constexpr double kW = 2.0 * 3.14159265358979323846 * 40.0;
+      constexpr double kAmp = 5e-4;
+      Vector v(1);
+      if (order == 0)
+        v[0] = s + kAmp * std::sin(kW * s);
+      else if (order == 1)
+        v[0] = 1.0 + kAmp * kW * std::cos(kW * s);
+      else if (order == 2)
+        v[0] = -kAmp * kW * kW * std::sin(kW * s);
+      else
+        v[0] = -kAmp * kW * kW * kW * std::cos(kW * s);
+      return v;
+    }
+  };
+  auto wavy = std::make_shared<WavyCustomPath>();
+  const LinearConstraintPtrs wavyCs{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 1.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0))};
+  PlanOptions optWavy = defaultPlanOptions();
+  optWavy.intervals = 40;
+  const PlanResult wavyRes = plan(wavy, wavyCs, optWavy);
+  ASSERT_TRUE(wavyRes.ok());
+  EXPECT_LE(denseLimitRatio(*wavyRes.trajectory, wavyCs), 1.0 + 2e-3);
+}
+
+TEST(LimitGuarantees, AdaptiveSamplingRefinesSignReversalsAndExcludesNonlinearConstraints) {
+  // 1. Sign reversals inside a spline interval must trigger coarse refinement rather than
+  // appearing concave-up in unsigned limit ratios (101-point noisy sinusoid, intervals=100).
+  {
+    Portable prng(46u);
+    Vector amp(6), phase(6);
+    for (int j = 0; j < 6; ++j) {
+      amp[j] = 0.2 + 0.4 * prng();
+      phase[j] = -3.0 + 6.0 * prng();
+    }
+    const Vector t = Vector::LinSpaced(101, 0.0, 10.0);
+    Vectors wps(101, Vector(6));
+    for (int i = 0; i < 101; ++i) {
+      for (int j = 0; j < 6; ++j) {
+        const value_type noise = 0.01 * (2.0 * prng() - 1.0);
+        wps[i][j] =
+            amp[j] * std::sin(2.0 * 3.14159265358979323846 * t[i] / 10.0 + phase[j]) + noise;
+      }
+    }
+    const auto path = PiecewisePolyPath::cubicSpline(wps, t);
+    Vector alim(6);
+    alim << 8.0, 8.0, 8.0, 12.0, 12.0, 12.0;
+    const LinearConstraintPtrs cs{
+        std::make_shared<constraint::JointVelocity>(Vector::Constant(6, 3.14)),
+        std::make_shared<constraint::JointAcceleration>(alim),
+    };
+    PlanOptions opt = defaultPlanOptions();
+    opt.intervals = 100;
+    const PlanResult res = plan(path, cs, opt);
+    ASSERT_TRUE(res.ok());
+    EXPECT_LE(denseLimitRatio(*res.trajectory, cs), 1.0 + 5e-3);
+  }
+
+  // 2. Nonlinear componentwise constraints (ToolVelocity, zero-gravity JointTorque) must stay
+  // on full Mk rather than using the 3-point coarse check.
+  {
+    struct CountingToolVel : constraint::ToolVelocity {
+      CountingToolVel(Kinematics fn, const constraint::Limits& lim, Axes axes)
+          : ToolVelocity(std::move(fn), lim, std::move(axes)) {}
+      using ToolVelocity::limitRatios;
+      void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
+                       const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
+                       const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const override {
+        totalSamples += s.size();
+        ToolVelocity::limitRatios(s, q, qd, qdd, qddd, ratios);
+      }
+      mutable Eigen::Index totalSamples = 0;
+    };
+
+    const Vectors w = portableWaypoints(2, 6, 909u);
+    const auto path = PiecewisePolyPath::cubicSpline(w);
+    auto toolVelFn = [](const Vector& q, const Vector& qd) {
+      const value_type s0 = std::sin(q[0]), c0 = std::cos(q[0]);
+      const value_type s01 = std::sin(q[0] + q[1]), c01 = std::cos(q[0] + q[1]);
+      Vector v(2);
+      v[0] = -s0 * qd[0] - s01 * (qd[0] + qd[1]);
+      v[1] = c0 * qd[0] + c01 * (qd[0] + qd[1]);
+      return v;
+    };
+    auto tv = std::make_shared<CountingToolVel>(
+        toolVelFn, constraint::Limits(Vector::Constant(2, 1.0)), std::vector<Eigen::Index>{0, 1});
+    const LinearConstraintPtrs cs{
+        std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 3.0)),
+        std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 10.0)),
+        tv,
+    };
+    PlanOptions opt = defaultPlanOptions();
+    opt.intervals = 60;
+    opt.enforcement.grid_refinements = 0;
+    algorithm::ToppraCore algo(path, cs);
+    algo.configure(opt);
+    ASSERT_EQ(algo.computePathParameterization(), ReturnCode::OK);
+    // First pass alone must evaluate at least N * (M + 1) samples (no 3-point coarse shortcut).
+    const Eigen::Index fullPassMin =
+        static_cast<Eigen::Index>(opt.intervals) * (opt.enforcement.samples_per_segment + 1);
+    EXPECT_GE(tv->totalSamples, fullPassMin);
+    const auto traj = algo.makeParameterizer();
+    EXPECT_LE(denseLimitRatio(*traj, cs), 1.0 + 5e-3);
+  }
+}
