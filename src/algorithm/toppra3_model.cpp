@@ -20,6 +20,7 @@
 #include <limits>
 #include <stdexcept>
 #include <vegam/constraint/joint_acceleration.hpp>
+#include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer.hpp>
 
 namespace vegam {
@@ -27,6 +28,42 @@ namespace algorithm {
 namespace {
 // Penalize a change in jerk within an interval less than the same jump at a gridpoint.
 constexpr value_type kJerkRampWeight = 0.5;
+
+// Evaluate 1st, 2nd, and 3rd derivatives of a single PiecewisePolyPath segment in one pass.
+void evalPolyDerivs123(const PiecewisePolyPath& pp, std::size_t seg, value_type sPos, Vector& dq,
+                       Vector& ddq, Vector& dddq) {
+  const Eigen::Index dof = pp.dof();
+  if (dq.size() != dof) dq.resize(dof);
+  if (ddq.size() != dof) ddq.resize(dof);
+  if (dddq.size() != dof) dddq.resize(dof);
+  const int deg = pp.degree();
+  const value_type* segData = pp.segmentCoefficients(seg).data();
+  const value_type tau = sPos - pp.breakpoints()[seg];
+  if (deg == 3) {
+    for (Eigen::Index j = 0; j < dof; ++j) {
+      const value_type* col = segData + j * 4;
+      const value_type c0 = col[0], c1 = col[1], c2 = col[2];
+      dddq[j] = 6 * c0;
+      ddq[j] = 6 * c0 * tau + 2 * c1;
+      dq[j] = (3 * c0 * tau + 2 * c1) * tau + c2;
+    }
+    return;
+  }
+  if (deg == 6) {
+    for (Eigen::Index j = 0; j < dof; ++j) {
+      const value_type* col = segData + j * 7;
+      const value_type c0 = col[0], c1 = col[1], c2 = col[2], c3 = col[3], c4 = col[4], c5 = col[5];
+      dq[j] =
+          (((((6 * c0 * tau + 5 * c1) * tau + 4 * c2) * tau + 3 * c3) * tau + 2 * c4) * tau) + c5;
+      ddq[j] = ((((30 * c0 * tau + 20 * c1) * tau + 12 * c2) * tau + 6 * c3) * tau) + 2 * c4;
+      dddq[j] = (((120 * c0 * tau + 60 * c1) * tau + 24 * c2) * tau) + 6 * c3;
+    }
+    return;
+  }
+  pp.evalInto(sPos, 1, dq);
+  pp.evalInto(sPos, 2, ddq);
+  pp.evalInto(sPos, 3, dddq);
+}
 }  // namespace
 
 void Toppra3Core::thirdOrderRowEnd(value_type scaleLimit, value_type tight, value_type g,
@@ -129,6 +166,32 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
       incrementalPath =
           !changed.empty() && changed.size() * 2 < static_cast<std::size_t>(nInterior);
     }
+    const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get());
+    const bool usePolyFast =
+        pp != nullptr && m_intervalPolySeg.size() == static_cast<std::size_t>(m_N);
+    auto evalAt = [&](Eigen::Index idx, value_type sPos, Vector& dqOut, Vector& ddqOut,
+                      Vector& dddqOut) {
+      const Eigen::Index k = m_interiorInterval[idx];
+      const std::size_t ku = static_cast<std::size_t>(k);
+      if (m_isStraight[ku]) {
+        dqOut = m_dq[ku];
+        ddqOut.setZero(m_path->dof());
+        dddqOut.setZero(m_path->dof());
+        return;
+      }
+      const Eigen::Index seg = m_intervalPolySeg[ku];
+      if (seg >= 0) {
+        evalPolyDerivs123(*pp, static_cast<std::size_t>(seg), sPos, dqOut, ddqOut, dddqOut);
+      } else {
+        const Eigen::Index dof = m_path->dof();
+        if (dqOut.size() != dof) dqOut.resize(dof);
+        if (ddqOut.size() != dof) ddqOut.resize(dof);
+        if (dddqOut.size() != dof) dddqOut.resize(dof);
+        pp->evalInto(sPos, 1, dqOut);
+        pp->evalInto(sPos, 2, ddqOut);
+        pp->evalInto(sPos, 3, dddqOut);
+      }
+    };
     if (incrementalPath) {
       const Eigen::Index nCh = static_cast<Eigen::Index>(changed.size());
       Vector& sCh = m_interiorCache->sChanged;
@@ -138,21 +201,54 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
         sCh[j] = sNext[idx];
         m_interiorCache->s[idx] = sNext[idx];
       }
-      m_path->evalInto(sCh, 1, m_interiorCache->dqChanged);
-      m_path->evalInto(sCh, 2, m_interiorCache->ddqChanged);
-      m_path->evalInto(sCh, 3, m_interiorCache->dddqChanged);
-      for (Eigen::Index j = 0; j < nCh; ++j) {
-        const std::size_t idx = static_cast<std::size_t>(changed[static_cast<std::size_t>(j)]);
-        const std::size_t ju = static_cast<std::size_t>(j);
-        m_interiorCache->dq[idx] = m_interiorCache->dqChanged[ju];
-        m_interiorCache->ddq[idx] = m_interiorCache->ddqChanged[ju];
-        m_interiorCache->dddq[idx] = m_interiorCache->dddqChanged[ju];
+      if (usePolyFast) {
+        const std::size_t uCh = static_cast<std::size_t>(nCh);
+        if (m_interiorCache->hasNonDirect) {
+          m_interiorCache->dqChanged.resize(uCh);
+          m_interiorCache->ddqChanged.resize(uCh);
+          m_interiorCache->dddqChanged.resize(uCh);
+        }
+        for (Eigen::Index j = 0; j < nCh; ++j) {
+          const Eigen::Index idx = changed[static_cast<std::size_t>(j)];
+          const std::size_t idxu = static_cast<std::size_t>(idx);
+          evalAt(idx, sCh[j], m_interiorCache->dq[idxu], m_interiorCache->ddq[idxu],
+                 m_interiorCache->dddq[idxu]);
+          if (m_interiorCache->hasNonDirect) {
+            const std::size_t ju = static_cast<std::size_t>(j);
+            m_interiorCache->dqChanged[ju] = m_interiorCache->dq[idxu];
+            m_interiorCache->ddqChanged[ju] = m_interiorCache->ddq[idxu];
+            m_interiorCache->dddqChanged[ju] = m_interiorCache->dddq[idxu];
+          }
+        }
+      } else {
+        m_path->evalInto(sCh, 1, m_interiorCache->dqChanged);
+        m_path->evalInto(sCh, 2, m_interiorCache->ddqChanged);
+        m_path->evalInto(sCh, 3, m_interiorCache->dddqChanged);
+        for (Eigen::Index j = 0; j < nCh; ++j) {
+          const std::size_t idx = static_cast<std::size_t>(changed[static_cast<std::size_t>(j)]);
+          const std::size_t ju = static_cast<std::size_t>(j);
+          m_interiorCache->dq[idx] = m_interiorCache->dqChanged[ju];
+          m_interiorCache->ddq[idx] = m_interiorCache->ddqChanged[ju];
+          m_interiorCache->dddq[idx] = m_interiorCache->dddqChanged[ju];
+        }
       }
     } else {
       m_interiorCache->s.swap(sNext);
-      m_path->evalInto(m_interiorCache->s, 1, m_interiorCache->dq);
-      m_path->evalInto(m_interiorCache->s, 2, m_interiorCache->ddq);
-      m_path->evalInto(m_interiorCache->s, 3, m_interiorCache->dddq);
+      if (usePolyFast) {
+        const std::size_t uInt = static_cast<std::size_t>(nInterior);
+        m_interiorCache->dq.resize(uInt);
+        m_interiorCache->ddq.resize(uInt);
+        m_interiorCache->dddq.resize(uInt);
+        for (Eigen::Index i = 0; i < nInterior; ++i) {
+          const std::size_t iu = static_cast<std::size_t>(i);
+          evalAt(i, m_interiorCache->s[i], m_interiorCache->dq[iu], m_interiorCache->ddq[iu],
+                 m_interiorCache->dddq[iu]);
+        }
+      } else {
+        m_path->evalInto(m_interiorCache->s, 1, m_interiorCache->dq);
+        m_path->evalInto(m_interiorCache->s, 2, m_interiorCache->ddq);
+        m_path->evalInto(m_interiorCache->s, 3, m_interiorCache->dddq);
+      }
     }
     m_interiorCache->valid = true;
   }
@@ -295,20 +391,52 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
     const bool rightInt =
         interiorIdx + 1 < ib1 && m_interiorCache->s[interiorIdx + 1] - sp > minStep;
     if (ev.directJointAccel) {
+      if (ev.constantF) {
+        const value_type dkds = (k1 - k0) / D;
+        if (!ev.straightScalar.empty() && ev.straightScalar[static_cast<std::size_t>(k)]) {
+          const value_type sHi = ev.straightSddHi[k];
+          const value_type sLo = ev.straightSddLo[k];
+          if (std::isfinite(sHi)) {
+            const value_type rhs = tightenedRhs(kP, sHi, 0.0);
+            f(sdd - rhs, 1.0, 0.0, -tight * sHi * dkds, kP * sHi);
+          }
+          if (std::isfinite(sLo)) {
+            const value_type negLo = -sLo;
+            const value_type rhs = tightenedRhs(kP, negLo, 0.0);
+            f(-sdd - rhs, -1.0, 0.0, -tight * negLo * dkds, kP * negLo);
+          }
+          continue;
+        }
+        const Eigen::Index dof = m_path->dof();
+        const auto GP = prm.G.col(0);
+        const Vector& dqP = m_interiorCache->dq[interiorIdx];
+        const Vector& ddqP = m_interiorCache->ddq[interiorIdx];
+        const Vector& dddqP = m_interiorCache->dddq[interiorIdx];
+        for (Eigen::Index j = 0; j < dof; ++j) {
+          const value_type dqj = dqP[j], ddqj = ddqP[j];
+          const value_type aP = dqj * sdd + ddqj * sd2;
+          const value_type daDs = ddqj * sdd + dddqP[j] * sd2;
+          const value_type dsd2 = 2 * ddqj * sd;
+          for (int side = 0; side < 2; ++side) {
+            const Eigen::Index r = side == 0 ? j : j + dof;
+            const value_type Gv = GP[r];
+            if (std::isinf(Gv) && Gv > 0) continue;
+            const value_type sgn = side == 0 ? 1.0 : -1.0;
+            const value_type hP = sgn * aP - tightenedRhs(kP, Gv, 0.0);
+            const value_type drhsDs = Gv > 0 ? tight * Gv * dkds : 0.0;
+            f(hP, sgn * dqj, sgn * dsd2, sgn * daDs - drhsDs, std::abs(kP * Gv));
+          }
+        }
+        continue;
+      }
       const Eigen::Index dof = m_path->dof();
       const value_type sL = leftInt ? m_interiorCache->s[interiorIdx - 1] : g[k];
       const value_type sR = rightInt ? m_interiorCache->s[interiorIdx + 1] : g[k + 1];
-      const Eigen::Ref<const Vector> GP = ev.constantF
-                                              ? Eigen::Ref<const Vector>(prm.G.col(0))
-                                              : Eigen::Ref<const Vector>(ev.G[interiorIdx]);
-      const Eigen::Ref<const Vector> GL =
-          ev.constantF ? Eigen::Ref<const Vector>(prm.G.col(0))
-                       : (leftInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx - 1])
-                                  : Eigen::Ref<const Vector>(prm.G.col(k)));
-      const Eigen::Ref<const Vector> GR =
-          ev.constantF ? Eigen::Ref<const Vector>(prm.G.col(0))
-                       : (rightInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx + 1])
-                                   : Eigen::Ref<const Vector>(prm.G.col(k + 1)));
+      const Eigen::Ref<const Vector> GP(ev.G[interiorIdx]);
+      const Eigen::Ref<const Vector> GL = leftInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx - 1])
+                                                  : Eigen::Ref<const Vector>(prm.G.col(k));
+      const Eigen::Ref<const Vector> GR = rightInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx + 1])
+                                                   : Eigen::Ref<const Vector>(prm.G.col(k + 1));
       const Vector& dqP = m_interiorCache->dq[interiorIdx];
       const Vector& ddqP = m_interiorCache->ddq[interiorIdx];
       const Vector& dqL = leftInt ? m_interiorCache->dq[interiorIdx - 1] : m_dq[k];
@@ -671,18 +799,27 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
         }
       }
       if (hasJointJerk) {
-        const PathDerivatives q = pathDerivativesAt(k, p);
-        const value_type sd3 = sd * sd * sd, sdsdd3 = 3 * sd * sdd;
-        for (Eigen::Index j = 0; j < dof; ++j) {
-          const value_type J = q.dddq[j] * sd3 + q.ddq[j] * sdsdd3 + q.dq[j] * sddd;
-          const value_type jhi = m_jhi(k, j), jlo = m_jlo(k, j);
-          if (std::isfinite(jhi)) {
-            const value_type scale = jhi > 0 ? jhi : std::max<value_type>(std::abs(jhi), 1.0);
-            add3(k, (J - jhi) / scale);
+        if (!m_straightJerkScalar.empty() && m_straightJerkScalar[static_cast<std::size_t>(k)]) {
+          if (!isInterior) {
+            const value_type sHi = m_straightSdddHi[k];
+            const value_type sLo = m_straightSdddLo[k];
+            if (std::isfinite(sHi)) add3(k, (sddd - sHi) / sHi);
+            if (std::isfinite(sLo)) add3(k, (sLo - sddd) / (-sLo));
           }
-          if (std::isfinite(jlo)) {
-            const value_type scale = jlo < 0 ? -jlo : std::max<value_type>(std::abs(jlo), 1.0);
-            add3(k, (jlo - J) / scale);
+        } else {
+          const PathDerivatives q = pathDerivativesAt(k, p);
+          const value_type sd3 = sd * sd * sd, sdsdd3 = 3 * sd * sdd;
+          for (Eigen::Index j = 0; j < dof; ++j) {
+            const value_type J = q.dddq[j] * sd3 + q.ddq[j] * sdsdd3 + q.dq[j] * sddd;
+            const value_type jhi = m_jhi(k, j), jlo = m_jlo(k, j);
+            if (std::isfinite(jhi)) {
+              const value_type scale = jhi > 0 ? jhi : std::max<value_type>(std::abs(jhi), 1.0);
+              add3(k, (J - jhi) / scale);
+            }
+            if (std::isfinite(jlo)) {
+              const value_type scale = jlo < 0 ? -jlo : std::max<value_type>(std::abs(jlo), 1.0);
+              add3(k, (jlo - J) / scale);
+            }
           }
         }
       }
@@ -1064,15 +1201,11 @@ void Toppra3Core::addInteriorRows(Subproblem& sp, Eigen::Index k, const SampleMo
 
 void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                                    const IntervalModel& m) {
-  const Vector &dq = s.q.dq, &ddq = s.q.ddq, &dddq = s.q.dddq;
-  const value_type sd = s.sd, sdd = s.sdd, T = m.T;
-  const value_type sd2 = sd * sd, sd3 = sd2 * sd;
-  const value_type sdsdd3 = 3 * sd * sdd, T3sd2 = 3 * T * sd2, T3 = 3 * T;
-  const value_type relaxM1 = sp.params.relax - 1;
+  const bool straightScalar =
+      !m_straightJerkScalar.empty() && m_straightJerkScalar[static_cast<std::size_t>(k)];
+  if (straightScalar && s.interior) return;
   const std::array<value_type, 4>& g = m.g;
-  std::array<value_type, 4> dsdSdd{};
-  for (int w = 0; w < 4; ++w) dsdSdd[w] = s.dsd[w] * sdd + sd * s.dsdd[w];
-  const Eigen::Index dof = m_path->dof();
+  const value_type T = m.T;
   const bool fast = sp.fastActive;
   const value_type gDotMid = fast ? (g[0] * sp.fastMid[0] + g[1] * sp.fastMid[1] +
                                      g[2] * sp.fastMid[2] + g[3] * sp.fastMid[3])
@@ -1111,6 +1244,45 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
     sp.hardRows->addNormalized(sp.fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
                                rhs * invMax, (rhs - midDot) * invMax, key);
   };
+  if (straightScalar) {
+    value_type cst = s.Nbar;
+    for (int w = 0; w < 4; ++w) cst -= s.dN[w] * m.zbar[w];
+    const value_type dDotMid = fast ? (s.dN[0] * sp.fastMid[0] + s.dN[1] * sp.fastMid[1] +
+                                       s.dN[2] * sp.fastMid[2] + s.dN[3] * sp.fastMid[3])
+                                    : 0.0;
+    const value_type rawHi = m_straightSdddHi[k], rawLo = m_straightSdddLo[k];
+    if (std::isfinite(rawHi)) {
+      const value_type jhi = sp.params.relax * rawHi;
+      if (fast)
+        emitFast(s.dN[0] - jhi * g[0], s.dN[1] - jhi * g[1], s.dN[2] - jhi * g[2],
+                 s.dN[3] - jhi * g[3], jhi * m.c0 - cst, dDotMid - jhi * gDotMid);
+      else
+        addSubproblemRow(sp, 2 * k,
+                         {s.dN[0] - jhi * g[0], s.dN[1] - jhi * g[1], s.dN[2] - jhi * g[2],
+                          s.dN[3] - jhi * g[3]},
+                         jhi * m.c0 - cst, std::max(std::abs(jhi), rawHi) * T);
+    }
+    if (std::isfinite(rawLo)) {
+      const value_type jlo = sp.params.relax * rawLo;
+      if (fast)
+        emitFast(-s.dN[0] + jlo * g[0], -s.dN[1] + jlo * g[1], -s.dN[2] + jlo * g[2],
+                 -s.dN[3] + jlo * g[3], -jlo * m.c0 + cst, jlo * gDotMid - dDotMid);
+      else
+        addSubproblemRow(sp, 2 * k,
+                         {-s.dN[0] + jlo * g[0], -s.dN[1] + jlo * g[1], -s.dN[2] + jlo * g[2],
+                          -s.dN[3] + jlo * g[3]},
+                         -jlo * m.c0 + cst, std::max(std::abs(jlo), -rawLo) * T);
+    }
+    return;
+  }
+  const Vector &dq = s.q.dq, &ddq = s.q.ddq, &dddq = s.q.dddq;
+  const value_type sd = s.sd, sdd = s.sdd;
+  const value_type sd2 = sd * sd, sd3 = sd2 * sd;
+  const value_type sdsdd3 = 3 * sd * sdd, T3sd2 = 3 * T * sd2, T3 = 3 * T;
+  const value_type relaxM1 = sp.params.relax - 1;
+  std::array<value_type, 4> dsdSdd{};
+  for (int w = 0; w < 4; ++w) dsdSdd[w] = s.dsd[w] * sdd + sd * s.dsdd[w];
+  const Eigen::Index dof = m_path->dof();
   for (Eigen::Index j = 0; j < dof; ++j) {
     const value_type dqj = dq[j], ddqj = ddq[j], dddqj = dddq[j];
     const value_type P = dddqj * sd3 + ddqj * sdsdd3;

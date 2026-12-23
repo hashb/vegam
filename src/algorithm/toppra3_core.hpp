@@ -188,7 +188,11 @@ class Toppra3Core : public ToppraCore {
   std::vector<ThirdOrderConstraintParams> m_thirdOrderParams;
   bool m_hasLinearThirdOrder = false;
 
-  Vectors m_dddqStart, m_dddqEnd;  // one-sided q''' at interval starts and ends
+  Vectors m_dddqStart, m_dddqEnd;               // one-sided q''' at interval starts and ends
+  std::vector<Eigen::Index> m_intervalPolySeg;  // PiecewisePolyPath segment per interval, or -1
+  std::vector<char> m_isStraight;               // 1 if interval lies in a straight poly segment
+  std::vector<char> m_straightJerkScalar;       // 1 if straight interval uses scalar sddd bounds
+  Vector m_straightSdddLo, m_straightSdddHi;
   std::vector<ProfilePoint> m_points;
   std::vector<Eigen::Index> m_pointBegin;
   std::vector<Eigen::Index> m_interiorBegin;

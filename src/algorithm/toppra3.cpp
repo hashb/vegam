@@ -21,6 +21,7 @@
 #include <typeinfo>
 #include <vegam/constraint/joint_jerk.hpp>
 #include <vegam/constraint/joint_acceleration.hpp>
+#include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer/quintic_spline.hpp>
 
 namespace vegam {
@@ -126,6 +127,26 @@ void Toppra3Core::evaluateThirdOrderConstraints(
           m_dddqEnd[k].size() != dof || !m_dddqEnd[k].allFinite())
         throw std::invalid_argument(
             "The third derivative of the path is not finite or has the wrong size.");
+    }
+    m_intervalPolySeg.assign(static_cast<std::size_t>(N), -1);
+    m_isStraight.assign(static_cast<std::size_t>(N), 0);
+    if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get())) {
+      const auto& breaks = pp->breakpoints();
+      const std::size_t nSeg = pp->numSegments();
+      const int deg = pp->degree();
+      std::vector<char> segStraight(nSeg, 0);
+      for (std::size_t s = 0; s < nSeg; ++s) {
+        if (deg <= 1 || pp->segmentCoefficients(s).topRows(deg - 1).isZero(0)) segStraight[s] = 1;
+      }
+      std::size_t seg = 0;
+      for (Eigen::Index k = 0; k < N; ++k) {
+        const value_type g0 = g[k], g1 = g[k + 1];
+        while (seg + 1 < nSeg && breaks[seg + 1] <= g0) ++seg;
+        if (g0 >= breaks[seg] && g1 <= breaks[seg + 1]) {
+          m_intervalPolySeg[static_cast<std::size_t>(k)] = static_cast<Eigen::Index>(seg);
+          m_isStraight[static_cast<std::size_t>(k)] = segStraight[seg];
+        }
+      }
     }
     if (!m_generalThirdOrderConstraints.empty()) {
       const Vectors& q = pathData.eval(0);
@@ -387,6 +408,8 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   m_interiorCache->constraintsValid = false;
   m_interiorCache->evals.clear();
   m_interiorCache->hasNonDirect = false;
+  const bool anyStraight =
+      std::any_of(m_isStraight.begin(), m_isStraight.end(), [](char s) { return s != 0; });
   for (std::size_t idx = 0; idx < m_params.size(); ++idx) {
     const ConstraintParams& prm = m_params[idx];
     if (!prm.hasLinear()) continue;
@@ -396,8 +419,43 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
     ev.directJointAccel = hasJointAccelerationForm(lc);
     ev.constantF = prm.constantF;
     if (!ev.directJointAccel || !ev.constantF) m_interiorCache->hasNonDirect = true;
+    if (anyStraight && ev.directJointAccel && ev.constantF) {
+      const auto G0 = prm.G.col(0);
+      bool allContainZero = true;
+      for (Eigen::Index r = 0; r < 2 * dof; ++r) {
+        if (std::isfinite(G0[r]) && !(G0[r] > 0)) {
+          allContainZero = false;
+          break;
+        }
+      }
+      if (allContainZero) {
+        ev.straightScalar.assign(static_cast<std::size_t>(N), 0);
+        ev.straightSddLo.setConstant(N, -infty);
+        ev.straightSddHi.setConstant(N, infty);
+        for (Eigen::Index k = 0; k < N; ++k) {
+          if (!m_isStraight[static_cast<std::size_t>(k)]) continue;
+          value_type sLo = -infty, sHi = infty;
+          const Vector& dq = m_dq[static_cast<std::size_t>(k)];
+          for (Eigen::Index j = 0; j < dof; ++j) {
+            const value_type dqj = dq[j];
+            const value_type hi = G0[j], negLo = G0[j + dof];
+            if (dqj > 0) {
+              if (std::isfinite(hi)) sHi = std::min(sHi, hi / dqj);
+              if (std::isfinite(negLo)) sLo = std::max(sLo, -negLo / dqj);
+            } else if (dqj < 0) {
+              if (std::isfinite(negLo)) sHi = std::min(sHi, -negLo / dqj);
+              if (std::isfinite(hi)) sLo = std::max(sLo, hi / dqj);
+            }
+          }
+          ev.straightScalar[static_cast<std::size_t>(k)] = 1;
+          ev.straightSddLo[k] = sLo;
+          ev.straightSddHi[k] = sHi;
+        }
+      }
+    }
     m_interiorCache->evals.push_back(std::move(ev));
   }
+  m_straightJerkScalar.assign(static_cast<std::size_t>(N), 0);
   if (!m_jointJerkConstraints.empty()) {
     m_jlo.setConstant(N, dof, -infty);
     m_jhi.setConstant(N, dof, infty);
@@ -443,6 +501,36 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
       if (std::any_of(m_dq.begin(), m_dq.end(), [j](const Vector& dq) { return dq[j] != 0; })) {
         m_messages << "Joint " << j << " moves but its jerk limit is zero.\n";
         return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+      }
+    }
+    if (anyStraight) {
+      m_straightSdddLo.setConstant(N, -infty);
+      m_straightSdddHi.setConstant(N, infty);
+      for (Eigen::Index k = 0; k < N; ++k) {
+        if (!m_isStraight[static_cast<std::size_t>(k)]) continue;
+        bool okScalar = true;
+        value_type sLo = -infty, sHi = infty;
+        const Vector& dq = m_dq[static_cast<std::size_t>(k)];
+        for (Eigen::Index j = 0; j < dof; ++j) {
+          const value_type rawLo = m_jlo(k, j), rawHi = m_jhi(k, j);
+          if ((std::isfinite(rawHi) && !(rawHi > 0)) || (std::isfinite(rawLo) && !(rawLo < 0))) {
+            okScalar = false;
+            break;
+          }
+          const value_type dqj = dq[j];
+          if (dqj > 0) {
+            if (std::isfinite(rawHi)) sHi = std::min(sHi, rawHi / dqj);
+            if (std::isfinite(rawLo)) sLo = std::max(sLo, rawLo / dqj);
+          } else if (dqj < 0) {
+            if (std::isfinite(rawLo)) sHi = std::min(sHi, rawLo / dqj);
+            if (std::isfinite(rawHi)) sLo = std::max(sLo, rawHi / dqj);
+          }
+        }
+        if (okScalar) {
+          m_straightJerkScalar[static_cast<std::size_t>(k)] = 1;
+          m_straightSdddLo[k] = sLo;
+          m_straightSdddHi[k] = sHi;
+        }
       }
     }
   }

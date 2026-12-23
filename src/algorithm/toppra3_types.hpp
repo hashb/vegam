@@ -50,6 +50,8 @@ struct Toppra3Core::InteriorConstraintEval {
   std::size_t paramIdx = 0;
   bool directJointAccel = false;
   bool constantF = true;
+  std::vector<char> straightScalar;
+  Vector straightSddLo, straightSddHi;
   Vectors Fa, Fb, Fc, G;
 };
 
