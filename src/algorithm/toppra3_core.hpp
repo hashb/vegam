@@ -202,7 +202,9 @@ class Toppra3Core : public ToppraCore {
   struct InteriorCache;
   std::unique_ptr<InteriorCache> m_interiorCache;
   std::vector<std::vector<value_type>> m_extraSamples;
-  std::vector<std::pair<value_type, value_type>> m_pendingSamples;
+  // Up to two pending (theta, ratio) collocation samples per interval (one in
+  // each half around theta = 0.5) so double peaks are added in a single round.
+  std::vector<std::array<std::pair<value_type, value_type>, 2>> m_pendingSamples;
   bool m_samplesDirty = true;
   void initialPoint(Vector& x, Vector& a) const;
   bool zeroDerivativeEnd(Eigen::Index e) const;

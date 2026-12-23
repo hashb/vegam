@@ -280,8 +280,9 @@ bool Toppra3Core::handleViolation(std::size_t c, Eigen::Index k, value_type thet
   for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p)
     if (std::abs(m_points[p].theta - theta) < kSampleSpacing) return false;
   if (m_pendingSamples.size() != static_cast<std::size_t>(m_N))
-    m_pendingSamples.assign(m_N, {0, 0});
-  if (r > m_pendingSamples[k].second) m_pendingSamples[k] = {theta, r};
+    m_pendingSamples.assign(m_N, {{{0, 0}, {0, 0}}});
+  auto& slot = m_pendingSamples[k][theta < 0.5 ? 0 : 1];
+  if (r > slot.second) slot = {theta, r};
   return true;
 }
 
@@ -429,15 +430,16 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   m_newSampleIntervals.assign(N, 0);
   if (m_pendingSamples.size() == static_cast<std::size_t>(N)) {
     for (Eigen::Index k = 0; k < N; ++k) {
-      if (m_pendingSamples[k].second > 0) m_newSampleIntervals[k] = 1;
-      const value_type th = m_pendingSamples[k].first;
-      if (m_pendingSamples[k].second <= 0) continue;
-      bool close = false;
-      for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p)
-        close = close || std::abs(m_points[p].theta - th) < kSampleSpacing;
-      if (!close) {
-        m_extraSamples[k].push_back(th);
-        m_samplesDirty = true;
+      for (const auto& [th, r] : m_pendingSamples[k]) {
+        if (r <= 0) continue;
+        m_newSampleIntervals[k] = 1;
+        bool close = false;
+        for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p)
+          close = close || std::abs(m_points[p].theta - th) < kSampleSpacing;
+        if (!close) {
+          m_extraSamples[k].push_back(th);
+          m_samplesDirty = true;
+        }
       }
     }
     m_pendingSamples.clear();
@@ -764,7 +766,8 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
   value_type kappa = kContinuationFactor;
   while (lambda > 1 + tolV && st.it < m_options.max_iterations) {
     ++st.it;
-    const value_type target = std::max(1.0, lambda / kappa);
+    value_type target = std::max(1.0, lambda / kappa);
+    if (target <= 1.25 && kappa >= kContinuationFactor) target = 1.0;
     // Cubic jerk scales as sd^3 (x ~ ratio^(-2/3)); linear terms as sd (x ~ ratio^(-2)).
     const value_type shrinkExp = m_hasLinearThirdOrder ? -2.0 : -2.0 / 3.0;
     // On a grid split before the first jerk solve, large steps can repeatedly
@@ -1009,8 +1012,9 @@ bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a,
     if (x[k] != m_previousX[k] || a[k] != m_previousA[k]) changed[k] = 1;
   for (Eigen::Index k = 0; k < N; ++k)
     if (m_newSampleIntervals[k]) changed[k] = changed[k + 1] = 1;
-  // Also free any interval with nonzero model violation (even within tolV) so
-  // frozen regions do not trap later solves.
+  // Also free any interval whose model violation is non-trivial relative to tolV
+  // so frozen regions do not trap later solves, without unfreezing the whole path
+  // for tiny LP solver residuals.
   std::vector<value_type> violationsStorage;
   const std::vector<value_type>* violations = precomputedViolations;
   if (!violations) {
@@ -1018,8 +1022,9 @@ bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a,
       return false;
     violations = &violationsStorage;
   }
+  const value_type freeThreshold = 0.02 * kFeasibilityTolerance;
   for (Eigen::Index k = 0; k < N; ++k)
-    if ((*violations)[k] > 0) changed[k] = changed[k + 1] = 1;
+    if ((*violations)[k] > freeThreshold) changed[k] = changed[k + 1] = 1;
   const Eigen::Index W = m_tuning.local_resolve_window;
   std::vector<char> keep(N + 1, 0);
   Eigen::Index next = 0;
