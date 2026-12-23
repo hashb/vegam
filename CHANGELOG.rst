@@ -2,8 +2,8 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.5 (2026-12-23)
+------------------
 
 * Add a conservative ``plan()`` options preset (``conservativePlanOptions()``
   in C++, ``conservative_plan_options()`` in Python,
@@ -23,7 +23,7 @@ Forthcoming
   spline ``path_positions`` (``np.linspace``, ``Vector::LinSpaced``, uniform
   slices) in favor of default chord-length spacing and
   ``path.waypoint_positions``.
-* Add pronunciation guide for vegam
+* Add pronunciation guide for vegam.
 
 0.0.4 (2026-12-22)
 ------------------

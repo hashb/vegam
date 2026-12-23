@@ -23,7 +23,7 @@
 #endif
 
 #ifndef VEGAM_VERSION
-#define VEGAM_VERSION "0.0.4"
+#define VEGAM_VERSION "0.0.5"
 #endif
 
 namespace fs = std::filesystem;
