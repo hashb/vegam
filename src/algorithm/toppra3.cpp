@@ -294,44 +294,83 @@ bool Toppra3Core::zeroDerivativeEnd(Eigen::Index e) const {
 void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
   const Eigen::Index N = m_N;
   const Vector& g = m_data.gridpoints;
-  // At clamped ends (q' == 0), cap initial x by the joint-space S-curve
-  // sd^2 = 2.25 * K^(2/3) * |s - s_e|^(2/3) where it lies below the second-order profile.
+  // At rest endpoints, cap initial x by the jerk-limited S-curve where it lies
+  // below the second-order profile:
+  //  - clamped ends (q' == 0): sd^2 = 2.25 * K^(2/3) * |s - s_e|^(2/3)
+  //  - unclamped ends (q' != 0, a_e == 0): sd^2 = (36^(2/3) / 4) * J0^(2/3) * |s - s_e|^(4/3)
   for (int end = 0; end < 2; ++end) {
+    if (!hasThirdOrderConstraints()) break;
     const Eigen::Index e = end == 0 ? 0 : N;
-    if (!hasThirdOrderConstraints() || !zeroDerivativeEnd(e)) continue;
     const Eigen::Index k = end == 0 ? 0 : N - 1;
-    value_type K = infty;
-    if (!m_jointJerkConstraints.empty()) {
-      value_type jstar = infty;
-      for (Eigen::Index j = 0; j < m_ddq[e].size(); ++j) {
-        const value_type lim = std::min(m_jhi(k, j), -m_jlo(k, j));
-        if (lim > 0)
-          jstar = std::min(
-              jstar, lim / std::max(std::abs(m_ddq[e][j]), std::numeric_limits<value_type>::min()));
+    const Eigen::Index step = end == 0 ? 1 : -1;
+    if (zeroDerivativeEnd(e)) {
+      value_type K = infty;
+      if (!m_jointJerkConstraints.empty()) {
+        value_type jstar = infty;
+        for (Eigen::Index j = 0; j < m_ddq[e].size(); ++j) {
+          const value_type lim = std::min(m_jhi(k, j), -m_jlo(k, j));
+          if (lim > 0)
+            jstar = std::min(jstar, lim / std::max(std::abs(m_ddq[e][j]),
+                                                   std::numeric_limits<value_type>::min()));
+        }
+        if (std::isfinite(jstar)) K = std::min(K, jstar / 3);
       }
-      if (std::isfinite(jstar)) K = std::min(K, jstar / 3);
-    }
-    if (!m_thirdOrderParams.empty()) {
-      const std::size_t idx = static_cast<std::size_t>(end == 0 ? 0 : 2 * N - 1);
-      const value_type tight = 1 - kFeasibilityTolerance;
-      for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
-        const value_type kappa = std::min(limitScale(prm.cid, k), limitScale(prm.cid, k + 1));
-        const Vector &Fb = prm.Fb[idx], &Fd = prm.Fd[idx], &G = prm.G[idx];
-        for (Eigen::Index r = 0; r < G.size(); ++r) {
-          if (!std::isfinite(G[r])) continue;
-          const value_type head = scaledHeadroom(kappa, G[r], Fd[r]) * tight;
-          const value_type fb = end == 0 ? Fb[r] : -Fb[r];
-          if (fb > 0 && head > 0) K = std::min(K, head / fb);
+      if (!m_thirdOrderParams.empty()) {
+        const std::size_t idx = static_cast<std::size_t>(end == 0 ? 0 : 2 * N - 1);
+        const value_type tight = 1 - kFeasibilityTolerance;
+        for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
+          const value_type kappa = std::min(limitScale(prm.cid, k), limitScale(prm.cid, k + 1));
+          const Vector &Fb = prm.Fb[idx], &Fd = prm.Fd[idx], &G = prm.G[idx];
+          for (Eigen::Index r = 0; r < G.size(); ++r) {
+            if (!std::isfinite(G[r])) continue;
+            const value_type head = scaledHeadroom(kappa, G[r], Fd[r]) * tight;
+            const value_type fb = end == 0 ? Fb[r] : -Fb[r];
+            if (fb > 0 && head > 0) K = std::min(K, head / fb);
+          }
         }
       }
-    }
-    if (!std::isfinite(K)) continue;
-    const value_type C = 2.25 * std::pow(K, 2.0 / 3.0);
-    const Eigen::Index step = end == 0 ? 1 : -1;
-    for (Eigen::Index i = e + step; i > 0 && i < N; i += step) {
-      const value_type cap = C * std::pow(std::abs(g[i] - g[e]), 2.0 / 3.0);
-      if (!(cap < x[i])) break;
-      x[i] = cap;
+      if (!std::isfinite(K)) continue;
+      const value_type C = 2.25 * std::pow(K, 2.0 / 3.0);
+      for (Eigen::Index i = e + step; i > 0 && i < N; i += step) {
+        const value_type cap = C * std::pow(std::abs(g[i] - g[e]), 2.0 / 3.0);
+        if (!(cap < x[i])) break;
+        x[i] = cap;
+      }
+    } else if (m_options.zero_end_acceleration && x[e] <= 1e-12) {
+      // With sd_e == 0 and a_e == 0, s(t) = s_e +/- J0 * tau^3 / 6 has sddd = +J0 at both ends.
+      value_type J0 = infty;
+      if (!m_jointJerkConstraints.empty()) {
+        for (Eigen::Index j = 0; j < m_dq[e].size(); ++j) {
+          const value_type dqj = m_dq[e][j];
+          if (dqj > 0 && std::isfinite(m_jhi(k, j)) && m_jhi(k, j) > 0)
+            J0 = std::min(J0, m_jhi(k, j) / dqj);
+          else if (dqj < 0 && std::isfinite(m_jlo(k, j)) && m_jlo(k, j) < 0)
+            J0 = std::min(J0, m_jlo(k, j) / dqj);
+        }
+      }
+      if (!m_thirdOrderParams.empty()) {
+        const std::size_t idx = static_cast<std::size_t>(end == 0 ? 0 : 2 * N - 1);
+        const value_type tight = 1 - kFeasibilityTolerance;
+        for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
+          const value_type kappa = std::min(limitScale(prm.cid, k), limitScale(prm.cid, k + 1));
+          const Vector &Fa = prm.Fa[idx], &Fd = prm.Fd[idx], &G = prm.G[idx];
+          for (Eigen::Index r = 0; r < G.size(); ++r) {
+            if (!std::isfinite(G[r])) continue;
+            const value_type head = scaledHeadroom(kappa, G[r], Fd[r]) * tight;
+            if (Fa[r] > 0 && head > 0) J0 = std::min(J0, head / Fa[r]);
+          }
+        }
+      }
+      if (!std::isfinite(J0) || !(J0 > 0)) continue;
+      // 36^(2/3) / 4 = cbrt(1296) / 4; keep a 1.5x margin so the warm start approaches
+      // the optimal boundary from above rather than stalling slightly below it on fine grids.
+      const value_type C = 1.5 * 0.25 * std::cbrt(1296.0) * std::pow(J0, 2.0 / 3.0);
+      for (Eigen::Index i = e + step; i > 0 && i < N; i += step) {
+        const value_type ds = std::abs(g[i] - g[e]);
+        const value_type cap = C * ds * std::cbrt(ds);
+        if (!(cap < x[i])) break;
+        x[i] = cap;
+      }
     }
   }
   a = vegam::detail::computePathAccelerations(g, x, m_options.zero_end_acceleration);
