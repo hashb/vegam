@@ -10,10 +10,34 @@ Under default settings, `ReturnCode::OK` means the output trajectory passed
 sampled limit checks (and discretized model checks for custom constraints
 without a ratio callback) within `1 + tolerance` (default `1.0005` in `plan()`,
 or `1.0001` with direct solver `PlanOptions` struct defaults, where `1`
-is the bound). Because verification is sample-based, narrow peaks, short
-reduced-speed zones, and violations adjacent to step changes in path-varying
-limits can be missed; see
-[Limit enforcement](limit-enforcement.md#path-varying-limits).
+is the bound).
+
+### When limits are guaranteed
+
+An `OK` trajectory from `plan()` stays within 0.1% of its limits when all of
+these hold:
+
+- **vegam's interpolator:** the path comes from `SplineInterpolator` without
+  `path_positions` (C++: `cubicSpline` with empty positions), or from
+  `BlendedPath` (`blendedWaypoints`).
+- **vegam's gridpoints:** neither `gridpoints` nor `intervals` is set.
+- **Default checks and output:** limit enforcement keeps its defaults or
+  stricter settings, and `ConstAccel` output is not combined with jerk or
+  torque-rate limits.
+
+A violation under these conditions is a bug; please report it.
+
+Limits that vary along the path are respected to within $\delta = 0.25\%$ of
+the path interval, so zones narrower than $0.5\%$ can be missed; see
+[Path-varying limits](limit-enforcement.md#path-varying-limits). Custom
+constraints without `compute_limit_ratios` are only checked at gridpoints.
+
+**Everything else has no guarantee**, including your own `path_positions`,
+`gridpoints` or `intervals`, `smooth_path`, other `PiecewisePolyPath` and custom
+`GeometricPath` paths, and `vegam.compat.toppra`. vegam runs the same sampled
+checks and still reports the violations it finds, but it can miss a narrow peak
+between samples. Check these trajectories yourself with
+`constraint.max_limit_ratio(trajectory)`.
 
 ## Return codes and how to fix them
 

@@ -181,7 +181,7 @@ def plan(
     :param intervals: Uniform grid interval count (mutually exclusive with ``gridpoints``).
         Omit both to use automatic geometry-aware gridpoint proposal (with a minimum-interval
         target of 100 when any constraint is position-dependent, even if ``PlanOptions()`` is
-        passed explicitly).
+        passed explicitly). Limits are guaranteed only on this automatic grid.
     :param enforcement: Continuous-output verification and tightening options. Because
         verification is sample-based, narrow peaks can fall between samples.
     :param toppra3: Third-order SLP refinement options for ``TOPPRA3``.

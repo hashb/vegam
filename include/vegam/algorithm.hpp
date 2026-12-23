@@ -148,8 +148,12 @@ struct PlanOptions {
     TOPPRA3,  ///< algorithm::TOPPRA3 (second- and third-order constraints).
   };
   Algorithm algorithm = Algorithm::Auto;  ///< Solver selection policy of plan().
-  Vector gridpoints{};  ///< Explicit gridpoints; empty uses `intervals` or auto-proposed grid.
-  int intervals = 0;    ///< Uniform intervals when `gridpoints` is empty (0 = auto-proposed).
+  /// Explicit gridpoints; empty uses `intervals` or auto-proposed grid. Limits are guaranteed
+  /// only on the auto-proposed grid (see "When limits are guaranteed" in the documentation).
+  Vector gridpoints{};
+  /// Uniform intervals when `gridpoints` is empty (0 = auto-proposed; otherwise limits are not
+  /// guaranteed).
+  int intervals = 0;
   LimitEnforcementOptions enforcement{};  ///< Limit enforcement on the continuous output.
   /// Third-order SLP options (TOPPRA3; ignored by TOPPRA).
   algorithm::TOPPRA3Options toppra3{};

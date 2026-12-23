@@ -36,7 +36,9 @@ behave identically outside `[0, duration]`.
 fits a $C^2$ cubic spline through your waypoints. In almost all cases, omit
 `path_positions`: vegam spaces the positions automatically by the distance
 between waypoints (normalized chord length on `[0, 1]`), and
-`path.waypoint_positions` returns them if you need them later.
+`path.waypoint_positions` returns them if you need them later. Limits are
+[guaranteed](diagnostics.md#when-limits-are-guaranteed) only with this automatic
+spacing.
 
 Use `bc_type="clamped"` for rest-to-rest moves that should start and finish
 with zero tangent $q'(s) = 0$:
@@ -164,8 +166,9 @@ returns the terminal configuration with zero derivatives.
 ## Discretization gridpoints
 
 Omit `gridpoints` and `intervals` to use automatic geometry-aware gridpoint
-proposal. Short blends require local resolution that coarse uniform grids can
-miss, causing unnecessary enforcement slowdowns.
+proposal. Limits are [guaranteed](diagnostics.md#when-limits-are-guaranteed) only
+on this automatic grid. Short blends require local resolution that coarse uniform
+grids can miss, causing unnecessary enforcement slowdowns.
 
 To specify an initial grid explicitly, pass `intervals=N` (uniform spacing) or
 `gridpoints=...` (strictly increasing array spanning `path_interval`). Adaptive

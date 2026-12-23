@@ -4,7 +4,9 @@ Discretized solvers enforce constraints at gridpoints (and interior
 collocation points in `TOPPRA3`), so inter-gridpoint peaks can still exceed
 physical bounds. Phase 3 verifies the continuous output trajectory and applies
 targeted corrections until every checked ratio is at most
-$1 + \text{tolerance}$ (`5e-4` in `plan()`, struct default `1e-4`).
+$1 + \text{tolerance}$ (`5e-4` in `plan()`, struct default `1e-4`). Limits are
+guaranteed only with vegam's own interpolator and gridpoints; see
+[When limits are guaranteed](diagnostics.md#when-limits-are-guaranteed).
 
 <div class="vviz" data-viz="enforcement"></div>
 

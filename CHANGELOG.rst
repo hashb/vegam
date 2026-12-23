@@ -2,6 +2,14 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* Document when limits are guaranteed: with ``SplineInterpolator`` (without
+  ``path_positions``) or ``BlendedPath`` paths on automatic gridpoints. Plans
+  with user-supplied positions, ``gridpoints`` or ``intervals`` still run the
+  same checks, without a guarantee.
+
 0.0.5 (2026-12-23)
 ------------------
 
