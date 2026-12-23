@@ -6,6 +6,7 @@
 
 #include "constraint/limit_ratios.hpp"
 #include "output_samples.hpp"
+#include "parameterizer_internal.hpp"
 #include "tolerances.hpp"
 
 #include <algorithm>
@@ -160,9 +161,9 @@ Vector OutputSamples::baseTimes(const Parameterizer& traj, const Vector& gridpoi
 void OutputSamples::append(const Parameterizer& traj, const Vector& times) {
   const Eigen::Index first = m_count, count = times.size();
   reserve(first + count, traj.configSize(), traj.dof());
-  traj.evalDerivatives(times, m_q.middleCols(first, count), m_qd.middleCols(first, count),
-                       m_qdd.middleCols(first, count), m_qddd.middleCols(first, count),
-                       &m_positionsScratch);
+  detail::evalDerivativesMasked(traj, times, m_derivMask, m_q.middleCols(first, count),
+                                m_qd.middleCols(first, count), m_qdd.middleCols(first, count),
+                                m_qddd.middleCols(first, count), &m_positionsScratch);
   m_count += count;
   m_s.resize(m_count);
   std::copy_n(m_positionsScratch.data(), count, m_s.begin() + first);
@@ -317,6 +318,10 @@ void OutputSamples::evaluateRatios(const LinearConstraintPtrs& constraints, std:
 void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
                            const GeometricPath& path, const LinearConstraintPtrs& constraints,
                            const LimitEnforcementOptions& options) {
+  unsigned mask = 0;
+  for (const LinearConstraintPtr& c : constraints)
+    mask |= c->requiredDerivatives() & LinearConstraint::kNeedAllDerivatives;
+  m_derivMask = mask;
   m_count = 0;
   append(traj, baseTimes(traj, gridpoints, path, options.samples_per_segment));
   const std::size_t n0 = m_frac.size();
@@ -336,14 +341,24 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
 }
 
 void OutputSamples::reserve(Eigen::Index n, Eigen::Index configSize, Eigen::Index dof) {
-  if (m_q.rows() != configSize || m_qd.rows() != dof) {
-    m_q.resize(configSize, 0);
-    for (Matrix* m : {&m_qd, &m_qdd, &m_qddd}) m->resize(dof, 0);
+  const Eigen::Index rq = (m_derivMask & LinearConstraint::kNeedQ) ? configSize : 0;
+  const Eigen::Index rqd = (m_derivMask & LinearConstraint::kNeedQd) ? dof : 0;
+  const Eigen::Index rqdd = (m_derivMask & LinearConstraint::kNeedQdd) ? dof : 0;
+  const Eigen::Index rqddd = (m_derivMask & LinearConstraint::kNeedQddd) ? dof : 0;
+  if (m_q.rows() != rq || m_qd.rows() != rqd || m_qdd.rows() != rqdd || m_qddd.rows() != rqddd) {
+    m_q.resize(rq, 0);
+    m_qd.resize(rqd, 0);
+    m_qdd.resize(rqdd, 0);
+    m_qddd.resize(rqddd, 0);
     m_count = 0;
   }
   if (m_q.cols() >= n) return;
   const Eigen::Index cols = std::max(n, m_q.cols() + m_q.cols() / 2);
   for (Matrix* m : {&m_q, &m_qd, &m_qdd, &m_qddd}) {
+    if (m->rows() == 0) {
+      m->resize(0, cols);
+      continue;
+    }
     Matrix grown(m->rows(), cols);
     grown.leftCols(m_count) = m->leftCols(m_count);
     m->swap(grown);

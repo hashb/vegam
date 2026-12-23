@@ -37,10 +37,22 @@ class OutputSamples {
   // The returned references point to reusable buffers. Consume them before
   // the next load() on this sampler overwrites the four vectors.
   Derivatives load(Eigen::Index t) {
-    m_oneQ = m_q.col(t);
-    m_oneQd = m_qd.col(t);
-    m_oneQdd = m_qdd.col(t);
-    m_oneQddd = m_qddd.col(t);
+    if (m_q.rows() > 0)
+      m_oneQ = m_q.col(t);
+    else
+      m_oneQ.resize(0);
+    if (m_qd.rows() > 0)
+      m_oneQd = m_qd.col(t);
+    else
+      m_oneQd.resize(0);
+    if (m_qdd.rows() > 0)
+      m_oneQdd = m_qdd.col(t);
+    else
+      m_oneQdd.resize(0);
+    if (m_qddd.rows() > 0)
+      m_oneQddd = m_qddd.col(t);
+    else
+      m_oneQddd.resize(0);
     return {m_oneQ, m_oneQd, m_oneQdd, m_oneQddd};
   }
 
@@ -60,6 +72,7 @@ class OutputSamples {
 
   Matrix m_q, m_qd, m_qdd, m_qddd;
   Eigen::Index m_count = 0;
+  unsigned m_derivMask = LinearConstraint::kNeedAllDerivatives;
   std::vector<Eigen::Index> m_seg;
   std::vector<value_type> m_frac;
   std::vector<value_type> m_s;

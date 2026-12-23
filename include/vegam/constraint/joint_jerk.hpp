@@ -29,6 +29,10 @@ class JointJerk : public ComponentwiseConstraint {
     ratiosOf(s, qddd, ratios);
   }
 
+  unsigned requiredDerivatives() const override {
+    return typeid(*this) == typeid(JointJerk) ? kNeedQddd : kNeedAllDerivatives;
+  }
+
   std::ostream& print(std::ostream& os) const override;
 
  protected:

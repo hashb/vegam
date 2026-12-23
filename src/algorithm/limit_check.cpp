@@ -90,10 +90,10 @@ value_type detail::AlgorithmCore::requiredStretch(const Parameterizer& trajector
   auto sampleRatio = [&](std::size_t c, std::size_t t, value_type c1) {
     const value_type c2 = c1 * c1, c3 = c2 * c1;
     const Eigen::Index col = static_cast<Eigen::Index>(t);
-    q = samples.q().col(col);
-    v = c1 * samples.qd().col(col);
-    a = c2 * samples.qdd().col(col);
-    j = c3 * samples.qddd().col(col);
+    if (samples.q().rows() > 0) q = samples.q().col(col);
+    if (samples.qd().rows() > 0) v = c1 * samples.qd().col(col);
+    if (samples.qdd().rows() > 0) a = c2 * samples.qdd().col(col);
+    if (samples.qddd().rows() > 0) j = c3 * samples.qddd().col(col);
     const value_type ratio = detail::maxLimitRatioAt(*m_constraints[c], samples.position(col), q, v,
                                                      a, j, m_ratioScratch);
     m_samples->checkAvailability(c, !(ratio < 0));
@@ -247,9 +247,11 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
     for (Eigen::Index k = 0; k < N; ++k) {
       const Eigen::Index t = worst[k];
       if (t < 0) continue;
-      const detail::OutputSamples::Derivatives d = samples.load(t);
-      const value_type f =
-          headroomRatio(c, samples.position(t), d.q, d.qd, d.qdd, d.qddd, samples.ratio(c, t));
+      value_type f = samples.ratio(c, t);
+      if (m_hasStaticPart[c]) {
+        const detail::OutputSamples::Derivatives d = samples.load(t);
+        f = headroomRatio(c, samples.position(t), d.q, d.qd, d.qdd, d.qddd, f);
+      }
       const Eigen::Index i0 = std::max<Eigen::Index>(0, k - window);
       const Eigen::Index i1 = std::min<Eigen::Index>(N, k + 1 + window);
       for (Eigen::Index i = i0; i <= i1; ++i) factor[i] = std::max(factor[i], f);
