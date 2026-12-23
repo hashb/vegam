@@ -27,6 +27,7 @@ from ._vegam import (
 )
 from ._vegam import (
     LinearConstraint,
+    _scaled_limits_batch,
 )
 from ._vegam import (
     ToolAcceleration as _CoreToolAcceleration,
@@ -71,6 +72,7 @@ __all__ = [
 ToolAxisName = Literal["x", "y", "z", "rx", "ry", "rz", "wx", "wy", "wz"]
 ToolAxesInput = int | str | Sequence[int | ToolAxisName | str] | None
 ScalarLimitFn = Callable[[float], float]
+ScaleSpec = ScalarLimitFn | tuple[ArrayLike, ArrayLike] | ArrayLike
 VectorLimitFn = Callable[[float], ArrayLike | tuple[ArrayLike, ArrayLike]]
 VectorLimitSpec = ArrayLike | VectorLimitFn
 ScalarLimitSpec = float | ScalarLimitFn
@@ -175,6 +177,49 @@ def _wrap_scalar_fn(fn: ScalarLimitFn) -> Callable[[float], float]:
     return _wrapped
 
 
+def _wrap_batch_scalar_fn(fn: ScalarLimitFn) -> Callable[[ArrayLike], NDArray[np.float64]]:
+    """Call a Python scalar scale callable once per position, under a single GIL hold."""
+
+    def _wrapped(s: ArrayLike) -> NDArray[np.float64]:
+        arr = np.asarray(s, dtype=float)
+        return np.fromiter((float(fn(float(x))) for x in arr), dtype=float, count=len(arr))
+
+    return _wrapped
+
+
+def _parse_scale_points(scale: Any) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Parse ``scale`` points as ``(positions, factors)`` or an ``(n, 2)`` array of ``(s, factor)`` pairs."""
+    if isinstance(scale, tuple) and len(scale) == 2:
+        if isinstance(scale[0], tuple) and isinstance(scale[1], tuple) and len(scale[0]) == 2 and len(scale[1]) == 2:
+            raise ValueError(
+                "A 2-tuple of 2-tuples is ambiguous between (positions, factors) and two (position, factor) pairs; "
+                "pass ([s0, s1], [f0, f1]) for (positions, factors) or [(s0, f0), (s1, f1)] / np.array(...) for pairs."
+            )
+        try:
+            pos = np.asarray(scale[0], dtype=float)
+            fac = np.asarray(scale[1], dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "scale must be a callable of path position s, a (positions, factors) tuple, "
+                "or an (n, 2) array of (position, factor) points."
+            ) from exc
+        if pos.ndim == 1 and fac.ndim == 1:
+            return np.ascontiguousarray(pos), np.ascontiguousarray(fac)
+    try:
+        arr = np.asarray(scale, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "scale must be a callable of path position s, a (positions, factors) tuple, "
+            "or an (n, 2) array of (position, factor) points."
+        ) from exc
+    if arr.ndim == 2 and arr.shape[1] == 2:
+        return np.ascontiguousarray(arr[:, 0]), np.ascontiguousarray(arr[:, 1])
+    raise ValueError(
+        "scale must be a callable of path position s, a (positions, factors) tuple, "
+        "or an (n, 2) array of (position, factor) points."
+    )
+
+
 def _wrap_vector_fn(fn: Callable[..., ArrayLike], name: str = "callback") -> Callable[..., NDArray[np.float64]]:
     """Wrap a Python vector-valued kinematics/dynamics callback as a flat float64 array."""
     if not callable(fn):
@@ -189,7 +234,7 @@ def _wrap_vector_fn(fn: Callable[..., ArrayLike], name: str = "callback") -> Cal
 def _component_limits(
     limit: VectorLimitSpec,
     name: str,
-    scale: ScalarLimitFn | None,
+    scale: ScaleSpec | None,
     size: int | None,
     *,
     size_hint: str,
@@ -202,13 +247,19 @@ def _component_limits(
             raise ValueError(f"{size_hint} is required when {name} is a callable.")
         return _Limits(int(size), _wrap_bounds_fn(cast(VectorLimitFn, limit), name))
     limits = _Limits(*_bounds(limit, name))
-    return limits if scale is None else limits.scaled(_wrap_scalar_fn(scale))
+    if scale is None:
+        return limits
+    if callable(scale):
+        fn = cast(ScalarLimitFn, scale)
+        return _scaled_limits_batch(limits, _wrap_scalar_fn(fn), _wrap_batch_scalar_fn(fn))
+    pos, fac = _parse_scale_points(scale)
+    return limits.scaled(pos, fac)
 
 
 def _scalar_limit(
     value: ScalarLimitSpec,
     name: str,
-    scale: ScalarLimitFn | None = None,
+    scale: ScaleSpec | None = None,
 ) -> float | Callable[[float], float]:
     """Return the native limit of a norm constraint: a number or a function of s."""
     if callable(value):
@@ -221,7 +272,12 @@ def _scalar_limit(
     nominal = float(arr)
     if not (nominal >= 0):
         raise ValueError(f"Bad {name}: limit must be non-negative and not NaN.")
-    return nominal if scale is None else _scaled_limit(nominal, _wrap_scalar_fn(scale))
+    if scale is None:
+        return nominal
+    if callable(scale):
+        return _scaled_limit(nominal, _wrap_scalar_fn(cast(ScalarLimitFn, scale)))
+    pos, fac = _parse_scale_points(scale)
+    return _scaled_limit(nominal, pos, fac)
 
 
 def _axes(axes: ToolAxesInput) -> list[int]:
@@ -278,7 +334,7 @@ class JointVelocity(_CoreJointVelocity):
         self,
         vlim: VectorLimitSpec,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         dof: int | None = None,
     ) -> None:
         limits = _component_limits(vlim, "vlim", scale, dof, size_hint="dof")
@@ -299,7 +355,7 @@ class JointAcceleration(_CoreJointAcceleration):
         self,
         alim: VectorLimitSpec,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         dof: int | None = None,
     ) -> None:
         limits = _component_limits(alim, "alim", scale, dof, size_hint="dof")
@@ -320,7 +376,7 @@ class JointJerk(_CoreJointJerk):
         self,
         jlim: VectorLimitSpec,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         dof: int | None = None,
     ) -> None:
         limits = _component_limits(jlim, "jlim", scale, dof, size_hint="dof")
@@ -343,7 +399,7 @@ class ToolVelocity(_CoreToolVelocity):
         vlim: VectorLimitSpec,
         axes: ToolAxesInput = None,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         count: int | None = None,
     ) -> None:
         selected = _axes(axes)
@@ -368,7 +424,7 @@ class ToolAcceleration(_CoreToolAcceleration):
         alim: VectorLimitSpec,
         axes: ToolAxesInput = None,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         count: int | None = None,
     ) -> None:
         selected = _axes(axes)
@@ -394,7 +450,7 @@ class ToolJerk(_CoreToolJerk):
         jlim: VectorLimitSpec,
         axes: ToolAxesInput = None,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         count: int | None = None,
     ) -> None:
         selected = _axes(axes)
@@ -418,7 +474,7 @@ class ToolVelocityNorm(_CoreToolVelocityNorm):
         vmax: ScalarLimitSpec,
         axes: ToolAxesInput = None,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
     ) -> None:
         limit = _scalar_limit(vmax, "vmax", scale)
         super().__init__(_wrap_vector_fn(tool_vel, "tool_vel"), limit, _axes(axes))
@@ -441,7 +497,7 @@ class ToolAccelerationNorm(_CoreToolAccelerationNorm):
         axes: ToolAxesInput = None,
         directions: int = 16,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
     ) -> None:
         limit = _scalar_limit(amax, "amax", scale)
         super().__init__(_wrap_vector_fn(tool_acc, "tool_acc"), limit, _axes(axes), int(directions))
@@ -465,7 +521,7 @@ class ToolJerkNorm(_CoreToolJerkNorm):
         axes: ToolAxesInput = None,
         directions: int = 32,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
     ) -> None:
         limit = _scalar_limit(jmax, "jmax", scale)
         super().__init__(_wrap_vector_fn(tool_jerk, "tool_jerk"), limit, _axes(axes), int(directions))
@@ -488,7 +544,7 @@ class JointTorque(_CoreJointTorque):
         inv_dyn: InvDynFn,
         tau_lim: VectorLimitSpec,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         dof: int | None = None,
     ) -> None:
         limits = _component_limits(tau_lim, "tau_lim", scale, dof, size_hint="dof")
@@ -515,7 +571,7 @@ class JointTorqueRate(_CoreJointTorqueRate):
         inv_dyn: InvDynFn | None = None,
         inv_dyn_dot: InvDynDotFn | None = None,
         tau_dot_lim: VectorLimitSpec,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         dof: int | None = None,
     ) -> None:
         if (inv_dyn_dot is None) == (inv_dyn is None):
@@ -533,7 +589,7 @@ class JointTorqueRate(_CoreJointTorqueRate):
         inv_dyn: InvDynFn,
         tau_dot_lim: VectorLimitSpec,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         dof: int | None = None,
     ) -> "JointTorqueRate":
         """Construct from ``inv_dyn(q, qd, qdd)`` (differentiated via finite differences)."""
@@ -545,7 +601,7 @@ class JointTorqueRate(_CoreJointTorqueRate):
         inv_dyn_dot: InvDynDotFn,
         tau_dot_lim: VectorLimitSpec,
         *,
-        scale: ScalarLimitFn | None = None,
+        scale: ScaleSpec | None = None,
         dof: int | None = None,
     ) -> "JointTorqueRate":
         """Construct from analytic ``inv_dyn_dot(q, qd, qdd, qddd)``."""

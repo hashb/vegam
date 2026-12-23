@@ -281,9 +281,13 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
       p.Fb.resize(N1);
       p.Fc.resize(N1);
       p.G.resize(N1);
-      Vector lo(ndofs), hi(ndofs);
+      Vector lo(ndofs), hi(ndofs), scales;
       const bool varies = acc.isPositionDependent();
-      if (!varies) acc.limitsInto(grid[0], lo, hi);
+      const bool scaled = acc.isScaled();
+      if (!varies)
+        acc.limitsInto(grid[0], lo, hi);
+      else if (scaled)
+        acc.evalScales(grid, scales);
       for (Eigen::Index i = 0; i < N1; ++i) {
         p.Fa[i].resize(2 * ndofs);
         p.Fa[i].head(ndofs) = m_dq[i];
@@ -292,7 +296,10 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
         p.Fb[i].head(ndofs) = m_ddq[i];
         p.Fb[i].tail(ndofs) = -m_ddq[i];
         p.Fc[i].setZero(2 * ndofs);
-        if (varies) acc.limitsInto(grid[i], lo, hi);
+        if (scaled)
+          acc.writeScaledBounds(scales[i], lo, hi);
+        else if (varies)
+          acc.limitsInto(grid[i], lo, hi);
         p.G[i].resize(2 * ndofs);
         p.G[i].head(ndofs) = hi;
         p.G[i].tail(ndofs) = -lo;

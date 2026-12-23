@@ -187,3 +187,137 @@ def test_invalid_varying_bounds_are_rejected_at_the_position_where_they_occur():
     norm = c.ToolJerkNorm(last_derivative, lambda s: np.nan)
     with pytest.raises(ValueError):
         norm.limit_at(2.5)
+
+
+def test_scale_accepts_points_tuple_and_pairs():
+    pos = np.array([0.0, 0.2, 0.3, 0.7, 0.7, 1.0])
+    fac = np.array([0.3, 0.3, 1.0, 1.0, 0.5, 0.5])
+    pairs = np.column_stack([pos, fac])
+    expected = {0.0: 0.3, 0.25: 0.65, 0.5: 1.0, 0.7: 0.5, 1.2: 0.5}
+
+    for scale_spec in ((pos, fac), pairs, list(zip(pos.tolist(), fac.tolist(), strict=True))):
+        vel = c.JointVelocity([2.0, 4.0], scale=scale_spec)
+        acc = c.JointAcceleration([5.0, 10.0], scale=scale_spec)
+        tn = c.ToolVelocityNorm(last_derivative, 4.0, scale=scale_spec)
+        assert vel.is_position_dependent and acc.is_position_dependent and tn.is_position_dependent
+        for s, f in expected.items():
+            np.testing.assert_allclose(vel.limits_at(s)[1], [2.0 * f, 4.0 * f])
+            np.testing.assert_allclose(acc.limits_at(s)[1], [5.0 * f, 10.0 * f])
+            assert tn.limit_at(s) == pytest.approx(4.0 * f)
+
+    path = vegam.SplineInterpolator([[0.0, 0.0], [1.0, -0.5], [2.0, 0.5]], [0.0, 0.5, 1.0])
+    fn = lambda s: float(np.interp(s, [0.0, 0.2, 0.3, 0.8, 1.0], [0.3, 0.3, 1.0, 1.0, 0.3]))
+    pts = ([0.0, 0.2, 0.3, 0.8, 1.0], [0.3, 0.3, 1.0, 1.0, 0.3])
+    r_fn = vegam.plan(
+        path, [c.JointVelocity([2.0, 2.0], scale=fn), c.JointAcceleration([6.0, 6.0], scale=fn)], intervals=40
+    )
+    r_pts = vegam.plan(
+        path, [c.JointVelocity([2.0, 2.0], scale=pts), c.JointAcceleration([6.0, 6.0], scale=pts)], intervals=40
+    )
+    assert r_fn.ok and r_pts.ok
+    assert r_pts.trajectory.duration == pytest.approx(r_fn.trajectory.duration, rel=1e-9)
+
+    # NumPy callable without explicit float() cast produces identical result to scalar callable.
+    vec_fn = lambda s: np.interp(s, pts[0], pts[1])
+    r_vec = vegam.plan(
+        path, [c.JointVelocity([2.0, 2.0], scale=vec_fn), c.JointAcceleration([6.0, 6.0], scale=vec_fn)], intervals=40
+    )
+    assert r_vec.ok
+    assert r_vec.trajectory.duration == pytest.approx(r_fn.trajectory.duration, rel=1e-9)
+
+    # Invalid point specs raise ValueError.
+    for bad in (123, [1.0, 2.0], ([0.0, 1.0], [1.0]), ([1.0, 0.0], [1.0, 1.0]), ([0.0, 1.0], [1.0, -0.1])):
+        with pytest.raises(ValueError):
+            c.JointVelocity([1.0], scale=bad)
+
+
+def test_scale_scalar_callable_edge_cases():
+    path = vegam.SplineInterpolator([[0.0, 0.0], [1.0, 2.0], [2.0, 0.0]], [0.0, 0.5, 1.0])
+    acc = c.JointAcceleration([2.0, 2.0])
+
+    def assert_float(s: float) -> float:
+        assert isinstance(s, float)
+        return 0.5 if s < 0.5 else 1.0
+
+    def uses_float_method(s: float) -> float:
+        return 0.5 if s.is_integer() else 1.0
+
+    def in_place_branch(s: float) -> float:
+        s -= 0.5
+        return 0.5 if s < 0.0 else 1.0
+
+    def in_place_alias(s: float) -> float:
+        orig = s
+        s -= 0.5
+        return 0.5 + 0.5 * (orig - s)
+
+    ref_branch = vegam.plan(path, [c.JointVelocity([1.0, 1.0], scale=lambda s: 0.5 if s < 0.5 else 1.0), acc])
+    ref_is_int = vegam.plan(
+        path, [c.JointVelocity([1.0, 1.0], scale=lambda s: 0.5 if float(s) in (0.0, 1.0) else 1.0), acc]
+    )
+    ref_alias = vegam.plan(path, [c.JointVelocity([1.0, 1.0], scale=lambda s: 0.75), acc])
+    assert ref_branch.ok and ref_is_int.ok and ref_alias.ok
+
+    for fn, ref in (
+        (assert_float, ref_branch),
+        (uses_float_method, ref_is_int),
+        (in_place_branch, ref_branch),
+        (in_place_alias, ref_alias),
+    ):
+        res = vegam.plan(path, [c.JointVelocity([1.0, 1.0], scale=fn), acc])
+        assert res.ok
+        assert res.trajectory.duration == pytest.approx(ref.trajectory.duration, rel=1e-9)
+
+    # Genuine runtime errors in scalar scale callbacks must still fail planning.
+    def always_fails(s: float) -> float:
+        raise RuntimeError(f"bad s={s}")
+
+    bad_res = vegam.plan(path, [c.JointVelocity([1.0, 1.0], scale=always_fails), acc])
+    assert not bad_res.ok
+
+    # NaN path position on scale points raises ValueError instead of crashing.
+    vel_pts = c.JointVelocity([2.0, 2.0], scale=([0.0, 1.0], [0.5, 1.0]))
+    with pytest.raises(ValueError):
+        vel_pts.limits_at(float("nan"))
+    with pytest.raises(ValueError):
+        vel_pts.limit_ratios(s=np.array([0.5, np.nan]), qd=np.ones((2, 2)))
+
+    # Ambiguous 2-tuple of 2-tuples is rejected instead of silently misread.
+    with pytest.raises(ValueError):
+        c.JointVelocity([2.0], scale=((0.0, 0.5), (1.0, 1.0)))
+
+    # Scalar callbacks that combine a ramp in s with a reduction over vectorized path(s)
+    # must always receive scalar floats, not an ndarray probe.
+    rng = np.random.default_rng(3)
+    path6 = vegam.SplineInterpolator(np.cumsum(rng.uniform(-0.8, 0.8, (8, 6)), axis=0))
+    slow_pose = path6(0.45)
+    vlim6 = np.full(6, 3.0)
+
+    def ramp_with_pose_zone(s: float) -> float:
+        ramp = float(np.clip(0.2 + 4.0 * s, 0.0, 1.0))
+        near = np.linalg.norm(path6(s) - slow_pose) < 0.5
+        return ramp * (0.2 if near else 1.0)
+
+    res_zone = vegam.plan(
+        path6,
+        [c.JointVelocity(vlim6, scale=ramp_with_pose_zone), c.JointAcceleration(np.full(6, 10.0))],
+    )
+    assert res_zone.ok
+    t_dense = np.linspace(0.0, res_zone.trajectory.duration, 2001)
+    s_dense = res_zone.trajectory.eval_path_position(t_dense)[0]
+    qd_dense = res_zone.trajectory.eval_derivatives(t_dense)[1]
+    true_ratio = max(
+        float(np.max(np.abs(v) / (ramp_with_pose_zone(float(x)) * vlim6)))
+        for x, v in zip(s_dense, qd_dense, strict=True)
+    )
+    assert true_ratio <= 1.005
+
+    # np.vectorize without explicit otypes must still see scalar floats instead of inferring int dtype.
+    vec_step = np.vectorize(lambda s: 0.3 if 0.4 < s < 0.6 else 1)
+    ref_step = vegam.plan(
+        path,
+        [c.JointVelocity([1.0, 1.0], scale=lambda s: 0.3 if 0.4 < s < 0.6 else 1.0), acc],
+    )
+    res_step = vegam.plan(path, [c.JointVelocity([1.0, 1.0], scale=vec_step), acc])
+    assert ref_step.ok and res_step.ok
+    assert res_step.trajectory.duration == pytest.approx(ref_step.trajectory.duration, rel=1e-9)

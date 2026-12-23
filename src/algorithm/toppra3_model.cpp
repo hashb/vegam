@@ -187,10 +187,15 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
           const auto& acc = static_cast<const constraint::JointAcceleration&>(lc);
           const Eigen::Index dof = m_path->dof();
           if (!partial) ev.G.resize(static_cast<std::size_t>(nInterior));
-          Vector lo(dof), hi(dof);
+          Vector lo(dof), hi(dof), scales;
+          const bool scaled = acc.isScaled();
+          if (scaled) acc.evalScales(sEval, scales);
           for (Eigen::Index j = 0; j < nEval; ++j) {
             const Eigen::Index dst = partial ? changed[static_cast<std::size_t>(j)] : j;
-            acc.limitsInto(sEval[j], lo, hi);
+            if (scaled)
+              acc.writeScaledBounds(scales[j], lo, hi);
+            else
+              acc.limitsInto(sEval[j], lo, hi);
             Vector& gi = ev.G[static_cast<std::size_t>(dst)];
             if (gi.size() != 2 * dof) gi.resize(2 * dof);
             gi.head(dof) = hi;

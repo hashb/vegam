@@ -1,13 +1,44 @@
+#include <algorithm>
 #include <cmath>
 #include <vegam/constraint/componentwise.hpp>
 #include <stdexcept>
 #include <string>
 
+#include "batch_scale.hpp"
 #include "bounds_helpers.hpp"
 #include "limit_ratios.hpp"
 #include "third_order_decomp.hpp"
 
 namespace vegam::constraint {
+
+namespace {
+
+inline value_type evalScalePointsCursor(const value_type* kp, const value_type* kv, Eigen::Index nk,
+                                        value_type x, value_type prevX, Eigen::Index& idx) {
+  if (std::isnan(x))
+    throw std::invalid_argument("piecewiseLinearScale: path position must not be NaN.");
+  if (x <= kp[0]) {
+    idx = 0;
+    return kv[0];
+  }
+  if (x >= kp[nk - 1]) {
+    idx = nk;
+    return kv[nk - 1];
+  }
+  if (x >= prevX) {
+    while (idx < nk && kp[idx] <= x) ++idx;
+  } else {
+    idx = static_cast<Eigen::Index>(std::upper_bound(kp, kp + nk, x) - kp);
+  }
+  const value_type s0 = kp[idx - 1], s1 = kp[idx];
+  if (s1 <= s0) return kv[idx];
+  const value_type ds = s1 - s0;
+  const value_type w =
+      std::isfinite(ds) ? (x - s0) / ds : (0.5 * x - 0.5 * s0) / (0.5 * s1 - 0.5 * s0);
+  return (1 - w) * kv[idx - 1] + w * kv[idx];
+}
+
+}  // namespace
 
 ComponentwiseConstraint::ComponentwiseConstraint(const Limits& limits, const char* quantity,
                                                  Eigen::Index k, Eigen::Index m, bool constantF,
@@ -16,6 +47,9 @@ ComponentwiseConstraint::ComponentwiseConstraint(const Limits& limits, const cha
       m_count(limits.size()),
       m_limitFn(limits.isScaled() ? BoundsLimitFn() : limits.function()),
       m_scaleFn(limits.scaleFunction()),
+      m_scalePositions(limits.scalePositions()),
+      m_scaleFactors(limits.scaleFactors()),
+      m_batchScaleFn(detail::LimitsAccess::batchScale(limits)),
       m_quantity(quantity) {
   if (m_limitFn) return;
   m_lower = limits.baseLower();
@@ -43,14 +77,57 @@ ComponentwiseConstraint::ComponentwiseConstraint(const Limits& limits, const cha
 }
 
 value_type ComponentwiseConstraint::scaleAt(value_type s) const {
+  if (m_scalePositions.size() > 0) {
+    Eigen::Index idx = 0;
+    return evalScalePointsCursor(m_scalePositions.data(), m_scaleFactors.data(),
+                                 m_scalePositions.size(), s, infty, idx);
+  }
   const value_type scale = m_scaleFn(s);
   if (!std::isfinite(scale) || scale < 0)
     throw std::invalid_argument("scaledLimits: scale factor must be finite and non-negative.");
   return scale;
 }
 
+void ComponentwiseConstraint::evalScales(const Eigen::Ref<const Vector>& s, Vector& scales) const {
+  if (!isScaled()) throw std::logic_error("evalScales: constraint does not have scaled limits.");
+  const Eigen::Index n = s.size();
+  scales.resize(n);
+  if (n == 0) return;
+  if (m_scalePositions.size() > 0) {
+    const value_type* kp = m_scalePositions.data();
+    const value_type* kv = m_scaleFactors.data();
+    const Eigen::Index nk = m_scalePositions.size();
+    Eigen::Index idx = 0;
+    value_type prevX = infty;
+    for (Eigen::Index i = 0; i < n; ++i) {
+      const value_type x = s[i];
+      scales[i] = evalScalePointsCursor(kp, kv, nk, x, prevX, idx);
+      prevX = x;
+    }
+    return;
+  }
+  if (m_batchScaleFn) {
+    m_batchScaleFn(s, scales);
+    if (scales.size() != n)
+      throw std::invalid_argument("scaledLimits: batch scale callback returned wrong length.");
+    for (Eigen::Index i = 0; i < n; ++i)
+      if (!std::isfinite(scales[i]) || scales[i] < 0)
+        throw std::invalid_argument("scaledLimits: scale factor must be finite and non-negative.");
+    return;
+  }
+  for (Eigen::Index i = 0; i < n; ++i) scales[i] = scaleAt(s[i]);
+}
+
 void ComponentwiseConstraint::writeScaledBounds(value_type scale, Eigen::Ref<Vector> lower,
                                                 Eigen::Ref<Vector> upper) const {
+  if (m_limitFn)
+    throw std::logic_error(
+        "writeScaledBounds: constraint uses general varying limits, not scaled base limits.");
+  if (lower.size() != m_count || upper.size() != m_count)
+    throw std::invalid_argument("writeScaledBounds: output buffers must have size " +
+                                std::to_string(m_count) + ".");
+  if (!std::isfinite(scale) || scale < 0)
+    throw std::invalid_argument("writeScaledBounds: scale factor must be finite and non-negative.");
   for (Eigen::Index j = 0; j < m_count; ++j) {
     lower[j] = std::isfinite(m_lower[j]) ? scale * m_lower[j] : m_lower[j];
     if (lower[j] == 0) lower[j] = 0;
@@ -106,8 +183,7 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
     const value_type* invL = fastRecip ? m_invLower.data() : nullptr;
     const value_type* invU = fastRecip ? m_invUpper.data() : nullptr;
     Vector loBuf, hiBuf;
-    for (Eigen::Index i = 0; i < n; ++i) {
-      const value_type scale = scaleAt(s[i]);
+    auto evalSample = [&](Eigen::Index i, value_type scale) {
       if (fastRecip && scale > 0) {
         const value_type invScale = 1.0 / scale;
         if (std::isfinite(invScale)) {
@@ -117,7 +193,7 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
             const value_type v = vcol[j];
             rcol[j] = v > 0 ? (v * invU[j]) * invScale : (v < 0 ? (v * invL[j]) * invScale : v);
           }
-          continue;
+          return;
         }
       }
       if (loBuf.size() != m) {
@@ -126,6 +202,25 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
       }
       writeScaledBounds(scale, loBuf, hiBuf);
       boxRatios(values.col(i), loBuf, hiBuf, limitsExcludeZero(loBuf, hiBuf), ratios.col(i));
+    };
+    if (m_scalePositions.size() > 0) {
+      const value_type* kp = m_scalePositions.data();
+      const value_type* kv = m_scaleFactors.data();
+      const Eigen::Index nk = m_scalePositions.size();
+      Eigen::Index idx = 0;
+      value_type prevX = infty;
+      for (Eigen::Index i = 0; i < n; ++i) {
+        const value_type x = s[i];
+        const value_type scale = evalScalePointsCursor(kp, kv, nk, x, prevX, idx);
+        prevX = x;
+        evalSample(i, scale);
+      }
+    } else if (m_batchScaleFn) {
+      Vector scales;
+      evalScales(s, scales);
+      for (Eigen::Index i = 0; i < n; ++i) evalSample(i, scales[i]);
+    } else {
+      for (Eigen::Index i = 0; i < n; ++i) evalSample(i, scaleAt(s[i]));
     }
     return;
   }

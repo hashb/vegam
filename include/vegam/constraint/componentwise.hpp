@@ -29,6 +29,14 @@ class ComponentwiseConstraint : public LinearConstraint {
   /// Write (lower, upper) bounds at path position s into pre-sized buffers (avoids allocation
   /// for constant and scalar-scaled limits).
   void limitsInto(value_type s, Eigen::Ref<Vector> lower, Eigen::Ref<Vector> upper) const;
+  /// Whether limits are constant bounds multiplied by a scalar scale along s.
+  bool isScaled() const { return static_cast<bool>(m_scaleFn); }
+  /// Evaluate scalar scale factors for a batch of path positions (requires isScaled()).
+  void evalScales(const Eigen::Ref<const Vector>& s, Vector& scales) const;
+  /// Write `[scale * lower, scale * upper]` into pre-sized buffers (requires !hasVaryingLimits() or
+  /// isScaled()).
+  void writeScaledBounds(value_type scale, Eigen::Ref<Vector> lower,
+                         Eigen::Ref<Vector> upper) const;
 
   using LinearConstraint::limitRatios;
   void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
@@ -44,8 +52,6 @@ class ComponentwiseConstraint : public LinearConstraint {
     return static_cast<bool>(m_limitFn) || static_cast<bool>(m_scaleFn);
   }
   value_type scaleAt(value_type s) const;
-  void writeScaledBounds(value_type scale, Eigen::Ref<Vector> lower,
-                         Eigen::Ref<Vector> upper) const;
   /// The bounded quantity at (q, qd, qdd, qddd), compared with the limits by limitRatios().
   virtual Vector boundedValue(const Vector& q, const Vector& qd, const Vector& qdd,
                               const Vector& qddd) const = 0;
@@ -60,6 +66,8 @@ class ComponentwiseConstraint : public LinearConstraint {
   bool m_excludeZero = false;
   BoundsLimitFn m_limitFn;  ///< Varying limits (empty when constant or scalar-scaled).
   ScalarLimitFn m_scaleFn;  ///< Scalar scale factor on [m_lower, m_upper] (empty otherwise).
+  Vector m_scalePositions, m_scaleFactors;  ///< Piecewise-linear scale knots (if provided).
+  std::function<void(const Eigen::Ref<const Vector>&, Vector&)> m_batchScaleFn;
   const char* m_quantity;
 };
 

@@ -35,6 +35,14 @@ void JointVelocity::computeParamsImpl(const GeometricPath& path, const Vector& g
   const Vectors& qs = pathData.eval(1);
   if (!hasVaryingLimits()) {
     for (std::size_t i = 0; i < qs.size(); ++i) xbound[i] = velocityBound(qs[i], m_lower, m_upper);
+  } else if (isScaled()) {
+    Vector scales;
+    evalScales(gridpoints, scales);
+    Vector lo(m_count), hi(m_count);
+    for (std::size_t i = 0; i < qs.size(); ++i) {
+      writeScaledBounds(scales[static_cast<Eigen::Index>(i)], lo, hi);
+      xbound[i] = velocityBound(qs[i], lo, hi);
+    }
   } else {
     Vector lo(m_count), hi(m_count);
     for (std::size_t i = 0; i < qs.size(); ++i) {

@@ -6,6 +6,10 @@
 #include <vegam/vegam.hpp>
 
 namespace vegam {
+namespace detail {
+struct LimitsAccess;
+}  // namespace detail
+
 namespace constraint {
 
 /// Function returning per-component [lower, upper] limits at path position s.
@@ -17,8 +21,16 @@ using VectorLimitFn = std::function<Vector(value_type s)>;
 /// Function returning a non-negative scalar limit or scale factor at path position s.
 using ScalarLimitFn = std::function<value_type(value_type s)>;
 
+/// Piecewise-linear scale factor interpolating knots `(positions[i], factors[i])`, clamped outside
+/// the knot range. Repeated positions create a step. `positions` must be finite and non-decreasing;
+/// `factors` must be finite and non-negative.
+ScalarLimitFn piecewiseLinearScale(const Vector& positions, const Vector& factors);
+
 /// Multiply a nominal scalar limit by a non-negative finite factor at s.
 ScalarLimitFn scaledLimit(value_type nominal, ScalarLimitFn scale);
+
+/// Multiply a nominal scalar limit by a piecewise-linear scale defined at `(positions, factors)`.
+ScalarLimitFn scaledLimit(value_type nominal, const Vector& positions, const Vector& factors);
 
 /// Wrap a symmetric vector limit function `s -> lim(s)` as `s -> (-lim(s), lim(s))`.
 BoundsLimitFn symmetricLimits(VectorLimitFn limitFn);
@@ -41,6 +53,8 @@ class Limits {
 
   /// These constant limits multiplied by the non-negative factor `scaleFn(s)` along the path.
   Limits scaled(ScalarLimitFn scaleFn) const;
+  /// These constant limits multiplied by a piecewise-linear scale defined at `(positions, factors)`.
+  Limits scaled(const Vector& positions, const Vector& factors) const;
 
   /// Number of limited components.
   Eigen::Index size() const { return m_size; }
@@ -48,6 +62,8 @@ class Limits {
   bool varies() const { return static_cast<bool>(m_limitFn) || static_cast<bool>(m_scaleFn); }
   /// Whether the limits are constant bounds multiplied by a scalar function of s.
   bool isScaled() const { return static_cast<bool>(m_scaleFn); }
+  /// Whether the limits use piecewise-linear scale points `(scalePositions(), scaleFactors())`.
+  bool hasScalePoints() const { return m_scalePositions.size() > 0; }
   /// Constant lower limits (empty when the limits vary).
   const Vector& lower() const;
   /// Constant upper limits (empty when the limits vary).
@@ -60,14 +76,23 @@ class Limits {
   const BoundsLimitFn& function() const { return m_limitFn; }
   /// The scalar scale function (empty unless constructed via scaled()).
   const ScalarLimitFn& scaleFunction() const { return m_scaleFn; }
+  /// Scale knot positions (empty unless constructed via scaled(positions, factors)).
+  const Vector& scalePositions() const { return m_scalePositions; }
+  /// Scale knot factors (empty unless constructed via scaled(positions, factors)).
+  const Vector& scaleFactors() const { return m_scaleFactors; }
 
  private:
+  friend struct vegam::detail::LimitsAccess;
+  using BatchScaleFn = std::function<void(const Eigen::Ref<const Vector>&, Vector&)>;
+
   static Limits symmetric(const Eigen::Ref<const Matrix>& limit);
 
   Eigen::Index m_size = 0;
   Vector m_lower, m_upper;
   BoundsLimitFn m_limitFn;
   ScalarLimitFn m_scaleFn;
+  Vector m_scalePositions, m_scaleFactors;
+  BatchScaleFn m_batchScaleFn;
 };
 
 }  // namespace constraint

@@ -190,7 +190,11 @@ Base classes and limit functions
 
 .. doxygentypedef:: vegam::constraint::ScalarLimitFn
 
-.. doxygenfunction:: vegam::constraint::scaledLimit
+.. doxygenfunction:: vegam::constraint::piecewiseLinearScale
+
+.. doxygenfunction:: vegam::constraint::scaledLimit(value_type, ScalarLimitFn)
+
+.. doxygenfunction:: vegam::constraint::scaledLimit(value_type, const Vector&, const Vector&)
 
 .. doxygenfunction:: vegam::constraint::symmetricLimits
 

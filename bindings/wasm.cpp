@@ -357,36 +357,28 @@ class PathJS {
   GeometricPathPtr path;
 };
 
-// Piecewise-linear scale factor along s from knots (s_i, v_i); constant
-// outside the knots.
-constraint::ScalarLimitFn piecewiseLinear(const em::val& scale) {
-  if (scale.isUndefined() || scale.isNull()) return nullptr;
+// Parse optional piecewise-linear scale knots `{s: [...], v: [...]}`.
+bool parseScaleKnots(const em::val& scale, Vector& sOut, Vector& vOut) {
+  if (scale.isUndefined() || scale.isNull()) return false;
   const std::vector<double> s = toDoubles(scale["s"]), v = toDoubles(scale["v"]);
-  if (s.empty() && v.empty()) return nullptr;
-  if (s.size() != v.size()) throw std::invalid_argument("scale knots of different lengths");
-  for (std::size_t i = 0; i < s.size(); ++i) {
-    if (!(v[i] >= 0) || !std::isfinite(v[i]))
-      throw std::invalid_argument("scale values must be finite and non-negative");
-    if (i > 0 && !(s[i] >= s[i - 1]))
-      throw std::invalid_argument("scale knot positions must be non-decreasing");
-  }
-  return [s, v](value_type x) -> value_type {
-    if (x <= s.front()) return v.front();
-    if (x >= s.back()) return v.back();
-    const auto it = std::upper_bound(s.begin(), s.end(), x);
-    const std::size_t i = static_cast<std::size_t>(it - s.begin());
-    const double s0 = s[i - 1], s1 = s[i];
-    if (s1 <= s0) return v[i];
-    const double w = (x - s0) / (s1 - s0);
-    return (1 - w) * v[i - 1] + w * v[i];
-  };
+  if (s.empty() && v.empty()) return false;
+  sOut = Eigen::Map<const Vector>(s.data(), static_cast<Eigen::Index>(s.size()));
+  vOut = Eigen::Map<const Vector>(v.data(), static_cast<Eigen::Index>(v.size()));
+  return true;
+}
+
+constraint::ScalarLimitFn piecewiseLinear(const em::val& scale) {
+  Vector s, v;
+  if (!parseScaleKnots(scale, s, v)) return nullptr;
+  return constraint::piecewiseLinearScale(s, v);
 }
 
 // Symmetric limits `limit`, scaled along the path by the optional knots `scale`.
 constraint::Limits limitsOf(const em::val& limit, const em::val& scale) {
   const constraint::Limits limits(toVector(limit));
-  auto fn = piecewiseLinear(scale);
-  return fn ? limits.scaled(std::move(fn)) : limits;
+  Vector s, v;
+  if (!parseScaleKnots(scale, s, v)) return limits;
+  return limits.scaled(s, v);
 }
 
 class ConstraintsJS {
