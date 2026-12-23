@@ -20,7 +20,7 @@ JointVelocity::JointVelocity(const Limits& limits)
 std::ostream& JointVelocity::print(std::ostream& os) const {
   os << "JointVelocity\n";
   LinearConstraint::print(os);
-  if (m_limitFn)
+  if (hasVaryingLimits())
     return os << "    Path-position-dependent velocity limits (dof = " << m_count << ")\n";
   return os << "    Lower velocity limit: " << m_lower.transpose() << "\n"
             << "    Upper velocity limit: " << m_upper.transpose() << "\n";
@@ -33,12 +33,13 @@ void JointVelocity::computeParamsImpl(const GeometricPath& path, const Vector& g
   const detail::PathDerivativeCache& pathData = detail::activePathDerivatives(local);
   checkDof(m_count, path.dof(), "JointVelocity");
   const Vectors& qs = pathData.eval(1);
-  if (!m_limitFn) {
+  if (!hasVaryingLimits()) {
     for (std::size_t i = 0; i < qs.size(); ++i) xbound[i] = velocityBound(qs[i], m_lower, m_upper);
   } else {
+    Vector lo(m_count), hi(m_count);
     for (std::size_t i = 0; i < qs.size(); ++i) {
-      const auto bounds = limitsAt(gridpoints[i]);
-      xbound[i] = velocityBound(qs[i], bounds.first, bounds.second);
+      limitsInto(gridpoints[i], lo, hi);
+      xbound[i] = velocityBound(qs[i], lo, hi);
     }
   }
 }

@@ -30,8 +30,11 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <typeinfo>
 #include <utility>
 #include "algorithm/toppra3_core.hpp"
+#include "constraint/bounds_helpers.hpp"
+#include <vegam/constraint/joint_acceleration.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer.hpp>
 #include <vegam/parameterizer/stationary.hpp>
@@ -265,6 +268,38 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
     const LinearConstraint& lc = *m_constraints[c];
     if (lc.order() != 2) continue;
+    if (typeid(lc) == typeid(constraint::JointAcceleration)) {
+      const auto& acc = static_cast<const constraint::JointAcceleration&>(lc);
+      const Eigen::Index ndofs = acc.dof();
+      constraint::checkDof(ndofs, m_path->dof(), "JointAcceleration");
+      ConstraintParams p;
+      p.cid = c;
+      p.hasUbounds = false;
+      p.hasXbounds = false;
+      p.constantF = acc.constantF();
+      p.Fa.resize(N1);
+      p.Fb.resize(N1);
+      p.Fc.resize(N1);
+      p.G.resize(N1);
+      Vector lo(ndofs), hi(ndofs);
+      const bool varies = acc.isPositionDependent();
+      if (!varies) acc.limitsInto(grid[0], lo, hi);
+      for (Eigen::Index i = 0; i < N1; ++i) {
+        p.Fa[i].resize(2 * ndofs);
+        p.Fa[i].head(ndofs) = m_dq[i];
+        p.Fa[i].tail(ndofs) = -m_dq[i];
+        p.Fb[i].resize(2 * ndofs);
+        p.Fb[i].head(ndofs) = m_ddq[i];
+        p.Fb[i].tail(ndofs) = -m_ddq[i];
+        p.Fc[i].setZero(2 * ndofs);
+        if (varies) acc.limitsInto(grid[i], lo, hi);
+        p.G[i].resize(2 * ndofs);
+        p.G[i].head(ndofs) = hi;
+        p.G[i].tail(ndofs) = -lo;
+      }
+      m_params.push_back(std::move(p));
+      continue;
+    }
     Vectors a, b, cc, g;
     Matrices F;
     ConstraintParams p;

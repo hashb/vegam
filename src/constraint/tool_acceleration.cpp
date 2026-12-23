@@ -24,7 +24,7 @@ std::ostream& ToolAcceleration::print(std::ostream& os) const {
   os << "ToolAcceleration\n";
   LinearConstraint::print(os);
   printToolAxes(os, m_axes);
-  if (m_limitFn) return os << "    Path-dependent component limits\n";
+  if (hasVaryingLimits()) return os << "    Path-dependent component limits\n";
   return os << "    Lower acceleration limit: " << m_lower.transpose() << "\n"
             << "    Upper acceleration limit: " << m_upper.transpose() << "\n";
 }
@@ -41,15 +41,20 @@ void ToolAcceleration::computeParamsImpl(const GeometricPath& path, const Vector
   const detail::PathDerivativeCache& pathData = detail::activePathDerivatives(local);
   const Eigen::Index n = m_count;
   fillBoxConstraintMatrix(F[0], n);
-  if (!m_limitFn) g[0] << m_upper, -m_lower;
+  if (!hasVaryingLimits()) g[0] << m_upper, -m_lower;
 
   const Vectors& qs = pathData.eval(0);
   const Vectors& dqs = pathData.eval(1);
   const Vectors& ddqs = pathData.eval(2);
   const Vector zero = Vector::Zero(path.dof());
+  Vector lo, hi;
+  if (hasVaryingLimits()) {
+    lo.resize(n);
+    hi.resize(n);
+  }
   for (std::size_t i = 0; i < qs.size(); ++i) {
-    if (m_limitFn) {
-      const auto [lo, hi] = limitsAt(gridpoints[i]);
+    if (hasVaryingLimits()) {
+      limitsInto(gridpoints[i], lo, hi);
       if (i > 0) F[i] = F[0];
       g[i] << hi, -lo;
     }

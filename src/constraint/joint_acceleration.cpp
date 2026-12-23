@@ -21,7 +21,7 @@ JointAcceleration::JointAcceleration(const Limits& limits)
 std::ostream& JointAcceleration::print(std::ostream& os) const {
   os << "JointAcceleration\n";
   LinearConstraint::print(os);
-  if (m_limitFn)
+  if (hasVaryingLimits())
     return os << "    Path-position-dependent acceleration limits (dof = " << m_count << ")\n";
   return os << "    Lower acceleration limit: " << m_lower.transpose() << "\n"
             << "    Upper acceleration limit: " << m_upper.transpose() << "\n";
@@ -34,16 +34,17 @@ void JointAcceleration::computeParamsImpl(const GeometricPath& path, const Vecto
   const detail::PathDerivativeCache& pathData = detail::activePathDerivatives(local);
   const Eigen::Index ndofs = nbVariables();
   checkDof(ndofs, path.dof(), "JointAcceleration");
-  if (!m_limitFn) {
+  if (!hasVaryingLimits()) {
     fillBoxConstraintMatrix(F[0], ndofs);
     g[0].head(ndofs) = m_upper;
     g[0].tail(ndofs) = -m_lower;
   } else {
+    Vector lo(ndofs), hi(ndofs);
     for (Eigen::Index i = 0; i < gridpoints.size(); ++i) {
       fillBoxConstraintMatrix(F[i], ndofs);
-      const auto bounds = limitsAt(gridpoints[i]);
-      g[i].head(ndofs) = bounds.second;
-      g[i].tail(ndofs) = -bounds.first;
+      limitsInto(gridpoints[i], lo, hi);
+      g[i].head(ndofs) = hi;
+      g[i].tail(ndofs) = -lo;
     }
   }
   a = pathData.eval(1);

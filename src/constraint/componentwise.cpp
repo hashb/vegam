@@ -14,11 +14,12 @@ ComponentwiseConstraint::ComponentwiseConstraint(const Limits& limits, const cha
                                                  bool uBound, bool xBound)
     : LinearConstraint(k, m, constantF, uBound, xBound),
       m_count(limits.size()),
-      m_limitFn(limits.function()),
+      m_limitFn(limits.isScaled() ? BoundsLimitFn() : limits.function()),
+      m_scaleFn(limits.scaleFunction()),
       m_quantity(quantity) {
   if (m_limitFn) return;
-  m_lower = limits.lower();
-  m_upper = limits.upper();
+  m_lower = limits.baseLower();
+  m_upper = limits.baseUpper();
   if (m_count == 0)
     throw std::invalid_argument(std::string(quantity) + " limits must not be empty.");
   checkOrderedLimits(m_lower, m_upper, -1, quantity);
@@ -41,7 +42,49 @@ ComponentwiseConstraint::ComponentwiseConstraint(const Limits& limits, const cha
   }
 }
 
+value_type ComponentwiseConstraint::scaleAt(value_type s) const {
+  const value_type scale = m_scaleFn(s);
+  if (!std::isfinite(scale) || scale < 0)
+    throw std::invalid_argument("scaledLimits: scale factor must be finite and non-negative.");
+  return scale;
+}
+
+void ComponentwiseConstraint::writeScaledBounds(value_type scale, Eigen::Ref<Vector> lower,
+                                                Eigen::Ref<Vector> upper) const {
+  for (Eigen::Index j = 0; j < m_count; ++j) {
+    lower[j] = std::isfinite(m_lower[j]) ? scale * m_lower[j] : m_lower[j];
+    if (lower[j] == 0) lower[j] = 0;
+    upper[j] = std::isfinite(m_upper[j]) ? scale * m_upper[j] : m_upper[j];
+    if (upper[j] == 0) upper[j] = 0;
+  }
+}
+
+void ComponentwiseConstraint::limitsInto(value_type s, Eigen::Ref<Vector> lower,
+                                         Eigen::Ref<Vector> upper) const {
+  if (lower.size() != m_count || upper.size() != m_count)
+    throw std::invalid_argument("limitsInto: output buffers must have size " +
+                                std::to_string(m_count) + ".");
+  if (m_scaleFn) {
+    writeScaledBounds(scaleAt(s), lower, upper);
+    return;
+  }
+  if (!m_limitFn) {
+    lower = m_lower;
+    upper = m_upper;
+    return;
+  }
+  auto bounds = m_limitFn(s);
+  checkOrderedLimits(bounds.first, bounds.second, m_count, m_quantity);
+  lower = bounds.first;
+  upper = bounds.second;
+}
+
 std::pair<Vector, Vector> ComponentwiseConstraint::limitsAt(value_type s) const {
+  if (m_scaleFn) {
+    Vector lo(m_count), hi(m_count);
+    writeScaledBounds(scaleAt(s), lo, hi);
+    return {std::move(lo), std::move(hi)};
+  }
   if (!m_limitFn) return {m_lower, m_upper};
   auto bounds = m_limitFn(s);
   checkOrderedLimits(bounds.first, bounds.second, m_count, m_quantity);
@@ -55,6 +98,37 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
   if (values.cols() != n)
     throw std::invalid_argument("Limit ratios: sample counts of s and the values must match.");
   ratios.resize(values.rows(), n);
+  if (m_scaleFn) {
+    const Eigen::Index m = m_count;
+    if (values.rows() != m)
+      throw std::invalid_argument("Limit ratios: value and bounds must have the same size.");
+    const bool fastRecip = m_invLower.size() != 0;
+    const value_type* invL = fastRecip ? m_invLower.data() : nullptr;
+    const value_type* invU = fastRecip ? m_invUpper.data() : nullptr;
+    Vector loBuf, hiBuf;
+    for (Eigen::Index i = 0; i < n; ++i) {
+      const value_type scale = scaleAt(s[i]);
+      if (fastRecip && scale > 0) {
+        const value_type invScale = 1.0 / scale;
+        if (std::isfinite(invScale)) {
+          const value_type* vcol = values.col(i).data();
+          value_type* rcol = ratios.col(i).data();
+          for (Eigen::Index j = 0; j < m; ++j) {
+            const value_type v = vcol[j];
+            rcol[j] = v > 0 ? (v * invU[j]) * invScale : (v < 0 ? (v * invL[j]) * invScale : v);
+          }
+          continue;
+        }
+      }
+      if (loBuf.size() != m) {
+        loBuf.resize(m);
+        hiBuf.resize(m);
+      }
+      writeScaledBounds(scale, loBuf, hiBuf);
+      boxRatios(values.col(i), loBuf, hiBuf, limitsExcludeZero(loBuf, hiBuf), ratios.col(i));
+    }
+    return;
+  }
   if (!m_limitFn) {
     if (m_invLower.size() != 0 && values.rows() == m_count) {
       const value_type* invL = m_invLower.data();
@@ -133,8 +207,10 @@ void ThirdOrderComponentwiseConstraint::computeThirdOrderParams(value_type s, co
                                                                 const Vector& dddq, Vector& Fa,
                                                                 Vector& Fb, Vector& Fc, Vector& Fe,
                                                                 Vector& Fd, Vector& G) const {
-  if (!m_limitFn) return fillRows(m_lower, m_upper, q, dq, ddq, dddq, Fa, Fb, Fc, Fe, Fd, G);
-  const auto [lo, hi] = limitsAt(s);
+  if (!hasVaryingLimits())
+    return fillRows(m_lower, m_upper, q, dq, ddq, dddq, Fa, Fb, Fc, Fe, Fd, G);
+  Vector lo(m_count), hi(m_count);
+  limitsInto(s, lo, hi);
   fillRows(lo, hi, q, dq, ddq, dddq, Fa, Fb, Fc, Fe, Fd, G);
 }
 

@@ -13,19 +13,22 @@ class ComponentwiseConstraint : public LinearConstraint {
  public:
   /// Number of bounded components.
   Eigen::Index count() const { return m_count; }
-  bool isPositionDependent() const override { return static_cast<bool>(m_limitFn); }
+  bool isPositionDependent() const override { return hasVaryingLimits(); }
   /// Constant lower bounds (unset when the limits vary with s).
   std::optional<Vector> lowerLimit() const {
-    if (m_limitFn) return std::nullopt;
+    if (hasVaryingLimits()) return std::nullopt;
     return m_lower;
   }
   /// Constant upper bounds (unset when the limits vary with s).
   std::optional<Vector> upperLimit() const {
-    if (m_limitFn) return std::nullopt;
+    if (hasVaryingLimits()) return std::nullopt;
     return m_upper;
   }
   /// (lower, upper) bounds at path position s.
   std::pair<Vector, Vector> limitsAt(value_type s) const;
+  /// Write (lower, upper) bounds at path position s into pre-sized buffers (avoids allocation
+  /// for constant and scalar-scaled limits).
+  void limitsInto(value_type s, Eigen::Ref<Vector> lower, Eigen::Ref<Vector> upper) const;
 
   using LinearConstraint::limitRatios;
   void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
@@ -37,6 +40,12 @@ class ComponentwiseConstraint : public LinearConstraint {
   /// constant limits are ordered. The other arguments are those of LinearConstraint.
   ComponentwiseConstraint(const Limits& limits, const char* quantity, Eigen::Index k,
                           Eigen::Index m, bool constantF, bool uBound, bool xBound);
+  bool hasVaryingLimits() const {
+    return static_cast<bool>(m_limitFn) || static_cast<bool>(m_scaleFn);
+  }
+  value_type scaleAt(value_type s) const;
+  void writeScaledBounds(value_type scale, Eigen::Ref<Vector> lower,
+                         Eigen::Ref<Vector> upper) const;
   /// The bounded quantity at (q, qd, qdd, qddd), compared with the limits by limitRatios().
   virtual Vector boundedValue(const Vector& q, const Vector& qd, const Vector& qdd,
                               const Vector& qddd) const = 0;
@@ -46,10 +55,11 @@ class ComponentwiseConstraint : public LinearConstraint {
                 Matrix& ratios) const;
 
   Eigen::Index m_count = 0;
-  Vector m_lower, m_upper;        ///< Constant limits (empty when they vary).
-  Vector m_invLower, m_invUpper;  ///< Reciprocals for constant bounds containing zero.
+  Vector m_lower, m_upper;        ///< Constant or nominal bounds (empty for general callbacks).
+  Vector m_invLower, m_invUpper;  ///< Reciprocals for constant/nominal bounds containing zero.
   bool m_excludeZero = false;
-  BoundsLimitFn m_limitFn;  ///< Varying limits (empty when constant).
+  BoundsLimitFn m_limitFn;  ///< Varying limits (empty when constant or scalar-scaled).
+  ScalarLimitFn m_scaleFn;  ///< Scalar scale factor on [m_lower, m_upper] (empty otherwise).
   const char* m_quantity;
 };
 

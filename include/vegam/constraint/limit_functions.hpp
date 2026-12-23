@@ -45,13 +45,21 @@ class Limits {
   /// Number of limited components.
   Eigen::Index size() const { return m_size; }
   /// Whether the limits vary with the path position.
-  bool varies() const { return static_cast<bool>(m_limitFn); }
+  bool varies() const { return static_cast<bool>(m_limitFn) || static_cast<bool>(m_scaleFn); }
+  /// Whether the limits are constant bounds multiplied by a scalar function of s.
+  bool isScaled() const { return static_cast<bool>(m_scaleFn); }
   /// Constant lower limits (empty when the limits vary).
-  const Vector& lower() const { return m_lower; }
+  const Vector& lower() const;
   /// Constant upper limits (empty when the limits vary).
-  const Vector& upper() const { return m_upper; }
+  const Vector& upper() const;
+  /// Nominal lower limits (populated for constant and scaled limits; empty for general callbacks).
+  const Vector& baseLower() const { return m_lower; }
+  /// Nominal upper limits (populated for constant and scaled limits; empty for general callbacks).
+  const Vector& baseUpper() const { return m_upper; }
   /// The limit function (empty when the limits are constant).
   const BoundsLimitFn& function() const { return m_limitFn; }
+  /// The scalar scale function (empty unless constructed via scaled()).
+  const ScalarLimitFn& scaleFunction() const { return m_scaleFn; }
 
  private:
   static Limits symmetric(const Eigen::Ref<const Matrix>& limit);
@@ -59,6 +67,7 @@ class Limits {
   Eigen::Index m_size = 0;
   Vector m_lower, m_upper;
   BoundsLimitFn m_limitFn;
+  ScalarLimitFn m_scaleFn;
 };
 
 }  // namespace constraint

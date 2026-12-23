@@ -50,7 +50,7 @@ void JointTorque::checkTorques(const Vector& tau) const {
 std::ostream& JointTorque::print(std::ostream& os) const {
   os << "JointTorque\n";
   LinearConstraint::print(os);
-  if (m_limitFn)
+  if (hasVaryingLimits())
     os << "    Path-position-dependent torque limits (dof = " << m_count << ")\n";
   else
     os << "    Lower torque limit: " << m_lower.transpose() << "\n"
@@ -69,16 +69,17 @@ void JointTorque::computeParamsImpl(const GeometricPath& path, const Vector& gri
     computeInverseDynamics(q, qd, qdd, tau);
     checkTorques(tau);
   };
-  if (!m_limitFn) {
+  if (!hasVaryingLimits()) {
     fillBoxConstraintMatrix(F[0], ndofs);
     g[0].head(ndofs) = m_upper;
     g[0].tail(ndofs) = -m_lower;
   } else {
+    Vector lo(ndofs), hi(ndofs);
     for (Eigen::Index i = 0; i < gridpoints.size(); ++i) {
       fillBoxConstraintMatrix(F[i], ndofs);
-      const auto bounds = limitsAt(gridpoints[i]);
-      g[i].head(ndofs) = bounds.second;
-      g[i].tail(ndofs) = -bounds.first;
+      limitsInto(gridpoints[i], lo, hi);
+      g[i].head(ndofs) = hi;
+      g[i].tail(ndofs) = -lo;
     }
   }
 
