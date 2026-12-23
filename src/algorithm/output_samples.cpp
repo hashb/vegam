@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <vegam/constraint/componentwise.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer.hpp>
 
@@ -20,6 +21,19 @@ namespace detail {
 
 namespace {
 constexpr value_type kSamplesPerTurn = 64;
+constexpr std::size_t kChunkSize = 512;
+constexpr std::size_t kLargeChunkSize = 65536;
+
+// Stream built-in componentwise constraints (constant or C++ scale points) in L2-resident chunks;
+// give custom or callback-backed constraints large batches to avoid repeated Python round-trips.
+std::size_t chunkSizeFor(const LinearConstraintPtrs& constraints) {
+  for (const LinearConstraintPtr& c : constraints) {
+    const auto* cc = dynamic_cast<const constraint::ComponentwiseConstraint*>(c.get());
+    if (cc == nullptr || (cc->isPositionDependent() && !cc->hasScalePoints()))
+      return kLargeChunkSize;
+  }
+  return kChunkSize;
+}
 
 // Per-segment turn of q' relative to peak |q'| across moving joints.
 std::vector<value_type> segmentTurns(const PiecewisePolyPath& path) {
@@ -46,9 +60,9 @@ std::vector<value_type> segmentTurns(const PiecewisePolyPath& path) {
 }
 
 // Bisect s(t) to find the fractional time in interval owner[i] where s(t) == target[i].
-std::vector<value_type> crossingFractions(const Parameterizer& traj,
-                                          const std::vector<Eigen::Index>& owner,
-                                          const std::vector<value_type>& target, int bisections) {
+void crossingFractions(const Parameterizer& traj, const std::vector<Eigen::Index>& owner,
+                       const std::vector<value_type>& target, int bisections,
+                       std::vector<value_type>& fraction) {
   const Vector& times = traj.times();
   const Eigen::Index nb = static_cast<Eigen::Index>(owner.size());
   Vector lo = Vector::Zero(nb), hi = Vector::Ones(nb), t(nb), s, sd, sdd, sddd;
@@ -59,25 +73,23 @@ std::vector<value_type> crossingFractions(const Parameterizer& traj,
     for (Eigen::Index i = 0; i < nb; ++i)
       (s[i] < target[i] ? lo[i] : hi[i]) = 0.5 * (lo[i] + hi[i]);
   }
-  std::vector<value_type> fraction(owner.size());
-  for (Eigen::Index i = 0; i < nb; ++i) fraction[i] = 0.5 * (lo[i] + hi[i]);
-  return fraction;
+  fraction.resize(owner.size());
+  for (Eigen::Index i = 0; i < nb; ++i)
+    fraction[static_cast<std::size_t>(i)] = detail::awayFromEnds(0.5 * (lo[i] + hi[i]));
 }
 
 }  // namespace
 
-void OutputSamples::breakpointKinks(const Parameterizer& traj, const Vector& g,
-                                    const GeometricPath& path,
-                                    std::vector<std::vector<value_type>>& kinks,
-                                    std::vector<Eigen::Index>& firstPiece) {
-  const Eigen::Index N = g.size() - 1;
-  kinks.assign(N, {});
-  firstPiece.assign(N, 0);
+void OutputSamples::findBreakpointKinks(const Parameterizer& traj, const Vector& g,
+                                        const GeometricPath& path) {
+  m_kinkOwner.clear();
+  m_kinkTarget.clear();
+  m_kinkFirstPiece.clear();
+  m_kinkFractions.clear();
   const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path);
   if (!pp) return;
+  const Eigen::Index N = g.size() - 1;
   const std::vector<value_type>& breaks = pp->breakpoints();
-  std::vector<Eigen::Index> owner;
-  std::vector<value_type> target;
   Eigen::Index k = 0;
   for (std::size_t i = 0; i < breaks.size(); ++i) {
     const value_type b = breaks[i];
@@ -85,30 +97,29 @@ void OutputSamples::breakpointKinks(const Parameterizer& traj, const Vector& g,
     if (k >= N) break;
     const value_type h = g[k + 1] - g[k];
     if (b - g[k] > 1e-6 * h && g[k + 1] - b > 1e-6 * h) {
-      if (owner.empty() || owner.back() != k) firstPiece[k] = static_cast<Eigen::Index>(i) - 1;
-      owner.push_back(k);
-      target.push_back(b);
+      if (m_kinkOwner.empty() || m_kinkOwner.back() != k)
+        m_kinkFirstPiece.push_back(static_cast<Eigen::Index>(i) - 1);
+      m_kinkOwner.push_back(k);
+      m_kinkTarget.push_back(b);
     }
   }
-  if (owner.empty()) return;
-  const std::vector<value_type> fraction = crossingFractions(traj, owner, target, 30);
-  for (std::size_t i = 0; i < owner.size(); ++i)
-    kinks[owner[i]].push_back(detail::awayFromEnds(fraction[i]));
+  if (m_kinkOwner.empty()) return;
+  crossingFractions(traj, m_kinkOwner, m_kinkTarget, 30, m_kinkFractions);
   if (m_segmentTurn.empty()) m_segmentTurn = segmentTurns(*pp);
 }
 
-void OutputSamples::addPieceFractions(const std::vector<value_type>& kinks, Eigen::Index firstPiece,
-                                      int M, int Mk) {
+void OutputSamples::addPieceFractions(const value_type* kinks, std::size_t numKinks,
+                                      Eigen::Index firstPiece, int M, int Mk) {
   value_type from = 0;
-  for (std::size_t i = 0; i <= kinks.size(); ++i) {
-    const value_type to = i < kinks.size() ? kinks[i] : 1;
+  for (std::size_t i = 0; i <= numKinks; ++i) {
+    const value_type to = i < numKinks ? kinks[i] : 1;
     const std::size_t piece = static_cast<std::size_t>(firstPiece) + i;
     const value_type turn = piece < m_segmentTurn.size() ? m_segmentTurn[piece] : 1;
     const int inside =
         std::min<int>(M - 1 - static_cast<int>((to - from) * Mk),
                       static_cast<int>(std::ceil(kSamplesPerTurn * std::min(1.0, turn))));
     for (int m = 1; m <= inside; ++m) m_frac.push_back(from + (to - from) * m / (inside + 1));
-    if (i < kinks.size()) {
+    if (i < numKinks) {
       m_frac.push_back(to - detail::kOneSidedOffset);
       m_frac.push_back(to + detail::kOneSidedOffset);
     }
@@ -116,15 +127,13 @@ void OutputSamples::addPieceFractions(const std::vector<value_type>& kinks, Eige
   }
 }
 
-Vector OutputSamples::baseTimes(const Parameterizer& traj, const Vector& gridpoints,
-                                const GeometricPath& path, int samplesPerSegment) {
+void OutputSamples::buildBaseSamples(const Parameterizer& traj, const Vector& gridpoints,
+                                     const GeometricPath& path, int samplesPerSegment) {
   const Vector& times = traj.times();
   const Eigen::Index N = gridpoints.size() - 1;
   const int M = std::max(1, samplesPerSegment);
   const value_type mean_dt = times[N] / (N * M);
-  std::vector<std::vector<value_type>> kinks;
-  std::vector<Eigen::Index> firstPiece;
-  breakpointKinks(traj, gridpoints, path, kinks, firstPiece);
+  findBreakpointKinks(traj, gridpoints, path);
 
   std::vector<value_type>& tv = m_timesScratch;
   std::vector<value_type>& frac = m_frac;
@@ -132,9 +141,13 @@ Vector OutputSamples::baseTimes(const Parameterizer& traj, const Vector& gridpoi
   tv.clear();
   frac.clear();
   seg.clear();
-  tv.reserve(2 * N * (M + 1));
-  frac.reserve(2 * N * (M + 1));
-  seg.reserve(2 * N * (M + 1));
+  const std::size_t hint = static_cast<std::size_t>(2 * N * (M + 1));
+  tv.reserve(hint);
+  frac.reserve(hint);
+  seg.reserve(hint);
+
+  const std::size_t nKinks = m_kinkOwner.size();
+  std::size_t kinkPos = 0, kinkGroup = 0;
   for (Eigen::Index k = 0; k < N; ++k) {
     const value_type dt = times[k + 1] - times[k];
     const int Mk =
@@ -145,28 +158,22 @@ Vector OutputSamples::baseTimes(const Parameterizer& traj, const Vector& gridpoi
       frac.push_back(j == 0   ? detail::kOneSidedOffset
                      : j < Mk ? value_type(j) / Mk
                               : 1 - detail::kOneSidedOffset);
-    if (!kinks[k].empty()) {
-      addPieceFractions(kinks[k], firstPiece[k], M, Mk);
-      std::sort(frac.begin() + first, frac.end());
-      frac.erase(std::unique(frac.begin() + first, frac.end()), frac.end());
+    if (kinkPos < nKinks && m_kinkOwner[kinkPos] == k) {
+      std::size_t kinkEnd = kinkPos + 1;
+      while (kinkEnd < nKinks && m_kinkOwner[kinkEnd] == k) ++kinkEnd;
+      addPieceFractions(m_kinkFractions.data() + kinkPos, kinkEnd - kinkPos,
+                        m_kinkFirstPiece[kinkGroup++], M, Mk);
+      kinkPos = kinkEnd;
+      std::sort(frac.begin() + static_cast<std::ptrdiff_t>(first), frac.end());
+      frac.erase(std::unique(frac.begin() + static_cast<std::ptrdiff_t>(first), frac.end()),
+                 frac.end());
     }
+    const value_type t0 = times[k];
     for (std::size_t i = first; i < frac.size(); ++i) {
-      tv.push_back(times[k] + dt * frac[i]);
+      tv.push_back(t0 + dt * frac[i]);
       seg.push_back(k);
     }
   }
-  return Eigen::Map<const Vector>(tv.data(), tv.size());
-}
-
-void OutputSamples::append(const Parameterizer& traj, const Vector& times) {
-  const Eigen::Index first = m_count, count = times.size();
-  reserve(first + count, traj.configSize(), traj.dof());
-  detail::evalDerivativesMasked(traj, times, m_derivMask, m_q.middleCols(first, count),
-                                m_qd.middleCols(first, count), m_qdd.middleCols(first, count),
-                                m_qddd.middleCols(first, count), &m_positionsScratch);
-  m_count += count;
-  m_s.resize(m_count);
-  std::copy_n(m_positionsScratch.data(), count, m_s.begin() + first);
 }
 
 // Fits a parabola through three consecutive smooth samples per bounded
@@ -272,29 +279,36 @@ void OutputSamples::checkAvailability(std::size_t constraint, bool physical) {
   previous = physical;
 }
 
-void OutputSamples::evaluateRatios(const LinearConstraintPtrs& constraints, std::size_t first,
-                                   PeakSearch* peaks) {
+void OutputSamples::evaluateChunk(const Parameterizer& traj,
+                                  const LinearConstraintPtrs& constraints, std::size_t first,
+                                  std::size_t count, PeakSearch* peaks) {
+  if (count == 0) return;
+  const Eigen::Index eCount = static_cast<Eigen::Index>(count);
+  reserveChunk(eCount, traj.configSize(), traj.dof());
+  auto qSlice = m_chunkQ.leftCols(eCount);
+  auto qdSlice = m_chunkQd.leftCols(eCount);
+  auto qddSlice = m_chunkQdd.leftCols(eCount);
+  auto qdddSlice = m_chunkQddd.leftCols(eCount);
+
+  const Eigen::Map<const Vector> timesMap(m_timesScratch.data() + first, eCount);
+  detail::evalDerivativesMasked(traj, timesMap, m_seg.data() + first, m_derivMask, qSlice, qdSlice,
+                                qddSlice, qdddSlice, m_posScratch);
+  std::copy_n(m_posScratch.s.data(), eCount, m_s.data() + first);
+
   const std::size_t nc = constraints.size();
-  const std::size_t n = static_cast<std::size_t>(m_count);
-  const Eigen::Index e0 = static_cast<Eigen::Index>(first);
-  const Eigen::Index count = n > first ? static_cast<Eigen::Index>(n - first) : 0;
   for (std::size_t c = 0; c < nc; ++c) {
     std::vector<value_type>& r = m_ratio[c];
-    r.resize(n, -1);
-    if (count == 0) continue;
     Matrix& batch = m_batch;
-    constraints[c]->limitRatios(Eigen::Map<const Vector>(m_s.data() + first, count),
-                                m_q.middleCols(e0, count), m_qd.middleCols(e0, count),
-                                m_qdd.middleCols(e0, count), m_qddd.middleCols(e0, count), batch);
-    if (batch.cols() != count || batch.rows() == 0) {
-      hasPhysicalRatios(batch, count);
+    constraints[c]->limitRatios(m_posScratch.s, qSlice, qdSlice, qddSlice, qdddSlice, batch);
+    if (batch.cols() != eCount || batch.rows() == 0) {
+      hasPhysicalRatios(batch, eCount);
       continue;
     }
     const std::size_t nr = static_cast<std::size_t>(batch.rows());
     bool anyNeg = false;
-    for (std::size_t t = first; t < n; ++t) {
-      const Eigen::Index col = static_cast<Eigen::Index>(t) - e0;
-      const value_type* each = batch.col(col).data();
+    for (std::size_t col = 0; col < count; ++col) {
+      const std::size_t t = first + col;
+      const value_type* each = batch.col(static_cast<Eigen::Index>(col)).data();
       // Propagate NaN via `sum` (elements are never -inf).
       value_type v = each[0], sum = v;
       if (each[0] < 0) anyNeg = true;
@@ -306,12 +320,17 @@ void OutputSamples::evaluateRatios(const LinearConstraintPtrs& constraints, std:
       }
       if (std::isnan(sum)) v = sum;
       r[t] = v;
-      if (peaks && t >= first + 2 && peaks->mayPeak(t - 1, std::max({r[t - 2], r[t - 1], v})))
-        peaks->find(t - 1, batch.col(col - 2).data(), batch.col(col - 1).data(), each, nr);
+      // Chunks for base samples are interval-aligned, so any same-interval triple
+      // (t-2, t-1, t) lies completely inside this chunk (col >= 2).
+      if (peaks && col >= 2 && peaks->mayPeak(t - 1, std::max({r[t - 2], r[t - 1], v})))
+        peaks->find(t - 1, batch.col(static_cast<Eigen::Index>(col - 2)).data(),
+                    batch.col(static_cast<Eigen::Index>(col - 1)).data(), each, nr);
     }
-    const bool physical = anyNeg ? hasPhysicalRatios(batch, count) : true;
+    const bool physical = anyNeg ? hasPhysicalRatios(batch, eCount) : true;
     checkAvailability(c, physical);
-    if (!physical) std::fill(r.begin() + static_cast<std::ptrdiff_t>(first), r.end(), -1.0);
+    if (!physical)
+      std::fill(r.begin() + static_cast<std::ptrdiff_t>(first),
+                r.begin() + static_cast<std::ptrdiff_t>(first + count), -1.0);
   }
 }
 
@@ -322,46 +341,119 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   for (const LinearConstraintPtr& c : constraints)
     mask |= c->requiredDerivatives() & LinearConstraint::kNeedAllDerivatives;
   m_derivMask = mask;
-  m_count = 0;
-  append(traj, baseTimes(traj, gridpoints, path, options.samples_per_segment));
-  const std::size_t n0 = m_frac.size();
+
+  buildBaseSamples(traj, gridpoints, path, options.samples_per_segment);
+  const std::size_t n0 = m_timesScratch.size();
+  m_count = static_cast<Eigen::Index>(n0);
+  m_s.resize(n0);
+  m_ratio.resize(constraints.size());
+  for (auto& r : m_ratio) r.assign(n0, -1.0);
+
   PeakSearch peaks(m_seg, m_frac, traj.times(), options.tolerance, m_peakShare, m_peakMiddle,
                    m_peakTimes, m_peakFractions, m_peakIntervals);
 
-  m_ratio.resize(constraints.size());
-  for (auto& r : m_ratio) r.clear();
-  evaluateRatios(constraints, 0, &peaks);
+  const std::size_t chunkSize = chunkSizeFor(constraints);
+
+  // Process base samples in interval-aligned chunks so PeakSearch triples never span chunks.
+  for (std::size_t chunkStart = 0; chunkStart < n0;) {
+    std::size_t chunkEnd = std::min(n0, chunkStart + chunkSize);
+    while (chunkEnd < n0 && m_seg[chunkEnd] == m_seg[chunkEnd - 1]) ++chunkEnd;
+    if (n0 - chunkEnd < chunkSize / 4) chunkEnd = n0;
+    evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, &peaks);
+    chunkStart = chunkEnd;
+  }
+
   if (!peaks.times.empty()) {
-    const Vector pts = Eigen::Map<const Vector>(peaks.times.data(), peaks.times.size());
+    const std::size_t nPeaks = peaks.times.size();
+    m_timesScratch.insert(m_timesScratch.end(), peaks.times.begin(), peaks.times.end());
     m_frac.insert(m_frac.end(), peaks.fractions.begin(), peaks.fractions.end());
     m_seg.insert(m_seg.end(), peaks.intervals.begin(), peaks.intervals.end());
-    append(traj, pts);
-    evaluateRatios(constraints, n0, nullptr);
+    const std::size_t total = n0 + nPeaks;
+    m_count = static_cast<Eigen::Index>(total);
+    m_s.resize(total);
+    for (auto& r : m_ratio) r.resize(total, -1.0);
+    for (std::size_t chunkStart = n0; chunkStart < total; chunkStart += chunkSize) {
+      const std::size_t chunkEnd = std::min(total, chunkStart + chunkSize);
+      evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, nullptr);
+    }
   }
 }
 
-void OutputSamples::reserve(Eigen::Index n, Eigen::Index configSize, Eigen::Index dof) {
+OutputSamples::Derivatives OutputSamples::load(const Parameterizer& traj, Eigen::Index t) {
+  const std::size_t idx = static_cast<std::size_t>(t);
+  m_oneQ.resize((m_derivMask & LinearConstraint::kNeedQ) ? traj.configSize() : 0);
+  m_oneQd.resize((m_derivMask & LinearConstraint::kNeedQd) ? traj.dof() : 0);
+  m_oneQdd.resize((m_derivMask & LinearConstraint::kNeedQdd) ? traj.dof() : 0);
+  m_oneQddd.resize((m_derivMask & LinearConstraint::kNeedQddd) ? traj.dof() : 0);
+  detail::evalDerivativesSingleInInterval(traj, m_timesScratch[idx], m_seg[idx], m_derivMask,
+                                          m_oneQ, m_oneQd, m_oneQdd, m_oneQddd);
+  return {m_oneQ, m_oneQd, m_oneQdd, m_oneQddd};
+}
+
+const std::vector<std::vector<value_type>>& OutputSamples::evaluateStretched(
+    const Parameterizer& traj, const LinearConstraintPtrs& constraints, value_type c1) {
+  const std::size_t nc = constraints.size();
+  const std::size_t total = static_cast<std::size_t>(m_count);
+  m_stretchedRatio.resize(nc);
+  for (std::size_t c = 0; c < nc; ++c) m_stretchedRatio[c].assign(total, -1.0);
+  if (total == 0) return m_stretchedRatio;
+
+  const std::size_t chunkSize = chunkSizeFor(constraints);
+  const value_type c2 = c1 * c1, c3 = c2 * c1;
+  for (std::size_t chunkStart = 0; chunkStart < total; chunkStart += chunkSize) {
+    const std::size_t chunkEnd = std::min(total, chunkStart + chunkSize);
+    const std::size_t count = chunkEnd - chunkStart;
+    const Eigen::Index eCount = static_cast<Eigen::Index>(count);
+    reserveChunk(eCount, traj.configSize(), traj.dof());
+    auto qSlice = m_chunkQ.leftCols(eCount);
+    auto qdSlice = m_chunkQd.leftCols(eCount);
+    auto qddSlice = m_chunkQdd.leftCols(eCount);
+    auto qdddSlice = m_chunkQddd.leftCols(eCount);
+
+    const Eigen::Map<const Vector> timesMap(m_timesScratch.data() + chunkStart, eCount);
+    detail::evalDerivativesMasked(traj, timesMap, m_seg.data() + chunkStart, m_derivMask, qSlice,
+                                  qdSlice, qddSlice, qdddSlice, m_posScratch);
+    if (qdSlice.rows() > 0) qdSlice *= c1;
+    if (qddSlice.rows() > 0) qddSlice *= c2;
+    if (qdddSlice.rows() > 0) qdddSlice *= c3;
+
+    for (std::size_t c = 0; c < nc; ++c) {
+      if (m_ratio[c][chunkStart] < 0) continue;
+      Matrix& batch = m_batch;
+      constraints[c]->limitRatios(m_posScratch.s, qSlice, qdSlice, qddSlice, qdddSlice, batch);
+      const bool physical = hasPhysicalRatios(batch, eCount);
+      checkAvailability(c, physical);
+      if (!physical) continue;
+      const std::size_t nr = static_cast<std::size_t>(batch.rows());
+      std::vector<value_type>& out = m_stretchedRatio[c];
+      for (std::size_t col = 0; col < count; ++col) {
+        const value_type* each = batch.col(static_cast<Eigen::Index>(col)).data();
+        value_type v = each[0], sum = v;
+        for (std::size_t k = 1; k < nr; ++k) {
+          const value_type ek = each[k];
+          sum += ek;
+          v = ek > v ? ek : v;
+        }
+        if (std::isnan(sum)) v = sum;
+        out[chunkStart + col] = v;
+      }
+    }
+  }
+  return m_stretchedRatio;
+}
+
+void OutputSamples::reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof) {
   const Eigen::Index rq = (m_derivMask & LinearConstraint::kNeedQ) ? configSize : 0;
   const Eigen::Index rqd = (m_derivMask & LinearConstraint::kNeedQd) ? dof : 0;
   const Eigen::Index rqdd = (m_derivMask & LinearConstraint::kNeedQdd) ? dof : 0;
   const Eigen::Index rqddd = (m_derivMask & LinearConstraint::kNeedQddd) ? dof : 0;
-  if (m_q.rows() != rq || m_qd.rows() != rqd || m_qdd.rows() != rqdd || m_qddd.rows() != rqddd) {
-    m_q.resize(rq, 0);
-    m_qd.resize(rqd, 0);
-    m_qdd.resize(rqdd, 0);
-    m_qddd.resize(rqddd, 0);
-    m_count = 0;
-  }
-  if (m_q.cols() >= n) return;
-  const Eigen::Index cols = std::max(n, m_q.cols() + m_q.cols() / 2);
-  for (Matrix* m : {&m_q, &m_qd, &m_qdd, &m_qddd}) {
-    if (m->rows() == 0) {
-      m->resize(0, cols);
-      continue;
-    }
-    Matrix grown(m->rows(), cols);
-    grown.leftCols(m_count) = m->leftCols(m_count);
-    m->swap(grown);
+  if (m_chunkQ.rows() != rq || m_chunkQd.rows() != rqd || m_chunkQdd.rows() != rqdd ||
+      m_chunkQddd.rows() != rqddd || m_chunkQ.cols() < count) {
+    const Eigen::Index cols = std::max(count, std::max<Eigen::Index>(m_chunkQ.cols(), 512));
+    m_chunkQ.resize(rq, cols);
+    m_chunkQd.resize(rqd, cols);
+    m_chunkQdd.resize(rqdd, cols);
+    m_chunkQddd.resize(rqddd, cols);
   }
 }
 

@@ -31,6 +31,8 @@ class ComponentwiseConstraint : public LinearConstraint {
   void limitsInto(value_type s, Eigen::Ref<Vector> lower, Eigen::Ref<Vector> upper) const;
   /// Whether limits are constant bounds multiplied by a scalar scale along s.
   bool isScaled() const { return static_cast<bool>(m_scaleFn); }
+  /// Whether scaled limits are backed by piecewise-linear C++ knot arrays.
+  bool hasScalePoints() const { return m_scalePositions.size() > 0; }
   /// Evaluate scalar scale factors for a batch of path positions (requires isScaled()).
   void evalScales(const Eigen::Ref<const Vector>& s, Vector& scales) const;
   /// Write `[scale * lower, scale * upper]` into pre-sized buffers (requires !hasVaryingLimits() or

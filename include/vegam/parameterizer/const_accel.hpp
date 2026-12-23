@@ -10,6 +10,11 @@
 #include <vegam/parameterizer.hpp>
 
 namespace vegam {
+
+namespace detail {
+struct ParameterizerAccess;
+}  // namespace detail
+
 namespace parameterizer {
 
 /// Piecewise-constant path acceleration parameterizer (default output of TOPPRA).
@@ -25,6 +30,8 @@ class ConstAccel : public Parameterizer {
                                           const Vector& vsquared);
 
  private:
+  friend struct detail::ParameterizerAccess;
+
   void evalPathPositionImpl(const Vector& times, Vector& s, Vector& sd, Vector& sdd,
                             Vector& sddd) const override;
   void evalPathPositionSingleImpl(value_type t, value_type& s, value_type& sd, value_type& sdd,

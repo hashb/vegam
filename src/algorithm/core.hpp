@@ -299,6 +299,8 @@ class AlgorithmCore {
   std::vector<char> m_hasStaticPart;
   Vector m_scaledQd, m_scaledQdd, m_scaledQddd;
   Matrix m_ratioScratch;  // limit ratios of one sample
+  Vector m_tightenFactor;
+  std::vector<Eigen::Index> m_tightenWorst;
 
   const LinearConstraintPtrs m_constraints;
   GeometricPathPtr m_path;

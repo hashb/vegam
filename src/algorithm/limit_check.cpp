@@ -86,16 +86,38 @@ value_type detail::AlgorithmCore::requiredStretch(const Parameterizer& trajector
   if (reached) *reached = worst;
   if (violations.empty()) return 1;
   if (!(largest > 1)) return infty;
-  Vector q, v, a, j;
+  struct SampleState {
+    Vector q, qd, qdd, qddd;
+  };
+  std::vector<int> stateSlot(nsamples, -1);
+  std::vector<SampleState> cachedStates;
+  auto stateFor = [&](std::size_t t) -> const SampleState& {
+    int& slot = stateSlot[t];
+    if (slot < 0) {
+      slot = static_cast<int>(cachedStates.size());
+      SampleState st;
+      const unsigned mask = samples.derivMask();
+      st.q.resize((mask & LinearConstraint::kNeedQ) ? trajectory.configSize() : 0);
+      st.qd.resize((mask & LinearConstraint::kNeedQd) ? trajectory.dof() : 0);
+      st.qdd.resize((mask & LinearConstraint::kNeedQdd) ? trajectory.dof() : 0);
+      st.qddd.resize((mask & LinearConstraint::kNeedQddd) ? trajectory.dof() : 0);
+      const Eigen::Index ti = static_cast<Eigen::Index>(t);
+      detail::evalDerivativesSingleInInterval(trajectory, samples.time(ti), samples.interval(ti),
+                                              mask, st.q, st.qd, st.qdd, st.qddd);
+      cachedStates.push_back(std::move(st));
+    }
+    return cachedStates[static_cast<std::size_t>(slot)];
+  };
+  Vector v, a, j;
   auto sampleRatio = [&](std::size_t c, std::size_t t, value_type c1) {
     const value_type c2 = c1 * c1, c3 = c2 * c1;
     const Eigen::Index col = static_cast<Eigen::Index>(t);
-    if (samples.q().rows() > 0) q = samples.q().col(col);
-    if (samples.qd().rows() > 0) v = c1 * samples.qd().col(col);
-    if (samples.qdd().rows() > 0) a = c2 * samples.qdd().col(col);
-    if (samples.qddd().rows() > 0) j = c3 * samples.qddd().col(col);
-    const value_type ratio = detail::maxLimitRatioAt(*m_constraints[c], samples.position(col), q, v,
-                                                     a, j, m_ratioScratch);
+    const SampleState& st = stateFor(t);
+    v = c1 * st.qd;
+    a = c2 * st.qdd;
+    j = c3 * st.qddd;
+    const value_type ratio = detail::maxLimitRatioAt(*m_constraints[c], samples.position(col), st.q,
+                                                     v, a, j, m_ratioScratch);
     m_samples->checkAvailability(c, !(ratio < 0));
     return ratio;
   };
@@ -124,11 +146,12 @@ value_type detail::AlgorithmCore::requiredStretch(const Parameterizer& trajector
     value_type all = 0;
     bool added = false;
     m_worstConstraint = -1;
+    const auto& stretched = m_samples->evaluateStretched(trajectory, m_constraints, 1 / hi);
     for (std::size_t c = 0; c < m_constraints.size(); ++c) {
       for (std::size_t t = 0; t < nsamples; ++t) {
         const Eigen::Index ti = static_cast<Eigen::Index>(t);
         if (samples.ratio(c, ti) < 0) break;
-        const value_type r = sampleRatio(c, t, 1 / hi);
+        const value_type r = stretched[c][t];
         if (std::isnan(r)) return infty;
         noteLimitRatio(c, samples.position(ti), r, all);
         if (r > 1 && !inSet[c][t]) {
@@ -197,8 +220,9 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
   m_violatedIntervals.assign(N, 0);
   m_worstConstraint = -1;
   m_worstPosition = std::numeric_limits<value_type>::quiet_NaN();
-  Vector factor(N + 1);
-  std::vector<Eigen::Index> worst;
+  Vector& factor = m_tightenFactor;
+  std::vector<Eigen::Index>& worst = m_tightenWorst;
+  if (factor.size() != N + 1) factor.resize(N + 1);
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
     const LinearConstraint& lc = *m_constraints[c];
     int window = m_tuning.acceleration_window;
@@ -217,7 +241,7 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
     factor.setOnes();
     bool checkable = true;
     // Worst sample of each interval among those that tighten the limit.
-    worst.assign(N, -1);
+    worst.assign(static_cast<std::size_t>(N), -1);
     for (Eigen::Index t = 0; t < nsamples; ++t) {
       const value_type r = samples.ratio(c, t);
       if (std::isnan(r)) return r;
@@ -249,7 +273,7 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
       if (t < 0) continue;
       value_type f = samples.ratio(c, t);
       if (m_hasStaticPart[c]) {
-        const detail::OutputSamples::Derivatives d = samples.load(t);
+        const detail::OutputSamples::Derivatives d = samples.load(trajectory, t);
         f = headroomRatio(c, samples.position(t), d.q, d.qd, d.qdd, d.qddd, f);
       }
       const Eigen::Index i0 = std::max<Eigen::Index>(0, k - window);
