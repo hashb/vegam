@@ -11,6 +11,7 @@
 #include <random>
 
 #include "algorithm/toppra3_core.hpp"
+#include "algorithm/toppra_core.hpp"
 
 using namespace vegam;
 
@@ -312,4 +313,94 @@ TEST(LimitGuarantees, TimeAtPathPositionRoundTrips) {
       EXPECT_LE(std::abs(sRt - s), tol);
     }
   }
+}
+
+TEST(LimitGuarantees, IncrementalEnforcementSkipsUnchangedIntervals) {
+  struct CountingAcc : constraint::JointAcceleration {
+    explicit CountingAcc(const Vector& lim) : JointAcceleration(lim) {}
+    using JointAcceleration::limitRatios;
+    void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
+                     const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
+                     const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const override {
+      totalSamples += s.size();
+      JointAcceleration::limitRatios(s, q, qd, qdd, qddd, ratios);
+    }
+    mutable Eigen::Index totalSamples = 0;
+  };
+
+  const Vectors w = portableWaypoints(6, 7, 9001u);
+  const GeometricPathPtr path = PiecewisePolyPath::blendedWaypoints(w, 0.08);
+  const Vector vmax = Vector::Constant(6, 2.0);
+  const Vector amax = Vector::Constant(6, 6.0);
+  const Vector jmax = Vector::Constant(6, 60.0);
+
+  // TOPPRA (ConstAccel) multi-iteration solve skips unchanged clean intervals.
+  auto acc1 = std::make_shared<CountingAcc>(amax);
+  PlanOptions opt1 = defaultPlanOptions();
+  opt1.algorithm = PlanOptions::Algorithm::TOPPRA;
+  opt1.intervals = 200;
+  opt1.enforcement.grid_refinements = 0;
+  algorithm::ToppraCore algo1(path, {std::make_shared<constraint::JointVelocity>(vmax), acc1});
+  algo1.configure(opt1);
+  ASSERT_EQ(algo1.computePathParameterization(), ReturnCode::OK);
+  const int solves1 = algo1.enforcementSolves();
+  ASSERT_GT(solves1, 1);
+  // A full pass samples at least N * (M + 1) points; incremental passes evaluate strictly fewer.
+  const Eigen::Index fullPassMin1 =
+      static_cast<Eigen::Index>(opt1.intervals) * (opt1.enforcement.samples_per_segment + 1);
+  EXPECT_LT(acc1->totalSamples, fullPassMin1 * solves1);
+  const auto traj1 = algo1.makeParameterizer();
+  EXPECT_LE(denseLimitRatio(*traj1, {std::make_shared<constraint::JointVelocity>(vmax), acc1}),
+            1.0 + 2e-3);
+
+  // TOPPRA3 (QuinticSpline) multi-iteration solve skips unchanged clean intervals.
+  auto acc2 = std::make_shared<CountingAcc>(amax);
+  PlanOptions opt2 = defaultPlanOptions();
+  opt2.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  opt2.enforcement.grid_refinements = 0;
+  algorithm::Toppra3Core algo2(path, {std::make_shared<constraint::JointVelocity>(vmax), acc2,
+                                      std::make_shared<constraint::JointJerk>(jmax)});
+  algo2.configure(opt2);
+  ASSERT_EQ(algo2.computePathParameterization(), ReturnCode::OK);
+  const int solves2 = algo2.enforcementSolves();
+  const Eigen::Index acc2Samples = acc2->totalSamples;
+  if (solves2 > 1) {
+    const Eigen::Index N2 = algo2.parameterizationData().gridpoints.size() - 1;
+    const Eigen::Index fullPassMin2 = N2 * (opt2.enforcement.samples_per_segment + 1);
+    EXPECT_LT(acc2Samples, fullPassMin2 * solves2);
+  }
+  const auto traj2 = algo2.makeParameterizer();
+  EXPECT_LE(denseLimitRatio(*traj2, {std::make_shared<constraint::JointVelocity>(vmax), acc2,
+                                     std::make_shared<constraint::JointJerk>(jmax)}),
+            1.0 + 2e-3);
+}
+
+TEST(LimitGuarantees, IncrementalCheckReevaluatesWhenSubdivisionCountShrinks) {
+  // When later enforcement passes lengthen total duration, mean_dt grows and an unchanged
+  // interval can drop to a smaller subdivision count Mk with shifted interior sample locations.
+  // Skipping it hides a violation near a slow-zone edge until applyTargetDuration() runs a full
+  // check and falsely rejects the plan with ERR_LIMITS_NOT_SATISFIED.
+  Vectors wps(3, Vector(6));
+  wps[0] << -0.8, -1.0, 0.5, 0.8, -0.5, 0.5;
+  wps[1] << 0.5, 0.3, 0.6, -0.6, -0.4, -1.1;
+  wps[2] << -0.7, 0.5, 0.6, 0.5, 0.9, -0.5;
+  const auto path = PiecewisePolyPath::blendedWaypoints(wps, 0.08);
+  const Bound interval = path->pathInterval();
+  const value_type start = interval[0], span = interval[1] - interval[0];
+  auto slowZone = [start, span](value_type s) -> value_type {
+    const value_type u = (s - start) / span;
+    return (0.14 < u && u < 0.22) ? 0.5 : 1.0;
+  };
+  Vector vlim(6), alim(6);
+  vlim << 2.1, 1.9, 1.8, 1.5, 2.9, 2.4;
+  alim << 8.0, 8.0, 4.0, 9.0, 7.0, 7.0;
+  const LinearConstraintPtrs cs{
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(vlim).scaled(slowZone)),
+      std::make_shared<constraint::JointAcceleration>(constraint::Limits(alim).scaled(slowZone)),
+  };
+  PlanOptions opt = defaultPlanOptions();
+  opt.cycle_time = 0.001;
+  const PlanResult res = plan(path, cs, opt);
+  ASSERT_TRUE(res.ok()) << res.data.message;
+  EXPECT_LE(res.data.max_limit_ratio.value_or(0.0), 1.0 + 1e-3);
 }

@@ -593,7 +593,7 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
     }
     ++m_enforcementSolves;
     if (!enforce) return ReturnCode::OK;
-    const auto trajectory = sampleOutput();
+    const auto trajectory = sampleOutput(it > 0);
     const value_type ratio = checkAndTightenLimits(*trajectory, it + 1 < iterations);
     VEGAM_LOG_DEBUG("limit enforcement solve " << it + 1 << ": max ratio " << ratio);
     if (std::isnan(ratio)) {
