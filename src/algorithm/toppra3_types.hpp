@@ -87,6 +87,20 @@ struct Toppra3Core::ElasticRow {
   bool alwaysViolated;
 };
 
+struct PolyAnalysis {
+  std::weak_ptr<const GeometricPath> owner;
+  const PiecewisePolyPath* path = nullptr;
+  std::vector<value_type> breaks;
+  std::vector<value_type> turn;
+  std::vector<char> isCurved;
+  std::vector<char> isBlend;  // curved segment adjacent to a straight segment
+  std::vector<char> hasDerivJump;
+  value_type peakDqMax = 0.0;
+  value_type refDqMax = 0.0;
+  std::vector<value_type> ddqJumpMax;
+  std::vector<value_type> dddqJumpMax;
+};
+
 }  // namespace algorithm
 }  // namespace vegam
 

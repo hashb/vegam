@@ -1,6 +1,7 @@
 #include "algorithm/toppra3_core.hpp"
 
 #include "tolerances.hpp"
+#include "toppra3_types.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -31,18 +32,6 @@ struct GridCountProfile {
   std::vector<value_type> count;
   std::vector<std::size_t> anchors;
   std::vector<char> anchorRequired;
-};
-
-struct PolyAnalysis {
-  std::vector<value_type> breaks;
-  std::vector<value_type> turn;
-  std::vector<char> isCurved;
-  std::vector<char> isBlend;  // curved segment adjacent to a straight segment
-  std::vector<char> hasDerivJump;
-  value_type peakDqMax = 0.0;
-  value_type refDqMax = 0.0;
-  std::vector<value_type> ddqJumpMax;
-  std::vector<value_type> dddqJumpMax;
 };
 
 PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, bool fullAnalysis) {
@@ -184,16 +173,18 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
     }
   }
 
-  // Classify localized blends (curved segments bordering a straight segment) so
-  // tight corner blends always receive dedicated resolution, while smooth
-  // multi-knot splines allocate intervals strictly by intrinsic turning and length.
+  // Classify localized blends (smooth curved segments bordering a straight
+  // segment, without q' jumps at either end) so tight corner blends receive
+  // dedicated resolution without misclassifying C0 polyline corners.
   pa.isBlend.assign(segments, 0);
-  for (std::size_t i = 0; i < segments; ++i) {
-    if (!pa.isCurved[i]) continue;
-    const bool leftStraight = (i == 0) ? (segments > 1 && !pa.isCurved[1]) : !pa.isCurved[i - 1];
-    const bool rightStraight =
-        (i + 1 == segments) ? (segments > 1 && !pa.isCurved[segments - 2]) : !pa.isCurved[i + 1];
-    if (leftStraight || rightStraight) pa.isBlend[i] = 1;
+  if (pp.degree() > 1) {
+    for (std::size_t i = 0; i < segments; ++i) {
+      if (!pa.isCurved[i] || pa.hasDerivJump[i] || pa.hasDerivJump[i + 1]) continue;
+      const bool leftStraight = (i == 0) ? (segments > 1 && !pa.isCurved[1]) : !pa.isCurved[i - 1];
+      const bool rightStraight =
+          (i + 1 == segments) ? (segments > 1 && !pa.isCurved[segments - 2]) : !pa.isCurved[i + 1];
+      if (leftStraight || rightStraight) pa.isBlend[i] = 1;
+    }
   }
 
   pa.ddqJumpMax.assign(segments + 1, 0.0);
@@ -218,10 +209,9 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
   return pa;
 }
 
-GridCountProfile piecewisePolyCountProfile(const PiecewisePolyPath& pp, const Bound& I,
+GridCountProfile piecewisePolyCountProfile(const PolyAnalysis& pa, const Bound& I,
                                            int intervalsPerSegment, int minIntervals,
                                            int maxIntervals) {
-  const PolyAnalysis pa = analyzePiecewisePoly(pp, I, true);
   const auto& breaks = pa.breaks;
   const std::size_t segments = breaks.size() - 1;
   const value_type length = I[1] - I[0];
@@ -361,24 +351,7 @@ GridCountProfile genericPathCountProfile(const GeometricPath& path, const Bound&
   return {{I[0], I[1]}, {0.0, count}, {0, 1}, {1, 1}};
 }
 
-}  // namespace
-
-std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path) {
-  return analyzePiecewisePoly(path, path.pathInterval(), false).isCurved;
-}
-
-Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPerSegment,
-                                      int minIntervals, int maxIntervals) {
-  if (intervalsPerSegment < 1 || minIntervals < 1 || maxIntervals < 0 ||
-      (maxIntervals > 0 && maxIntervals < minIntervals))
-    throw std::invalid_argument(
-        "proposeGridpoints: intervalsPerSegment and minIntervals must be at least 1, "
-        "and maxIntervals must be 0 (uncapped) or at least minIntervals.");
-  const Bound I = path.pathInterval();
-  const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path);
-  const GridCountProfile profile =
-      pp ? piecewisePolyCountProfile(*pp, I, intervalsPerSegment, minIntervals, maxIntervals)
-         : genericPathCountProfile(path, I, intervalsPerSegment, minIntervals, maxIntervals);
+Vector gridpointsFromProfile(const GridCountProfile& profile, const Bound& I) {
   const auto& positions = profile.positions;
   const auto& count = profile.count;
   const auto& anchors = profile.anchors;
@@ -414,6 +387,41 @@ Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPe
     a0 = a1;
   }
   return Eigen::Map<const Vector>(gridpoints.data(), gridpoints.size());
+}
+
+}  // namespace
+
+std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path) {
+  return analyzePiecewisePoly(path, path.pathInterval(), false).isCurved;
+}
+
+Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPerSegment,
+                                      int minIntervals, int maxIntervals) {
+  if (intervalsPerSegment < 1 || minIntervals < 1 || maxIntervals < 0 ||
+      (maxIntervals > 0 && maxIntervals < minIntervals))
+    throw std::invalid_argument(
+        "proposeGridpoints: intervalsPerSegment and minIntervals must be at least 1, "
+        "and maxIntervals must be 0 (uncapped) or at least minIntervals.");
+  const Bound I = path.pathInterval();
+  const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path);
+  const GridCountProfile profile =
+      pp ? piecewisePolyCountProfile(analyzePiecewisePoly(*pp, I, true), I, intervalsPerSegment,
+                                     minIntervals, maxIntervals)
+         : genericPathCountProfile(path, I, intervalsPerSegment, minIntervals, maxIntervals);
+  return gridpointsFromProfile(profile, I);
+}
+
+Vector Toppra3Core::defaultGridpoints() const {
+  const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get());
+  if (!pp) return proposeGridpoints(*m_path);
+  const Bound I = m_path->pathInterval();
+  if (!m_polyAnalysis || m_polyAnalysis->path != pp ||
+      m_polyAnalysis->owner.lock().get() != m_path.get()) {
+    m_polyAnalysis = std::make_unique<PolyAnalysis>(analyzePiecewisePoly(*pp, I, true));
+    m_polyAnalysis->owner = m_path;
+    m_polyAnalysis->path = pp;
+  }
+  return gridpointsFromProfile(piecewisePolyCountProfile(*m_polyAnalysis, I, 15, 40, 0), I);
 }
 
 std::vector<Eigen::Index> Toppra3Core::liftedVelocityStops() const {
@@ -481,7 +489,6 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
     bool filterSmooth = hasThirdOrderConstraints() && m_generalThirdOrderConstraints.empty() &&
                         breaks.size() >= 3 && pp->numSegments() >= 2;
     if (filterSmooth) {
-      const PolyAnalysis pa = analyzePiecewisePoly(*pp, m_path->pathInterval(), true);
       // Only skip redundant smooth knots when the requested grid is already
       // coarser than the spline knot spacing (and not a superset of m_baseGrid
       // used by refineForwardGrid() on smoothed corners).
@@ -492,6 +499,14 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
       if (supersetOfKnots) {
         filterSmooth = false;
       } else {
+        if (!m_polyAnalysis || m_polyAnalysis->path != pp ||
+            m_polyAnalysis->owner.lock().get() != m_path.get()) {
+          m_polyAnalysis = std::make_unique<PolyAnalysis>(
+              analyzePiecewisePoly(*pp, m_path->pathInterval(), true));
+          m_polyAnalysis->owner = m_path;
+          m_polyAnalysis->path = pp;
+        }
+        const PolyAnalysis& pa = *m_polyAnalysis;
         keepBreak.assign(breaks.size(), 0);
         const std::size_t nInt = pa.breaks.size();
         std::size_t bi = 0;

@@ -1391,12 +1391,21 @@ void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight)
     }
     if (!freeK) continue;
     const auto& me = m_pathJerkEnd[ku];
-    addVariation(2 * k, {me[0] - ms[0], me[1] - ms[1], me[2] - ms[2], me[3] - ms[3], 0, 0},
-                 me[4] - ms[4],
-                 sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]), 4);
     const auto& mr = m_ripple[ku];
-    addVariation(2 * k, {mr[0], mr[1], mr[2], mr[3], 0, 0}, mr[4],
-                 sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8, 4);
+    // Both penalties scale |NE - NS| (one by wRamp / T, one by wRipple) with
+    // positive weights, so wRamp * |(NE - NS) / T| + wRipple * |NE - NS| is
+    // identically |(wRamp / T + wRipple) * (NE - NS)| — one L1 term per interval.
+    const value_type wRamp =
+        sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]);
+    const value_type wRipple = sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8;
+    if (wRamp > 0 || wRipple > 0) {
+      addVariation(
+          2 * k,
+          {wRamp * (me[0] - ms[0]) + wRipple * mr[0], wRamp * (me[1] - ms[1]) + wRipple * mr[1],
+           wRamp * (me[2] - ms[2]) + wRipple * mr[2], wRamp * (me[3] - ms[3]) + wRipple * mr[3], 0,
+           0},
+          wRamp * (me[4] - ms[4]) + wRipple * mr[4], 1.0, 4);
+    }
   }
 }
 

@@ -14,6 +14,7 @@ class BandedLP;
 }  // namespace solver
 namespace algorithm {
 
+struct PolyAnalysis;
 std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path);
 
 class Toppra3Core : public ToppraCore {
@@ -65,7 +66,7 @@ class Toppra3Core : public ToppraCore {
   void evaluateThirdOrderConstraints(const detail::PathDerivativeCache& pathData) override;
   void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst) override;
   value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
-  Vector defaultGridpoints() const override { return proposeGridpoints(*m_path); }
+  Vector defaultGridpoints() const override;
   Vector refineGridpoints(const Vector& gridpoints) const override;
   Vector refineForwardGrid() const override;
   bool constantAccelerationOutput() const override {
@@ -201,6 +202,7 @@ class Toppra3Core : public ToppraCore {
   struct InteriorConstraintEval;
   struct InteriorCache;
   std::unique_ptr<InteriorCache> m_interiorCache;
+  mutable std::unique_ptr<PolyAnalysis> m_polyAnalysis;
   std::vector<std::vector<value_type>> m_extraSamples;
   // Up to two pending (theta, ratio) collocation samples per interval (one in
   // each half around theta = 0.5) so double peaks are added in a single round.
