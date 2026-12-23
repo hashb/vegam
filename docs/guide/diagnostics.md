@@ -155,10 +155,11 @@ this call reports).
 
 `plan()` uses `defaultPlanOptions()` (`max_iterations=5`,
 `grid_refinements=2`, `tolerance=5e-4`, `uniform_slowdown=True`,
-`samples_per_segment=16`), while the `LimitEnforcementOptions` struct default
+`samples_per_segment=4`), while the `LimitEnforcementOptions` struct default
 (used by direct `TOPPRA`/`TOPPRA3` construction and explicit `PlanOptions()`)
 is `max_iterations=10`, `grid_refinements=3`, `tolerance=1e-4`,
-`uniform_slowdown=True`, `samples_per_segment=16`.
+`uniform_slowdown=True`, `samples_per_segment=4` (higher-order `QuinticSpline`
+outputs always use at least `16`).
 
 When strict continuous-output verification and convergence matter more than
 solve speed—for example on sharp path-varying limit ramps or complex smoothed
@@ -177,7 +178,7 @@ opts = vegam.LimitEnforcementOptions(
     grid_refinements=3,
     uniform_slowdown=True,
     tolerance=1e-4,
-    samples_per_segment=16,
+    samples_per_segment=4,
 )
 
 result = vegam.plan(path, limits, enforcement=opts)

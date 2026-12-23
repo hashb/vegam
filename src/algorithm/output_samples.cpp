@@ -34,6 +34,23 @@ constexpr value_type kAdaptiveOvershootShare = 0.5;
 // Signed ratio swing above which a 3-point coarse check cannot rule out a degree-4 S-curve
 // inflection peak near the limit (e.g. clamped-end deceleration intervals) and must refine.
 constexpr value_type kAdaptiveLargeSwing = 0.35;
+// Path-position resolution delta = 0.25% of the path interval. For position-dependent limits,
+// every interval is subdivided so consecutive path-position gaps stay below 2 * delta (0.5%),
+// guaranteeing any slow zone wider than 2 * delta is enforced regardless of grid coarseness.
+constexpr value_type kPositionLimitResolution = 0.0025;
+
+int intervalSubdivisions(int M, value_type dt, value_type mean_dt, value_type ds,
+                         value_type pathSpan, bool anyPositionDependent) {
+  int Mk =
+      std::max<int>(M, static_cast<int>(std::min<value_type>(64.0 * M, std::ceil(dt / mean_dt))));
+  if (anyPositionDependent && pathSpan > 0 && ds > 0) {
+    // On ConstAccel and QuinticSpline, max ds/dt <= 2 * mean ds/dt on an interval,
+    // so Mk >= ceil(ds / delta) keeps every consecutive sample gap < 2 * delta.
+    const int minForDelta = static_cast<int>(std::ceil(ds / (kPositionLimitResolution * pathSpan)));
+    Mk = std::max(Mk, minForDelta);
+  }
+  return Mk;
+}
 
 // Stream built-in componentwise constraints (constant or C++ scale points) in L2-resident chunks;
 // give custom or callback-backed constraints large batches to avoid repeated Python round-trips.
@@ -122,13 +139,14 @@ void OutputSamples::findBreakpointKinks(const Parameterizer& traj, const Vector&
 
 void OutputSamples::addPieceFractions(const value_type* kinks, std::size_t numKinks,
                                       Eigen::Index firstPiece, int M, int Mk) {
+  const int blendCap = std::max(16, M);
   value_type from = 0;
   for (std::size_t i = 0; i <= numKinks; ++i) {
     const value_type to = i < numKinks ? kinks[i] : 1;
     const std::size_t piece = static_cast<std::size_t>(firstPiece) + i;
     const value_type turn = piece < m_segmentTurn.size() ? m_segmentTurn[piece] : 1;
     const int inside =
-        std::min<int>(M - 1 - static_cast<int>((to - from) * Mk),
+        std::min<int>(blendCap - 1 - static_cast<int>((to - from) * Mk),
                       static_cast<int>(std::ceil(kSamplesPerTurn * std::min(1.0, turn))));
     for (int m = 1; m <= inside; ++m) m_frac.push_back(from + (to - from) * m / (inside + 1));
     if (i < numKinks) {
@@ -147,6 +165,7 @@ void OutputSamples::buildBaseSamples(const Parameterizer& traj, const Vector& gr
   const std::size_t uN = static_cast<std::size_t>(N);
   const int M = std::max(1, samplesPerSegment);
   const value_type mean_dt = times[N] / (N * M);
+  const value_type pathSpan = gridpoints[N] - gridpoints[0];
   findBreakpointKinks(traj, gridpoints, path, useSkipMask);
 
   std::vector<value_type>& tv = m_timesScratch;
@@ -173,8 +192,8 @@ void OutputSamples::buildBaseSamples(const Parameterizer& traj, const Vector& gr
     const std::size_t uk = static_cast<std::size_t>(k);
     if (useSkipMask && m_intervalSkipped[uk]) continue;
     const value_type dt = times[k + 1] - times[k];
-    const int Mk =
-        std::max<int>(M, static_cast<int>(std::min<value_type>(64.0 * M, std::ceil(dt / mean_dt))));
+    const int Mk = intervalSubdivisions(M, dt, mean_dt, gridpoints[k + 1] - gridpoints[k], pathSpan,
+                                        m_anyPositionDependent);
     m_cachedMk[uk] = Mk;
     const bool hasKink = kinkPos < nKinks && m_kinkOwner[kinkPos] == k;
     const std::size_t first = frac.size();
@@ -215,7 +234,7 @@ void OutputSamples::buildRefinedSamples(const Parameterizer& traj, Eigen::Index 
     if (!m_needsRefine[uk]) continue;
     const value_type t0 = times[k];
     const value_type dt = times[k + 1] - t0;
-    const int Mk = m_cachedMk[uk];
+    const int Mk = std::max(m_cachedMk[uk], 8);
     for (int j = 0; j <= Mk; ++j) {
       const value_type f = j == 0   ? detail::kOneSidedOffset
                            : j < Mk ? value_type(j) / Mk
@@ -235,7 +254,8 @@ class OutputSamples::PeakSearch {
              const Vector& gridTimes, value_type tol, std::size_t begin, std::size_t end,
              std::vector<value_type>& share, std::vector<char>& middle,
              std::vector<value_type>& timesOut, std::vector<value_type>& fractionsOut,
-             std::vector<Eigen::Index>& intervalsOut, const std::vector<char>* skipCoarse)
+             std::vector<Eigen::Index>& intervalsOut, const std::vector<char>* skipCoarse,
+             bool positionDependent)
       : times(timesOut),
         fractions(fractionsOut),
         intervals(intervalsOut),
@@ -246,10 +266,12 @@ class OutputSamples::PeakSearch {
         m_begin(begin),
         m_end(end),
         m_share(share),
-        m_middle(middle) {
+        m_middle(middle),
+        m_positionDependent(positionDependent) {
     // Upper bound on a parabola's overshoot above max(a, b, c) as a fraction of
     // (max - min): 1/8 for uniform spacing (padded to 1/7 for safety), 1/3 when
-    // adjacent step ratio h1/h0 is in [0.5, 2]. Used to skip triples far below 1.
+    // adjacent step ratio h1/h0 is in [0.5, 2]. Position-dependent scale functions
+    // can form non-smooth V-corners between samples, which can rise up to 1/2 * (max - min).
     const std::size_t len = end > begin ? end - begin : 0;
     m_share.assign(len, -1);
     m_middle.assign(len, 0);
@@ -261,13 +283,15 @@ class OutputSamples::PeakSearch {
                  ? frac[t] - frac[t - 1]
                  : 0.0;
     };
+    const value_type equalShare = positionDependent ? 0.5 : 1.0 / 7;
+    const value_type unevenShare = positionDependent ? 0.5 : 1.0 / 3;
     for (std::size_t t = begin + 1; t + 1 < end; ++t) {
       if (skipCoarse && (*skipCoarse)[static_cast<std::size_t>(seg[t])]) continue;
       const value_type h0 = spacing(t), h1 = spacing(t + 1);
       if (h0 == 0 || h1 == 0) continue;
       const value_type ratio = h1 / h0;
       const bool equal = std::abs(ratio - 1) <= 1e-6;
-      m_share[t - begin] = equal ? 1.0 / 7 : ratio <= 2 && ratio >= 0.5 ? 1.0 / 3 : infty;
+      m_share[t - begin] = equal ? equalShare : ratio <= 2 && ratio >= 0.5 ? unevenShare : infty;
       m_middle[t - begin] = equal && spacing(t - 1) > 0 && spacing(t + 2) > 0;
     }
   }
@@ -291,6 +315,7 @@ class OutputSamples::PeakSearch {
     const value_type hiX = last ? h1 : 0.5 * h1;
     const value_type peakFloor = 1 + 0.5 * tol;
     const value_type riseFloor = 0.1 * tol;
+    const value_type peakGain = m_positionDependent ? 1.5 : 0.5;
     const Eigen::Index interval = m_seg[t];
     const value_type t0 = m_times[interval];
     const value_type dt = m_times[interval + 1] - t0;
@@ -307,11 +332,20 @@ class OutputSamples::PeakSearch {
       const value_type slope = (d0 * h1 + d1 * h0) * invSumH;
       const value_type x = -slope / (2 * curvature);
       if (x < loX || x > hiX) continue;
-      const value_type peak = b + 0.5 * slope * x;
+      const value_type peak = b + peakGain * slope * x;
       if (peak <= peakFloor || peak - top <= riseFloor) continue;
       times.push_back(t0 + dt * (fracT + x));
       fractions.push_back(fracT + x);
       intervals.push_back(interval);
+      if (m_positionDependent) {
+        const value_type step = x <= 0 ? h1 : -h0;
+        for (value_type alpha : {0.25, 0.5}) {
+          const value_type opp = alpha * step;
+          times.push_back(t0 + dt * (fracT + opp));
+          fractions.push_back(fracT + opp);
+          intervals.push_back(interval);
+        }
+      }
     }
   }
 
@@ -328,6 +362,7 @@ class OutputSamples::PeakSearch {
   std::size_t m_end;
   std::vector<value_type>& m_share;
   std::vector<char>& m_middle;
+  bool m_positionDependent;
 };
 
 void OutputSamples::checkAvailability(std::size_t constraint, bool physical) {
@@ -467,8 +502,6 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   const Eigen::Index N = gridpoints.size() - 1;
   const std::size_t uN = static_cast<std::size_t>(N);
   const std::size_t nc = constraints.size();
-  const int M = std::max(1, options.samples_per_segment);
-
   ParamKind kind = ParamKind::Other;
   const parameterizer::QuinticSpline* spline = nullptr;
   if (typeid(traj) == typeid(parameterizer::ConstAccel)) {
@@ -485,17 +518,25 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   const bool anyPositionDependent =
       std::any_of(constraints.begin(), constraints.end(),
                   [](const LinearConstraintPtr& c) { return c->isPositionDependent(); });
+  m_anyPositionDependent = anyPositionDependent;
   const bool allJointKinematics =
       std::all_of(constraints.begin(), constraints.end(), [](const LinearConstraintPtr& c) {
         return dynamic_cast<const constraint::JointVelocity*>(c.get()) != nullptr ||
                dynamic_cast<const constraint::JointAcceleration*>(c.get()) != nullptr;
       });
 
+  // Keep at least 16 base samples per segment on degree-5 QuinticSpline (TOPPRA3), higher-degree
+  // or custom paths, and strict tolerances (< 5e-4); let ConstAccel on cubic PiecewisePolyPath
+  // use the default 4 samples per segment (with per-interval delta = 0.25% path-position spacing
+  // when limits vary with s).
+  const int M = (kind == ParamKind::QuinticSpline || !cubicPolyPath || options.tolerance < 5e-4)
+                    ? std::max(16, options.samples_per_segment)
+                    : std::max(1, options.samples_per_segment);
+
   // Use coarse-to-fine adaptive sampling only on ConstAccel over cubic (degree <= 3)
-  // PiecewisePolyPath with constant joint velocity/acceleration limits and no static or
-  // rest-excluding terms. Nonlinear constraints, higher-degree or custom paths,
-  // position-dependent limits, and conservative modes stay at full Mk everywhere.
-  const bool conservativeMode = options.samples_per_segment > 16 || options.tolerance < 5e-4;
+  // PiecewisePolyPath with constant joint velocity/acceleration limits, default density, and no
+  // static/rest-excluding terms.
+  const bool conservativeMode = options.samples_per_segment > 4 || options.tolerance < 5e-4;
   const int coarseDivisions =
       (allowAdaptive && !conservativeMode && !anyPositionDependent && cubicPolyPath &&
        allJointKinematics && kind == ParamKind::ConstAccel && N >= 40)
@@ -517,14 +558,15 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   if (canReuse) {
     const Vector& times = traj.times();
     const value_type mean_dt = times[N] / (N * M);
+    const value_type pathSpan = gridpoints[N] - gridpoints[0];
     for (Eigen::Index k = 0; k < N; ++k) {
       const std::size_t uk = static_cast<std::size_t>(k);
       if (!m_intervalClean[uk]) continue;
       if (vs[k] != m_cachedVs[k] || vs[k + 1] != m_cachedVs[k + 1]) continue;
       if (as && ((*as)[k] != m_cachedAs[k] || (*as)[k + 1] != m_cachedAs[k + 1])) continue;
-      const value_type dt = times[k + 1] - times[k];
-      const int Mk = std::max<int>(
-          M, static_cast<int>(std::min<value_type>(64.0 * M, std::ceil(dt / mean_dt))));
+      const int Mk =
+          intervalSubdivisions(M, times[k + 1] - times[k], mean_dt,
+                               gridpoints[k + 1] - gridpoints[k], pathSpan, anyPositionDependent);
       if (Mk != m_cachedMk[uk]) continue;
       m_intervalSkipped[uk] = 1;
       anySkipped = true;
@@ -541,8 +583,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   }
   m_isPartial = anySkipped;
 
-  buildBaseSamples(traj, gridpoints, path, options.samples_per_segment, anySkipped,
-                   coarseDivisions);
+  buildBaseSamples(traj, gridpoints, path, M, anySkipped, coarseDivisions);
   const std::size_t n0 = m_timesScratch.size();
   m_count = static_cast<Eigen::Index>(n0);
   m_s.resize(n0);
@@ -572,7 +613,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   if (n0 > 0) {
     PeakSearch peaks(m_seg, m_frac, traj.times(), options.tolerance, 0, n0, m_peakShare,
                      m_peakMiddle, m_peakTimes, m_peakFractions, m_peakIntervals,
-                     coarseDivisions > 0 ? &m_intervalCoarse : nullptr);
+                     coarseDivisions > 0 ? &m_intervalCoarse : nullptr, m_anyPositionDependent);
 
     // Stage 1: evaluate coarse and non-coarse intervals in interval-aligned chunks.
     for (std::size_t chunkStart = 0; chunkStart < n0;) {
@@ -596,7 +637,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
 
       PeakSearch refPeaks(m_seg, m_frac, traj.times(), options.tolerance, refStart, refEnd,
                           m_peakShare, m_peakMiddle, m_peakTimes, m_peakFractions, m_peakIntervals,
-                          nullptr);
+                          nullptr, m_anyPositionDependent);
       for (std::size_t chunkStart = refStart; chunkStart < refEnd;) {
         std::size_t chunkEnd = std::min(refEnd, chunkStart + chunkSize);
         while (chunkEnd < refEnd && m_seg[chunkEnd] == m_seg[chunkEnd - 1]) ++chunkEnd;

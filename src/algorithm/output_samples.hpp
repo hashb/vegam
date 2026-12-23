@@ -113,6 +113,7 @@ class OutputSamples {
   std::vector<char> m_intervalCoarse;
   std::vector<char> m_needsRefine;
   bool m_anyNeedsRefine = false;
+  bool m_anyPositionDependent = false;
 
   // Per-interval incremental check cache.
   bool m_intervalCacheValid = false;

@@ -94,7 +94,9 @@ enum class OutputType {
 };
 
 /// Options for sampled limit verification and iterative tightening on the output trajectory.
-/// Because verification is sample-based, narrow peaks can fall between samples.
+/// For path-varying limits, verification guarantees a path-position resolution of delta = 0.25%
+/// of the path interval: any zone wider than 2*delta (0.5%) is always enforced, and step edges
+/// may use the looser limit for up to delta inside the edge.
 struct LimitEnforcementOptions {
   bool enabled = true;  ///< False disables output checking and enforcement.
   /// Maximum solves per grid: 0 disables checks; 1 checks once without tightening retries
@@ -103,7 +105,9 @@ struct LimitEnforcementOptions {
   value_type tolerance = 1e-4;   ///< Ratios <= 1 + tolerance are accepted.
   int grid_refinements = 3;      ///< Maximum adaptive local bisection passes on coarse grids.
   bool uniform_slowdown = true;  ///< Allow uniform time scaling as a fallback.
-  int samples_per_segment = 16;  ///< Base verification samples per grid interval (>= 1).
+  /// Base verification samples per grid interval (>= 1; QuinticSpline, degree >= 4 or custom
+  /// paths, and tolerances < 5e-4 use >= 16; position-dependent limits subdivide to <= 2*delta).
+  int samples_per_segment = 4;
 
   bool operator==(const LimitEnforcementOptions& other) const {
     return enabled == other.enabled && max_iterations == other.max_iterations &&

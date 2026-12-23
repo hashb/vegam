@@ -144,12 +144,13 @@ Query evaluated bounds at any path position with `limits_at(s)` (or
 `Limits(size, boundsFn)`, or `Limits(...).scaled(scaleFn)`. Norm constraints
 take a number or a `ScalarLimitFn` such as `scaledLimit(nominal, scaleFn)`.
 
-:::{warning}
-**Ramp sharp transitions.** Because callbacks are evaluated at gridpoints and
-verification samples, a very narrow slow zone can fall between samples and
-violations adjacent to instantaneous step edges can be missed. Ramp limits
-over a short transition distance—as shown in
-[The inspection gate](../mujoco-examples.md#the-inspection-gate)—and see
+:::{note}
+**Path-position resolution ($\delta = 0.25\%$).** Verification enforces every
+slow zone wider than $2\delta$ ($0.5\%$ of the path), even on coarse grids,
+while step edges may use the looser limit for up to $\delta$ inside the edge.
+If a zone must be respected across its entire width, widen it by $\delta$ on
+each side (or ramp transitions over a short distance, as in
+[The inspection gate](../mujoco-examples.md#the-inspection-gate)); see
 [Limit enforcement](limit-enforcement.md#path-varying-limits).
 :::
 
