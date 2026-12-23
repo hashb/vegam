@@ -601,13 +601,26 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
       if (rc != ReturnCode::OK) return rc;
     }
   }
+  Vector secondOrderX = m_data.path_velocities_squared;
+  Vector secondOrderA = m_data.path_accelerations;
   std::optional<ParameterizationData> best;
   std::vector<char> best_violated(m_N, 0), significant_violated(m_N, 0);
   value_type best_ratio = infty;
   m_violatedIntervals.assign(m_N, 0);
   for (int it = 0; it < iterations; ++it) {
     m_solveIndex = it;
-    if (it > 0) rc = solveSecondOrder();
+    if (it > 0) {
+      if (m_secondOrderTightened) {
+        rc = solveSecondOrder();
+        if (rc == ReturnCode::OK) {
+          secondOrderX = m_data.path_velocities_squared;
+          secondOrderA = m_data.path_accelerations;
+        }
+      } else {
+        m_data.path_velocities_squared = secondOrderX;
+        m_data.path_accelerations = secondOrderA;
+      }
+    }
     if (rc == ReturnCode::OK) rc = refine();
     if (rc != ReturnCode::OK) {
       if (!best) return rc;

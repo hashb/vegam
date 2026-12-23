@@ -350,6 +350,7 @@ class AlgorithmCore {
   bool m_stagesCompiled = false;
   bool m_compiledBetween = false;
   bool m_anyStageExcludesRest = false;
+  bool m_secondOrderTightened = false;
   Bounds m_xBounds, m_uBounds;
   Vector m_xUpperAtGridpoints;  // un-capped gridpoint upper bounds on x
 

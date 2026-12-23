@@ -30,8 +30,8 @@ namespace algorithm {
 namespace {
 constexpr value_type kUBoundInactive = 1e11;
 constexpr value_type kSampleSpacing = 0.02;
-// Looser SLP tolerance for intermediate enforcement solves (not the final one).
-constexpr value_type kIntermediateTolerance = 3e-4;
+// Looser SLP tolerance factor for intermediate enforcement solves (not the final one).
+constexpr value_type kIntermediateToleranceScale = 3.0;
 constexpr value_type kVelocityDrop = 0.81;  // > 10% drop in path velocity sd
 
 // Exact JointAcceleration (not subclasses) can reuse cached path derivatives directly.
@@ -774,7 +774,8 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
                                   ? std::min(st.rho, kTrustRegion * std::sqrt(lambda - 1))
                                   : st.rho;
     const value_type rho1 = std::max(radius, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
-    const value_type lpTol = target > 1.0 ? 1e-5 : 1e-6;
+    const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
+    const value_type lpTol = target > 1.0 ? 5e-5 : (intermediate ? 5e-6 : 1e-6);
     SubproblemParams params{rho1, target, /*aFloor=*/1.0, /*interiorKeep=*/1.0, /*elastic=*/false,
                             lpTol};
     bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
@@ -844,7 +845,7 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
     const bool nearConv =
         !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
-    const value_type lpTol = intermediate ? 1e-6 : (nearConv ? 1e-8 : 1e-7);
+    const value_type lpTol = intermediate ? 5e-6 : (nearConv ? 1e-8 : 1e-7);
     bool solved = solveSubproblem(
         st.xbest, st.abest,
         SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5, /*interiorKeep=*/1.0,
@@ -900,7 +901,8 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
       st.afeas = st.anew;
     }
     const bool better = first || merit(C, V) < merit(st.Cbest, st.Vbest);
-    st.converged = !first && V <= tolV && std::abs(st.Cbest - C) < tolT * st.Cbest;
+    const value_type convTol = V <= 0.25 * tolV ? tolT : m_options.tolerance;
+    st.converged = !first && V <= tolV && std::abs(st.Cbest - C) < convTol * st.Cbest;
     if (m_solveIndex > 0 && V <= tolV) st.converged = true;
     if (better) {
       prevC = st.Cbest;
@@ -956,7 +958,7 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   const value_type tolV = kFeasibilityTolerance;
   const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const value_type tolT =
-      intermediate ? std::max(m_options.tolerance, kIntermediateTolerance) : m_options.tolerance;
+      intermediate ? kIntermediateToleranceScale * m_options.tolerance : m_options.tolerance;
 
   ReturnCode rc = runContinuationPhase(st, tolV, tolT);
   if (rc != ReturnCode::OK) return rc;

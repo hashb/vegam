@@ -231,6 +231,7 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
 
   value_type max_ratio = 0;
   const value_type tol = m_enforcement.tolerance;
+  m_secondOrderTightened = false;
   m_violatedIntervals.assign(N, 0);
   m_worstConstraint = -1;
   m_worstPosition = std::numeric_limits<value_type>::quiet_NaN();
@@ -306,14 +307,19 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
       const Eigen::Index i1 = std::min<Eigen::Index>(N, k + 1 + window);
       for (Eigen::Index i = i0; i <= i1; ++i) factor[i] = std::max(factor[i], f);
     }
+    const bool affectsSecondOrder = lc.order() < 3;
     for (Eigen::Index i = 0; i <= N; ++i) {
       if (factor[i] > 1) {
         m_limitScale[c][i] /= factor[i] * (1 + m_tuning.margin);
-        if (m_stagesCompiled) {
-          // Stage j uses limitScale at j, j + 1 (rows & terminal u-bound), and j +/- 1 (x tangent cap).
-          if (i > 0) m_stageDirty[static_cast<std::size_t>(i - 1)] = 1;
-          m_stageDirty[static_cast<std::size_t>(i)] = 1;
-          if (i < N) m_stageDirty[static_cast<std::size_t>(i + 1)] = 1;
+        if (affectsSecondOrder) {
+          m_secondOrderTightened = true;
+          if (m_stagesCompiled) {
+            // Stage j uses limitScale at j, j + 1 (rows & terminal u-bound), and j +/- 1 (x tangent
+            // cap).
+            if (i > 0) m_stageDirty[static_cast<std::size_t>(i - 1)] = 1;
+            m_stageDirty[static_cast<std::size_t>(i)] = 1;
+            if (i < N) m_stageDirty[static_cast<std::size_t>(i + 1)] = 1;
+          }
         }
       }
     }
