@@ -20,7 +20,7 @@ class OutputSamples {
  public:
   void sample(const Parameterizer& traj, const Vector& gridpoints, const GeometricPath& path,
               const LinearConstraintPtrs& constraints, const LimitEnforcementOptions& options,
-              bool incremental = false);
+              bool incremental = false, bool allowAdaptive = true);
 
   void pathChanged() {
     m_segmentTurn.clear();
@@ -76,14 +76,17 @@ class OutputSamples {
     m_isPartial = false;
   }
   void buildBaseSamples(const Parameterizer& traj, const Vector& gridpoints,
-                        const GeometricPath& path, int samplesPerSegment, bool useSkipMask);
+                        const GeometricPath& path, int samplesPerSegment, bool useSkipMask,
+                        int coarseDivisions);
+  void buildRefinedSamples(const Parameterizer& traj, Eigen::Index N);
   void findBreakpointKinks(const Parameterizer& traj, const Vector& gridpoints,
                            const GeometricPath& path, bool useSkipMask);
   void addPieceFractions(const value_type* kinks, std::size_t numKinks, Eigen::Index firstPiece,
                          int M, int Mk);
   class PeakSearch;
   void evaluateChunk(const Parameterizer& traj, const LinearConstraintPtrs& constraints,
-                     std::size_t first, std::size_t count, PeakSearch* peaks);
+                     std::size_t first, std::size_t count, PeakSearch* peaks,
+                     bool checkCoarseRefine, value_type tol);
   void reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof);
 
   Matrix m_chunkQ, m_chunkQd, m_chunkQdd, m_chunkQddd;
@@ -106,6 +109,11 @@ class OutputSamples {
   std::vector<Eigen::Index> m_peakIntervals;
   Matrix m_batch;  // limit ratios of one constraint for one chunk
 
+  // Two-stage adaptive coarse-to-fine state.
+  std::vector<char> m_intervalCoarse;
+  std::vector<char> m_needsRefine;
+  bool m_anyNeedsRefine = false;
+
   // Per-interval incremental check cache.
   bool m_intervalCacheValid = false;
   bool m_isPartial = false;
@@ -113,6 +121,8 @@ class OutputSamples {
   Eigen::Index m_cachedN = 0;
   std::size_t m_cachedNc = 0;
   int m_cachedSamplesPerSeg = 0;
+  int m_cachedCoarseDivisions = 0;
+  bool m_cachedPositionDependent = false;
   value_type m_cachedTol = 0;
   Vector m_cachedVs, m_cachedAs;
   std::vector<int> m_cachedMk;
