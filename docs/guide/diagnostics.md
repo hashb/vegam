@@ -235,9 +235,10 @@ by `plan()` / `fastPlanOptions()`), while `tolerance < 5e-4` selects
 | Local re-solve window (gridpoints) | `6` | `2` |
 | Endpoint jerk collocation samples | `3` (flat) | `17` (geometric decay) |
 | Tool norm limits (with `enforcement.tolerance >= 5e-4`) | interpolated tool motion | functions called at every sample |
+| `JointTorque` limits (with `enforcement.tolerance >= 5e-4`) | interpolated torques | inverse dynamics called at every sample |
 
-With tool norm limits, fast mode also uses looser first solves; see
-[Interpolated tool motion](../design.md#interpolated-tool-motion).
+With tool norm or `JointTorque` limits, fast mode also uses looser first solves;
+see [Solver settings with interpolated constraints](../design.md#solver-settings-with-interpolated-constraints).
 
 Fast mode trades a small duration margin (typically ~0.2–0.4% from the `0.99`
 initial scaling on acceleration and jerk limits, while velocity limits stay at

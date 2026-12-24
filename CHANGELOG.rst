@@ -19,6 +19,10 @@ Forthcoming
   between a few calls of the tool functions per grid interval, and the first
   steps of ``TOPPRA3`` in fast mode use a coarser model. Strict options and
   motions without tool norm limits are unchanged.
+* Speed up ``plan()`` with ``JointTorque`` limits by ~2.5x on UR5e with joint
+  limits up to jerk: the torques are interpolated between a few calls of the
+  inverse dynamics per grid interval, and the first steps of ``TOPPRA3`` in fast
+  mode use a coarser model. Strict options are unchanged.
 * Add ``TOPPRA3Options::stop_at_first_valid`` (off by default) to return the
   first motion that meets all limits instead of shortening it further.
 

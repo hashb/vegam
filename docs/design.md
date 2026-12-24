@@ -114,8 +114,31 @@ one test on the norm skips samples whose trust region stays inside the limit.
   the comparison keeps failing, for subclasses of the constraints, and for a
   tool jerk limit without a tool acceleration limit on the same `axes`.
 
-With such a curve, the tool rows are the largest part of the linear programs,
-and `TOPPRA3` in fast mode saves on them. Without tool norm limits, none of
+### Interpolated joint torques (`src/algorithm/torque_curve.cpp`)
+
+Along a path, the torques of `JointTorque` are $\tau = a(s)\,\ddot s +
+b(s)\,\dot s^2 + c(s)$ with $a = M q'$, $b = M q'' + C(q, q') q'$ and
+$c = g(q)$. `TorqueCurve` evaluates $a$, $b$ and $c$ with three calls of the
+inverse dynamics per gridpoint and three more in the middle of each interval,
+and interpolates them with a parabola in between. The model of `TOPPRA3` and the
+output verification take their samples from it.
+
+- **Accuracy.** Each parabola is compared with two more calls, for motions that
+  reach the torque limits or the joint speed limits, with a tolerance of `2e-4`
+  of the torque limits. Intervals are split at path breakpoints, where $b$ can
+  jump with $q''$, and in halves where the comparison fails.
+- **Scope.** One `JointTorque` with constant limits on both sides of zero, on
+  at most `8` joints. Like tool curves, it is used in fast mode and by the
+  output verification of `TOPPRA`, for `enforcement.tolerance >= 5e-4` and
+  `PiecewisePolyPath`.
+- **Fallback.** The inverse dynamics are called at every sample, as in strict
+  mode, for other torque constraints and their subclasses, and when the
+  comparison keeps failing, such as for a function with friction.
+
+### Solver settings with interpolated constraints
+
+With a tool or torque curve, the interpolated rows are the largest part of the
+linear programs, and `TOPPRA3` in fast mode saves on them. Without one, none of
 this applies:
 
 - **Coarse first steps.** The first continuation steps, far from the limits,
@@ -127,6 +150,9 @@ this applies:
 - **Local trust radii.** Each gridpoint moves at most twice as far as the last
   step around it. Most of the profile settles early, and smaller boxes let the
   row screening drop more rows.
+- **Loose first solves.** With a torque curve and no tool curve, solves that the
+  output verification follows up stop at a duration change of `1e-2`, and their
+  first optimization step uses an LP tolerance of `2e-2`.
 
 ## Gridpoint selection
 

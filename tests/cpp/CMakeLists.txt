@@ -4,7 +4,8 @@ add_executable(vegam_tests test_path.cpp test_solvers.cpp test_toppra_lp.cpp tes
   test_constraints.cpp test_constraint_cache.cpp test_robustness.cpp
   test_parameterizer_eval.cpp test_cobot_constraints.cpp
   test_limit_guarantees.cpp test_stationary.cpp test_planner.cpp test_waypoint_solver.cpp
-  test_concurrency.cpp test_log.cpp test_hard_constraint_rows.cpp test_tool_curve.cpp)
+  test_concurrency.cpp test_log.cpp test_hard_constraint_rows.cpp test_tool_curve.cpp
+  test_torque_curve.cpp)
 target_include_directories(vegam_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 find_package(Threads REQUIRED)
 target_link_libraries(vegam_tests PRIVATE vegam GTest::gtest_main Threads::Threads)

@@ -21,6 +21,7 @@
 
 #include "algorithm/output_samples.hpp"
 #include "algorithm/tool_curve.hpp"
+#include "algorithm/torque_curve.hpp"
 #include "constraint/path_derivative_cache.hpp"
 #include "constraint/limit_ratios.hpp"
 #include "constraint/raw_params.hpp"
@@ -264,13 +265,16 @@ void detail::AlgorithmCore::preparePathAndGrid() {
   checkVectors(m_ddq, n1, m_path->dof(), "The second derivative of the path");
 }
 
-void detail::AlgorithmCore::prepareToolCurves() {
-  if (!interpolatesToolMotion()) {
+void detail::AlgorithmCore::prepareCurves() {
+  if (!interpolatesConstraints()) {
     m_toolCurves.reset();
+    m_torqueCurve.reset();
     return;
   }
   if (!m_toolCurves) m_toolCurves = ToolCurves::create(m_constraints, *m_path);
   if (m_toolCurves) m_toolCurves->setGrid(m_data.gridpoints);
+  if (!m_torqueCurve) m_torqueCurve = TorqueCurve::create(m_constraints, *m_path);
+  if (m_torqueCurve) m_torqueCurve->setGrid(m_data.gridpoints);
 }
 
 detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
@@ -328,12 +332,33 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
   return p;
 }
 
+detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::torqueCurveParams() const {
+  // As in JointTorque: rows for the upper limits, then for the lower limits.
+  const TorqueCurve& curve = *m_torqueCurve;
+  const Eigen::Index N1 = m_data.gridpoints.size(), dof = curve.dof();
+  Vector lower(dof), upper(dof);
+  curve.constraint().limitsInto(m_data.gridpoints[0], lower, upper);
+  ConstraintParams p;
+  p.cid = curve.constraintId();
+  p.hasUbounds = false;
+  p.hasXbounds = false;
+  for (Matrix* m : {&p.Fa, &p.Fb, &p.Fc, &p.G}) m->resize(2 * dof, N1);
+  for (Eigen::Index i = 0; i < N1; ++i) {
+    p.Fa.col(i) << curve.a(i).head(dof).matrix(), -curve.a(i).head(dof).matrix();
+    p.Fb.col(i) << curve.b(i).head(dof).matrix(), -curve.b(i).head(dof).matrix();
+    p.Fc.col(i) << curve.c(i).head(dof).matrix(), -curve.c(i).head(dof).matrix();
+    p.G.col(i) << upper, -lower;
+  }
+  if (p.Fc.isZero(0)) p.Fc.resize(0, 0);
+  return p;
+}
+
 void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
   const Vector& grid = m_data.gridpoints;
   const Eigen::Index N1 = grid.size();
   const std::size_t n1 = static_cast<std::size_t>(N1);
 
-  prepareToolCurves();
+  prepareCurves();
   m_params.clear();
   m_hasStaticPart.assign(m_constraints.size(), 0);
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
@@ -341,6 +366,11 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
     if (lc.order() != 2) continue;
     if (const ToolCurve* curve = m_toolCurves ? m_toolCurves->find(c) : nullptr) {
       m_params.push_back(toolCurveParams(c, *curve));
+      continue;
+    }
+    if (m_torqueCurve && m_torqueCurve->ready() && m_torqueCurve->constraintId() == c) {
+      m_params.push_back(torqueCurveParams());
+      m_hasStaticPart[c] = m_params.back().hasStaticFc();
       continue;
     }
     if (typeid(lc) == typeid(constraint::JointAcceleration)) {
@@ -864,7 +894,10 @@ ReturnCode detail::AlgorithmCore::computeUnchecked() {
   m_gridRefinement = 0;
   resetDiagnostics();
   m_samples->beginSolve(m_constraints.size());
-  if (!m_initialized) m_toolCurves.reset();
+  if (!m_initialized) {
+    m_toolCurves.reset();
+    m_torqueCurve.reset();
+  }
   initialize();
   const ReturnCode rc = m_stationary ? computeStationary() : computeImpl();
   const bool hadDiagnosticMessage = !m_messages.str().empty();

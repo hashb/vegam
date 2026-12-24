@@ -56,9 +56,9 @@ class Toppra3Core : public ToppraCore {
   static constexpr int kFastEndpointRefinement = 6;    // fewer endpoint levels in fast mode
   static constexpr int kJerkSamples = 3;               // collocation points per interior interval
   static constexpr int kEndpointJerkSamples = 17;      // collocation points on end intervals
-  // Tuning of fast mode with tool curves, whose rows are the largest part of the programs.
-  static constexpr value_type kToolContinuationFactor = 14.0;  // per-step divisor
-  static constexpr int kToolEndpointJerkSamples = 5;           // samples on end intervals
+  // Tuning of fast mode with tool or torque curves, whose rows are a large part of the programs.
+  static constexpr value_type kCurveContinuationFactor = 14.0;  // per-step divisor
+  static constexpr int kCurveEndpointJerkSamples = 5;           // samples on end intervals
   // Above this third-order violation, the programs are coarse: solved loosely, with fewer faces of
   // the tool polytopes and, with tool jerk limits, no samples inside most intervals.
   static constexpr value_type kCoarseViolation = 1.1;
@@ -92,8 +92,8 @@ class Toppra3Core : public ToppraCore {
   value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
   bool fastMode() const { return m_options.tolerance >= 5e-4; }
   bool fastSolve() const { return fastMode() && !m_strictFallback; }
-  // Whether to use the tuning for tool curves. Without them, it does not save time.
-  bool toolSolve() const { return fastSolve() && !toolCurves().empty(); }
+  // Whether to use the tuning for tool and torque curves. Without them, it does not save time.
+  bool curveSolve() const { return fastSolve() && (!toolCurves().empty() || torqueCurve()); }
   value_type initialLimitScale(std::size_t cid) const override {
     if (!(fastMode() && limitsEnforced() && hasThirdOrderConstraints())) return 1;
     const LinearConstraint& lc = *m_constraints[cid];
@@ -129,7 +129,7 @@ class Toppra3Core : public ToppraCore {
   }
   ReturnCode refine() override;
   ReturnCode refineImpl(bool allowLocal);
-  bool interpolatesToolMotion() const override {
+  bool interpolatesConstraints() const override {
     return fastMode() && m_enforcement.tolerance >= 5e-4;
   }
   struct RefinementState;
@@ -219,6 +219,12 @@ class Toppra3Core : public ToppraCore {
   const std::vector<const vegam::detail::ToolCurve*>& toolCurves() const;
   bool onToolCurve(std::size_t cid) const;
   bool hasToolJerkCurve() const;
+  // Joint torque limits, from the torque curve (src/algorithm/toppra3_torque_rows.cpp).
+  const vegam::detail::TorqueCurve* torqueCurve() const;  // null if there is none
+  bool onTorqueCurve(std::size_t cid) const;
+  void addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
+  // Largest violation of the torque limits at a sample, relative to the limits.
+  value_type torqueViolation(Eigen::Index k, value_type pos, value_type sd, value_type sdd) const;
   struct NormRow;
   void addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
   void addNormRows(Subproblem& sp, Eigen::Index k, const IntervalModel& m, const NormRow& row,

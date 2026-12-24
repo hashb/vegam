@@ -32,6 +32,9 @@ constexpr value_type kUBoundInactive = 1e11;
 constexpr value_type kSampleSpacing = 0.02;
 // Looser SLP tolerance for intermediate enforcement solves (not the final one).
 constexpr value_type kIntermediateTolerance = 3e-4;
+// The same with joint torque limits and no tool curves: the solve after the limit check makes up for
+// most of the difference.
+constexpr value_type kIntermediateTorqueTolerance = 1e-2;
 constexpr value_type kVelocityDrop = 0.81;  // > 10% drop in path velocity sd
 
 // Exact JointAcceleration (not subclasses) can reuse cached path derivatives directly.
@@ -230,7 +233,7 @@ void Toppra3Core::buildSamplePoints() {
   m_interiorInterval.clear();
   std::vector<value_type> thetas;
   Eigen::Index nInterior = 0;
-  const int endpointSamples = toolSolve()   ? kToolEndpointJerkSamples
+  const int endpointSamples = curveSolve()  ? kCurveEndpointJerkSamples
                               : fastSolve() ? kFastEndpointJerkSamples
                                             : kEndpointJerkSamples;
   for (Eigen::Index k = 0; k < N; ++k) {
@@ -442,7 +445,7 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   for (std::size_t idx = 0; idx < m_params.size(); ++idx) {
     const ConstraintParams& prm = m_params[idx];
     if (!prm.hasLinear()) continue;
-    if (onToolCurve(prm.cid)) continue;
+    if (onToolCurve(prm.cid) || onTorqueCurve(prm.cid)) continue;
     InteriorConstraintEval ev;
     ev.paramIdx = idx;
     const LinearConstraint& lc = *m_constraints[prm.cid];
@@ -721,10 +724,10 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
   value_type hull = velocityHullViolation(st.xbest, st.abest);
   constexpr value_type kHullTol = 0.02;
   const bool fast = fastSolve();
-  const bool tool = toolSolve();
+  const bool curves = curveSolve();
   // Start with the coarse model when the first solve of the grid is far from its limits.
-  bool coarse = tool && m_solveIndex == 0 && lambda > kToolContinuationFactor;
-  value_type kappa = tool   ? kToolContinuationFactor
+  bool coarse = curves && m_solveIndex == 0 && lambda > kCurveContinuationFactor;
+  value_type kappa = curves ? kCurveContinuationFactor
                      : fast ? kFastContinuationFactor
                             : kContinuationFactor;
   while (lambda > 1 + tolV && st.it < m_options.max_iterations) {
@@ -740,7 +743,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
                                   : st.rho;
     const value_type rho1 = std::max(radius, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
     const value_type lpTol = (fast && st.rho >= kTrustRegion)
-                                 ? (target > 1.0 ? 1e-2 : 1e-3) * (tool ? 5 : 1)
+                                 ? (target > 1.0 ? 1e-2 : 1e-3) * (curves ? 5 : 1)
                                  : (target > 1.0 ? value_type(1e-5) : value_type(1e-6));
     SubproblemParams params{rho1, target, /*aFloor=*/1.0, /*interiorKeep=*/1.0, /*elastic=*/false,
                             lpTol};
@@ -772,7 +775,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       const value_type C = objective(st.xnew, st.anew);
       const bool stalled = target == 1 && lambda <= 1 + 10 * tolV && st.Cbest < infty &&
                            std::abs(st.Cbest - C) < tolT * st.Cbest;
-      if (tool && target == 1) setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
+      if (curves && target == 1) setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;
@@ -786,7 +789,10 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
           st.Cfeas = C;
           st.xfeas = st.xnew;
           st.afeas = st.anew;
-          if (stalled || m_solveIndex > 0 || (m_options.stop_at_first_valid && !params.coarse))
+          // An elastic program mostly reduces the violation, so its motion can be much too slow.
+          const bool shorten = params.elastic && curves && torqueCurve();
+          if (stalled || (m_solveIndex > 0 && !shorten) ||
+              (m_options.stop_at_first_valid && !params.coarse))
             st.converged = true;
         }
       }
@@ -812,19 +818,22 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   constexpr value_type kMu = 1;
   auto merit = [&](value_type C, value_type V) { return C * (1 + kMu * std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
-  const bool fast = fastSolve(), tool = toolSolve();
+  const bool fast = fastSolve(), curves = curveSolve();
+  const bool onlyTorque = curves && toolCurves().empty();
   st.rho = std::min(std::max(st.rho, kTrustRegion), kMaxTrustRegion);
   const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const value_type fallbackCap = fast ? value_type(1e-5) : value_type(1e-7);
   bool first = st.Cbest == infty;
   value_type prevC = st.Cbest;
+  bool firstStep = true;
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
     const bool nearConv =
         !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
+    const value_type looseTol = !curves ? 1e-4 : onlyTorque && firstStep ? 2e-2 : 5e-3;
+    firstStep = false;
     const value_type lpTol =
         (fast && st.rho >= kTrustRegion)
-            ? (intermediate ? value_type(tool ? 5e-3 : 1e-4)
-                            : (nearConv ? value_type(1e-8) : value_type(1e-7)))
+            ? (intermediate ? looseTol : (nearConv ? value_type(1e-8) : value_type(1e-7)))
             : (intermediate ? value_type(1e-6) : (nearConv ? value_type(1e-8) : value_type(1e-7)));
     bool solved = solveSubproblem(
         st.xbest, st.abest,
@@ -885,7 +894,7 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
     if ((m_solveIndex > 0 || m_options.stop_at_first_valid) && V <= tolV) st.converged = true;
     if (better) {
       prevC = st.Cbest;
-      if (tool) setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
+      if (curves) setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;
@@ -938,8 +947,11 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
 
   const value_type tolV = kFeasibilityTolerance;
   const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
-  const value_type tolT =
-      intermediate ? std::max(m_options.tolerance, kIntermediateTolerance) : m_options.tolerance;
+  const value_type tolT = intermediate
+                              ? std::max(m_options.tolerance, curveSolve() && toolCurves().empty()
+                                                                  ? kIntermediateTorqueTolerance
+                                                                  : kIntermediateTolerance)
+                              : m_options.tolerance;
 
   ReturnCode rc = runContinuationPhase(st, tolV, tolT);
   if (rc != ReturnCode::OK) return rc;
