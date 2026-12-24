@@ -1074,9 +1074,6 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
   for (int w = 0; w < 4; ++w) dsdSdd[w] = s.dsd[w] * sdd + sd * s.dsdd[w];
   const Eigen::Index dof = m_path->dof();
   const bool fast = sp.fastActive;
-  const value_type gDotMid = fast ? (g[0] * sp.fastMid[0] + g[1] * sp.fastMid[1] +
-                                     g[2] * sp.fastMid[2] + g[3] * sp.fastMid[3])
-                                  : 0.0;
   auto emitFast = [&](const value_type c0, const value_type c1, const value_type c2,
                       const value_type c3, value_type rhs, value_type midDot) {
     const value_type halfDot = std::abs(c0) * sp.fastHalf[0] + std::abs(c1) * sp.fastHalf[1] +
@@ -1111,6 +1108,74 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
     sp.hardRows->addNormalized(sp.fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
                                rhs * invMax, (rhs - midDot) * invMax, key);
   };
+  if (fast && dof <= 8) {
+    alignas(64) value_type C[4][16] = {}, R[16] = {}, MD[16] = {}, HD[16] = {};
+    alignas(64) value_type q1[8] = {}, q2[8] = {}, q3[8] = {}, hi[8] = {}, lo[8] = {};
+    bool active[16] = {};
+    for (Eigen::Index j = 0; j < dof; ++j) {
+      q1[j] = dq[j];
+      q2[j] = ddq[j];
+      q3[j] = dddq[j];
+      const value_type rawHi = m_jhi(k, j), rawLo = m_jlo(k, j);
+      if (std::isfinite(rawHi)) {
+        const value_type scaleHi = rawHi > 0 ? rawHi : std::max<value_type>(std::abs(rawHi), 1.0);
+        hi[j] = rawHi + relaxM1 * scaleHi;
+        active[j] = true;
+      }
+      if (std::isfinite(rawLo)) {
+        const value_type scaleLo = rawLo < 0 ? -rawLo : std::max<value_type>(std::abs(rawLo), 1.0);
+        lo[j] = rawLo - relaxM1 * scaleLo;
+        active[j + 8] = true;
+      }
+    }
+    alignas(64) value_type Pj[8], dJ[8], cst[8], ddm[8] = {};
+    for (int j = 0; j < 8; ++j) {
+      Pj[j] = q3[j] * sd3 + q2[j] * sdsdd3;
+      dJ[j] = s.Nbar * q2[j] + T3 * q3[j] * sd * sdd;
+      cst[j] = q1[j] * s.Nbar + T * Pj[j];
+    }
+    const value_type m0 = sp.fastMid[0], m1 = sp.fastMid[1], m2 = sp.fastMid[2], m3 = sp.fastMid[3];
+    const value_type ms[4] = {m0, m1, m2, m3};
+    for (int w = 0; w < 4; ++w) {
+      const value_type a1 = s.dN[w], a2 = T3sd2 * s.dsd[w], a3 = T3 * dsdSdd[w], a4 = g[w],
+                       a5 = s.ds[w], zb = m.zbar[w], mw = ms[w];
+      for (int j = 0; j < 8; ++j) {
+        const value_type d = q1[j] * a1 + q3[j] * a2 + q2[j] * a3 + Pj[j] * a4 + dJ[j] * a5;
+        cst[j] -= d * zb;
+        ddm[j] += d * mw;
+        C[w][j] = d - hi[j] * a4;
+        C[w][j + 8] = lo[j] * a4 - d;
+      }
+    }
+    const value_type gdm = g[0] * m0 + g[1] * m1 + g[2] * m2 + g[3] * m3;
+    for (int j = 0; j < 8; ++j) {
+      R[j] = hi[j] * m.c0 - cst[j];
+      R[j + 8] = cst[j] - lo[j] * m.c0;
+      MD[j] = ddm[j] - hi[j] * gdm;
+      MD[j + 8] = lo[j] * gdm - ddm[j];
+    }
+    const value_type h0 = sp.fastHalf[0], h1 = sp.fastHalf[1], h2 = sp.fastHalf[2],
+                     h3 = sp.fastHalf[3];
+    int bits[16];
+    int any = 0;
+    for (int r = 0; r < 16; ++r) {
+      HD[r] = MD[r] + std::abs(C[0][r]) * h0 + std::abs(C[1][r]) * h1 + std::abs(C[2][r]) * h2 +
+              std::abs(C[3][r]) * h3;
+      bits[r] = (active[r] && HD[r] > R[r]) ? 1 : 0;
+      any |= bits[r];
+    }
+    if (any) {
+      for (int j = 0; j < static_cast<int>(dof); ++j) {
+        if (bits[j]) emitFast(C[0][j], C[1][j], C[2][j], C[3][j], R[j], MD[j]);
+        if (bits[j + 8])
+          emitFast(C[0][j + 8], C[1][j + 8], C[2][j + 8], C[3][j + 8], R[j + 8], MD[j + 8]);
+      }
+    }
+    return;
+  }
+  const value_type gDotMid = fast ? (g[0] * sp.fastMid[0] + g[1] * sp.fastMid[1] +
+                                     g[2] * sp.fastMid[2] + g[3] * sp.fastMid[3])
+                                  : 0.0;
   for (Eigen::Index j = 0; j < dof; ++j) {
     const value_type dqj = dq[j], ddqj = ddq[j], dddqj = dddq[j];
     const value_type P = dddqj * sd3 + ddqj * sdsdd3;
@@ -1212,16 +1277,20 @@ void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight)
     if (!freeK && !freePrev) continue;
     const std::size_t ku = static_cast<std::size_t>(k);
     const auto& ms = m_pathJerkStart[ku];
-    if (k > 0) {
-      const auto& pe = m_pathJerkEnd[ku - 1];
-      addVariation(2 * (k - 1), {-pe[0], -pe[1], ms[0] - pe[2], ms[1] - pe[3], ms[2], ms[3]},
-                   ms[4] - pe[4], sp.wj * m_jerkWeight[k], 6);
+    if (sp.wj > 0) {
+      if (k > 0) {
+        const auto& pe = m_pathJerkEnd[ku - 1];
+        addVariation(2 * (k - 1), {-pe[0], -pe[1], ms[0] - pe[2], ms[1] - pe[3], ms[2], ms[3]},
+                     ms[4] - pe[4], sp.wj * m_jerkWeight[k], 6);
+      }
+      if (!freeK) continue;
+      const auto& me = m_pathJerkEnd[ku];
+      addVariation(2 * k, {me[0] - ms[0], me[1] - ms[1], me[2] - ms[2], me[3] - ms[3], 0, 0},
+                   me[4] - ms[4],
+                   sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]), 4);
+    } else if (!freeK) {
+      continue;
     }
-    if (!freeK) continue;
-    const auto& me = m_pathJerkEnd[ku];
-    addVariation(2 * k, {me[0] - ms[0], me[1] - ms[1], me[2] - ms[2], me[3] - ms[3], 0, 0},
-                 me[4] - ms[4],
-                 sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]), 4);
     const auto& mr = m_ripple[ku];
     addVariation(2 * k, {mr[0], mr[1], mr[2], mr[3], 0, 0}, mr[4],
                  sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8, 4);

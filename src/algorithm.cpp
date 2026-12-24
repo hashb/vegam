@@ -460,7 +460,9 @@ void detail::AlgorithmCore::initialize() {
   evaluateSecondOrderConstraints();
 
   const Eigen::Index N1 = m_data.gridpoints.size();
-  m_limitScale.assign(m_constraints.size(), Vector::Ones(N1));
+  m_limitScale.resize(m_constraints.size());
+  for (std::size_t c = 0; c < m_constraints.size(); ++c)
+    m_limitScale[c] = Vector::Constant(N1, initialLimitScale(c));
   m_stageRowOffset.assign(N1, 0);
   m_stageNbRows.assign(N1, 0);
   m_stageCoeffInfeasible.assign(N1, 0);
@@ -581,7 +583,8 @@ Vector detail::AlgorithmCore::defaultGridpoints() const { return proposeGridpoin
 void detail::AlgorithmCore::restoreSolution(ParameterizationData data) { m_data = std::move(data); }
 
 ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
-  for (Vector& s : m_limitScale) s.setOnes();
+  for (std::size_t c = 0; c < m_limitScale.size(); ++c)
+    m_limitScale[c].setConstant(initialLimitScale(c));
   m_stagesCompiled = false;
   const bool enforce = limitsEnforced();
   const int iterations = enforce ? m_enforcement.max_iterations : 1;

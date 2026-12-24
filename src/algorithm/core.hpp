@@ -195,6 +195,7 @@ class AlgorithmCore {
   virtual void configureAlgorithm(const PlanOptions&) {}
   virtual void evaluateThirdOrderConstraints(const PathDerivativeCache&) {}
   virtual Vector defaultGridpoints() const;
+  virtual value_type initialLimitScale(std::size_t /*cid*/) const { return 1; }
   virtual Vector refineGridpoints(const Vector& gridpoints) const { return gridpoints; }
   virtual bool constantAccelerationOutput() const {
     return m_outputType != OutputType::QuinticSpline;

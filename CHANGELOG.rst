@@ -10,6 +10,10 @@ Forthcoming
   (C++), ``fast_plan_options()`` / ``strict_plan_options()`` (Python),
   ``PlanOptions::fast()`` / ``strict()`` (Rust), ``strict: true`` (WASM), and
   ``--fast`` / ``--strict`` (fuzz CLI); struct defaults are unchanged.
+* Speed up ``TOPPRA3`` in fast mode (``tolerance >= 5e-4``, used by
+  ``plan()`` / ``fastPlanOptions()``) by ~2.5--3x on UR5e via sparser grids,
+  looser continuation tolerances, 0.99 initial accel/jerk scaling (velocity
+  stays 1.0), width-4 ``BandedLP``, SoA jerk screening, and strict fallback.
 
 0.0.5 (2026-12-23)
 ------------------

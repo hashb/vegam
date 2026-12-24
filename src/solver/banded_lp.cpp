@@ -275,6 +275,7 @@ void BandedLP::reset(Eigen::Index n) {
   m_rows.clear();
   m_absCosts.clear();
   m_hasBounds = false;
+  m_hasWideAbsCost = false;
 }
 
 void BandedLP::setVariableBounds(const Vector& lb, const Vector& ub) {
@@ -293,7 +294,8 @@ void BandedLP::addAbsoluteCost(Eigen::Index start, const value_type* coefs, valu
     throw std::invalid_argument("BandedLP: invalid absolute-value cost.");
   if (weight == 0) return;
   const Eigen::Index nn = nbInternalVars();
-  const Eigen::Index s = std::min(start, nn - B);
+  const int maxW = (width <= W) ? W : B;
+  const Eigen::Index s = std::min(start, nn - maxW);
   const Eigen::Index offset = start - s;
   AbsoluteCost cost{s, {}, target, weight, B};
   for (int w = 0; w < B; ++w) {
@@ -304,6 +306,7 @@ void BandedLP::addAbsoluteCost(Eigen::Index start, const value_type* coefs, valu
     cost.coef[w] = c;
   }
   cost.width = (cost.coef[4] == 0 && cost.coef[5] == 0) ? W : B;
+  if (cost.width > W) m_hasWideAbsCost = true;
   m_absCosts.push_back(cost);
 }
 
@@ -515,7 +518,7 @@ void BandedLP::multiplyTransposed(const Vector& y, Vector& out) const {
 template <int Band>
 bool BandedLP::factorNormalMatrixT(const Vector& d, const Vector& tmp, Vector& rhs) {
   const Eigen::Index nn = nbInternalVars();
-  const Eigen::Index K = (Band == B) ? nbAbsoluteCosts() : 0;
+  const Eigen::Index K = nbAbsoluteCosts();
   m_L.assign(nn * Band, 0.0);
   rhs.setZero(nn + K);
   // Accumulate A^T D A and predictor A^T tmp in one pass over the grouped rows.
@@ -530,7 +533,7 @@ bool BandedLP::factorNormalMatrixT(const Vector& d, const Vector& tmp, Vector& r
     const Eigen::Index r0 = m_groupBegin[s], r1 = m_groupBegin[s + 1];
     if (r0 != r1) accumulateGroup<Band>(a0, a1, a2, a3, dd, tmpd, Ld + s * Band, rhss + s, r0, r1);
   }
-  if constexpr (Band == B) {
+  if (K > 0) {
     // Schur complement eliminating auxiliary variable t adds 4 d1 d2 / (d1 + d2) c c^T.
     const Eigen::Index m = nbRows();
     m_absInvDiag.resize(K);
@@ -549,7 +552,7 @@ bool BandedLP::factorNormalMatrixT(const Vector& d, const Vector& tmp, Vector& r
       const AbsoluteCost& ac = m_absCosts[k];
       const value_type* c = ac.coef.data();
       const Eigen::Index st = ac.start;
-      value_type* L = m_L.data() + st * B;
+      value_type* L = m_L.data() + st * Band;
       const value_type t1 = tmpd[m + 2 * k], t2 = tmpd[m + 2 * k + 1];
       const value_type diff = t1 - t2;
       value_type* rk = rhss + st;
@@ -558,14 +561,16 @@ bool BandedLP::factorNormalMatrixT(const Vector& d, const Vector& tmp, Vector& r
           rk[i] += c[i] * diff;
           if (c[i] == 0) continue;
           const value_type wi = weight * c[i];
-          for (int j = 0; j <= i; ++j) L[i * B + (i - j)] += wi * c[j];
+          for (int j = 0; j <= i; ++j) L[i * Band + (i - j)] += wi * c[j];
         }
       } else {
-        for (int i = 0; i < B; ++i) {
-          rk[i] += c[i] * diff;
-          if (c[i] == 0) continue;
-          const value_type wi = weight * c[i];
-          for (int j = 0; j <= i; ++j) L[i * B + (i - j)] += wi * c[j];
+        if constexpr (Band == B) {
+          for (int i = 0; i < B; ++i) {
+            rk[i] += c[i] * diff;
+            if (c[i] == 0) continue;
+            const value_type wi = weight * c[i];
+            for (int j = 0; j <= i; ++j) L[i * B + (i - j)] += wi * c[j];
+          }
         }
       }
       rhss[nn + k] = -(t1 + t2);
@@ -663,16 +668,16 @@ bool BandedLP::factorNormalMatrixT(const Vector& d, const Vector& tmp, Vector& r
 }
 
 bool BandedLP::factorNormalMatrix(const Vector& d, const Vector& tmp, Vector& rhs) {
-  return m_absCosts.empty() ? factorNormalMatrixT<W>(d, tmp, rhs)
-                            : factorNormalMatrixT<B>(d, tmp, rhs);
+  return m_hasWideAbsCost ? factorNormalMatrixT<B>(d, tmp, rhs)
+                          : factorNormalMatrixT<W>(d, tmp, rhs);
 }
 
 template <int Band>
 void BandedLP::solveNormalT(Vector& rhs) {
   const Eigen::Index nn = nbInternalVars();
+  const Eigen::Index K = nbAbsoluteCosts();
   value_type* r = rhs.data();
-  if constexpr (Band == B) {
-    const Eigen::Index K = nbAbsoluteCosts();
+  if (K > 0) {
     // Block elimination of the auxiliary variables of the absolute-value
     // costs (see factorNormalMatrix).
     for (Eigen::Index k = 0; k < K; ++k) {
@@ -683,7 +688,9 @@ void BandedLP::solveNormalT(Vector& rhs) {
       if (ac.width == W) {
         for (int w = 0; w < W; ++w) rk[w] -= g * c[w];
       } else {
-        for (int w = 0; w < B; ++w) rk[w] -= g * c[w];
+        if constexpr (Band == B) {
+          for (int w = 0; w < B; ++w) rk[w] -= g * c[w];
+        }
       }
     }
   }
@@ -758,8 +765,7 @@ void BandedLP::solveNormalT(Vector& rhs) {
       r1 = r0;
     }
   }
-  if constexpr (Band == B) {
-    const Eigen::Index K = nbAbsoluteCosts();
+  if (K > 0) {
     for (Eigen::Index k = 0; k < K; ++k) {
       const AbsoluteCost& ac = m_absCosts[k];
       const value_type* c = ac.coef.data();
@@ -767,7 +773,7 @@ void BandedLP::solveNormalT(Vector& rhs) {
       value_type v = 0;
       if (ac.width == W)
         v = c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2] + c[3] * xs[3];
-      else
+      else if constexpr (Band == B)
         v = (c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2]) +
             (c[3] * xs[3] + c[4] * xs[4] + c[5] * xs[5]);
       r[nn + k] = (r[nn + k] - m_absOff[k] * v) * m_absInvDiag[k];
@@ -776,10 +782,10 @@ void BandedLP::solveNormalT(Vector& rhs) {
 }
 
 void BandedLP::solveNormal(Vector& rhs) {
-  if (m_absCosts.empty())
-    solveNormalT<W>(rhs);
-  else
+  if (m_hasWideAbsCost)
     solveNormalT<B>(rhs);
+  else
+    solveNormalT<W>(rhs);
 }
 
 void BandedLP::fusedCorrectorRhsMultiplyTransposed(value_type smu, Vector& out) {
@@ -906,7 +912,7 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
   for (Eigen::Index k = 0; k < K; ++k) {
     const value_type* c = m_absCosts[k].coef.data();
     value_type v = -m_absCosts[k].target;
-    for (int w = 0; w < B; ++w) v += c[w] * x[m_absCosts[k].start + w];
+    for (int w = 0; w < m_absCosts[k].width; ++w) v += c[w] * x[m_absCosts[k].start + w];
     const value_type w = m_absCosts[k].weight;
     x[nn + k] = std::abs(v) + std::min(1.0, std::max(1e-4, 2e-2 / w));
     f[nn + k] = w;

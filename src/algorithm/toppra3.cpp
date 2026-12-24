@@ -99,10 +99,27 @@ void Toppra3Core::setTOPPRA3Options(const TOPPRA3Options& options) {
     throw std::invalid_argument("TOPPRA3: max_iterations must be nonnegative.");
   if (!std::isfinite(options.tolerance) || options.tolerance < 0)
     throw std::invalid_argument("TOPPRA3: tolerance must be finite and nonnegative.");
-  if (options != m_options) {
+  const bool oldFast = fastMode();
+  const bool fast = options.tolerance >= 5e-4;
+  const value_type targetJerk =
+      m_customRegularization ? m_jerkRegularization : (fast ? value_type(0) : kJerkRegularization);
+  const value_type targetAccel =
+      m_customRegularization ? m_accelerationRegularization : kAccelerationRegularization;
+  const int targetEndpoint = m_customEndpointRefinement
+                                 ? m_endpointRefinement
+                                 : (fast ? kFastEndpointRefinement : kEndpointRefinement);
+  if (options != m_options || targetJerk != m_jerkRegularization ||
+      targetAccel != m_accelerationRegularization || targetEndpoint != m_endpointRefinement) {
     m_options = options;
-    m_initialized = false;
-    invalidateResult();
+    m_jerkRegularization = targetJerk;
+    m_accelerationRegularization = targetAccel;
+    m_endpointRefinement = targetEndpoint;
+    if (oldFast != fast) {
+      invalidateGrid();
+    } else {
+      m_initialized = false;
+      invalidateResult();
+    }
   }
 }
 
@@ -211,12 +228,12 @@ void Toppra3Core::buildSamplePoints() {
   m_interiorInterval.clear();
   std::vector<value_type> thetas;
   Eigen::Index nInterior = 0;
+  const int endpointSamples = fastSolve() ? kFastEndpointJerkSamples : kEndpointJerkSamples;
   for (Eigen::Index k = 0; k < N; ++k) {
     // The number of samples decays geometrically from the ends of the path.
     const Eigen::Index fromEnd = std::min(k, N - 1 - k);
     int n = kJerkSamples;
-    if (fromEnd < 30)
-      n = std::max(n, ((kEndpointJerkSamples - 1) >> static_cast<int>(fromEnd)) + 1);
+    if (fromEnd < 30) n = std::max(n, ((endpointSamples - 1) >> static_cast<int>(fromEnd)) + 1);
     thetas.clear();
     for (int p = 0; p < n; ++p) thetas.push_back(value_type(p) / (n - 1));
     for (value_type th : m_extraSamples[k]) thetas.push_back(th);
@@ -332,15 +349,38 @@ ReturnCode Toppra3Core::refine() {
     }
     return ReturnCode::OK;
   };
-  const ReturnCode rc = refineChecked(true);
-  if (rc == ReturnCode::OK || !m_localResolve) return rc;
-  // A failed local re-solve does not mean that the whole problem has no
-  // solution: try it over the whole path.
-  VEGAM_LOG_DEBUG("local re-solve failed, solving the whole path");
-  m_messages = messages;
-  m_data.path_velocities_squared = x;
-  m_data.path_accelerations = a;
-  return refineChecked(false);
+  ReturnCode rc = refineChecked(true);
+  if (rc != ReturnCode::OK && m_localResolve) {
+    // A failed local re-solve does not mean that the whole problem has no
+    // solution: try it over the whole path.
+    VEGAM_LOG_DEBUG("local re-solve failed, solving the whole path");
+    m_messages = messages;
+    m_data.path_velocities_squared = x;
+    m_data.path_accelerations = a;
+    rc = refineChecked(false);
+  }
+  if (rc != ReturnCode::OK && fastMode() && !m_customRegularization) {
+    // Fast-mode tuning (dropped jerk smoothing / aggressive continuation)
+    // failed to find a jerk-feasible profile: retry with strict SLP settings.
+    VEGAM_LOG_DEBUG("fast-mode refinement failed, retrying with strict SLP settings");
+    m_messages = messages;
+    m_data.path_velocities_squared = x;
+    m_data.path_accelerations = a;
+    struct StrictGuard {
+      Toppra3Core* self;
+      value_type savedJerk;
+      ~StrictGuard() {
+        self->m_strictFallback = false;
+        self->m_jerkRegularization = savedJerk;
+        self->m_samplesDirty = true;
+      }
+    } guard{this, m_jerkRegularization};
+    m_strictFallback = true;
+    m_jerkRegularization = kJerkRegularization;
+    m_samplesDirty = true;
+    rc = refineChecked(false);
+  }
+  return rc;
 }
 
 ReturnCode Toppra3Core::prepareRefinementModel() {
@@ -471,34 +511,38 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   }
 
   // Weight path jerk jumps in units of third-order limit headroom.
-  m_jerkWeight.setZero(N + 1);
-  for (Eigen::Index k = 0; k <= N; ++k) {
-    if (!m_jointJerkConstraints.empty()) {
-      const Eigen::Index i = std::min(k, N - 1);
-      for (Eigen::Index j = 0; j < dof; ++j) {
-        const value_type limit = std::max(m_jhi(i, j), -m_jlo(i, j));
-        if (limit > 0 && std::isfinite(limit))
-          m_jerkWeight[k] = std::max(m_jerkWeight[k], std::abs(m_dq[k][j]) / limit);
+  if (m_jerkRegularization > 0) {
+    m_jerkWeight.setZero(N + 1);
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      if (!m_jointJerkConstraints.empty()) {
+        const Eigen::Index i = std::min(k, N - 1);
+        for (Eigen::Index j = 0; j < dof; ++j) {
+          const value_type limit = std::max(m_jhi(i, j), -m_jlo(i, j));
+          if (limit > 0 && std::isfinite(limit))
+            m_jerkWeight[k] = std::max(m_jerkWeight[k], std::abs(m_dq[k][j]) / limit);
+        }
+      }
+      if (!m_thirdOrderParams.empty()) {
+        const value_type tight = 1 - kFeasibilityTolerance;
+        for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
+          const value_type kappa = limitScale(prm.cid, k);
+          auto accumAt = [&](std::size_t idx) {
+            const Vector &Fa = prm.Fa[idx], &Fd = prm.Fd[idx], &G = prm.G[idx];
+            for (Eigen::Index r = 0; r < G.size(); ++r) {
+              if (!std::isfinite(G[r])) continue;
+              const value_type head = scaledHeadroom(kappa, G[r], Fd[r]) * tight;
+              const value_type floor =
+                  vegam::detail::kRelativeZero * std::max<value_type>(1.0, std::abs(G[r]));
+              if (head > floor) m_jerkWeight[k] = std::max(m_jerkWeight[k], std::abs(Fa[r]) / head);
+            }
+          };
+          if (k < N) accumAt(static_cast<std::size_t>(2 * k));
+          if (k > 0) accumAt(static_cast<std::size_t>(2 * k - 1));
+        }
       }
     }
-    if (!m_thirdOrderParams.empty()) {
-      const value_type tight = 1 - kFeasibilityTolerance;
-      for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
-        const value_type kappa = limitScale(prm.cid, k);
-        auto accumAt = [&](std::size_t idx) {
-          const Vector &Fa = prm.Fa[idx], &Fd = prm.Fd[idx], &G = prm.G[idx];
-          for (Eigen::Index r = 0; r < G.size(); ++r) {
-            if (!std::isfinite(G[r])) continue;
-            const value_type head = scaledHeadroom(kappa, G[r], Fd[r]) * tight;
-            const value_type floor =
-                vegam::detail::kRelativeZero * std::max<value_type>(1.0, std::abs(G[r]));
-            if (head > floor) m_jerkWeight[k] = std::max(m_jerkWeight[k], std::abs(Fa[r]) / head);
-          }
-        };
-        if (k < N) accumAt(static_cast<std::size_t>(2 * k));
-        if (k > 0) accumAt(static_cast<std::size_t>(2 * k - 1));
-      }
-    }
+  } else if (m_accelerationRegularization > 0) {
+    m_jerkWeight.setZero(N + 1);
   }
 
   // Gridpoint rows: Fa a_k + Fb x_k <= scale * (G - Fc).
@@ -524,8 +568,8 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   }
 
   // Weight acceleration ripple in units of rest-admissible path acceleration range.
-  m_accelWeight.setZero(N + 1);
-  {
+  if (m_accelerationRegularization > 0) {
+    m_accelWeight.setZero(N + 1);
     Vector lo = Vector::Constant(N + 1, -infty), hi = Vector::Constant(N + 1, infty);
     for (const KnotRow& row : m_knotRows) {
       const Eigen::Index k = row.k;
@@ -536,6 +580,8 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
     }
     for (Eigen::Index k = 0; k <= N; ++k)
       if (std::isfinite(hi[k] - lo[k]) && hi[k] > lo[k]) m_accelWeight[k] = 2 / (hi[k] - lo[k]);
+  } else if (m_jerkRegularization > 0) {
+    m_accelWeight.setZero(N + 1);
   }
   buildVelocityHulls();
   return ReturnCode::OK;
@@ -634,7 +680,8 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
                                            : modelViolation(st.xbest, st.abest, false));
   value_type hull = velocityHullViolation(st.xbest, st.abest);
   constexpr value_type kHullTol = 0.02;
-  value_type kappa = kContinuationFactor;
+  const bool fast = fastSolve();
+  value_type kappa = fast ? kFastContinuationFactor : kContinuationFactor;
   while (lambda > 1 + tolV && st.it < m_options.max_iterations) {
     ++st.it;
     const value_type target = std::max(1.0, lambda / kappa);
@@ -647,7 +694,9 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
                                   ? std::min(st.rho, kTrustRegion * std::sqrt(lambda - 1))
                                   : st.rho;
     const value_type rho1 = std::max(radius, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
-    const value_type lpTol = target > 1.0 ? 1e-5 : 1e-6;
+    const value_type lpTol = (fast && st.rho >= kTrustRegion)
+                                 ? (target > 1.0 ? value_type(1e-2) : value_type(1e-3))
+                                 : (target > 1.0 ? value_type(1e-5) : value_type(1e-6));
     SubproblemParams params{rho1, target, /*aFloor=*/1.0, /*interiorKeep=*/1.0, /*elastic=*/false,
                             lpTol};
     bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
@@ -655,6 +704,8 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
     if (!solved) {
       params.elastic = true;
+      params.lpTolerance =
+          std::min<value_type>(params.lpTolerance, fast ? value_type(1e-5) : value_type(1e-6));
       solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
     }
     const value_type hullNew = solved ? velocityHullViolation(st.xnew, st.anew) : infty;
@@ -672,8 +723,8 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
                     << m_lp->iterations() << " rows " << m_lp->nbRows());
     if (R < lambda) {
       const value_type C = objective(st.xnew, st.anew);
-      const bool stalled =
-          target == 1 && st.Cbest < infty && std::abs(st.Cbest - C) < tolT * st.Cbest;
+      const bool stalled = target == 1 && lambda <= 1 + 10 * tolV && st.Cbest < infty &&
+                           std::abs(st.Cbest - C) < tolT * st.Cbest;
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;
@@ -710,14 +761,19 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   constexpr value_type kMu = 1;
   auto merit = [&](value_type C, value_type V) { return C * (1 + kMu * std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
+  const bool fast = fastSolve();
   st.rho = std::min(std::max(st.rho, kTrustRegion), kMaxTrustRegion);
   const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
+  const value_type fallbackCap = fast ? value_type(1e-5) : value_type(1e-7);
   bool first = st.Cbest == infty;
   value_type prevC = st.Cbest;
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
     const bool nearConv =
         !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
-    const value_type lpTol = intermediate ? 1e-6 : (nearConv ? 1e-8 : 1e-7);
+    const value_type lpTol =
+        (fast && st.rho >= kTrustRegion)
+            ? (intermediate ? value_type(1e-4) : (nearConv ? value_type(1e-8) : value_type(1e-7)))
+            : (intermediate ? value_type(1e-6) : (nearConv ? value_type(1e-8) : value_type(1e-7)));
     bool solved = solveSubproblem(
         st.xbest, st.abest,
         SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5, /*interiorKeep=*/1.0,
@@ -728,13 +784,13 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
       solved = solveSubproblem(
           st.xbest, st.abest,
           SubproblemParams{st.rho, /*relax=*/1 + tolV, /*aFloor=*/0.5, /*interiorKeep=*/0.5,
-                           /*elastic=*/false, std::min<value_type>(lpTol, 1e-7)},
+                           /*elastic=*/false, std::min<value_type>(lpTol, fallbackCap)},
           st.xnew, st.anew);
     if (!solved)
       solved = solveSubproblem(
           st.xbest, st.abest,
           SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5, /*interiorKeep=*/1.0,
-                           /*elastic=*/true, std::min<value_type>(lpTol, 1e-7)},
+                           /*elastic=*/true, std::min<value_type>(lpTol, fallbackCap)},
           st.xnew, st.anew);
     if (!solved) {
       st.rho *= 0.5;
@@ -891,7 +947,9 @@ bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a,
   }
   for (Eigen::Index k = 0; k < N; ++k)
     if ((*violations)[k] > 0) changed[k] = changed[k + 1] = 1;
-  const Eigen::Index W = m_tuning.local_resolve_window;
+  const Eigen::Index W =
+      fastMode() ? std::max<Eigen::Index>(m_tuning.local_resolve_window, kFastLocalResolveWindow)
+                 : m_tuning.local_resolve_window;
   std::vector<char> keep(N + 1, 0);
   Eigen::Index next = 0;
   for (Eigen::Index k = 0; k <= N; ++k) {

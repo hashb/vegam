@@ -340,6 +340,7 @@ def test_small_slowdown_does_not_skip_target_duration_refinement():
         intervals=8,
         duration=4.2,
         enforcement=ta.LimitEnforcementOptions(max_iterations=3),
+        toppra3=ta.TOPPRA3Options(tolerance=1e-4),
     )
     assert result.ok, result.data.message
     assert result.trajectory.duration == pytest.approx(4.2)
@@ -584,3 +585,50 @@ def test_strict_plan_options():
     assert res.data.limits_satisfied
     assert res.data.max_limit_ratio is not None
     assert res.data.max_limit_ratio <= 1.0 + ta.strict_plan_options().enforcement.tolerance
+
+
+def _scurve_min_duration(distance: float, vmax: float, amax: float, jmax: float) -> float:
+    """Exact 1D rest-to-rest jerk-limited S-curve minimum duration."""
+    tj = amax / jmax
+    if vmax / amax >= tj:
+        if distance >= vmax * (vmax / amax + tj):
+            return distance / vmax + vmax / amax + tj
+        if distance >= 2.0 * amax * tj * tj:
+            ta = 0.5 * (-3.0 * tj + float(np.sqrt(9.0 * tj * tj - 4.0 * (2.0 * tj * tj - distance / amax))))
+            return 2.0 * ta + 4.0 * tj
+        return 4.0 * (distance / (2.0 * jmax)) ** (1.0 / 3.0)
+    tj_v = float(np.sqrt(vmax / jmax))
+    if distance >= 2.0 * vmax * tj_v:
+        return distance / vmax + 2.0 * tj_v
+    return 4.0 * (distance / (2.0 * jmax)) ** (1.0 / 3.0)
+
+
+def test_fast_mode_straight_line_near_optimal():
+    """Fast mode stays near analytic S-curve duration and preserves 100% velocity limits."""
+    rng = np.random.default_rng(42)
+    for i in range(256):
+        start, end = rng.normal(0, 4, (2, 3))
+        v, a, j = rng.uniform(0.08, 16, (3, 3))
+        path = ta.SplineInterpolator([start, end])
+        cs = [
+            constraint.JointVelocity(v),
+            constraint.JointAcceleration(a),
+            constraint.JointJerk(j),
+        ]
+        res = ta.plan(path, cs)
+        assert res.ok and res.data.limits_satisfied, f"case {i}: {res.data.message}"
+        dist = np.abs(end - start)
+        opt = _scurve_min_duration(
+            1.0,
+            float(np.min(v / dist)),
+            float(np.min(a / dist)),
+            float(np.min(j / dist)),
+        )
+        ratio = res.trajectory.duration / opt
+        assert 0.999 <= ratio <= 1.02, f"case {i}: {res.trajectory.duration:.6f}s / {opt:.6f}s = {ratio:.5f}"
+        if i == 3:
+            # Velocity-cruise-limited case: pure velocity limits stay at 1.0 (not 0.99).
+            ts = np.linspace(0.0, res.trajectory.duration, 2001)
+            v_peak = float(np.max(np.abs(res.trajectory(ts, 1)) / v))
+            assert v_peak >= 0.999, f"case 3 v_peak={v_peak:.5f}"
+            assert ratio <= 1.005, f"case 3 ratio={ratio:.5f}"

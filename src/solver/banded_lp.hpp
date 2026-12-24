@@ -85,6 +85,7 @@ class BandedLP {
   std::vector<AbsoluteCost> m_absCosts;
   Vector m_lb, m_ub;
   bool m_hasBounds = false;
+  bool m_hasWideAbsCost = false;
   std::vector<value_type> m_absInvDiag, m_absOff, m_absRatio;
   std::vector<Eigen::Index> m_groupBegin, m_next;
   std::vector<value_type> m_a[kWidth];  // SoA rows grouped by start column

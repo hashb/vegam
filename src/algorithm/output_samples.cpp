@@ -15,6 +15,7 @@
 #include <typeinfo>
 #include <vegam/constraint/componentwise.hpp>
 #include <vegam/constraint/joint_acceleration.hpp>
+#include <vegam/constraint/joint_jerk.hpp>
 #include <vegam/constraint/joint_velocity.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer.hpp>
@@ -525,13 +526,25 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
                dynamic_cast<const constraint::JointAcceleration*>(c.get()) != nullptr;
       });
 
-  // Keep at least 16 base samples per segment on degree-5 QuinticSpline (TOPPRA3), higher-degree
-  // or custom paths, and strict tolerances (< 5e-4); let ConstAccel on cubic PiecewisePolyPath
-  // use the default 4 samples per segment (with per-interval delta = 0.25% path-position spacing
+  const bool allJointLimits =
+      std::all_of(constraints.begin(), constraints.end(), [](const LinearConstraintPtr& c) {
+        return dynamic_cast<const constraint::JointVelocity*>(c.get()) != nullptr ||
+               dynamic_cast<const constraint::JointAcceleration*>(c.get()) != nullptr ||
+               dynamic_cast<const constraint::JointJerk*>(c.get()) != nullptr;
+      });
+
+  // Keep at least 16 base samples per segment on higher-degree or custom paths, strict
+  // tolerances (< 5e-4), and position-dependent QuinticSpline solves; use at least 8 on
+  // constant built-in joint-limit cubic QuinticSpline, 10 on other constant-limit cubic
+  // QuinticSpline, and let ConstAccel on cubic PiecewisePolyPath use the default 4 samples per
+  // segment (with parabolic peak search and per-interval delta = 0.25% path-position spacing
   // when limits vary with s).
-  const int M = (kind == ParamKind::QuinticSpline || !cubicPolyPath || options.tolerance < 5e-4)
+  const int M = (!cubicPolyPath || options.tolerance < 5e-4 ||
+                 (kind == ParamKind::QuinticSpline && anyPositionDependent))
                     ? std::max(16, options.samples_per_segment)
-                    : std::max(1, options.samples_per_segment);
+                    : (kind == ParamKind::QuinticSpline
+                           ? std::max(allJointLimits ? 8 : 10, options.samples_per_segment)
+                           : std::max(1, options.samples_per_segment));
 
   // Use coarse-to-fine adaptive sampling only on ConstAccel over cubic (degree <= 3)
   // PiecewisePolyPath with constant joint velocity/acceleration limits, default density, and no

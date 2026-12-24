@@ -158,8 +158,10 @@ this call reports).
 `samples_per_segment=4`), while the `LimitEnforcementOptions` struct default
 (used by direct `TOPPRA`/`TOPPRA3` construction and explicit `PlanOptions()`)
 is `max_iterations=10`, `grid_refinements=3`, `tolerance=1e-4`,
-`uniform_slowdown=True`, `samples_per_segment=4` (higher-order `QuinticSpline`
-outputs always use at least `16`).
+`uniform_slowdown=True`, `samples_per_segment=4` (`QuinticSpline` outputs raise
+the floor to `8` for constant built-in joint limits, `10` for other constant
+limits when `tolerance >= 5e-4`, and `16` for position-dependent limits,
+higher-degree or custom paths, or `tolerance < 5e-4`).
 
 When strict continuous-output verification and convergence matter more than
 solve speed—for example on sharp path-varying limit ramps or complex smoothed
@@ -208,6 +210,35 @@ works internally.
 - **`zero_end_acceleration`** (default `True`): fixes path acceleration
   $a_0 = a_N = 0$ at rest endpoints, except where $\|q'\| \approx 0$ (where
   $\ddot q = q' \ddot s + q'' \dot s^2 = 0$ at rest regardless of $a$).
+
+### Fast mode vs. strict mode
+
+Setting `toppra3.tolerance >= 5e-4` enables **fast mode** automatically (used
+by `plan()` / `fastPlanOptions()`), while `tolerance < 5e-4` selects
+**strict mode** (used by `strictPlanOptions()` and direct
+`TOPPRA3Options()` struct defaults). There is no separate API flag.
+
+| Internal setting | Fast mode (`tolerance >= 5e-4`) | Strict mode (`tolerance < 5e-4`) |
+|---|---:|---:|
+| Auto grid `intervalsPerSegment` | `10` | `15` |
+| Endpoint grid refinement levels | `6` | `8` |
+| Initial limit scale (with enforcement & 3rd-order limits) | `0.99` (2nd/3rd-order), `1.0` (velocity) | `1.0` |
+| Continuation divisor `kappa` | `10` | `4` |
+| Continuation LP tolerance (`target > 1` / `target == 1`) | `1e-2` / `1e-3` | `1e-5` / `1e-6` |
+| Optimization LP tolerance (intermediate) | `1e-4` | `1e-6` |
+| Jerk-jump regularization (width-6 cost) | `0` (4-wide Cholesky) | `3e-4` (6-wide Cholesky) |
+| Local re-solve window (gridpoints) | `6` | `2` |
+| Endpoint jerk collocation samples | `3` (flat) | `17` (geometric decay) |
+
+Fast mode trades a small duration margin (typically ~0.2–0.4% from the `0.99`
+initial scaling on acceleration and jerk limits, while velocity limits stay at
+`1.0`) and skips jerk-jump smoothing for roughly 3–4× faster solves while
+keeping `limits_satisfied=True` through continuous output verification. If a
+fast-mode solve fails to converge on a difficult path, it automatically retries
+that solve with strict SLP settings before falling back to grid bisection or
+slowdown. Use `strictPlanOptions()` (or set `toppra3.tolerance=1e-4` and
+`enforcement.tolerance=1e-4`) when you want the tightest minimum duration,
+jerk-jump smoothing, and densest verification.
 
 ```python
 toppra3 = vegam.TOPPRA3Options(max_iterations=30, tolerance=5e-4)

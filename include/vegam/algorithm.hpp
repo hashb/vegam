@@ -105,8 +105,10 @@ struct LimitEnforcementOptions {
   value_type tolerance = 1e-4;   ///< Ratios <= 1 + tolerance are accepted.
   int grid_refinements = 3;      ///< Maximum adaptive local bisection passes on coarse grids.
   bool uniform_slowdown = true;  ///< Allow uniform time scaling as a fallback.
-  /// Base verification samples per grid interval (>= 1; QuinticSpline, degree >= 4 or custom
-  /// paths, and tolerances < 5e-4 use >= 16; position-dependent limits subdivide to <= 2*delta).
+  /// Base verification samples per grid interval (>= 1; constant built-in joint-limit cubic
+  /// QuinticSpline uses >= 8, other constant-limit cubic QuinticSpline uses >= 10,
+  /// position-dependent QuinticSpline, degree >= 4 or custom paths, and tolerances < 5e-4 use
+  /// >= 16; position-dependent limits subdivide to <= 2*delta).
   int samples_per_segment = 4;
 
   bool operator==(const LimitEnforcementOptions& other) const {
