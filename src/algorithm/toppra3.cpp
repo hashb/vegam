@@ -775,7 +775,10 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       const value_type C = objective(st.xnew, st.anew);
       const bool stalled = target == 1 && lambda <= 1 + 10 * tolV && st.Cbest < infty &&
                            std::abs(st.Cbest - C) < tolT * st.Cbest;
-      if (curves && target == 1) setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
+      // While the limits are still violated, the next step can be larger than this one, and
+      // radii based on this step can leave the program without a solution.
+      if (curves && target == 1 && R <= 1 + tolV)
+        setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;
@@ -835,11 +838,18 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
         (fast && st.rho >= kTrustRegion)
             ? (intermediate ? looseTol : (nearConv ? value_type(1e-8) : value_type(1e-7)))
             : (intermediate ? value_type(1e-6) : (nearConv ? value_type(1e-8) : value_type(1e-7)));
-    bool solved = solveSubproblem(
-        st.xbest, st.abest,
-        SubproblemParams{st.rho, /*relax=*/1.0, /*aFloor=*/0.5, /*interiorKeep=*/1.0,
-                         /*elastic=*/false, lpTol},
-        st.xnew, st.anew);
+    const SubproblemParams params{st.rho,
+                                  /*relax=*/1.0,
+                                  /*aFloor=*/0.5,
+                                  /*interiorKeep=*/1.0,
+                                  /*elastic=*/false,
+                                  lpTol};
+    bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
+    if (!solved && m_localRadius.size() > 0) {
+      // The local radii may leave no solution. The programs below cost much more than a retry.
+      m_localRadius.resize(0);
+      solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
+    }
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
     if (!solved)
       solved = solveSubproblem(
@@ -889,7 +899,10 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
       st.xfeas = st.xnew;
       st.afeas = st.anew;
     }
-    const bool better = first || merit(C, V) < merit(st.Cbest, st.Vbest);
+    // The merit can prefer a faster profile that violates the limits by a few percent. Steps from
+    // there can fail, so the first profile within the limits always replaces it.
+    const bool firstValid = curves && V <= tolV && st.Vbest > tolV;
+    const bool better = first || firstValid || merit(C, V) < merit(st.Cbest, st.Vbest);
     st.converged = !first && V <= tolV && std::abs(st.Cbest - C) < tolT * st.Cbest;
     if ((m_solveIndex > 0 || m_options.stop_at_first_valid) && V <= tolV) st.converged = true;
     if (better) {
