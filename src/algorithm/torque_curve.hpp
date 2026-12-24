@@ -25,6 +25,8 @@
 namespace vegam {
 namespace detail {
 
+class LimitSteps;
+
 class TorqueCurve {
  public:
   static constexpr int kMaxDof = 8;
@@ -44,11 +46,12 @@ class TorqueCurve {
 
   // Null if the constraints cannot use a curve. It needs a PiecewisePolyPath with at most kMaxDof
   // joints. It covers a JointTorque and a JointTorqueRate if there is exactly one of that type, with
-  // constant limits on both sides of zero. A JointTorqueRate with an InverseDynamicsDot also needs
-  // the JointTorque, for its inverse dynamics. The constraints and the path have to outlive the
-  // curve.
+  // limits on both sides of zero that are constant or, given `steps`, constant between steps. Steps
+  // have to be on the grid of the curve, which setGrid() of `steps` gets first. A JointTorqueRate with an InverseDynamicsDot also needs
+  // the JointTorque, for its inverse dynamics. All arguments have to outlive the curve.
   static std::unique_ptr<TorqueCurve> create(const LinearConstraintPtrs& constraints,
-                                             const GeometricPath& path);
+                                             const GeometricPath& path,
+                                             const LimitSteps* steps = nullptr);
 
   // Moves the curve to a new grid, keeping the intervals that it already has.
   void setGrid(const Vector& grid);
@@ -67,12 +70,13 @@ class TorqueCurve {
   std::size_t rateId() const { return m_rateId; }
   const constraint::JointTorque& constraint() const { return *m_torque; }
   Eigen::Index dof() const { return m_dof; }
-  // Torque limits. Unlimited joints have very large ones, to keep the arithmetic finite.
-  const Joints& lower() const { return m_lower; }
-  const Joints& upper() const { return m_upper; }
+  // Torque limits in interval k. Unlimited joints have very large ones, to keep the arithmetic
+  // finite.
+  const Joints& lower(Eigen::Index k) const { return m_limits.at(k).lower; }
+  const Joints& upper(Eigen::Index k) const { return m_limits.at(k).upper; }
   // The same for the torque rate.
-  const Joints& rateLower() const { return m_rateLower; }
-  const Joints& rateUpper() const { return m_rateUpper; }
+  const Joints& rateLower(Eigen::Index k) const { return m_rateLimits.at(k).lower; }
+  const Joints& rateUpper(Eigen::Index k) const { return m_rateLimits.at(k).upper; }
 
   // a, b and c at gridpoint i (b of the interval that starts there).
   const Joints& a(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].a; }
@@ -98,7 +102,24 @@ class TorqueCurve {
   static constexpr std::size_t kQuadraticTerms = 3, kQuarticTerms = 5;
   std::size_t termCount() const { return m_rate ? kQuarticTerms : kQuadraticTerms; }
 
+  // The limits of each interval, or one element if they are constant along the path.
+  struct Limits {
+    Joints lower, upper, invLower, invUpper;
+    Joints range;  // what errors are compared with: the tighter of the two limits (or infinity)
+    Joints span;   // motion scale for accuracy checks: half the distance, or the tighter limit
+  };
+  struct IntervalLimits {
+    std::vector<Limits> each;
+    const Limits& at(Eigen::Index k) const {
+      return each[each.size() == 1 ? 0 : static_cast<std::size_t>(k)];
+    }
+  };
+
   TorqueCurve() = default;
+  template <class Constraint>
+  static bool limitsAt(const Constraint& constraint, value_type s, Limits& out);
+  template <class Constraint>
+  bool usable(const Constraint* constraint, std::size_t id, IntervalLimits& limits) const;
   void dropTorque();
   void dropRate();
   bool rebuild(const Vector& grid);
@@ -129,8 +150,9 @@ class TorqueCurve {
   std::vector<const constraint::JointJerk*> m_jerks;
   const PiecewisePolyPath* m_path = nullptr;
   Eigen::Index m_dof = 0;
-  Joints m_lower, m_upper, m_invLower, m_invUpper, m_range;
-  Joints m_rateLower, m_rateUpper, m_invRateLower, m_invRateUpper, m_rateRange;
+  const LimitSteps* m_steps = nullptr;
+  IntervalLimits m_limits, m_rateLimits;
+  Joints m_range, m_span, m_rateRange;  // of the interval that addPieces() works on
   bool m_ready = false, m_rejected = false;
   Vector m_grid;
   std::vector<Node> m_nodes;              // at the gridpoints

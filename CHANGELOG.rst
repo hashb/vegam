@@ -28,6 +28,13 @@ Forthcoming
   interpolated torques. This needs a ``JointTorque`` limit or a
   ``JointTorqueRate`` that is made from the inverse dynamics. Strict options are
   unchanged.
+* Speed up planning with path-varying limits that change in steps by ~1.5--12x on
+  UR5e, to about the time with constant limits: the automatic grid has a gridpoint
+  at each step, so limit enforcement needs fewer re-solves and samples. Motions are
+  equally long or slightly shorter. The torque interpolation now also works with
+  such limits. Limits that ramp keep the grid of at least 100 intervals, which
+  ``TOPPRA`` and ``TOPPRA3`` now also use when constructed directly.
+* Add ``ComponentwiseConstraint::scalePositions()`` and ``scaleFactors()``.
 * Add ``JointTorqueRate::inverseDynamics()``.
 * Add ``TOPPRA3Options::stop_at_first_valid`` (off by default) to return the
   first motion that meets all limits instead of shortening it further.

@@ -296,6 +296,8 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
     const bool leftInt = interiorIdx > ib0 && sp - m_interiorCache->s[interiorIdx - 1] > minStep;
     const bool rightInt =
         interiorIdx + 1 < ib1 && m_interiorCache->s[interiorIdx + 1] - sp > minStep;
+    // The limits at a gridpoint are from the other interval if they step there.
+    const bool sameLimits = m_limitSteps->constantInIntervals(prm.cid);
     if (ev.directJointAccel) {
       const Eigen::Index dof = m_path->dof();
       const value_type sL = leftInt ? m_interiorCache->s[interiorIdx - 1] : g[k];
@@ -305,10 +307,12 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
                                               : Eigen::Ref<const Vector>(ev.G[interiorIdx]);
       const Eigen::Ref<const Vector> GL =
           ev.constantF ? Eigen::Ref<const Vector>(prm.G.col(0))
+          : sameLimits ? GP
                        : (leftInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx - 1])
                                   : Eigen::Ref<const Vector>(prm.G.col(k)));
       const Eigen::Ref<const Vector> GR =
           ev.constantF ? Eigen::Ref<const Vector>(prm.G.col(0))
+          : sameLimits ? GP
                        : (rightInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx + 1])
                                    : Eigen::Ref<const Vector>(prm.G.col(k + 1)));
       const Vector& dqP = m_interiorCache->dq[interiorIdx];
@@ -388,16 +392,18 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
                      leftInt ? Eigen::Ref<const Vector>(ev.Fb[interiorIdx - 1])
                              : Eigen::Ref<const Vector>(prm.Fb.col(k)),
                      fcL,
-                     leftInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx - 1])
-                             : Eigen::Ref<const Vector>(prm.G.col(k)),
+                     sameLimits ? Eigen::Ref<const Vector>(GP)
+                     : leftInt  ? Eigen::Ref<const Vector>(ev.G[interiorIdx - 1])
+                                : Eigen::Ref<const Vector>(prm.G.col(k)),
                      dR > 0, dR, kR,
                      rightInt ? Eigen::Ref<const Vector>(ev.Fa[interiorIdx + 1])
                               : Eigen::Ref<const Vector>(prm.Fa.col(k + 1)),
                      rightInt ? Eigen::Ref<const Vector>(ev.Fb[interiorIdx + 1])
                               : Eigen::Ref<const Vector>(prm.Fb.col(k + 1)),
                      fcR,
-                     rightInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx + 1])
-                              : Eigen::Ref<const Vector>(prm.G.col(k + 1)));
+                     sameLimits ? Eigen::Ref<const Vector>(GP)
+                     : rightInt ? Eigen::Ref<const Vector>(ev.G[interiorIdx + 1])
+                                : Eigen::Ref<const Vector>(prm.G.col(k + 1)));
     } else {
       // Non-constant F (e.g. ToolAccelerationNorm): differentiate using
       // neighboring interior evaluations from the same computeRawParams pass
@@ -417,9 +423,10 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
       const value_type kR = rightOk ? scaleAtInterior(interiorIdx + 1) : kP;
       emitMatrixRows(leftOk, dL, kL, leftOk ? ev.Fa[interiorIdx - 1] : FaP,
                      leftOk ? ev.Fb[interiorIdx - 1] : FbP, leftOk ? ev.Fc[interiorIdx - 1] : FcP,
-                     leftOk ? ev.G[interiorIdx - 1] : GP, rightOk, dR, kR,
+                     leftOk && !sameLimits ? ev.G[interiorIdx - 1] : GP, rightOk, dR, kR,
                      rightOk ? ev.Fa[interiorIdx + 1] : FaP, rightOk ? ev.Fb[interiorIdx + 1] : FbP,
-                     rightOk ? ev.Fc[interiorIdx + 1] : FcP, rightOk ? ev.G[interiorIdx + 1] : GP);
+                     rightOk ? ev.Fc[interiorIdx + 1] : FcP,
+                     rightOk && !sameLimits ? ev.G[interiorIdx + 1] : GP);
     }
   }
 }
@@ -429,26 +436,50 @@ void Toppra3Core::buildVelocityHulls() {
   m_velocityHulls.clear();
   m_velocityHullBegin.assign(N + 1, 0);
   // Precompute velocity weights w[i] = 1 / sqrt(xbound[i][1]) and concavity once per solve.
+  // Where the limits step at a gridpoint, the intervals before and after it have different weights.
   struct VelConstraintCache {
     std::size_t cid;
-    std::vector<value_type> w, conc;
+    std::vector<value_type> before, after, conc;
   };
   std::vector<VelConstraintCache> caches;
   for (const ConstraintParams& prm : m_params) {
     if (!prm.hasXbounds) continue;
     VelConstraintCache vc;
     vc.cid = prm.cid;
-    vc.w.resize(static_cast<std::size_t>(N + 1));
+    vc.before.resize(static_cast<std::size_t>(N + 1));
     vc.conc.assign(static_cast<std::size_t>(N + 1), 0.0);
-    for (Eigen::Index i = 0; i <= N; ++i) {
-      const value_type b = prm.xbound[i][1];
-      vc.w[static_cast<std::size_t>(i)] = b > 0 ? (std::isfinite(b) ? 1 / std::sqrt(b) : 0.0)
-                                                : std::numeric_limits<value_type>::infinity();
+    auto weight = [](const Bound& bound) {
+      return bound[1] > 0 ? (std::isfinite(bound[1]) ? 1 / std::sqrt(bound[1]) : 0.0)
+                          : std::numeric_limits<value_type>::infinity();
+    };
+    for (std::size_t i = 0; i < vc.before.size(); ++i) vc.before[i] = weight(prm.xbound[i]);
+    vc.after = vc.before;
+    const std::vector<vegam::detail::LimitSteps::GridStep> steps = m_limitSteps->gridSteps(prm.cid);
+    if (!steps.empty()) {
+      Vector sides(2 * static_cast<Eigen::Index>(steps.size()));
+      Eigen::Index n = 0;
+      for (const vegam::detail::LimitSteps::GridStep& step : steps) {
+        const Eigen::Index i = step.gridpoint;
+        const value_type s = m_data.gridpoints[i];
+        sides[n++] = s - vegam::detail::kOneSidedOffset * m_deltas[i - 1];
+        sides[n++] = s + vegam::detail::kOneSidedOffset * m_deltas[i];
+      }
+      Vectors a, b, c, g;
+      Matrices F;
+      Bounds ubound, xbound;
+      vegam::detail::computeRawParams(*m_constraints[prm.cid], *m_path, sides, a, b, c, F, g,
+                                      ubound, xbound);
+      for (std::size_t j = 0; j < steps.size(); ++j) {
+        vc.before[static_cast<std::size_t>(steps[j].gridpoint)] = weight(xbound[2 * j]);
+        vc.after[static_cast<std::size_t>(steps[j].gridpoint)] = weight(xbound[2 * j + 1]);
+      }
     }
     for (Eigen::Index i = 1; i < N; ++i) {
-      const value_type wm = vc.w[static_cast<std::size_t>(i - 1)];
-      const value_type wc = vc.w[static_cast<std::size_t>(i)];
-      const value_type wp = vc.w[static_cast<std::size_t>(i + 1)];
+      const std::size_t iu = static_cast<std::size_t>(i);
+      if (vc.before[iu] != vc.after[iu]) continue;  // the neighbors have the concavity
+      const value_type wm = vc.after[iu - 1];
+      const value_type wc = vc.before[iu];
+      const value_type wp = vc.before[iu + 1];
       if (!std::isfinite(wm) || !std::isfinite(wc) || !std::isfinite(wp)) continue;
       const value_type hm = m_deltas[i - 1], hp = m_deltas[i];
       vc.conc[static_cast<std::size_t>(i)] =
@@ -462,7 +493,7 @@ void Toppra3Core::buildVelocityHulls() {
     const value_type D = m_deltas[k];
     const std::size_t ku = static_cast<std::size_t>(k);
     for (const VelConstraintCache& vc : caches) {
-      const value_type r0 = vc.w[ku], r1 = vc.w[ku + 1];
+      const value_type r0 = vc.after[ku], r1 = vc.before[ku + 1];
       if (!std::isfinite(r0) || !std::isfinite(r1) || (r0 == 0 && r1 == 0)) continue;
       const value_type bulge =
           std::min(std::max(vc.conc[ku], vc.conc[ku + 1]) * D * D / 8, 0.5 * std::max(r0, r1));

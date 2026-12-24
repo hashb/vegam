@@ -168,8 +168,9 @@ void Toppra3Core::evaluateThirdOrderConstraints(
         if (onTorqueRate(c))
           torqueRateParams(p);
         else
-          lc.computeThirdOrderIntervalParams(*m_path, g, q, m_dq, m_ddq, m_dddqStart, m_dddqEnd,
-                                             p.Fa, p.Fb, p.Fc, p.Fe, p.Fd, p.G);
+          lc.computeThirdOrderIntervalParams(*m_path, m_limitSteps->tighterSides(c), q, m_dq, m_ddq,
+                                             m_dddqStart, m_dddqEnd, p.Fa, p.Fb, p.Fc, p.Fe, p.Fd,
+                                             p.G);
         const std::string name = "Constraint " + std::to_string(c);
         if (p.Fa.size() != n2 || p.Fb.size() != n2 || p.Fc.size() != n2 || p.Fe.size() != n2 ||
             p.Fd.size() != n2 || p.G.size() != n2)
@@ -477,8 +478,8 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
             m_jhi(k, j) = std::min(m_jhi(k, j), tHi);
           }
         };
-        if (!jc.isPositionDependent()) {
-          jc.limitsInto(m_data.gridpoints[k], lo0, hi0);
+        if (m_limitSteps->constantInIntervals(c)) {
+          jc.limitsInto(m_data.gridpoints[k] + 0.5 * m_deltas[k], lo0, hi0);
           tightenBound(lo0, hi0);
         } else {
           const value_type s0 = m_data.gridpoints[k];

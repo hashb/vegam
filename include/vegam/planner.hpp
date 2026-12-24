@@ -32,9 +32,9 @@ struct PlanResult {
 /// Plan a rest-to-rest trajectory without throwing (invalid inputs yield
 /// ERR_INVALID_INPUT; callback exceptions yield ERR_UNKNOWN). The solver is TOPPRA or
 /// TOPPRA3 as options.algorithm selects. When both options.gridpoints and options.intervals
-/// are unset and any constraint is position-dependent, plan() raises the automatic grid
-/// proposal floor to a minimum-interval target of 100 (even if PlanOptions() is passed
-/// explicitly). Thread-safe if caller callbacks are thread-safe.
+/// are unset, the automatic grid has a gridpoint at each path position where limits step, and at
+/// least 100 intervals if limits change continuously along the path. Thread-safe if caller
+/// callbacks are thread-safe.
 PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
                 const PlanOptions& options = fastPlanOptions());
 

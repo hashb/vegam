@@ -33,6 +33,9 @@ class ComponentwiseConstraint : public LinearConstraint {
   bool isScaled() const { return static_cast<bool>(m_scaleFn); }
   /// Whether scaled limits are backed by piecewise-linear C++ knot arrays.
   bool hasScalePoints() const { return m_scalePositions.size() > 0; }
+  /// Positions and factors of these knots (empty without them). A repeated position is a step.
+  const Vector& scalePositions() const { return m_scalePositions; }
+  const Vector& scaleFactors() const { return m_scaleFactors; }
   /// Evaluate scalar scale factors for a batch of path positions (requires isScaled()).
   void evalScales(const Eigen::Ref<const Vector>& s, Vector& scales) const;
   /// Write `[scale * lower, scale * upper]` into pre-sized buffers (requires !hasVaryingLimits() or

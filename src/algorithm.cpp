@@ -19,6 +19,7 @@
 
 #include "solver/lp2d.hpp"
 
+#include "algorithm/limit_steps.hpp"
 #include "algorithm/output_samples.hpp"
 #include "algorithm/tool_curve.hpp"
 #include "algorithm/torque_curve.hpp"
@@ -212,12 +213,13 @@ void detail::AlgorithmCore::setLimitEnforcement(const LimitEnforcementOptions& o
 
 void detail::AlgorithmCore::preparePathAndGrid() {
   // Compute the initial grid once per grid configuration.
+  if (!m_limitSteps) m_limitSteps = std::make_unique<LimitSteps>(m_constraints, *m_path);
   if (!m_initialGridReady) {
     const Bound I = m_path->pathInterval();
     if (m_gridpointsInput.size() > 0) {
       m_initialGrid = m_gridpointsInput;
     } else if (m_requestedN == 0) {
-      m_initialGrid = defaultGridpoints();
+      m_initialGrid = m_limitSteps->addTo(defaultGridpoints());
     } else {
       m_initialGrid = Vector::LinSpaced(m_requestedN + 1, I(0), I(1));
     }
@@ -256,6 +258,8 @@ void detail::AlgorithmCore::preparePathAndGrid() {
       ((m_data.gridpoints.tail(m_N) - m_data.gridpoints.head(m_N)).array() <= 0).any())
     throw std::invalid_argument("Refined gridpoints must be finite and strictly increasing.");
 
+  m_limitSteps->setGrid(m_data.gridpoints);
+
   const Vector& grid = m_data.gridpoints;
   const std::size_t n1 = static_cast<std::size_t>(grid.size());
   m_deltas = grid.tail(m_N) - grid.head(m_N);
@@ -273,14 +277,15 @@ void detail::AlgorithmCore::prepareCurves() {
   }
   if (!m_toolCurves) m_toolCurves = ToolCurves::create(m_constraints, *m_path);
   if (m_toolCurves) m_toolCurves->setGrid(m_data.gridpoints);
-  if (!m_torqueCurve) m_torqueCurve = TorqueCurve::create(m_constraints, *m_path);
+  if (!m_torqueCurve)
+    m_torqueCurve = TorqueCurve::create(m_constraints, *m_path, m_limitSteps.get());
   if (m_torqueCurve) m_torqueCurve->setGrid(m_data.gridpoints);
 }
 
 detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
     std::size_t c, const ToolCurve& curve) const {
-  const Vector& grid = m_data.gridpoints;
-  const Eigen::Index N1 = grid.size();
+  const Vector at = m_limitSteps->tighterSides(c);
+  const Eigen::Index N1 = at.size();
   const std::size_t n1 = static_cast<std::size_t>(N1);
   ConstraintParams p;
   p.cid = c;
@@ -289,7 +294,7 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
   if (p.hasXbounds) {
     p.xbound.resize(n1);
     for (Eigen::Index i = 0; i < N1; ++i) {
-      const value_type limit = curve.velocity()->limitAt(grid[i]), w = curve.d1(i).norm();
+      const value_type limit = curve.velocity()->limitAt(at[i]), w = curve.d1(i).norm();
       const value_type sdmax = w > 0 ? limit / w : infty;
       p.xbound[static_cast<std::size_t>(i)] << 0, sdmax * sdmax;
     }
@@ -306,7 +311,7 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
   p.G.resize(faces.normals.rows(), N1);
   V3 e1 = V3::UnitX(), e2 = V3::Zero();
   for (Eigen::Index i = 0; i < N1; ++i) {
-    const value_type limit = curve.acceleration()->limitAt(grid[i]);
+    const value_type limit = curve.acceleration()->limitAt(at[i]);
     p.G.col(i).setConstant(limit * faces.radius);
     if (!std::isfinite(limit)) continue;
     const V3 &A = curve.d1(i), &B = curve.d2(i);
@@ -337,16 +342,18 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::torqueCurveParams
   const TorqueCurve& curve = *m_torqueCurve;
   const Eigen::Index N1 = m_data.gridpoints.size(), dof = curve.dof();
   Vector lower(dof), upper(dof);
-  curve.constraint().limitsInto(m_data.gridpoints[0], lower, upper);
   ConstraintParams p;
   p.cid = curve.constraintId();
   p.hasUbounds = false;
   p.hasXbounds = false;
   for (Matrix* m : {&p.Fa, &p.Fb, &p.Fc, &p.G}) m->resize(2 * dof, N1);
+  const bool varies = curve.constraint().isPositionDependent();
+  const Vector at = m_limitSteps->tighterSides(p.cid);
   for (Eigen::Index i = 0; i < N1; ++i) {
     p.Fa.col(i) << curve.a(i).head(dof).matrix(), -curve.a(i).head(dof).matrix();
     p.Fb.col(i) << curve.b(i).head(dof).matrix(), -curve.b(i).head(dof).matrix();
     p.Fc.col(i) << curve.c(i).head(dof).matrix(), -curve.c(i).head(dof).matrix();
+    if (varies || i == 0) curve.constraint().limitsInto(at[i], lower, upper);
     p.G.col(i) << upper, -lower;
   }
   if (p.Fc.isZero(0)) p.Fc.resize(0, 0);
@@ -364,6 +371,9 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
     const LinearConstraint& lc = *m_constraints[c];
     if (lc.order() != 2) continue;
+    // Where the limits are evaluated. The path derivatives are the same there.
+    const Vector at = lc.isPositionDependent() ? m_limitSteps->tighterSides(c) : Vector();
+    const Vector& positions = at.size() > 0 ? at : grid;
     if (const ToolCurve* curve = m_toolCurves ? m_toolCurves->find(c) : nullptr) {
       m_params.push_back(toolCurveParams(c, *curve));
       continue;
@@ -391,7 +401,7 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
       if (!varies)
         acc.limitsInto(grid[0], lo, hi);
       else if (scaled)
-        acc.evalScales(grid, scales);
+        acc.evalScales(positions, scales);
       for (Eigen::Index i = 0; i < N1; ++i) {
         p.Fa.col(i).head(ndofs) = m_dq[i];
         p.Fa.col(i).tail(ndofs) = -m_dq[i];
@@ -400,7 +410,7 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
         if (scaled)
           acc.writeScaledBounds(scales[i], lo, hi);
         else if (varies)
-          acc.limitsInto(grid[i], lo, hi);
+          acc.limitsInto(positions[i], lo, hi);
         p.G.col(i).head(ndofs) = hi;
         p.G.col(i).tail(ndofs) = -lo;
       }
@@ -411,7 +421,7 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
     Matrices F;
     ConstraintParams p;
     p.cid = c;
-    detail::computeRawParams(lc, *m_path, grid, a, b, cc, F, g, p.ubound, p.xbound);
+    detail::computeRawParams(lc, *m_path, positions, a, b, cc, F, g, p.ubound, p.xbound);
     p.hasUbounds = !p.ubound.empty() || lc.hasUbounds();
     p.hasXbounds = !p.xbound.empty() || lc.hasXbounds();
     if (lc.hasStaticPart(*m_path, grid)) m_hasStaticPart[c] = 1;
@@ -678,7 +688,11 @@ Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, doubl
   return path.proposeGridpoints(maxErrThreshold, 100, 0, minNbPoints);
 }
 
-Vector detail::AlgorithmCore::defaultGridpoints() const { return proposeGridpoints(*m_path); }
+Vector detail::AlgorithmCore::defaultGridpoints() const {
+  return m_limitSteps->anyContinuous()
+             ? proposeGridpoints(*m_path, 1e-4, kContinuousLimitIntervals + 1)
+             : proposeGridpoints(*m_path);
+}
 
 void detail::AlgorithmCore::restoreSolution(ParameterizationData data) { m_data = std::move(data); }
 

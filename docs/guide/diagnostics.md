@@ -160,8 +160,8 @@ this call reports).
 is `max_iterations=10`, `grid_refinements=3`, `tolerance=1e-4`,
 `uniform_slowdown=True`, `samples_per_segment=4` (`QuinticSpline` outputs raise
 the floor to `8` for constant built-in joint limits, `10` for other constant
-limits when `tolerance >= 5e-4`, and `16` for position-dependent limits,
-higher-degree or custom paths, or `tolerance < 5e-4`).
+limits when `tolerance >= 5e-4`, and `16` for limits that change
+inside grid intervals, higher-degree or custom paths, or `tolerance < 5e-4`).
 
 When strict continuous-output verification and convergence matter more than
 solve speed—for example on sharp path-varying limit ramps or complex smoothed

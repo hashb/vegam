@@ -160,7 +160,7 @@ void expectAccurate(const TorqueCurve& curve, const Arm& arm, const PiecewisePol
   ASSERT_TRUE(curve.ready());
   std::mt19937 rng(7);
   std::uniform_real_distribution<double> unit(0, 1);
-  const Vector lower = curve.lower().head(2), upper = curve.upper().head(2);
+  const Vector lower = curve.lower(0).head(2), upper = curve.upper(0).head(2);
   for (int i = 0; i < 2000; ++i) {
     const Eigen::Index k = std::min<Eigen::Index>(
         static_cast<Eigen::Index>(unit(rng) * (grid.size() - 1)), grid.size() - 2);
@@ -202,7 +202,7 @@ void expectAccurateRate(const TorqueCurve& curve, const Arm& arm, const Piecewis
   ASSERT_TRUE(curve.ready() && curve.hasRate());
   std::mt19937 rng(8);
   std::uniform_real_distribution<double> unit(0, 1), both(-1, 1);
-  const Vector lower = curve.rateLower().head(2), upper = curve.rateUpper().head(2);
+  const Vector lower = curve.rateLower(0).head(2), upper = curve.rateUpper(0).head(2);
   for (int i = 0; i < 2000; ++i) {
     const Eigen::Index k = std::min<Eigen::Index>(
         static_cast<Eigen::Index>(unit(rng) * (grid.size() - 1)), grid.size() - 2);
