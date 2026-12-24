@@ -175,11 +175,9 @@ PathSmoothingOptions default_smoothing() {
 }
 
 RawPlanOptions default_options() { return optionsFrom<RawPlanOptions>(vegam::PlanOptions{}); }
-RawPlanOptions default_plan_options() {
-  return optionsFrom<RawPlanOptions>(vegam::defaultPlanOptions());
-}
-RawPlanOptions conservative_plan_options() {
-  return optionsFrom<RawPlanOptions>(vegam::conservativePlanOptions());
+RawPlanOptions fast_plan_options() { return optionsFrom<RawPlanOptions>(vegam::fastPlanOptions()); }
+RawPlanOptions strict_plan_options() {
+  return optionsFrom<RawPlanOptions>(vegam::strictPlanOptions());
 }
 
 RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> constraints,

@@ -222,7 +222,7 @@ TEST(LimitGuarantees, TighterLimitsNeverShortenMotion) {
       base.push_back(std::make_shared<constraint::JointJerk>(jmax));
       tight.push_back(std::make_shared<constraint::JointJerk>(0.99 * jmax));
     }
-    PlanOptions opts = defaultPlanOptions();
+    PlanOptions opts = fastPlanOptions();
     opts.algorithm = useToppra3 ? PlanOptions::Algorithm::TOPPRA3 : PlanOptions::Algorithm::TOPPRA;
     const PlanResult rBase = plan(path, base, opts);
     ASSERT_TRUE(rBase.ok() && rBase.trajectory) << rBase.data.message;
@@ -255,9 +255,9 @@ TEST(LimitGuarantees, Toppra3NeverFasterThanToppra) {
                                   std::make_shared<constraint::JointAcceleration>(amax)};
     LinearConstraintPtrs lims3 = lims2;
     lims3.push_back(std::make_shared<constraint::JointJerk>(jmax));
-    PlanOptions opts2 = defaultPlanOptions();
+    PlanOptions opts2 = fastPlanOptions();
     opts2.algorithm = PlanOptions::Algorithm::TOPPRA;
-    PlanOptions opts3 = defaultPlanOptions();
+    PlanOptions opts3 = fastPlanOptions();
     opts3.algorithm = PlanOptions::Algorithm::TOPPRA3;
     const PlanResult r2 = plan(path, lims2, opts2);
     ASSERT_TRUE(r2.ok() && r2.trajectory) << r2.data.message;
@@ -291,7 +291,7 @@ TEST(LimitGuarantees, TimeAtPathPositionRoundTrips) {
     LinearConstraintPtrs lims = {std::make_shared<constraint::JointVelocity>(vmax),
                                  std::make_shared<constraint::JointAcceleration>(amax)};
     if (useToppra3) lims.push_back(std::make_shared<constraint::JointJerk>(jmax));
-    PlanOptions opts = defaultPlanOptions();
+    PlanOptions opts = fastPlanOptions();
     opts.algorithm = useToppra3 ? PlanOptions::Algorithm::TOPPRA3 : PlanOptions::Algorithm::TOPPRA;
     const PlanResult r = plan(path, lims, opts);
     ASSERT_TRUE(r.ok() && r.trajectory) << r.data.message;
@@ -335,7 +335,7 @@ TEST(LimitGuarantees, IncrementalEnforcementSkipsUnchangedIntervals) {
   const Vector jmax = Vector::Constant(6, 60.0);
 
   // TOPPRA (ConstAccel) multi-iteration solve skips unchanged clean intervals.
-  PlanOptions opt1 = defaultPlanOptions();
+  PlanOptions opt1 = fastPlanOptions();
   opt1.algorithm = PlanOptions::Algorithm::TOPPRA;
   opt1.intervals = 200;
   opt1.enforcement.grid_refinements = 0;
@@ -363,7 +363,7 @@ TEST(LimitGuarantees, IncrementalEnforcementSkipsUnchangedIntervals) {
 
   // TOPPRA3 (QuinticSpline) multi-iteration solve skips unchanged clean intervals.
   auto acc2 = std::make_shared<CountingAcc>(amax);
-  PlanOptions opt2 = defaultPlanOptions();
+  PlanOptions opt2 = fastPlanOptions();
   opt2.algorithm = PlanOptions::Algorithm::TOPPRA3;
   opt2.enforcement.grid_refinements = 0;
   algorithm::Toppra3Core algo2(path, {std::make_shared<constraint::JointVelocity>(vmax), acc2,
@@ -407,7 +407,7 @@ TEST(LimitGuarantees, IncrementalCheckReevaluatesWhenSubdivisionCountShrinks) {
       std::make_shared<constraint::JointVelocity>(constraint::Limits(vlim).scaled(slowZone)),
       std::make_shared<constraint::JointAcceleration>(constraint::Limits(alim).scaled(slowZone)),
   };
-  PlanOptions opt = defaultPlanOptions();
+  PlanOptions opt = fastPlanOptions();
   opt.cycle_time = 0.001;
   const PlanResult res = plan(path, cs, opt);
   ASSERT_TRUE(res.ok()) << res.data.message;
@@ -433,7 +433,7 @@ TEST(LimitGuarantees, AdaptiveSamplingReducesSamplesWithoutViolations) {
   const Vector vmax = Vector::Constant(6, 1.0);
   const Vector amax = Vector::Constant(6, 5.0);
   auto acc = std::make_shared<CountingAcc>(amax);
-  PlanOptions opt = defaultPlanOptions();
+  PlanOptions opt = fastPlanOptions();
   opt.algorithm = PlanOptions::Algorithm::TOPPRA;
   opt.intervals = 400;
   opt.enforcement.samples_per_segment = 4;
@@ -482,7 +482,7 @@ TEST(LimitGuarantees, AdaptiveSamplingReducesSamplesWithoutViolations) {
   const LinearConstraintPtrs wavyCs{
       std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 1.0)),
       std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0))};
-  PlanOptions optWavy = defaultPlanOptions();
+  PlanOptions optWavy = fastPlanOptions();
   optWavy.intervals = 40;
   const PlanResult wavyRes = plan(wavy, wavyCs, optWavy);
   ASSERT_TRUE(wavyRes.ok());
@@ -497,7 +497,7 @@ TEST(LimitGuarantees, AdaptiveSamplingReducesSamplesWithoutViolations) {
   const LinearConstraintPtrs blendCs{
       std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 2.0)),
       std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0))};
-  PlanOptions optBlend = defaultPlanOptions();
+  PlanOptions optBlend = fastPlanOptions();
   optBlend.intervals = 40;
   const PlanResult blendRes = plan(blended, blendCs, optBlend);
   ASSERT_TRUE(blendRes.ok());
@@ -513,7 +513,7 @@ TEST(LimitGuarantees, AdaptiveSamplingReducesSamplesWithoutViolations) {
   auto slowVel = std::make_shared<constraint::JointVelocity>(
       constraint::Limits(Vector::Constant(1, 1.0)).scaled(zoneScale));
   auto lineAcc = std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 20.0));
-  PlanOptions optCoarse = defaultPlanOptions();
+  PlanOptions optCoarse = fastPlanOptions();
   optCoarse.intervals = 10;
   const PlanResult coarseRes = plan(line, {slowVel, lineAcc}, optCoarse);
   ASSERT_TRUE(coarseRes.ok());
@@ -548,7 +548,7 @@ TEST(LimitGuarantees, AdaptiveSamplingRefinesSignReversalsAndExcludesNonlinearCo
         std::make_shared<constraint::JointVelocity>(Vector::Constant(6, 3.14)),
         std::make_shared<constraint::JointAcceleration>(alim),
     };
-    PlanOptions opt = defaultPlanOptions();
+    PlanOptions opt = fastPlanOptions();
     opt.intervals = 100;
     const PlanResult res = plan(path, cs, opt);
     ASSERT_TRUE(res.ok());
@@ -588,7 +588,7 @@ TEST(LimitGuarantees, AdaptiveSamplingRefinesSignReversalsAndExcludesNonlinearCo
         std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 10.0)),
         tv,
     };
-    PlanOptions opt = defaultPlanOptions();
+    PlanOptions opt = fastPlanOptions();
     opt.intervals = 60;
     opt.enforcement.grid_refinements = 0;
     algorithm::ToppraCore algo(path, cs);

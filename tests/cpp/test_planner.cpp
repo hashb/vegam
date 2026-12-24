@@ -54,7 +54,7 @@ TEST(Planner, SelectsAlgorithmAndReturnsTrajectoryWithDiagnostics) {
   EXPECT_TRUE(jerk.data.limiting_position.has_value() && *jerk.data.limiting_position >= 0 &&
               *jerk.data.limiting_position <= 1);
   EXPECT_TRUE(jerk.data.max_limit_ratio.has_value() && *jerk.data.max_limit_ratio > 0.99 &&
-              *jerk.data.max_limit_ratio <= 1 + defaultPlanOptions().enforcement.tolerance);
+              *jerk.data.max_limit_ratio <= 1 + fastPlanOptions().enforcement.tolerance);
 
   const PlanResult second = plan(path, jointLimits(6, false));
   ASSERT_TRUE(second.ok());
@@ -392,7 +392,7 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   EXPECT_TRUE(raw.toppra3.zero_end_acceleration);
 
   // plan()-specific factory returns the fast-balanced preset.
-  const PlanOptions def = defaultPlanOptions();
+  const PlanOptions def = fastPlanOptions();
   EXPECT_EQ(def.enforcement.max_iterations, 5);
   EXPECT_DOUBLE_EQ(def.enforcement.tolerance, 5e-4);
   EXPECT_EQ(def.enforcement.grid_refinements, 2);
@@ -400,7 +400,7 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   EXPECT_DOUBLE_EQ(def.toppra3.tolerance, 5e-4);
 
   // Fluent with* builders chain on rvalues and do not mutate lvalues.
-  const PlanOptions chained = defaultPlanOptions()
+  const PlanOptions chained = fastPlanOptions()
                                   .withCycleTime(0.004)
                                   .withDuration(2.0)
                                   .withIntervals(80)
@@ -503,7 +503,7 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   // Cycle quantization stays strictly within 1e-6 ticks even past 4500 cycles.
   // 4.514 + 3e-9 s = 4514 + 3e-6 ticks: old 1e-9 * ratio tolerance (4.514e-6) wrongly
   // snapped down to 4.514 s (< target); tightened tolerance rounds up to 4.515 s.
-  PlanOptions cycOpts = defaultPlanOptions();
+  PlanOptions cycOpts = fastPlanOptions();
   cycOpts.cycle_time = 0.001;
   cycOpts.duration = 4.514 + 3.0e-9;
   const PlanResult cycRes = plan(cleanPath, jointLimits(4, true), cycOpts);
@@ -519,15 +519,15 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   EXPECT_NEAR(alignedRes.trajectory->duration() / cycOpts.cycle_time, 4514.0, 1e-6);
 }
 
-TEST(Planner, ConservativePlanOptionsAndNearBreakpointSnap) {
-  // Struct defaults and defaultPlanOptions() remain untouched.
+TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
+  // Struct defaults and fastPlanOptions() remain untouched.
   const PlanOptions raw;
   EXPECT_EQ(raw.enforcement.samples_per_segment, 4);
-  const PlanOptions def = defaultPlanOptions();
+  const PlanOptions def = fastPlanOptions();
   EXPECT_EQ(def.enforcement.samples_per_segment, 4);
 
-  // conservativePlanOptions() returns the higher-budget, denser-verification preset.
-  const PlanOptions cons = conservativePlanOptions();
+  // strictPlanOptions() returns the higher-budget, denser-verification preset.
+  const PlanOptions cons = strictPlanOptions();
   EXPECT_TRUE(cons.enforcement.enabled);
   EXPECT_EQ(cons.enforcement.max_iterations, 15);
   EXPECT_DOUBLE_EQ(cons.enforcement.tolerance, 1e-4);
@@ -538,15 +538,15 @@ TEST(Planner, ConservativePlanOptionsAndNearBreakpointSnap) {
   EXPECT_DOUBLE_EQ(cons.toppra3.tolerance, 1e-4);
   EXPECT_TRUE(cons.toppra3.zero_end_acceleration);
 
-  // Fluent with* builders chain cleanly on conservativePlanOptions().
+  // Fluent with* builders chain cleanly on strictPlanOptions().
   const PlanOptions chained =
-      conservativePlanOptions().withCycleTime(0.004).withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
+      strictPlanOptions().withCycleTime(0.004).withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
   EXPECT_DOUBLE_EQ(chained.cycle_time, 0.004);
   EXPECT_EQ(chained.algorithm, PlanOptions::Algorithm::TOPPRA3);
   EXPECT_EQ(chained.enforcement.samples_per_segment, 32);
   EXPECT_EQ(chained.toppra3.max_iterations, 80);
 
-  // Sharp path-varying slowdown ramp: conservativePlanOptions() catches the cusp
+  // Sharp path-varying slowdown ramp: strictPlanOptions() catches the cusp
   // between gridpoints and stays tightly within limits on dense verification.
   auto scaleFn = [](value_type s) -> value_type {
     if (s <= 0.25) return 1.0;
@@ -570,7 +570,7 @@ TEST(Planner, ConservativePlanOptionsAndNearBreakpointSnap) {
           5,
           constraint::symmetricLimits([=](value_type s) { return (jMax * scaleFn(s)).eval(); }))),
   };
-  const PlanResult varyRes = plan(varyPath, varyLims, conservativePlanOptions());
+  const PlanResult varyRes = plan(varyPath, varyLims, strictPlanOptions());
   ASSERT_TRUE(varyRes.ok()) << varyRes.data.message;
   const Vector ts = Vector::LinSpaced(2001, 0.0, varyRes.trajectory->duration());
   Matrix q(5, ts.size()), qd(5, ts.size()), qdd(5, ts.size()), qddd(5, ts.size());
@@ -601,7 +601,7 @@ TEST(Planner, ConservativePlanOptionsAndNearBreakpointSnap) {
   }
   nearBpGrid[nearest] = std::nextafter(bp, 0.0);
   const PlanResult snapRes =
-      plan(varyPath, jointLimits(5, true), conservativePlanOptions().withGridpoints(nearBpGrid));
+      plan(varyPath, jointLimits(5, true), strictPlanOptions().withGridpoints(nearBpGrid));
   ASSERT_TRUE(snapRes.ok()) << snapRes.data.message;
   bool foundExactBp = false;
   for (Eigen::Index i = 0; i < snapRes.data.gridpoints.size(); ++i) {

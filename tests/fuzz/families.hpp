@@ -110,7 +110,7 @@ inline vegam::PlanResult planTimed(const vegam::GeometricPathPtr& path,
   return res;
 }
 
-inline bool& useConservativeOptions() {
+inline bool& useStrictOptions() {
   static bool v = false;
   return v;
 }
@@ -122,7 +122,7 @@ inline bool& skipNarrowDrops() {
 inline vegam::PlanOptions makeOpts(const std::string& algo, int intervals = 0,
                                    double duration = 0.0, double cycle_time = 0.0) {
   vegam::PlanOptions opts =
-      useConservativeOptions() ? vegam::conservativePlanOptions() : vegam::defaultPlanOptions();
+      useStrictOptions() ? vegam::strictPlanOptions() : vegam::fastPlanOptions();
   if (algo == "toppra")
     opts.algorithm = vegam::PlanOptions::Algorithm::TOPPRA;
   else if (algo == "toppra3")
@@ -1838,7 +1838,7 @@ inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData*
                      vegam::Vector::Constant(dof, 5.0))});
     } else if (mode == 7) {
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
-      vegam::PlanOptions opts = vegam::defaultPlanOptions();
+      vegam::PlanOptions opts = vegam::fastPlanOptions();
       opts.gridpoints = (vegam::Vector(4) << 0.0, 0.5, 0.4, 1.0).finished();
       res = vegam::plan(
           path,
@@ -1847,7 +1847,7 @@ inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData*
           opts);
     } else if (mode == 8) {
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
-      vegam::PlanOptions opts = vegam::defaultPlanOptions();
+      vegam::PlanOptions opts = vegam::fastPlanOptions();
       opts.duration = -0.5;
       res = vegam::plan(
           path,
@@ -1856,7 +1856,7 @@ inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData*
           opts);
     } else {
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
-      vegam::PlanOptions opts = vegam::defaultPlanOptions();
+      vegam::PlanOptions opts = vegam::fastPlanOptions();
       opts.cycle_time = -0.004;
       res = vegam::plan(
           path,

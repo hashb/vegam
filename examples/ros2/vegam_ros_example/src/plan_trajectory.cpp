@@ -48,7 +48,7 @@ trajectory_msgs::msg::JointTrajectory planJointTrajectory(
   };
 
   // The last sample lands on the end of the motion.
-  const vegam::PlanOptions options = vegam::defaultPlanOptions().withCycleTime(sample_period);
+  const vegam::PlanOptions options = vegam::fastPlanOptions().withCycleTime(sample_period);
   const vegam::PlanResult result = vegam::plan(path, constraints, options);
   if (!result.ok()) throw std::runtime_error("vegam could not plan: " + result.data.message);
 

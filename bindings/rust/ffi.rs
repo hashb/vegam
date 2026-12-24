@@ -218,8 +218,8 @@ pub mod ffi {
         ) -> Result<SharedPtr<LinearConstraint>>;
         fn constraint_order(constraint: &LinearConstraint) -> i32;
         fn default_options() -> RawPlanOptions;
-        fn default_plan_options() -> RawPlanOptions;
-        fn conservative_plan_options() -> RawPlanOptions;
+        fn fast_plan_options() -> RawPlanOptions;
+        fn strict_plan_options() -> RawPlanOptions;
         fn solve(
             path: &SharedPtr<GeometricPath>,
             constraints: &[Constraint],

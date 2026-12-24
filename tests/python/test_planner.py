@@ -40,8 +40,8 @@ def test_plan_returns_trajectory_and_diagnostics():
     assert data.failure_position is None
     assert data.minimum_duration == pytest.approx(result.trajectory.duration, rel=1e-12)
     assert data.compute_time > 0
-    # plan() matches TOPPRA3 with default_plan_options(), and explicit PlanOptions() matches struct defaults.
-    traj = algo.TOPPRA3(path, joint_limits(6), ta.default_plan_options()).compute_trajectory()
+    # plan() matches TOPPRA3 with fast_plan_options(), and explicit PlanOptions() matches struct defaults.
+    traj = algo.TOPPRA3(path, joint_limits(6), ta.fast_plan_options()).compute_trajectory()
     assert traj is not None
     assert result.trajectory.duration == pytest.approx(traj.duration, rel=1e-12)
     raw_plan = ta.plan(path, joint_limits(6), options=ta.PlanOptions())
@@ -449,7 +449,7 @@ def test_paths_and_trajectories_round_trip(method):
         np.testing.assert_allclose(clone.eval_derivatives(times), trajectory.eval_derivatives(times))
 
 
-def test_default_plan_options_and_recovery():
+def test_fast_plan_options_and_recovery():
     # Struct defaults remain unchanged.
     raw = ta.PlanOptions()
     assert raw.enforcement.max_iterations == 10
@@ -458,18 +458,18 @@ def test_default_plan_options_and_recovery():
     assert raw.toppra3.max_iterations == 50
     assert raw.toppra3.tolerance == pytest.approx(1e-4)
 
-    # default_plan_options() returns a fresh fast-balanced copy each call.
-    p = ta.default_plan_options()
+    # fast_plan_options() returns a fresh fast-balanced copy each call.
+    p = ta.fast_plan_options()
     assert p.enforcement.max_iterations == 5
     assert p.enforcement.tolerance == pytest.approx(5e-4)
     assert p.enforcement.grid_refinements == 2
     assert p.toppra3.max_iterations == 30
     assert p.toppra3.tolerance == pytest.approx(5e-4)
     p.enforcement.max_iterations = 99
-    assert ta.default_plan_options().enforcement.max_iterations == 5
+    assert ta.fast_plan_options().enforcement.max_iterations == 5
 
-    # default_plan_options accepts keyword overrides while keeping preset defaults.
-    custom = ta.default_plan_options(
+    # fast_plan_options accepts keyword overrides while keeping preset defaults.
+    custom = ta.fast_plan_options(
         cycle_time=0.004,
         intervals=80,
         algorithm="toppra3",
@@ -484,7 +484,7 @@ def test_default_plan_options_and_recovery():
     assert custom.enforcement.max_iterations == 5
     assert custom.toppra3.max_iterations == 30
     with pytest.raises(ValueError, match="gridpoints or intervals"):
-        ta.default_plan_options(gridpoints=[0.0, 1.0], intervals=10)
+        ta.fast_plan_options(gridpoints=[0.0, 1.0], intervals=10)
 
     # Exact 4-waypoint BlendedPath with a 4.43e-9 rad near-duplicate final segment recovers cleanly.
     waypoints = np.array(
@@ -535,13 +535,13 @@ def test_default_plan_options_and_recovery():
     assert np.max(np.abs(qdd) / (amax * sc)) <= 1.005
 
 
-def test_conservative_plan_options():
-    # Struct defaults and default_plan_options() keep samples_per_segment=4.
+def test_strict_plan_options():
+    # Struct defaults and fast_plan_options() keep samples_per_segment=4.
     assert ta.PlanOptions().enforcement.samples_per_segment == 4
-    assert ta.default_plan_options().enforcement.samples_per_segment == 4
+    assert ta.fast_plan_options().enforcement.samples_per_segment == 4
 
-    # conservative_plan_options() returns a fresh copy with higher budgets and denser verification.
-    c = ta.conservative_plan_options()
+    # strict_plan_options() returns a fresh copy with higher budgets and denser verification.
+    c = ta.strict_plan_options()
     assert c.enforcement.enabled is True
     assert c.enforcement.max_iterations == 15
     assert c.enforcement.tolerance == pytest.approx(1e-4)
@@ -552,10 +552,10 @@ def test_conservative_plan_options():
     assert c.toppra3.tolerance == pytest.approx(1e-4)
     assert c.toppra3.zero_end_acceleration is True
     c.enforcement.samples_per_segment = 128
-    assert ta.conservative_plan_options().enforcement.samples_per_segment == 32
+    assert ta.strict_plan_options().enforcement.samples_per_segment == 32
 
-    # Keyword overrides match default_plan_options semantics.
-    custom = ta.conservative_plan_options(
+    # Keyword overrides match fast_plan_options semantics.
+    custom = ta.strict_plan_options(
         cycle_time=0.004,
         intervals=80,
         algorithm="toppra3",
@@ -571,16 +571,16 @@ def test_conservative_plan_options():
     assert custom.enforcement.samples_per_segment == 32
     assert custom.toppra3.max_iterations == 80
     with pytest.raises(ValueError, match="gridpoints or intervals"):
-        ta.conservative_plan_options(gridpoints=[0.0, 1.0], intervals=10)
+        ta.strict_plan_options(gridpoints=[0.0, 1.0], intervals=10)
 
     # Validation rejects non-positive samples_per_segment.
     path = random_path(dof=3, n=4, seed=7)
     bad = ta.plan(path, joint_limits(3, True), enforcement=ta.LimitEnforcementOptions(samples_per_segment=0))
     assert bad.status == ta.ReturnCode.ERR_INVALID_INPUT
 
-    # Planning with conservative_plan_options() succeeds cleanly.
-    res = ta.plan(path, joint_limits(3, True), options=ta.conservative_plan_options())
+    # Planning with strict_plan_options() succeeds cleanly.
+    res = ta.plan(path, joint_limits(3, True), options=ta.strict_plan_options())
     assert res.ok, res.data.message
     assert res.data.limits_satisfied
     assert res.data.max_limit_ratio is not None
-    assert res.data.max_limit_ratio <= 1.0 + ta.conservative_plan_options().enforcement.tolerance
+    assert res.data.max_limit_ratio <= 1.0 + ta.strict_plan_options().enforcement.tolerance

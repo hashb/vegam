@@ -59,7 +59,7 @@ void applyPositionDependentGrid(const GeometricPathPtr& path, PlanOptions& optio
 
 }  // namespace
 
-PlanOptions defaultPlanOptions() {
+PlanOptions fastPlanOptions() {
   PlanOptions options;
   options.enforcement.max_iterations = 5;
   options.enforcement.tolerance = 5e-4;
@@ -69,7 +69,7 @@ PlanOptions defaultPlanOptions() {
   return options;
 }
 
-PlanOptions conservativePlanOptions() {
+PlanOptions strictPlanOptions() {
   PlanOptions options;
   options.enforcement.max_iterations = 15;
   options.enforcement.tolerance = 1e-4;

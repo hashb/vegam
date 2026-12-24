@@ -28,7 +28,7 @@ def check_motion(path, velocity, acceleration, jerk=None, **options):
         np.testing.assert_allclose(traj(ends, 2), 0, atol=1e-7)
     times = np.linspace(*ends, 10001)
     assert np.isfinite(traj(times)).all()
-    scale = 1.0 + vg.default_plan_options().enforcement.tolerance + 1e-4
+    scale = 1.0 + vg.fast_plan_options().enforcement.tolerance + 1e-4
     for order, limit in enumerate((velocity, acceleration, jerk), 1):
         if limit is not None:
             values = traj(times, order)

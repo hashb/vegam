@@ -36,8 +36,8 @@ ConstraintPtr varying_joint_limit(Kind kind, int dof, rust::Box<LimitFn> callbac
 ConstraintPtr model_limit(Kind kind, Values limits, rust::Box<Callback> callback);
 int constraint_order(const LinearConstraint& constraint);
 RawPlanOptions default_options();
-RawPlanOptions default_plan_options();
-RawPlanOptions conservative_plan_options();
+RawPlanOptions fast_plan_options();
+RawPlanOptions strict_plan_options();
 RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> constraints,
                 const RawPlanOptions& options);
 

@@ -20,14 +20,14 @@ struct PlanResult {
   bool ok() const { return data.status == ReturnCode::OK; }
 };
 
-/// Return the plan()-specific default options (balanced leaning toward performance).
+/// Return the plan()-specific fast options (balanced leaning toward performance).
 /// Struct defaults in PlanOptions, LimitEnforcementOptions, and algorithm::TOPPRA3Options
 /// remain unchanged for direct TOPPRA and TOPPRA3 construction.
-[[nodiscard]] PlanOptions defaultPlanOptions();
+[[nodiscard]] PlanOptions fastPlanOptions();
 
-/// Return conservative planning options prioritizing strict continuous-output limit
+/// Return strict planning options prioritizing tightest continuous-output limit
 /// adherence and solver convergence over solve speed.
-[[nodiscard]] PlanOptions conservativePlanOptions();
+[[nodiscard]] PlanOptions strictPlanOptions();
 
 /// Plan a rest-to-rest trajectory without throwing (invalid inputs yield
 /// ERR_INVALID_INPUT; callback exceptions yield ERR_UNKNOWN). The solver is TOPPRA or
@@ -36,7 +36,7 @@ struct PlanResult {
 /// proposal floor to a minimum-interval target of 100 (even if PlanOptions() is passed
 /// explicitly). Thread-safe if caller callbacks are thread-safe.
 PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
-                const PlanOptions& options = defaultPlanOptions());
+                const PlanOptions& options = fastPlanOptions());
 
 }  // namespace vegam
 

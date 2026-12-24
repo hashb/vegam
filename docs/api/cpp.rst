@@ -15,9 +15,9 @@ Planning in one call
 
 .. doxygenfunction:: vegam::plan
 
-.. doxygenfunction:: vegam::defaultPlanOptions
+.. doxygenfunction:: vegam::fastPlanOptions
 
-.. doxygenfunction:: vegam::conservativePlanOptions
+.. doxygenfunction:: vegam::strictPlanOptions
 
 .. doxygenstruct:: vegam::PlanOptions
    :members:
