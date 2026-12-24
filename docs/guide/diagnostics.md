@@ -111,11 +111,11 @@ if traj is None:
 In C++20, `PlanOptions` and its nested option structs are aggregates, so you
 can use designated initializers to specify only the fields you change (in
 declaration order). Note that aggregate initialization starts from the struct
-defaults, whereas `defaultPlanOptions()` returns `plan()`'s preset:
+defaults, whereas `fastPlanOptions()` returns `plan()`'s preset:
 
 ```cpp
 PlanResult result = plan(path, limits, {.cycle_time = 0.004});
-PlanResult presetResult = plan(path, limits, defaultPlanOptions().withCycleTime(0.004));
+PlanResult presetResult = plan(path, limits, fastPlanOptions().withCycleTime(0.004));
 algorithm::TOPPRA3 solver(path, limits, {.intervals = 100, .enforcement = {.tolerance = 1e-3}});
 ```
 
@@ -153,7 +153,7 @@ this call reports).
 
 ## Tuning limit enforcement
 
-`plan()` uses `defaultPlanOptions()` (`max_iterations=5`,
+`plan()` uses `fastPlanOptions()` (`max_iterations=5`,
 `grid_refinements=2`, `tolerance=5e-4`, `uniform_slowdown=True`,
 `samples_per_segment=4`), while the `LimitEnforcementOptions` struct default
 (used by direct `TOPPRA`/`TOPPRA3` construction and explicit `PlanOptions()`)
@@ -163,13 +163,13 @@ outputs always use at least `16`).
 
 When strict continuous-output verification and convergence matter more than
 solve speed—for example on sharp path-varying limit ramps or complex smoothed
-paths—use `conservativePlanOptions()` in C++ (`vegam.conservative_plan_options()`
-in Python, `PlanOptions::conservative()` in Rust), which sets
+paths—use `strictPlanOptions()` in C++ (`vegam.strict_plan_options()`
+in Python, `PlanOptions::strict()` in Rust), which sets
 `enforcement(max_iterations=15, tolerance=1e-4, grid_refinements=5,
 samples_per_segment=32)` and `toppra3(max_iterations=80, tolerance=1e-4)`:
 
 ```python
-result = vegam.plan(path, limits, options=vegam.conservative_plan_options())
+result = vegam.plan(path, limits, options=vegam.strict_plan_options())
 ```
 
 ```python
@@ -202,8 +202,8 @@ works internally.
 {py:class}`~vegam.TOPPRA3Options` configures the third-order SLP solver:
 
 - **`max_iterations`** (`30` in `plan()`, struct default `50`, `80` in
-  `conservativePlanOptions()`) and **`tolerance`** (`5e-4` in `plan()`, struct
-  default `1e-4`, `1e-4` in `conservativePlanOptions()`): SLP iteration budget
+  `strictPlanOptions()`) and **`tolerance`** (`5e-4` in `plan()`, struct
+  default `1e-4`, `1e-4` in `strictPlanOptions()`): SLP iteration budget
   and relative objective convergence threshold.
 - **`zero_end_acceleration`** (default `True`): fixes path acceleration
   $a_0 = a_N = 0$ at rest endpoints, except where $\|q'\| \approx 0$ (where

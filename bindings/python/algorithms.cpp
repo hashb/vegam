@@ -375,10 +375,10 @@ void bindSolversAndPlanner(nb::module_& m) {
         return os.str();
       });
 
-  m.def("default_plan_options", &defaultPlanOptions,
-        "Return a fresh PlanOptions populated with vegam.plan()'s default settings.");
-  m.def("conservative_plan_options", &conservativePlanOptions,
-        "Return a fresh PlanOptions populated with conservative verification and solver settings.");
+  m.def("fast_plan_options", &fastPlanOptions,
+        "Return a fresh PlanOptions populated with vegam.plan()'s fast settings.");
+  m.def("strict_plan_options", &strictPlanOptions,
+        "Return a fresh PlanOptions populated with strict verification and solver settings.");
   m.def("_plan_with_cause",
         [](const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
            const PlanOptions& options) {

@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   fuzz-100k:
-    name: Fuzz 100,000 cases (conservative preset)
+    name: Fuzz 100,000 cases (strict preset)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:

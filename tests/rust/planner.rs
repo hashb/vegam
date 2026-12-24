@@ -436,7 +436,7 @@ fn enforcement_remedies_refine_and_slow_down() {
 }
 
 #[test]
-fn plan_options_for_plan_differs_from_struct_defaults() {
+fn plan_options_fast_differs_from_struct_defaults() {
     let raw = PlanOptions::default();
     assert_eq!(raw.enforcement.max_iterations, 10);
     close(raw.enforcement.tolerance, 1e-4);
@@ -445,7 +445,7 @@ fn plan_options_for_plan_differs_from_struct_defaults() {
     assert_eq!(raw.toppra3.max_iterations, 50);
     close(raw.toppra3.tolerance, 1e-4);
 
-    let preset = PlanOptions::for_plan();
+    let preset = PlanOptions::fast();
     assert_eq!(preset.enforcement.max_iterations, 5);
     close(preset.enforcement.tolerance, 5e-4);
     assert_eq!(preset.enforcement.grid_refinements, 2);
@@ -453,15 +453,15 @@ fn plan_options_for_plan_differs_from_struct_defaults() {
     assert_eq!(preset.toppra3.max_iterations, 30);
     close(preset.toppra3.tolerance, 5e-4);
 
-    let conservative = PlanOptions::conservative();
-    assert_eq!(conservative.enforcement.max_iterations, 15);
-    close(conservative.enforcement.tolerance, 1e-4);
-    assert_eq!(conservative.enforcement.grid_refinements, 5);
-    assert_eq!(conservative.enforcement.samples_per_segment, 32);
-    assert!(conservative.enforcement.uniform_slowdown);
-    assert_eq!(conservative.toppra3.max_iterations, 80);
-    close(conservative.toppra3.tolerance, 1e-4);
-    assert!(conservative.toppra3.zero_end_acceleration);
+    let strict = PlanOptions::strict();
+    assert_eq!(strict.enforcement.max_iterations, 15);
+    close(strict.enforcement.tolerance, 1e-4);
+    assert_eq!(strict.enforcement.grid_refinements, 5);
+    assert_eq!(strict.enforcement.samples_per_segment, 32);
+    assert!(strict.enforcement.uniform_slowdown);
+    assert_eq!(strict.toppra3.max_iterations, 80);
+    close(strict.toppra3.tolerance, 1e-4);
+    assert!(strict.toppra3.zero_end_acceleration);
 
     let result = plan(&line(), &limits()).unwrap();
     assert!(result.data.limits_satisfied);
@@ -471,11 +471,11 @@ fn plan_options_for_plan_differs_from_struct_defaults() {
     assert!(explicit.data.limits_satisfied);
     close(explicit.trajectory.duration(), 1.0);
 
-    let conservative_result = plan_with(&line(), &limits(), &conservative).unwrap();
-    assert!(conservative_result.data.limits_satisfied);
-    close(conservative_result.trajectory.duration(), 1.0);
+    let strict_result = plan_with(&line(), &limits(), &strict).unwrap();
+    assert!(strict_result.data.limits_satisfied);
+    close(strict_result.trajectory.duration(), 1.0);
 
-    let chained = PlanOptions::for_plan()
+    let chained = PlanOptions::fast()
         .with_cycle_time(0.004)
         .with_intervals(80)
         .with_duration(2.0)
@@ -489,12 +489,12 @@ fn plan_options_for_plan_differs_from_struct_defaults() {
     assert_eq!(chained.enforcement.max_iterations, 5);
     assert_eq!(chained.toppra3.max_iterations, 30);
 
-    let conservative_chained = PlanOptions::conservative().with_cycle_time(0.004);
-    close(conservative_chained.cycle_time, 0.004);
-    assert_eq!(conservative_chained.enforcement.samples_per_segment, 32);
-    assert_eq!(conservative_chained.toppra3.max_iterations, 80);
+    let strict_chained = PlanOptions::strict().with_cycle_time(0.004);
+    close(strict_chained.cycle_time, 0.004);
+    assert_eq!(strict_chained.enforcement.samples_per_segment, 32);
+    assert_eq!(strict_chained.toppra3.max_iterations, 80);
 
-    let built = PlanOptions::for_plan()
+    let built = PlanOptions::fast()
         .with_gridpoints(vec![0.0, 0.5, 1.0])
         .with_enforcement(LimitEnforcementOptions::default())
         .with_toppra3(vegam::Toppra3Options::default());

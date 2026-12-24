@@ -24,7 +24,7 @@ slowdown):
    `samples_per_segment` base samples per grid interval (`4` by default for
    `ConstAccel` on cubic `PiecewisePolyPath`, at least `16` for `QuinticSpline`,
    higher-degree or custom paths, and tolerances below `5e-4`, and `32` in
-   `conservativePlanOptions()`), one-sided samples on both sides of interior
+   `strictPlanOptions()`), one-sided samples on both sides of interior
    gridpoints, samples near polynomial breakpoints, and predicted parabolic
    peaks across consecutive samples. Physical checks evaluate joint/tool
    quantities on the output trajectory; custom constraints without

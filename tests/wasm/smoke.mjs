@@ -36,7 +36,7 @@ const ones = (v) => new Array(dof).fill(v);
   assert.ok(max(s.qdd) <= 5 * 1.001, `acceleration ${max(s.qdd)}`);
   assert.ok(max(s.qddd) <= 30 * 1.01, `jerk ${max(s.qddd)}`);
   console.log(`joint limits: ${r.duration.toFixed(3)} s, ${n} samples, ${(r.computeTime * 1e3).toFixed(1)} ms`);
-  const rc = vegam.plan(path, c, { conservative: true });
+  const rc = vegam.plan(path, c, { strict: true });
   assert.ok(rc.ok, `${rc.status}: ${rc.message}`);
   rc.trajectory.delete();
   path.delete(); c.delete(); r.trajectory.delete();

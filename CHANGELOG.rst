@@ -2,6 +2,15 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* **Breaking:** Rename ``plan()`` presets from ``default`` / ``conservative``
+  to ``fast`` / ``strict``: ``fastPlanOptions()`` / ``strictPlanOptions()``
+  (C++), ``fast_plan_options()`` / ``strict_plan_options()`` (Python),
+  ``PlanOptions::fast()`` / ``strict()`` (Rust), ``strict: true`` (WASM), and
+  ``--fast`` / ``--strict`` (fuzz CLI); struct defaults are unchanged.
+
 0.0.5 (2026-12-23)
 ------------------
 

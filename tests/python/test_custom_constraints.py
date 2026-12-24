@@ -131,7 +131,7 @@ def test_third_order_matches_joint_jerk():
     traj = result.trajectory
     _, _, _, qddd = traj.eval_derivatives(np.linspace(0, traj.duration, 20001))
     assert np.max(np.abs(qddd) / JLIM) <= 1 + 1e-3
-    opts = vegam.default_plan_options()
+    opts = vegam.fast_plan_options()
     opts.intervals = 60
     via_class = algorithm.TOPPRA3(path, builtin_second_order() + [Jerk(JLIM)], opts).compute_trajectory()
     assert via_class is not None

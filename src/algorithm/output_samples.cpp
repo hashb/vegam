@@ -536,9 +536,9 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   // Use coarse-to-fine adaptive sampling only on ConstAccel over cubic (degree <= 3)
   // PiecewisePolyPath with constant joint velocity/acceleration limits, default density, and no
   // static/rest-excluding terms.
-  const bool conservativeMode = options.samples_per_segment > 4 || options.tolerance < 5e-4;
+  const bool strictMode = options.samples_per_segment > 4 || options.tolerance < 5e-4;
   const int coarseDivisions =
-      (allowAdaptive && !conservativeMode && !anyPositionDependent && cubicPolyPath &&
+      (allowAdaptive && !strictMode && !anyPositionDependent && cubicPolyPath &&
        allJointKinematics && kind == ParamKind::ConstAccel && N >= 40)
           ? 2
           : 0;

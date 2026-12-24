@@ -13,7 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
 
     // Deliberately request an infeasible move to find the minimum duration.
-    let mut options = PlanOptions::for_plan().with_duration(0.1);
+    let mut options = PlanOptions::fast().with_duration(0.1);
     match plan_with(&path, &limits, &options) {
         Err(err) if err.status == ReturnCode::TargetDuration => {
             println!("{err}");

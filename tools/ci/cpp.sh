@@ -76,7 +76,7 @@ cmd_asan() {
 cmd_fuzz() {
   local total=${FUZZ_TOTAL:-6000} seed=${FUZZ_SEED:-777000000}
   local threads=${FUZZ_THREADS:-4} out=${FUZZ_OUT:-build-fuzz/out}
-  local preset=${FUZZ_PRESET:---conservative}
+  local preset=${FUZZ_PRESET:---strict}
   run cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DVEGAM_BUILD_EXAMPLES=OFF -DVEGAM_WARNINGS_AS_ERRORS=ON
   run cmake --build build-fuzz --target vegam_fuzz_1m
@@ -91,7 +91,7 @@ cmd_asan_fuzz() {
   sanitizer_build build-asan-fuzz "-fsanitize=address,undefined -fno-sanitize-recover=undefined" vegam_fuzz_1m
   run build-asan-fuzz/tests/fuzz/vegam_fuzz_1m \
     --total "$total" --seed "$seed" --threads "$threads" \
-    --conservative --skip-narrow-drops --output-dir "$out"
+    --strict --skip-narrow-drops --output-dir "$out"
 }
 
 cmd_libfuzzer() {

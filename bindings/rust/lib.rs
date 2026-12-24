@@ -159,7 +159,7 @@ impl From<ffi::ReturnCode> for ReturnCode {
     }
 }
 
-/// Rest-to-rest planning settings. [`plan`] uses [`PlanOptions::for_plan`]; pass
+/// Rest-to-rest planning settings. [`plan`] uses [`PlanOptions::fast`]; pass
 /// custom options with [`plan_with`]. `PlanOptions::default()` reads the unchanged
 /// C++ struct defaults.
 #[derive(Clone, Debug, PartialEq)]
@@ -180,18 +180,18 @@ pub struct PlanOptions {
 }
 
 impl PlanOptions {
-    /// Return the `plan()`-specific defaults (balanced leaning toward performance).
+    /// Return the `plan()`-specific fast options (balanced leaning toward performance).
     /// Struct defaults from `PlanOptions::default()` remain unchanged.
     #[must_use]
-    pub fn for_plan() -> Self {
-        ffi::default_plan_options().into()
+    pub fn fast() -> Self {
+        ffi::fast_plan_options().into()
     }
 
-    /// Return conservative planning options prioritizing strict continuous-output
+    /// Return strict planning options prioritizing strict continuous-output
     /// limit adherence and solver convergence over solve speed.
     #[must_use]
-    pub fn conservative() -> Self {
-        ffi::conservative_plan_options().into()
+    pub fn strict() -> Self {
+        ffi::strict_plan_options().into()
     }
 
     #[must_use]
@@ -524,10 +524,10 @@ impl fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-/// Plan a rest-to-rest move using [`PlanOptions::for_plan`] defaults.
+/// Plan a rest-to-rest move using [`PlanOptions::fast`] defaults.
 /// Use [`plan_with`] to pass custom [`PlanOptions`].
 pub fn plan(path: &Path, constraints: &[Constraint]) -> Result<Plan, PlanError> {
-    plan_with(path, constraints, &PlanOptions::for_plan())
+    plan_with(path, constraints, &PlanOptions::fast())
 }
 
 /// Plan a rest-to-rest move with explicit [`PlanOptions`]. Solver failures retain

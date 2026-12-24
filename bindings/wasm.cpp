@@ -504,7 +504,7 @@ std::string statusName(ReturnCode c) { return toString(c); }
 //   duration: target duration (0 = time-optimal)
 //   cycleTime: controller period to round the duration up to
 //   enforcement: false disables the limit checks of the output
-//   conservative: true starts from conservativePlanOptions() instead of defaultPlanOptions()
+//   strict: true starts from strictPlanOptions() instead of fastPlanOptions()
 // Returns { ok, status, message, duration, computeTime, trajectory | null,
 //           limitingConstraint, maxLimitRatio, timeScaling }. The trajectory is the best
 // attempt on ERR_LIMITS_NOT_SATISFIED and ERR_TARGET_DURATION: check ok first.
@@ -513,9 +513,8 @@ em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::v
     return !options.isUndefined() && !options.isNull() && !options[k].isUndefined() &&
            !options[k].isNull();
   };
-  PlanOptions opt = (has("conservative") && options["conservative"].as<bool>())
-                        ? conservativePlanOptions()
-                        : defaultPlanOptions();
+  PlanOptions opt =
+      (has("strict") && options["strict"].as<bool>()) ? strictPlanOptions() : fastPlanOptions();
   if (has("algorithm")) {
     const std::string a = options["algorithm"].as<std::string>();
     if (a == "toppra")

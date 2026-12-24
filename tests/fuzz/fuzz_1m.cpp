@@ -270,8 +270,7 @@ void writeSpecimenJson(std::ostream& os, const SpecimenData& s) {
   os << ",\"cycle_time\":";
   writeNum(os, s.cycle_time, param_prec);
   if (!s.output_type.empty()) os << ",\"output\":\"" << jsonEscape(s.output_type) << "\"";
-  os << ",\"enforcement\":true,\"conservative\":" << (useConservativeOptions() ? "true" : "false")
-     << '}';
+  os << ",\"enforcement\":true,\"strict\":" << (useStrictOptions() ? "true" : "false") << '}';
   if (s.has_sym_v) {
     os << ",\"vmax\":";
     writeDoubleArr(os, s.vmax, param_prec);
@@ -504,15 +503,15 @@ int main(int argc, char** argv) {
       fam_filter = argv[++i];
     else if (arg == "--case" && i + 1 < argc)
       single_case = argv[++i];
-    else if (arg == "--conservative")
-      useConservativeOptions() = true;
-    else if (arg == "--default-options")
-      useConservativeOptions() = false;
+    else if (arg == "--strict")
+      useStrictOptions() = true;
+    else if (arg == "--fast")
+      useStrictOptions() = false;
     else if (arg == "--skip-narrow-drops")
       skipNarrowDrops() = true;
     else if (arg == "--help") {
       std::cout << "Usage: vegam_fuzz_1m [--total N] [--seed S] [--threads T] [--output-dir DIR] "
-                   "[--families csv] [--case family:seed] [--conservative|--default-options] "
+                   "[--families csv] [--case family:seed] [--strict|--fast] "
                    "[--skip-narrow-drops]\n";
       return 0;
     } else {
@@ -947,12 +946,11 @@ int main(int argc, char** argv) {
     std::ofstream out(fs::path(out_dir) / "raw_summary.json");
     out << "{\n\"meta\":{" << "\"vegam_version\":\"" VEGAM_VERSION "\""
         << ",\"engine\":\"C++17 native\"" << ",\"preset\":\""
-        << (useConservativeOptions() ? "conservative" : "default") << "\""
-        << ",\"timestamp_utc\":\"" << ts_utc << "\"" << ",\"platform\":\""
-        << jsonEscape(platform_str) << "\"" << ",\"python_version\":\"C++17\""
-        << ",\"workers\":" << num_threads << ",\"base_seed\":" << base_seed
-        << ",\"total_cases\":" << tasks.size() << ",\"total_families\":" << selected.size()
-        << ",\"elapsed_s\":";
+        << (useStrictOptions() ? "strict" : "fast") << "\"" << ",\"timestamp_utc\":\"" << ts_utc
+        << "\"" << ",\"platform\":\"" << jsonEscape(platform_str) << "\""
+        << ",\"python_version\":\"C++17\"" << ",\"workers\":" << num_threads
+        << ",\"base_seed\":" << base_seed << ",\"total_cases\":" << tasks.size()
+        << ",\"total_families\":" << selected.size() << ",\"elapsed_s\":";
     writeNum(out, elapsed, 4);
     out << ",\"cases_per_sec\":";
     writeNum(out, tasks.size() / std::max(elapsed, 1e-6), 5);

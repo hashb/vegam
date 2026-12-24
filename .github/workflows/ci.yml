@@ -242,7 +242,7 @@ jobs:
         run: tools/ci/cpp.sh asan
 
   fuzz:
-    name: Fuzz (6,000 cases, conservative + default)
+    name: Fuzz (6,000 cases, strict + fast)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -256,10 +256,10 @@ jobs:
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
         with:
           disable_annotations: "true"
-      - name: Build and run PR fuzz suite (conservative preset)
-        run: FUZZ_PRESET=--conservative FUZZ_OUT=build-fuzz/out-conservative tools/ci/cpp.sh fuzz
-      - name: Run PR fuzz suite (default preset)
-        run: FUZZ_PRESET=--default-options FUZZ_OUT=build-fuzz/out-default tools/ci/cpp.sh fuzz
+      - name: Build and run PR fuzz suite (strict preset)
+        run: FUZZ_PRESET=--strict FUZZ_OUT=build-fuzz/out-strict tools/ci/cpp.sh fuzz
+      - name: Run PR fuzz suite (fast preset)
+        run: FUZZ_PRESET=--fast FUZZ_OUT=build-fuzz/out-fast tools/ci/cpp.sh fuzz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: failure()
         with:

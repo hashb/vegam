@@ -55,7 +55,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Constraint::joint_acceleration(&[5.0; 2])?,
         Constraint::joint_jerk(&[30.0; 2])?,
     ];
-    let options = PlanOptions::for_plan().with_cycle_time(0.004);
+    let options = PlanOptions::fast().with_cycle_time(0.004);
     let result = plan_with(&path, &limits, &options)?;
     let traj = result.trajectory;
     println!("Duration {:.3} s", traj.duration());
@@ -78,8 +78,8 @@ time at `s`.
 
 `Algorithm::Auto` selects `TOPPRA3` for jerk or torque-rate limits and
 `TOPPRA` otherwise. Use `plan(&path, &limits)` for the faster `plan()`-specific
-defaults (`PlanOptions::for_plan()`), or `plan_with(&path, &limits, &options)` to
-pass explicit options (`PlanOptions::conservative()` for stricter verification
+defaults (`PlanOptions::fast()`), or `plan_with(&path, &limits, &options)` to
+pass explicit options (`PlanOptions::strict()` for stricter verification
 and higher solver budgets, or `PlanOptions::default()` for the unchanged C++
 struct defaults). Set `duration` to request a longer move or `cycle_time` to
 round up the duration to controller ticks. The returned trajectory owns its path

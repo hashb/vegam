@@ -200,7 +200,7 @@ int main() {
       std::make_shared<constraint::JointJerk>(Vector::Constant(dof, 30.0)),
   };
 
-  PlanOptions options = defaultPlanOptions().withCycleTime(0.004);
+  PlanOptions options = fastPlanOptions().withCycleTime(0.004);
 
   PlanResult result = plan(path, limits, options);
   if (!result.ok()) {
