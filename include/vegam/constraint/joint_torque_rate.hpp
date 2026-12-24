@@ -34,6 +34,9 @@ class JointTorqueRate : public ThirdOrderComponentwiseConstraint {
   /// d(tau)/dt at (q, qd, qdd, qddd).
   Vector torqueRate(const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) const;
 
+  /// The function that finite differences are taken of (empty with an `InverseDynamicsDot`).
+  const InverseDynamics& inverseDynamics() const { return m_invDyn; }
+
   std::ostream& print(std::ostream& os) const override;
 
  protected:

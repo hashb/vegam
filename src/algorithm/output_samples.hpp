@@ -99,6 +99,8 @@ class OutputSamples {
   // The same for each joint of the torque curve, into the columns of `ratios`.
   void evaluateTorqueCurve(const Vector& gridpoints, std::size_t first, std::size_t count,
                            Matrix& ratios) const;
+  void evaluateTorqueRateCurve(const Vector& gridpoints, std::size_t first, std::size_t count,
+                               Matrix& ratios) const;
 
   Matrix m_chunkQ, m_chunkQd, m_chunkQdd, m_chunkQddd;
   Eigen::Index m_count = 0;

@@ -5,6 +5,7 @@
 
 #include "algorithm/toppra3_core.hpp"
 #include "algorithm/tool_curve.hpp"
+#include "algorithm/torque_curve.hpp"
 #include "constraint/bounds_helpers.hpp"
 
 #include "log_internal.hpp"
@@ -35,6 +36,8 @@ constexpr value_type kIntermediateTolerance = 3e-4;
 // The same with joint torque limits and no tool curves: the solve after the limit check makes up for
 // most of the difference.
 constexpr value_type kIntermediateTorqueTolerance = 1e-2;
+// Largest violation of the model that such a solve accepts with a torque rate limit.
+constexpr value_type kIntermediateRateTolerance = 1e-2;
 constexpr value_type kVelocityDrop = 0.81;  // > 10% drop in path velocity sd
 
 // Exact JointAcceleration (not subclasses) can reuse cached path derivatives directly.
@@ -162,8 +165,11 @@ void Toppra3Core::evaluateThirdOrderConstraints(
         if (onToolCurve(c)) continue;
         ThirdOrderConstraintParams p;
         p.cid = c;
-        lc.computeThirdOrderIntervalParams(*m_path, g, q, m_dq, m_ddq, m_dddqStart, m_dddqEnd, p.Fa,
-                                           p.Fb, p.Fc, p.Fe, p.Fd, p.G);
+        if (onTorqueRate(c))
+          torqueRateParams(p);
+        else
+          lc.computeThirdOrderIntervalParams(*m_path, g, q, m_dq, m_ddq, m_dddqStart, m_dddqEnd,
+                                             p.Fa, p.Fb, p.Fc, p.Fe, p.Fd, p.G);
         const std::string name = "Constraint " + std::to_string(c);
         if (p.Fa.size() != n2 || p.Fb.size() != n2 || p.Fc.size() != n2 || p.Fe.size() != n2 ||
             p.Fd.size() != n2 || p.G.size() != n2)
@@ -958,8 +964,11 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
     return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
   }
 
-  const value_type tolV = kFeasibilityTolerance;
   const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
+  // The model of the torque rate leaves violations slightly above the usual tolerance, and more
+  // steps of a solve that the output verification follows up do not pay off.
+  const bool looseRate = intermediate && curveSolve() && torqueCurve() && torqueCurve()->hasRate();
+  const value_type tolV = looseRate ? kIntermediateRateTolerance : kFeasibilityTolerance;
   const value_type tolT = intermediate
                               ? std::max(m_options.tolerance, curveSolve() && toolCurves().empty()
                                                                   ? kIntermediateTorqueTolerance

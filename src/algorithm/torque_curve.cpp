@@ -16,11 +16,34 @@ namespace {
 constexpr value_type kMaxError = 2e-4;
 // Where the error of the quadratic interpolant peaks, as a fraction of the piece.
 constexpr value_type kCheckAt = 0.2113;
+// The same for the torque rate, whose interpolant loses one order of accuracy.
+constexpr value_type kMaxRateError = 5e-4;
+// Where a quartic interpolant is checked: its error peaks here, and that of its derivative at the
+// ends of the piece.
+constexpr value_type kCheckQuarticAt = 0.09;
+constexpr value_type kCheckRateAt = 0.025;
 constexpr int kMaxSplits = 5;          // halvings of a grid interval
 constexpr std::size_t kMaxPieces = 8;  // per gridpoint, on average, for at least kMinNodes
 constexpr std::size_t kMinNodes = 64;
 constexpr value_type kMinPiece = 1e-6;  // between breakpoints, relative to the interval
-constexpr value_type kNoLimit = 1e30;   // stands for an infinite torque limit
+constexpr value_type kNoLimit = 1e30;   // stands for an infinite limit
+
+// Moves the limits to `lower` and `upper`, and the size that errors are compared with to `range`:
+// half their distance, or the only limit of a joint. False unless they are on both sides of zero.
+template <class Constraint>
+bool setLimits(const Constraint& constraint, value_type s, TorqueCurve::Joints& lower,
+               TorqueCurve::Joints& upper, TorqueCurve::Joints& range) {
+  Vector lo(constraint.dof()), hi(constraint.dof());
+  constraint.limitsInto(s, lo, hi);
+  if (!(lo.maxCoeff() < 0) || !(hi.minCoeff() > 0)) return false;
+  for (Eigen::Index j = 0; j < lo.size(); ++j) {
+    lower[j] = std::max(lo[j], -kNoLimit);
+    upper[j] = std::min(hi[j], kNoLimit);
+    const bool both = lower[j] > -kNoLimit && upper[j] < kNoLimit;
+    range[j] = both ? 0.5 * (upper[j] - lower[j]) : std::min(upper[j], -lower[j]);
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -30,43 +53,73 @@ std::unique_ptr<TorqueCurve> TorqueCurve::create(const LinearConstraintPtrs& con
   const Eigen::Index dof = path.dof();
   if (!pp || path.configSize() != dof || dof < 1 || dof > kMaxDof) return nullptr;
   std::unique_ptr<TorqueCurve> out(new TorqueCurve());
+  int torques = 0, rates = 0;
   for (std::size_t i = 0; i < constraints.size(); ++i) {
     // Exact types: a derived constraint may override anything.
     const LinearConstraint& c = *constraints[i];
-    if (typeid(c) == typeid(constraint::JointVelocity)) {
+    if (typeid(c) == typeid(constraint::JointTorque)) {
+      out->m_torque = static_cast<const constraint::JointTorque*>(&c);
+      out->m_id = i;
+      ++torques;
+    } else if (typeid(c) == typeid(constraint::JointTorqueRate)) {
+      out->m_rate = static_cast<const constraint::JointTorqueRate*>(&c);
+      out->m_rateId = i;
+      ++rates;
+    } else if (typeid(c) == typeid(constraint::JointVelocity)) {
       const auto& velocity = static_cast<const constraint::JointVelocity&>(c);
       if (velocity.dof() == dof) out->m_velocities.push_back(&velocity);
-    } else if (typeid(c) == typeid(constraint::JointTorque)) {
-      const auto& torque = static_cast<const constraint::JointTorque&>(c);
-      if (out->m_torque || torque.isPositionDependent() || torque.dof() != dof) return nullptr;
-      out->m_torque = &torque;
-      out->m_id = i;
+    } else if (typeid(c) == typeid(constraint::JointAcceleration)) {
+      const auto& acceleration = static_cast<const constraint::JointAcceleration&>(c);
+      if (acceleration.dof() == dof) out->m_accelerations.push_back(&acceleration);
+    } else if (typeid(c) == typeid(constraint::JointJerk)) {
+      const auto& jerk = static_cast<const constraint::JointJerk&>(c);
+      if (jerk.dof() == dof) out->m_jerks.push_back(&jerk);
     }
   }
-  if (!out->m_torque) return nullptr;
-
-  Vector lower(dof), upper(dof);
-  out->m_torque->limitsInto(path.pathInterval()[0], lower, upper);
-  if (!(lower.maxCoeff() < 0) || !(upper.minCoeff() > 0)) return nullptr;
-  out->m_lower.setConstant(-kNoLimit);
-  out->m_upper.setConstant(kNoLimit);
-  out->m_lower.head(dof) = lower.array().max(-kNoLimit);
-  out->m_upper.head(dof) = upper.array().min(kNoLimit);
+  for (Joints* lower : {&out->m_lower, &out->m_rateLower}) lower->setConstant(-kNoLimit);
+  for (Joints* upper : {&out->m_upper, &out->m_rateUpper, &out->m_range, &out->m_rateRange})
+    upper->setConstant(kNoLimit);
+  const value_type start = path.pathInterval()[0];
+  if (torques != 1 || out->m_torque->isPositionDependent() || out->m_torque->dof() != dof ||
+      !setLimits(*out->m_torque, start, out->m_lower, out->m_upper, out->m_range))
+    out->dropTorque();
+  if (rates != 1 || out->m_rate->isPositionDependent() || out->m_rate->dof() != dof ||
+      !setLimits(*out->m_rate, start, out->m_rateLower, out->m_rateUpper, out->m_rateRange) ||
+      (!out->m_torque && !out->m_rate->inverseDynamics()))
+    out->dropRate();
+  if (!out->m_torque && !out->m_rate) return nullptr;
   out->m_invLower = out->m_lower.inverse();
   out->m_invUpper = out->m_upper.inverse();
+  out->m_invRateLower = out->m_rateLower.inverse();
+  out->m_invRateUpper = out->m_rateUpper.inverse();
 
   out->m_path = pp;
   out->m_dof = dof;
   out->m_zero.setZero(dof);
-  for (Vector* v : {&out->m_q, &out->m_dq, &out->m_ddq, &out->m_side, &out->m_qd, &out->m_qdd,
-                    &out->m_velocityLower, &out->m_velocityUpper})
+  for (Vector* v : {&out->m_q, &out->m_dq, &out->m_ddq, &out->m_dddq, &out->m_side, &out->m_qd,
+                    &out->m_qdd, &out->m_qddd, &out->m_limitLower, &out->m_limitUpper})
     v->resize(dof);
   return out;
+}
+
+void TorqueCurve::dropTorque() {
+  m_torque = nullptr;
+  m_id = kNone;
+}
+
+void TorqueCurve::dropRate() {
+  m_rate = nullptr;
+  m_rateId = kNone;
 }
 
 void TorqueCurve::setGrid(const Vector& grid) {
   if (m_rejected || onGrid(grid)) return;
   m_ready = rebuild(grid);
+  if (!m_ready && m_torque && m_rate) {
+    // The rate can fail alone, e.g. if its function does not belong to these torques.
+    dropRate();
+    m_ready = rebuild(grid);
+  }
   m_rejected = !m_ready;  // another grid would fail in the same way
 }
 
@@ -74,12 +127,15 @@ bool TorqueCurve::rebuild(const Vector& grid) {
   const std::size_t n = static_cast<std::size_t>(grid.size()), N = n - 1;
   const Eigen::Index nOld = m_ready ? m_grid.size() : 0;
   std::vector<Node> oldNodes(n);
-  std::vector<Piece> oldPieces;
+  std::vector<value_type> oldOffsets;
+  std::vector<Coefficients> oldTerms;
   std::vector<std::size_t> oldFirst(1, 0);
-  oldPieces.reserve(N);
+  oldOffsets.reserve(N);
+  oldTerms.reserve(N * termCount());
   oldFirst.reserve(n);
   oldNodes.swap(m_nodes);
-  oldPieces.swap(m_pieces);
+  oldOffsets.swap(m_offsets);
+  oldTerms.swap(m_terms);
   oldFirst.swap(m_firstPiece);
   std::vector<Eigen::Index> old(n, -1);  // index in the previous grid
   for (Eigen::Index i = 0, o = 0; i < grid.size(); ++i) {
@@ -99,8 +155,12 @@ bool TorqueCurve::rebuild(const Vector& grid) {
   for (std::size_t k = 0; k < N; ++k) {
     if (old[k] >= 0 && old[k + 1] == old[k] + 1) {
       const std::size_t o = static_cast<std::size_t>(old[k]);
-      m_pieces.insert(m_pieces.end(), oldPieces.begin() + static_cast<std::ptrdiff_t>(oldFirst[o]),
-                      oldPieces.begin() + static_cast<std::ptrdiff_t>(oldFirst[o + 1]));
+      auto copy = [&](auto& to, const auto& from, std::size_t each) {
+        to.insert(to.end(), from.begin() + static_cast<std::ptrdiff_t>(each * oldFirst[o]),
+                  from.begin() + static_cast<std::ptrdiff_t>(each * oldFirst[o + 1]));
+      };
+      copy(m_offsets, oldOffsets, 1);
+      copy(m_terms, oldTerms, termCount());
     } else {
       // Pieces between the breakpoints inside the interval, where q'' has kinks.
       const Eigen::Index i = static_cast<Eigen::Index>(k);
@@ -119,65 +179,112 @@ bool TorqueCurve::rebuild(const Vector& grid) {
       }
       if (!addPieces(grid[i], start, end, node, m_nodes[k + 1], infty, 0)) return false;
     }
-    m_firstPiece.push_back(m_pieces.size());
+    m_firstPiece.push_back(m_offsets.size());
   }
   m_grid = grid;
   return true;
 }
 
 // Interpolates [s0, s1], inside the interval that starts at `origin` and without breakpoints
-// strictly inside. Splits it in halves until the interpolant matches the inverse dynamics for
-// squared path speeds up to `maxX`.
+// strictly inside. Splits it in halves until the interpolant matches the constraints for squared
+// path speeds up to `maxX`. `middle` holds the values in the middle, if they are known.
 bool TorqueCurve::addPieces(value_type origin, value_type s0, value_type s1, const Node& n0,
-                            const Node& n1, value_type maxX, int splits) {
-  const value_type h = s1 - s0, middle = s0 + h / 2;
-  Node nm;
-  if (!evaluateNode(middle, 0, 0, nm)) return false;
-  Piece piece;
-  piece.offset = s0 - origin;
-  auto fit = [&](Joints Coefficients::*x, const Joints& f0, const Joints& fm, const Joints& f1) {
-    piece.k[0].*x = f0;
-    piece.k[1].*x = (4 * fm - 3 * f0 - f1) / h;
-    piece.k[2].*x = 2 * (f0 - 2 * fm + f1) / (h * h);
-  };
-  fit(&Coefficients::a, n0.a, nm.a, n1.a);
-  fit(&Coefficients::b, n0.b[kAfter], nm.b[kAfter], n1.b[kBefore]);
-  fit(&Coefficients::c, n0.c, nm.c, n1.c);
+                            const Node& n1, value_type maxX, int splits, const Node* middle) {
+  const value_type h = s1 - s0, sm = s0 + h / 2;
+  Node nm, quarters[2];
+  if (middle)
+    nm = *middle;
+  else if (!evaluateNode(sm, 0, 0, nm))
+    return false;
+  Coefficients terms[kQuarticTerms];
+  if (m_rate) {
+    if (!evaluateNode(s0 + h / 4, 0, 0, quarters[0]) ||
+        !evaluateNode(s0 + 3 * h / 4, 0, 0, quarters[1]))
+      return false;
+    const value_type r = 4 / h;
+    auto fit = [&](Joints Coefficients::*x, const Joints& f0, const Joints& f1, const Joints& f2,
+                   const Joints& f3, const Joints& f4) {
+      terms[0].*x = f0;
+      terms[1].*x = (-25 * f0 + 48 * f1 - 36 * f2 + 16 * f3 - 3 * f4) * (r / 12);
+      terms[2].*x = (35 * f0 - 104 * f1 + 114 * f2 - 56 * f3 + 11 * f4) * (r * r / 24);
+      terms[3].*x = (-5 * f0 + 18 * f1 - 24 * f2 + 14 * f3 - 3 * f4) * (r * r * r / 12);
+      terms[4].*x = (f0 - 4 * f1 + 6 * f2 - 4 * f3 + f4) * (r * r * r * r / 24);
+    };
+    fit(&Coefficients::a, n0.a, quarters[0].a, nm.a, quarters[1].a, n1.a);
+    fit(&Coefficients::b, n0.b[kAfter], quarters[0].b[kAfter], nm.b[kAfter], quarters[1].b[kAfter],
+        n1.b[kBefore]);
+    fit(&Coefficients::c, n0.c, quarters[0].c, nm.c, quarters[1].c, n1.c);
+  } else {
+    auto fit = [&](Joints Coefficients::*x, const Joints& f0, const Joints& fm, const Joints& f1) {
+      terms[0].*x = f0;
+      terms[1].*x = (4 * fm - 3 * f0 - f1) / h;
+      terms[2].*x = 2 * (f0 - 2 * fm + f1) / (h * h);
+    };
+    fit(&Coefficients::a, n0.a, nm.a, n1.a);
+    fit(&Coefficients::b, n0.b[kAfter], nm.b[kAfter], n1.b[kBefore]);
+    fit(&Coefficients::c, n0.c, nm.c, n1.c);
+  }
   // The largest path acceleration and squared path speed whose torques stay within the limits.
   auto largest = [&](const Joints& f0, const Joints& fm, const Joints& f1) {
     const Joints size = f0.abs().max(fm.abs()).max(f1.abs());
     value_type out = infty;
     for (Eigen::Index j = 0; j < m_dof; ++j)
-      if (size[j] > 0) out = std::min(out, (m_upper[j] - m_lower[j]) / (2 * size[j]));
+      if (size[j] > 0) out = std::min(out, m_range[j] / size[j]);
     return out;
   };
   const value_type sdd = largest(n0.a, nm.a, n1.a);
   const value_type x = std::min(maxX, largest(n0.b[kAfter], nm.b[kAfter], n1.b[kBefore]));
-  // The leading error of the interpolant has opposite signs at the two positions. With opposite
-  // path accelerations, the errors of a and b add up in one of the two comparisons.
-  if (matches(piece, s0, kCheckAt * h, sdd, x) && matches(piece, s0, (1 - kCheckAt) * h, -sdd, x)) {
-    m_pieces.push_back(piece);
+  // The leading error of the interpolant (of its derivative for the rate) has opposite signs at the
+  // two positions. With opposite path accelerations, the errors of a and b add up in one of the two
+  // comparisons.
+  bool accurate;
+  if (m_rate)
+    accurate = (!m_torque || matches(terms, s0, kCheckQuarticAt * h, sdd, x)) &&
+               matchesRate(terms, s0, kCheckRateAt * h, sdd, x) &&
+               matchesRate(terms, s0, (1 - kCheckRateAt) * h, -sdd, x);
+  else
+    accurate =
+        matches(terms, s0, kCheckAt * h, sdd, x) && matches(terms, s0, (1 - kCheckAt) * h, -sdd, x);
+  if (accurate) {
+    m_offsets.push_back(s0 - origin);
+    m_terms.insert(m_terms.end(), terms, terms + termCount());
     return true;
   }
-  if (splits == kMaxSplits || m_pieces.size() >= kMaxPieces * std::max(m_nodes.size(), kMinNodes))
+  if (splits == kMaxSplits || m_offsets.size() >= kMaxPieces * std::max(m_nodes.size(), kMinNodes))
     return false;
   // One half can allow much higher speeds than the other, e.g. where q'' rises from zero at the
   // start of a blend. A motion that gets through both only gains 2 sdd h on the way.
   const value_type halfX = x + 2 * sdd * h;
-  return addPieces(origin, s0, middle, n0, nm, halfX, splits + 1) &&
-         addPieces(origin, middle, s1, nm, n1, halfX, splits + 1);
+  return addPieces(origin, s0, sm, n0, nm, halfX, splits + 1, m_rate ? &quarters[0] : nullptr) &&
+         addPieces(origin, sm, s1, nm, n1, halfX, splits + 1, m_rate ? &quarters[1] : nullptr);
+}
+
+// The largest x for which `direction * x` stays within the looser one of the two limits of each
+// joint, in all `constraints`.
+template <class Constraints>
+value_type TorqueCurve::largestWithin(const Constraints& constraints, value_type s,
+                                      const Vector& direction) {
+  value_type out = infty;
+  for (const auto* c : constraints) {
+    c->limitsInto(s, m_limitLower, m_limitUpper);
+    for (Eigen::Index j = 0; j < m_dof; ++j) {
+      if (direction[j] == 0) continue;
+      out = std::min(out, std::max(m_limitUpper[j], -m_limitLower[j]) / std::abs(direction[j]));
+    }
+  }
+  return out;
 }
 
 // Compares a piece that starts at path position `start` with the inverse dynamics at distance u, for
 // path acceleration `sdd` and squared path speed `x`, or less if a joint speed limit is lower.
-bool TorqueCurve::matches(const Piece& piece, value_type start, value_type u, value_type sdd,
+bool TorqueCurve::matches(const Coefficients* terms, value_type start, value_type u, value_type sdd,
                           value_type x) {
   evaluatePath(start + u);
   for (const constraint::JointVelocity* velocity : m_velocities) {
-    velocity->limitsInto(start + u, m_velocityLower, m_velocityUpper);
+    velocity->limitsInto(start + u, m_limitLower, m_limitUpper);
     for (Eigen::Index j = 0; j < m_dof; ++j) {
       if (m_dq[j] == 0) continue;
-      const value_type sd = (m_dq[j] > 0 ? m_velocityUpper[j] : m_velocityLower[j]) / m_dq[j];
+      const value_type sd = (m_dq[j] > 0 ? m_limitUpper[j] : m_limitLower[j]) / m_dq[j];
       x = std::min(x, sd * sd);
     }
   }
@@ -187,11 +294,41 @@ bool TorqueCurve::matches(const Piece& piece, value_type start, value_type u, va
   m_qdd = sdd * m_dq + x * m_ddq;
   Joints exact;
   if (!call(m_q, m_qd, m_qdd, exact)) return false;
-  auto at = [&](Joints Coefficients::*f) -> Joints {
-    return piece.k[0].*f + u * (piece.k[1].*f + u * (piece.k[2].*f));
+  return ((exact - torques(terms, u, sdd, x)).abs() <= kMaxError * m_range).all();
+}
+
+// Compares the torque rate of a piece with the constraint, as in matches(). The motion is as fast as
+// each limit allows on its own, up to a factor of two where two terms can cancel out, and starts
+// from the path acceleration `sdd` and squared path speed `x` that the torques allow.
+bool TorqueCurve::matchesRate(const Coefficients* terms, value_type start, value_type u,
+                              value_type sdd, value_type x) {
+  const value_type s = start + u;
+  evaluatePath(s);
+  m_path->evalInto(s, 3, m_dddq);
+  RateCoefficients f;
+  rateCoefficients(terms, u, f, nullptr);
+  auto alone = [&](const Joints& coefficient) {  // where one term reaches the rate limits
+    value_type out = infty;
+    for (Eigen::Index j = 0; j < m_dof; ++j)
+      if (coefficient[j] != 0) out = std::min(out, m_rateRange[j] / std::abs(coefficient[j]));
+    return out;
   };
-  const Joints tau = at(&Coefficients::a) * sdd + at(&Coefficients::b) * x + at(&Coefficients::c);
-  return ((exact - tau).abs() <= (kMaxError / 2) * (m_upper - m_lower)).all();
+  auto finite = [](value_type v) { return std::isfinite(v) ? v : 0; };
+  const value_type sd = finite(std::min({std::sqrt(x), largestWithin(m_velocities, s, m_dq),
+                                         std::sqrt(2 * largestWithin(m_accelerations, s, m_ddq)),
+                                         std::cbrt(alone(f.q)), alone(f.r)}));
+  const value_type size =
+      finite(std::min({std::abs(sdd), 2 * largestWithin(m_accelerations, s, m_dq),
+                       sd > 0 ? alone(f.p) / sd : infty}));
+  sdd = std::copysign(size, sdd);
+  const value_type sddd = finite(std::min(2 * largestWithin(m_jerks, s, m_dq), alone(f.a)));
+  m_qd = sd * m_dq;
+  m_qdd = sdd * m_dq + (sd * sd) * m_ddq;
+  m_qddd = sddd * m_dq + (3 * sd * sdd) * m_ddq + (sd * sd * sd) * m_dddq;
+  m_rate->computeInverseDynamicsDot(m_q, m_qd, m_qdd, m_qddd, m_tauDot);
+  const Joints rate = f.at(sd, sdd, sddd);
+  return ((m_tauDot.array() - rate.head(m_dof)).abs() <= kMaxRateError * m_rateRange.head(m_dof))
+      .all();
 }
 
 void TorqueCurve::evaluatePath(value_type s) {
@@ -226,43 +363,95 @@ bool TorqueCurve::evaluateNode(value_type s, value_type hBefore, value_type hAft
 }
 
 bool TorqueCurve::call(const Vector& q, const Vector& qd, const Vector& qdd, Joints& out) {
-  m_torque->computeInverseDynamics(q, qd, qdd, m_tau);
+  if (m_torque)
+    m_torque->computeInverseDynamics(q, qd, qdd, m_tau);
+  else
+    m_tau = m_rate->inverseDynamics()(q, qd, qdd);
   if (m_tau.size() != m_dof || !m_tau.allFinite()) return false;
   out.setZero();
   out.head(m_dof) = m_tau.array();
   return true;
 }
 
-// The piece of interval k at distance u, which becomes the distance from the start of the piece.
-const TorqueCurve::Piece& TorqueCurve::locate(Eigen::Index k, value_type& u) const {
+// The terms of the piece of interval k at distance u, which becomes the distance from the start of
+// the piece.
+const TorqueCurve::Coefficients* TorqueCurve::locate(Eigen::Index k, value_type& u) const {
   const std::size_t end = m_firstPiece[static_cast<std::size_t>(k) + 1];
   std::size_t p = m_firstPiece[static_cast<std::size_t>(k)];
-  while (p + 1 < end && u >= m_pieces[p + 1].offset) ++p;
-  u -= m_pieces[p].offset;
-  return m_pieces[p];
+  while (p + 1 < end && u >= m_offsets[p + 1]) ++p;
+  u -= m_offsets[p];
+  return &m_terms[p * termCount()];
 }
 
 void TorqueCurve::eval(Eigen::Index k, value_type u, Coefficients& value,
                        Coefficients& slope) const {
-  const Piece& piece = locate(k, u);
-  auto at = [&](Joints Coefficients::*x) {
-    const Joints &k0 = piece.k[0].*x, &k1 = piece.k[1].*x, &k2 = piece.k[2].*x;
-    value.*x = k0 + u * (k1 + u * k2);
-    slope.*x = k1 + (2 * u) * k2;
-  };
-  at(&Coefficients::a);
-  at(&Coefficients::b);
-  at(&Coefficients::c);
+  const Coefficients* terms = locate(k, u);
+  for (Joints Coefficients::*x : {&Coefficients::a, &Coefficients::b, &Coefficients::c}) {
+    const Joints &k0 = terms[0].*x, &k1 = terms[1].*x, &k2 = terms[2].*x;
+    if (!m_rate) {
+      value.*x = k0 + u * (k1 + u * k2);
+      slope.*x = k1 + (2 * u) * k2;
+      continue;
+    }
+    const Joints &k3 = terms[3].*x, &k4 = terms[4].*x;
+    value.*x = k0 + u * (k1 + u * (k2 + u * (k3 + u * k4)));
+    slope.*x = k1 + u * (2 * k2 + u * (3 * k3 + (4 * u) * k4));
+  }
+}
+
+TorqueCurve::Joints TorqueCurve::torques(const Coefficients* terms, value_type u, value_type sdd,
+                                         value_type x) const {
+  auto at = [&](int i) -> Joints { return terms[i].a * sdd + terms[i].b * x + terms[i].c; };
+  if (!m_rate) return at(0) + u * (at(1) + u * at(2));
+  return at(0) + u * (at(1) + u * (at(2) + u * (at(3) + u * at(4))));
 }
 
 void TorqueCurve::ratios(Eigen::Index k, value_type u, value_type sd, value_type sdd,
                          value_type* out) const {
-  const Piece& piece = locate(k, u);
-  const value_type x = sd * sd;
-  Joints t[3];
-  for (int i = 0; i < 3; ++i) t[i] = piece.k[i].a * sdd + piece.k[i].b * x + piece.k[i].c;
-  const Joints tau = t[0] + u * (t[1] + u * t[2]);
+  const Coefficients* terms = locate(k, u);
+  const Joints tau = torques(terms, u, sdd, sd * sd);
   const Joints ratio = (tau * m_invUpper).max(tau * m_invLower);
+  for (Eigen::Index j = 0; j < m_dof; ++j) out[j] = ratio[j];
+}
+
+// The coefficients of the rate at distance u of a piece, and their slopes unless `slope` is null.
+void TorqueCurve::rateCoefficients(const Coefficients* terms, value_type u, RateCoefficients& value,
+                                   RateCoefficients* slope) {
+  // Value, first and second derivative.
+  auto at = [&](Joints Coefficients::*x, Joints& f, Joints& d, Joints& dd) {
+    const Joints &k0 = terms[0].*x, &k1 = terms[1].*x, &k2 = terms[2].*x, &k3 = terms[3].*x,
+                 &k4 = terms[4].*x;
+    f = k0 + u * (k1 + u * (k2 + u * (k3 + u * k4)));
+    d = k1 + u * (2 * k2 + u * (3 * k3 + (4 * u) * k4));
+    dd = 2 * k2 + u * (6 * k3 + (12 * u) * k4);
+  };
+  Joints da, dda, b, db, ddb, c, dc, ddc;
+  at(&Coefficients::a, value.a, da, dda);
+  at(&Coefficients::b, b, db, ddb);
+  at(&Coefficients::c, c, dc, ddc);
+  value.p = da + 2 * b;
+  value.q = db;
+  value.r = dc;
+  if (!slope) return;
+  slope->a = da;
+  slope->p = dda + 2 * db;
+  slope->q = ddb;
+  slope->r = ddc;
+}
+
+void TorqueCurve::evalRate(Eigen::Index k, value_type u, RateCoefficients& value,
+                           RateCoefficients& slope) const {
+  const Coefficients* terms = locate(k, u);
+  rateCoefficients(terms, u, value, &slope);
+}
+
+void TorqueCurve::rateRatios(Eigen::Index k, value_type u, value_type sd, value_type sdd,
+                             value_type sddd, value_type* out) const {
+  const Coefficients* terms = locate(k, u);
+  RateCoefficients f;
+  rateCoefficients(terms, u, f, nullptr);
+  const Joints rate = f.at(sd, sdd, sddd);
+  const Joints ratio = (rate * m_invRateUpper).max(rate * m_invRateLower);
   for (Eigen::Index j = 0; j < m_dof; ++j) out[j] = ratio[j];
 }
 

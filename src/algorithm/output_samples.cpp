@@ -412,6 +412,18 @@ void OutputSamples::evaluateTorqueCurve(const Vector& gridpoints, std::size_t fi
   }
 }
 
+void OutputSamples::evaluateTorqueRateCurve(const Vector& gridpoints, std::size_t first,
+                                            std::size_t count, Matrix& ratios) const {
+  const bool third = m_posScratch.sddd.size() == static_cast<Eigen::Index>(count);
+  ratios.resize(m_torqueCurve->dof(), static_cast<Eigen::Index>(count));
+  for (std::size_t i = 0; i < count; ++i) {
+    const Eigen::Index col = static_cast<Eigen::Index>(i), k = m_seg[first + i];
+    m_torqueCurve->rateRatios(k, m_posScratch.s[col] - gridpoints[k], m_posScratch.sd[col],
+                              m_posScratch.sdd[col], third ? m_posScratch.sddd[col] : 0,
+                              ratios.col(col).data());
+  }
+}
+
 void OutputSamples::evaluateChunk(const Parameterizer& traj, const Vector& gridpoints,
                                   const LinearConstraintPtrs& constraints, std::size_t first,
                                   std::size_t count, PeakSearch* peaks, bool checkCoarseRefine,
@@ -443,6 +455,8 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj, const Vector& gridp
       batch = m_toolRatios.row(static_cast<Eigen::Index>(c));
     else if (m_torqueCurve && m_torqueCurve->constraintId() == c)
       evaluateTorqueCurve(gridpoints, first, count, batch);
+    else if (m_torqueCurve && m_torqueCurve->rateId() == c)
+      evaluateTorqueRateCurve(gridpoints, first, count, batch);
     else
       constraints[c]->limitRatios(m_posScratch.s, qSlice, qdSlice, qddSlice, qdddSlice, batch);
     if (batch.cols() != eCount || batch.rows() == 0) {
@@ -571,13 +585,15 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   if (m_toolCurves || m_torqueCurve) {
     m_chunkMask = 0;
     for (std::size_t c = 0; c < nc; ++c) {
+      const bool tool = m_toolCurves && m_toolCurves->find(c);
+      const bool rate = m_torqueCurve && m_torqueCurve->rateId() == c;
       if (m_torqueCurve && m_torqueCurve->constraintId() == c)
         m_chunkMask |= LinearConstraint::kNeedQdd;  // for the path acceleration
-      else if (!m_toolCurves || !m_toolCurves->find(c))
+      else if (rate || (tool && constraints[c]->order() == 3))
+        m_chunkMask |= LinearConstraint::kNeedQddd;  // for the path jerk
+      else if (!tool)
         m_chunkMask |=
             constraints[c]->requiredDerivatives() & LinearConstraint::kNeedAllDerivatives;
-      else if (constraints[c]->order() == 3)
-        m_chunkMask |= LinearConstraint::kNeedQddd;  // for the path jerk
     }
   }
 

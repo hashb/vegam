@@ -225,6 +225,15 @@ class Toppra3Core : public ToppraCore {
   void addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
   // Largest violation of the torque limits at a sample, relative to the limits.
   value_type torqueViolation(Eigen::Index k, value_type pos, value_type sd, value_type sdd) const;
+  // The same for the torque rate limits. The samples include the ends of the interval (theta 0 and
+  // 1), where the coefficients can jump.
+  bool onTorqueRate(std::size_t cid) const;
+  void addTorqueRateRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
+                         const IntervalModel& m);
+  value_type torqueRateViolation(Eigen::Index k, value_type theta, value_type pos, value_type sd,
+                                 value_type sdd, value_type sddd) const;
+  // The rows of JointTorqueRate at both ends of each interval.
+  void torqueRateParams(ThirdOrderConstraintParams& p) const;
   struct NormRow;
   void addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
   void addNormRows(Subproblem& sp, Eigen::Index k, const IntervalModel& m, const NormRow& row,

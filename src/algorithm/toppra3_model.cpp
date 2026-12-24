@@ -7,6 +7,7 @@
 
 #include "log_internal.hpp"
 
+#include "algorithm/torque_curve.hpp"
 #include "toppra3_subproblem.hpp"
 #include "toppra3_types.hpp"
 
@@ -505,6 +506,7 @@ bool Toppra3Core::forEachThirdOrderRow(Eigen::Index k, value_type lam, value_typ
   bool feasible = true;
   for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
     if (originalConstraint && prm.cid != *originalConstraint) continue;
+    if (!originalConstraint && onTorqueRate(prm.cid)) continue;
     const value_type k0 = originalConstraint ? 1 : limitScale(prm.cid, k);
     const value_type k1 = originalConstraint ? 1 : limitScale(prm.cid, k + 1);
     const Vector &Fa0 = prm.Fa[i0], &Fa1 = prm.Fa[i1];
@@ -630,7 +632,9 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
   const bool hasJointJerk = !m_jointJerkConstraints.empty();
   const bool hasGeneral = !m_thirdOrderParams.empty();
   const bool hasToolCurves = !toolCurves().empty();
-  const bool hasTorqueCurve = interior && torqueCurve();
+  const vegam::detail::TorqueCurve* curve = torqueCurve();
+  const bool hasTorque = interior && curve && curve->hasTorque();
+  const bool hasTorqueRate = curve && curve->hasRate();
   const Eigen::Index dof = m_path->dof();
   if (perInterval) perInterval->assign(m_N, 0);
   auto add = [&](Eigen::Index k, value_type v) {
@@ -672,8 +676,9 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
                 add(k, h / std::max(scale, std::numeric_limits<value_type>::min()));
               });
         }
-        if (hasTorqueCurve) add(k, torqueViolation(k, pos, sd, sdd));
+        if (hasTorque) add(k, torqueViolation(k, pos, sd, sdd));
       }
+      if (hasTorqueRate) add3(k, torqueRateViolation(k, c.theta, pos, sd, sdd, sddd));
       if (hasJointJerk) {
         const PathDerivatives q = pathDerivativesAt(k, p);
         const value_type sd3 = sd * sd * sd, sdsdd3 = 3 * sd * sdd;
@@ -1326,7 +1331,8 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   const bool hasJointJerk = !m_jointJerkConstraints.empty();
   const bool hasGeneral = !m_thirdOrderParams.empty();
   const bool hasToolCurves = !toolCurves().empty();
-  const bool hasTorqueCurve = torqueCurve() != nullptr;
+  const vegam::detail::TorqueCurve* curve = torqueCurve();
+  const bool hasTorque = curve && curve->hasTorque(), hasTorqueRate = curve && curve->hasRate();
   // Tool jerk rows are expensive enough that leaving out samples pays for the extra steps.
   const bool coarseSamples = params.coarse && hasToolJerkCurve();
   auto intervalFree = [&](Eigen::Index k) {
@@ -1365,7 +1371,8 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
       if (skipInterior && m_interiorOfPoint[p] >= 0) continue;
       const SampleModel s = sampleModel(k, p, m);
       if (s.interior) addInteriorRows(sp, k, s, m);
-      if (s.interior && hasTorqueCurve) addTorqueRows(sp, k, s, m);
+      if (s.interior && hasTorque) addTorqueRows(sp, k, s, m);
+      if (hasTorqueRate) addTorqueRateRows(sp, k, s, m);
       if (hasJointJerk) addJointJerkRows(sp, k, s, m);
       if (hasGeneral) addThirdOrderRows(sp, k, s, m);
       if (hasToolCurves) addToolRows(sp, k, s, m);

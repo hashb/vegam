@@ -135,6 +135,21 @@ output verification take their samples from it.
   mode, for other torque constraints and their subclasses, and when the
   comparison keeps failing, such as for a function with friction.
 
+The torque rates of `JointTorqueRate` come from the same curve:
+$\dot\tau = a\,\dddot s + (a' + 2b)\,\dot s\,\ddot s + b'\,\dot s^3 + c'\,\dot s$.
+
+- **Interpolant.** The derivatives lose one order of accuracy, so $a$, $b$ and
+  $c$ are quartics with a rate limit, from nine calls of the inverse dynamics
+  inside each interval. Each piece is compared with one call for the torques and
+  two of the torque rate, with a tolerance of `5e-4` of the rate limits.
+- **Scope.** One `JointTorqueRate` with constant limits on both sides of zero.
+  The inverse dynamics are those of the `JointTorque`, or of the
+  `JointTorqueRate` itself if it is made from them. A rate limit with an
+  analytic derivative therefore needs a `JointTorque` limit too.
+- **Fallback.** If only the comparison of the rate fails, such as for functions
+  that belong to different models, the torques stay on the curve and the rate
+  function is called at every sample.
+
 ### Solver settings with interpolated constraints
 
 With a tool or torque curve, the interpolated rows are the largest part of the
@@ -153,6 +168,9 @@ this applies:
 - **Loose first solves.** With a torque curve and no tool curve, solves that the
   output verification follows up stop at a duration change of `1e-2`, and their
   first optimization step uses an LP tolerance of `2e-2`.
+- **Loose torque rates.** With a torque rate on the curve, those solves also
+  accept violations of `1e-2` in the model instead of `5e-3`. The last solve and
+  the output verification keep their tolerances.
 
 ## Gridpoint selection
 
