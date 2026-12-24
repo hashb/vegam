@@ -111,6 +111,10 @@ inline void forEachInscribed2DSide(int K, value_type R_sq, value_type d2, Emit&&
   }
 }
 
+/// Builds the inscribed polyhedron {y : normals * y <= rho} of the unit sphere with `K` antipodal
+/// faces and vertices at +-e1.
+void buildInscribed3DPolyhedron(int K, Matrix& normals, value_type& rho);
+
 }  // namespace constraint
 }  // namespace vegam
 

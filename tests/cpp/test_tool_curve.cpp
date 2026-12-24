@@ -1,0 +1,504 @@
+// The interpolated tool motion that TOPPRA3 uses in fast mode for the tool norm limits.
+#include <gtest/gtest.h>
+
+#include <Eigen/Geometry>
+#include <cmath>
+#include <functional>
+#include <random>
+#include <vegam/all.hpp>
+
+#include "algorithm/tool_curve.hpp"
+#include "limit_ratio_helpers.hpp"
+
+using namespace vegam;
+using detail::ToolCurve;
+using detail::ToolCurves;
+
+namespace {
+
+// Value and first three time derivatives of a scalar.
+struct Jet {
+  double d[4];
+};
+Jet operator+(const Jet& a, const Jet& b) {
+  Jet r;
+  for (int i = 0; i < 4; ++i) r.d[i] = a.d[i] + b.d[i];
+  return r;
+}
+Jet operator*(const Jet& a, const Jet& b) {
+  return {{a.d[0] * b.d[0], a.d[1] * b.d[0] + a.d[0] * b.d[1],
+           a.d[2] * b.d[0] + 2 * a.d[1] * b.d[1] + a.d[0] * b.d[2],
+           a.d[3] * b.d[0] + 3 * a.d[2] * b.d[1] + 3 * a.d[1] * b.d[2] + a.d[0] * b.d[3]}};
+}
+// f(a), from the first three derivatives of f.
+Jet compose(const Jet& a, double f, double f1, double f2, double f3) {
+  const double x = a.d[1], y = a.d[2], z = a.d[3];
+  return {{f, f1 * x, f1 * y + f2 * x * x, f1 * z + 3 * f2 * x * y + f3 * x * x * x}};
+}
+Jet sin(const Jet& a) {
+  const double s = std::sin(a.d[0]), c = std::cos(a.d[0]);
+  return compose(a, s, c, -s, -c);
+}
+Jet cos(const Jet& a) {
+  const double s = std::sin(a.d[0]), c = std::cos(a.d[0]);
+  return compose(a, c, -s, -c, s);
+}
+
+// Shoulder yaw, shoulder pitch and elbow pitch of an arm. The twist is the linear velocity of the
+// tool, then its angular velocity.
+struct Arm {
+  std::shared_ptr<int> calls = std::make_shared<int>(0);
+
+  // Twist (order 1), its derivative (2) or its second derivative (3).
+  Vector derivative(int order, const Vector& q, const Vector& qd, const Vector& qdd,
+                    const Vector& qddd) const {
+    ++*calls;
+    Jet x[3], rate[3];
+    for (int i = 0; i < 3; ++i) {
+      x[i] = {{q[i], qd[i], qdd[i], qddd[i]}};
+      rate[i] = {{qd[i], qdd[i], qddd[i], 0}};
+    }
+    const Jet upper{{0.6, 0, 0, 0}}, lower{{0.5, 0, 0, 0}}, minus{{-1, 0, 0, 0}};
+    const Jet reach = upper * cos(x[1]) + lower * cos(x[1] + x[2]);
+    const Jet position[3] = {cos(x[0]) * reach, sin(x[0]) * reach,
+                             upper * sin(x[1]) + lower * sin(x[1] + x[2])};
+    const Jet pitch = rate[1] + rate[2];
+    const Jet angular[3] = {sin(x[0]) * pitch, minus * cos(x[0]) * pitch, rate[0]};
+    Vector out(6);
+    for (int i = 0; i < 3; ++i) {
+      out[i] = position[i].d[order];
+      out[3 + i] = angular[i].d[order - 1];
+    }
+    return out;
+  }
+
+  constraint::ToolVelocityNorm::Kinematics velocity() const {
+    return [arm = *this](const Vector& q, const Vector& qd) {
+      const Vector zero = Vector::Zero(3);
+      return arm.derivative(1, q, qd, zero, zero);
+    };
+  }
+  constraint::ToolAccelerationNorm::Kinematics acceleration() const {
+    return [arm = *this](const Vector& q, const Vector& qd, const Vector& qdd) {
+      return arm.derivative(2, q, qd, qdd, Vector::Zero(3));
+    };
+  }
+  constraint::ToolJerkNorm::Kinematics jerk() const {
+    return [arm = *this](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
+      return arm.derivative(3, q, qd, qdd, qddd);
+    };
+  }
+};
+
+// Curves only cover the exact constraint types, so these always call their functions.
+struct DirectVelocityNorm : constraint::ToolVelocityNorm {
+  using ToolVelocityNorm::ToolVelocityNorm;
+};
+struct DirectAccelerationNorm : constraint::ToolAccelerationNorm {
+  using ToolAccelerationNorm::ToolAccelerationNorm;
+};
+struct DirectJerkNorm : constraint::ToolJerkNorm {
+  using ToolJerkNorm::ToolJerkNorm;
+};
+
+using Axes = std::vector<Eigen::Index>;
+const Axes kLinear{0, 1, 2}, kAngular{3, 4, 5};
+
+template <typename VelocityNorm = constraint::ToolVelocityNorm,
+          typename AccelerationNorm = constraint::ToolAccelerationNorm,
+          typename JerkNorm = constraint::ToolJerkNorm, typename Limit>
+LinearConstraintPtrs toolLimits(const Arm& arm, const Limit& v, const Limit& a, const Limit& j,
+                                const Axes& axes = kLinear) {
+  return {std::make_shared<VelocityNorm>(arm.velocity(), v, axes),
+          std::make_shared<AccelerationNorm>(arm.acceleration(), a, axes),
+          std::make_shared<JerkNorm>(arm.jerk(), j, axes)};
+}
+
+template <typename Limit>
+LinearConstraintPtrs directToolLimits(const Arm& arm, const Limit& v, const Limit& a,
+                                      const Limit& j, const Axes& axes = kLinear) {
+  return toolLimits<DirectVelocityNorm, DirectAccelerationNorm, DirectJerkNorm>(arm, v, a, j, axes);
+}
+
+LinearConstraintPtrs jointLimits() {
+  return {std::make_shared<constraint::JointVelocity>(Vector::Constant(3, 3.0)),
+          std::make_shared<constraint::JointAcceleration>(Vector::Constant(3, 12.0)),
+          std::make_shared<constraint::JointJerk>(Vector::Constant(3, 150.0))};
+}
+
+LinearConstraintPtrs operator+(LinearConstraintPtrs a, const LinearConstraintPtrs& b) {
+  a.insert(a.end(), b.begin(), b.end());
+  return a;
+}
+
+Vectors waypoints(unsigned seed, int count = 5) {
+  std::mt19937 rng(seed);
+  std::uniform_real_distribution<double> step(-0.9, 0.9);
+  Vectors w{(Vector(3) << 0.1, 0.5, -1.2).finished()};
+  while (static_cast<int>(w.size()) < count) {
+    Vector next = w.back();
+    for (int i = 0; i < 3; ++i) next[i] += step(rng);
+    w.push_back(next);
+  }
+  return w;
+}
+
+PiecewisePolyPathPtr spline(unsigned seed) {
+  return PiecewisePolyPath::cubicSpline(waypoints(seed));
+}
+PiecewisePolyPathPtr blend(unsigned seed) {
+  return PiecewisePolyPath::blendedWaypoints(waypoints(seed), 0.05);
+}
+
+Vector uniformGrid(const GeometricPath& path, int n) {
+  return Vector::LinSpaced(n + 1, path.pathInterval()[0], path.pathInterval()[1]);
+}
+
+// Largest limit ratio on a dense grid of the trajectory, from the functions themselves.
+double worstRatio(const PlanResult& result, const LinearConstraintPtrs& constraints) {
+  constexpr int n = 4000;
+  const Vector ts = Vector::LinSpaced(n, 0, result.trajectory->duration());
+  Vector s, sd, sdd, sddd;
+  result.trajectory->evalPathPosition(ts, s, sd, sdd, sddd);
+  Vectors q, qd, qdd, qddd;
+  result.trajectory->evalDerivatives(ts, q, qd, qdd, qddd);
+  double worst = 0;
+  for (int i = 0; i < n; ++i) {
+    for (const auto& c : constraints)
+      worst = std::max(worst, limitRatio(*c, s[i], q[i], qd[i], qdd[i], qddd[i]));
+  }
+  return worst;
+}
+
+void expectValid(const PlanResult& result, const LinearConstraintPtrs& constraints) {
+  ASSERT_TRUE(result.ok()) << result.data.message;
+  EXPECT_TRUE(result.data.limits_satisfied);
+  EXPECT_LE(worstRatio(result, constraints), 1 + 1.5e-3);
+}
+
+// Checks the norms of every ready curve against the kinematics functions for motions within the
+// tool speed limit. Terms far above the limit can cancel, so the error is relative to their size.
+void expectAccurate(const ToolCurves& curves, const PiecewisePolyPath& path, const Vector& grid) {
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> unit(0, 1);
+  for (const ToolCurve* curve : curves.ready()) {
+    for (int i = 0; i < 2000; ++i) {
+      const Eigen::Index k = std::min<Eigen::Index>(
+          static_cast<Eigen::Index>(unit(rng) * (grid.size() - 1)), grid.size() - 2);
+      const double u = unit(rng) * (grid[k + 1] - grid[k]), s = grid[k] + u;
+      const Vector q = path.evalSingle(s, 0), dq = path.evalSingle(s, 1),
+                   ddq = path.evalSingle(s, 2), dddq = path.evalSingle(s, 3);
+      const double tangent = curve->velocity()->toolVelocity(q, dq).norm();
+      if (tangent < 1e-3) continue;
+      const double sd = std::min(20.0, curve->velocity()->limitAt(s) / tangent),
+                   sdd = 3 * (unit(rng) - 0.5), sddd = 30 * (unit(rng) - 0.5);
+      const Vector qd = dq * sd, qdd = dq * sdd + ddq * sd * sd,
+                   qddd = dq * sddd + 3 * ddq * sd * sdd + dddq * sd * sd * sd;
+      double norms[3];
+      curve->norms(k, u, sd, sdd, sddd, norms);
+      const double v = curve->velocity()->toolVelocity(q, qd).norm();
+      EXPECT_NEAR(norms[ToolCurve::kVelocity], v, 1e-3 * v);
+      if (curve->acceleration()) {
+        const auto& tool = *curve->acceleration();
+        const double a = tool.toolAcceleration(q, qd, qdd).norm(),
+                     size = std::abs(sdd) * tangent +
+                            sd * sd * tool.toolAcceleration(q, dq, ddq).norm();
+        EXPECT_NEAR(norms[ToolCurve::kAcceleration], a,
+                    1e-3 * std::max(size, curve->acceleration()->limitAt(s)));
+      }
+      if (curve->jerk()) {
+        const double j = curve->jerk()->toolJerk(q, qd, qdd, qddd).norm();
+        const double size =
+            std::abs(sddd) * tangent +
+            3 * sd * std::abs(sdd) * curve->acceleration()->toolAcceleration(q, dq, ddq).norm() +
+            sd * sd * sd * curve->jerk()->toolJerk(q, dq, ddq, dddq).norm();
+        EXPECT_NEAR(norms[ToolCurve::kJerk], j, 1e-3 * std::max(size, curve->jerk()->limitAt(s)));
+      }
+    }
+  }
+}
+
+}  // namespace
+
+TEST(ToolCurve, MatchesKinematicsFunctions) {
+  const Arm arm;
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    for (const auto& path : {spline(seed), blend(seed)}) {
+      const Vector grid = uniformGrid(*path, 40);
+      const LinearConstraintPtrs all = toolLimits(arm, 0.8, 4.0, 60.0);
+      // With all limits, without a jerk limit, and with only a speed limit.
+      for (std::size_t count = 1; count <= 3; ++count) {
+        const LinearConstraintPtrs limits(all.begin(),
+                                          all.begin() + static_cast<std::ptrdiff_t>(count));
+        const auto curves = ToolCurves::create(limits, *path);
+        ASSERT_TRUE(curves);
+        curves->setGrid(grid);
+        ASSERT_EQ(curves->ready().size(), 1u);
+        for (std::size_t c = 0; c < count; ++c) EXPECT_EQ(curves->find(c), curves->ready()[0]);
+        expectAccurate(*curves, *path, grid);
+      }
+    }
+  }
+}
+
+TEST(ToolCurve, RefiningTheGridOnlyEvaluatesNewIntervals) {
+  const Arm arm;
+  const auto path = spline(3);
+  const LinearConstraintPtrs limits = toolLimits(arm, 0.8, 4.0, 60.0);
+  const auto curves = ToolCurves::create(limits, *path);
+  ASSERT_TRUE(curves);
+  const Vector grid = uniformGrid(*path, 40);
+  curves->setGrid(grid);
+  *arm.calls = 0;
+  curves->setGrid(grid);
+  EXPECT_EQ(*arm.calls, 0);
+  Vector finer(grid.size() + 1);
+  finer << grid.head(11), 0.5 * (grid[10] + grid[11]), grid.tail(grid.size() - 11);
+  curves->setGrid(finer);
+  EXPECT_GT(*arm.calls, 0);
+  EXPECT_LE(*arm.calls, 12);
+  ASSERT_EQ(curves->ready().size(), 1u);
+  expectAccurate(*curves, *path, finer);
+  // Back to a coarser grid.
+  curves->setGrid(grid);
+  ASSERT_EQ(curves->ready().size(), 1u);
+  expectAccurate(*curves, *path, grid);
+}
+
+TEST(ToolCurve, GroupsConstraintsByAxes) {
+  const Arm arm;
+  const auto path = spline(2);
+  const LinearConstraintPtrs limits =
+      jointLimits() + toolLimits(arm, 0.8, 4.0, 60.0, kLinear) +
+      toolLimits(arm, 1.5, 10.0, 150.0, kAngular) +
+      LinearConstraintPtrs{
+          std::make_shared<constraint::ToolVelocityNorm>(arm.velocity(), 0.5, Axes{2})};
+  const auto curves = ToolCurves::create(limits, *path);
+  ASSERT_TRUE(curves);
+  const Vector grid = uniformGrid(*path, 40);
+  curves->setGrid(grid);
+  EXPECT_EQ(curves->ready().size(), 3u);
+  for (std::size_t c = 0; c < 3; ++c) EXPECT_EQ(curves->find(c), nullptr);
+  for (std::size_t c = 3; c < limits.size(); ++c) ASSERT_NE(curves->find(c), nullptr);
+  EXPECT_EQ(curves->find(3), curves->find(5));
+  EXPECT_NE(curves->find(3), curves->find(6));
+  EXPECT_EQ(curves->quantity(7), ToolCurve::kAcceleration);
+  expectAccurate(*curves, *path, grid);
+}
+
+TEST(ToolCurve, FindsPlaneOfPlanarMotion) {
+  const Arm arm;
+  Vectors w = waypoints(4);
+  for (Vector& q : w) q[0] = 0.3;  // no yaw: the tool stays in a vertical plane
+  const auto path = PiecewisePolyPath::cubicSpline(w);
+  const LinearConstraintPtrs limits = toolLimits(arm, 0.8, 4.0, 60.0);
+  for (const auto& p : {path, spline(4)}) {
+    const auto curves = ToolCurves::create(limits, *p);
+    curves->setGrid(uniformGrid(*p, 40));
+    ASSERT_EQ(curves->ready().size(), 1u);
+    const Eigen::Vector3d normal = curves->ready()[0]->planeNormal(20);
+    if (p == path)
+      EXPECT_NEAR(std::abs(normal.dot(Eigen::Vector3d(std::sin(0.3), -std::cos(0.3), 0))), 1, 1e-9);
+    else
+      EXPECT_TRUE(normal.isZero(0));
+  }
+}
+
+// Functions that do not describe the motion of one tool point in a fixed frame.
+TEST(ToolCurve, RejectsInconsistentFunctions) {
+  const Arm arm;
+  const auto path = spline(5);
+  const Vector zero = Vector::Zero(3);
+  const auto velocity = arm.velocity();
+  const auto acceleration = arm.acceleration();
+  const auto jerk = arm.jerk();
+  using Velocity = constraint::ToolVelocityNorm;
+  using Acceleration = constraint::ToolAccelerationNorm;
+  using Jerk = constraint::ToolJerkNorm;
+  auto gravity = [=](const Vector& q, const Vector& qd, const Vector& qdd) {
+    Vector a = acceleration(q, qd, qdd);
+    a[2] += 9.81;
+    return a;
+  };
+  auto otherPoint = [=](const Vector& q, const Vector& qd) {
+    return Vector(1.1 * velocity(q, qd));
+  };
+  auto toolFrame = [=](const Vector& q, const Vector& qd) {
+    const Eigen::Matrix3d R = Eigen::AngleAxisd(-q[0], Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    return Vector(R * velocity(q, qd).head<3>());
+  };
+  auto noCurvature = [=](const Vector& q, const Vector&, const Vector& qdd, const Vector& qddd) {
+    return jerk(q, zero, qdd, qddd);
+  };
+  auto wrongSize = [](const Vector&, const Vector&) { return Vector(); };
+  auto changingSize = [=](const Vector& q, const Vector& qd) {
+    return Vector(velocity(q, qd).head(q[1] > 0.5 ? 3 : 2));
+  };
+  auto notFinite = [](const Vector&, const Vector&) {
+    return Vector(Vector::Constant(3, std::nan("")));
+  };
+  auto acc = [&](constraint::ToolAccelerationNorm::Kinematics f) {
+    return std::make_shared<Acceleration>(std::move(f), 4.0, kLinear);
+  };
+  auto vel = [&](constraint::ToolVelocityNorm::Kinematics f) {
+    return std::make_shared<Velocity>(std::move(f), 0.8);
+  };
+  const std::vector<LinearConstraintPtrs> cases{
+      {acc(gravity)},
+      {vel(wrongSize)},
+      {vel(changingSize)},
+      {vel(notFinite)},
+      {std::make_shared<Velocity>(otherPoint, 0.8, kLinear), acc(acceleration)},
+      {std::make_shared<Velocity>(toolFrame, 0.8, kLinear), acc(acceleration)},
+      {acc(acceleration), std::make_shared<Jerk>(noCurvature, 60.0, kLinear)},
+      {std::make_shared<Velocity>(velocity, 0.8)},  // six components
+  };
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    SCOPED_TRACE(i);
+    const auto curves = ToolCurves::create(cases[i], *path);
+    ASSERT_TRUE(curves);
+    bool rejected = false;
+    try {
+      curves->setGrid(uniformGrid(*path, 40));
+      rejected = curves->ready().empty();
+    } catch (const std::invalid_argument&) {
+      rejected = true;  // from the constraint itself
+    }
+    EXPECT_TRUE(rejected);
+  }
+  // Without an acceleration function, the jerk function cannot be split into its terms.
+  EXPECT_FALSE(ToolCurves::create({std::make_shared<Jerk>(jerk, 60.0, kLinear)}, *path));
+  EXPECT_FALSE(ToolCurves::create(directToolLimits(arm, 0.8, 4.0, 60.0), *path));
+  EXPECT_FALSE(ToolCurves::create(jointLimits(), *path));
+}
+
+TEST(ToolCurve, RejectedFunctionsStillLimitTheMotion) {
+  const Arm arm;
+  const auto acceleration = arm.acceleration();
+  auto gravity = [=](const Vector& q, const Vector& qd, const Vector& qdd) {
+    Vector a = acceleration(q, qd, qdd);
+    a[2] += 1.5;
+    return a;
+  };
+  const LinearConstraintPtrs limits =
+      jointLimits() + LinearConstraintPtrs{std::make_shared<constraint::ToolAccelerationNorm>(
+                          gravity, 5.0, kLinear)};
+  const auto path = spline(1);
+  expectValid(plan(path, limits, fastPlanOptions()), limits);
+}
+
+TEST(ToolCurve, PlansMatchDirectEvaluation) {
+  const Arm arm, directArm;
+  const Vector knots = (Vector(4) << 0, 0.4, 0.6, 1).finished(),
+               factors = (Vector(4) << 1, 0.4, 0.4, 1).finished();
+  auto constant = [](double limit) -> constraint::ScalarLimitFn {
+    return [limit](double) { return limit; };
+  };
+  struct Case {
+    const char* name;
+    std::function<LinearConstraintPtrs(bool direct)> limits;
+  };
+  auto limits = [&](bool direct, auto v, auto a, auto j, const Axes& axes) {
+    return direct ? directToolLimits(directArm, v, a, j, axes) : toolLimits(arm, v, a, j, axes);
+  };
+  double end = 1;  // of the path
+  auto varying = [&](double limit) {
+    return constraint::scaledLimit(limit, Vector(end * knots), factors);
+  };
+  const double inf = std::numeric_limits<double>::infinity();
+  const std::vector<Case> cases{
+      {"constant", [&](bool d) { return limits(d, 0.7, 3.0, 40.0, kLinear); }},
+      {"varying",
+       [&](bool d) { return limits(d, varying(0.9), varying(4.0), varying(60.0), kLinear); }},
+      {"step",
+       [&](bool d) {
+         const double at = 0.5 * end;
+         auto step = [at](double s) { return s < at ? 0.9 : 0.4; };
+         return limits(d, constraint::ScalarLimitFn(step), constant(4.0), constant(60.0), kLinear);
+       }},
+      {"angular", [&](bool d) { return limits(d, 1.0, 6.0, 90.0, kAngular); }},
+      {"both",
+       [&](bool d) {
+         return limits(d, 0.8, 4.0, 60.0, kLinear) + limits(d, 1.2, 8.0, 120.0, kAngular);
+       }},
+      {"plane", [&](bool d) { return limits(d, 0.6, 3.0, 40.0, Axes{0, 1}); }},
+      {"vertical", [&](bool d) { return limits(d, 0.4, 2.0, 30.0, Axes{2}); }},
+      {"unlimited acceleration", [&](bool d) { return limits(d, 0.7, inf, 40.0, kLinear); }},
+  };
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.name);
+    double total = 0, directTotal = 0;
+    *arm.calls = *directArm.calls = 0;
+    for (unsigned seed = 1; seed <= 4; ++seed) {
+      for (const auto& path : {spline(seed), blend(seed)}) {
+        SCOPED_TRACE(seed);
+        end = path->pathInterval()[1];
+        const LinearConstraintPtrs curve = jointLimits() + test.limits(false),
+                                   direct = jointLimits() + test.limits(true);
+        const PlanResult a = plan(path, curve, fastPlanOptions());
+        const PlanResult b = plan(path, direct, fastPlanOptions());
+        ASSERT_TRUE(a.ok() && b.ok()) << a.data.message << b.data.message;
+        EXPECT_LT(a.trajectory->duration(), 1.02 * b.trajectory->duration());
+        total += a.trajectory->duration();
+        directTotal += b.trajectory->duration();
+        const int calls = *arm.calls;
+        expectValid(a, curve);
+        *arm.calls = calls;
+      }
+    }
+    EXPECT_LT(total, 1.002 * directTotal);
+    EXPECT_LT(5 * *arm.calls, *directArm.calls);
+  }
+}
+
+TEST(ToolCurve, StrictOptionsCallTheFunctions) {
+  const Arm arm, directArm;
+  const auto path = spline(2);
+  const PlanResult a =
+      plan(path, jointLimits() + toolLimits(arm, 0.7, 3.0, 40.0), strictPlanOptions());
+  const PlanResult b =
+      plan(path, jointLimits() + directToolLimits(directArm, 0.7, 3.0, 40.0), strictPlanOptions());
+  ASSERT_TRUE(a.ok() && b.ok());
+  EXPECT_EQ(*arm.calls, *directArm.calls);
+  EXPECT_EQ(a.data.gridpoints, b.data.gridpoints);
+  EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+}
+
+TEST(ToolCurve, StopAtFirstValidGivesValidMotions) {
+  const Arm arm;
+  const PlanOptions full = fastPlanOptions();
+  EXPECT_FALSE(full.toppra3.stop_at_first_valid);
+  PlanOptions first = full;
+  first.toppra3.stop_at_first_valid = true;
+  double total = 0, firstTotal = 0;
+  for (unsigned seed = 1; seed <= 8; ++seed) {
+    SCOPED_TRACE(seed);
+    for (const auto& path : {spline(seed), blend(seed)}) {
+      for (const LinearConstraintPtrs& limits :
+           {jointLimits(), jointLimits() + toolLimits(arm, 0.7, 3.0, 40.0)}) {
+        const PlanResult a = plan(path, limits, full), b = plan(path, limits, first);
+        expectValid(a, limits);
+        expectValid(b, limits);
+        ASSERT_TRUE(a.ok() && b.ok());
+        EXPECT_LT(b.trajectory->duration(), 1.15 * a.trajectory->duration());
+        total += a.trajectory->duration();
+        firstTotal += b.trajectory->duration();
+      }
+    }
+  }
+  EXPECT_GE(firstTotal, total);
+  EXPECT_LT(firstTotal, 1.03 * total);
+}
+
+TEST(ToolCurve, RepeatedSolvesAgree) {
+  const Arm arm;
+  const auto path = blend(6);
+  algorithm::TOPPRA3 solver(path, jointLimits() + toolLimits(arm, 0.7, 3.0, 40.0),
+                            fastPlanOptions());
+  ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
+  const double duration = solver.makeParameterizer()->duration();
+  *arm.calls = 0;
+  ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
+  EXPECT_NEAR(solver.makeParameterizer()->duration(), duration, 1e-3 * duration);
+  EXPECT_LT(*arm.calls, 1000);
+}

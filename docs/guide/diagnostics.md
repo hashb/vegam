@@ -210,6 +210,11 @@ works internally.
 - **`zero_end_acceleration`** (default `True`): fixes path acceleration
   $a_0 = a_N = 0$ at rest endpoints, except where $\|q'\| \approx 0$ (where
   $\ddot q = q' \ddot s + q'' \dot s^2 = 0$ at rest regardless of $a$).
+- **`stop_at_first_valid`** (default `False`): stops at the first motion that
+  meets all limits instead of shortening it further. Planning is faster and
+  the motion passes the same checks, but it can take longer. On random UR5e
+  paths with joint and tool limits it was 0.06% at the median and up to 9%;
+  with only joint limits, up to 29%.
 
 ### Fast mode vs. strict mode
 
@@ -229,6 +234,10 @@ by `plan()` / `fastPlanOptions()`), while `tolerance < 5e-4` selects
 | Jerk-jump regularization (width-6 cost) | `0` (4-wide Cholesky) | `3e-4` (6-wide Cholesky) |
 | Local re-solve window (gridpoints) | `6` | `2` |
 | Endpoint jerk collocation samples | `3` (flat) | `17` (geometric decay) |
+| Tool norm limits (with `enforcement.tolerance >= 5e-4`) | interpolated tool motion | functions called at every sample |
+
+With tool norm limits, fast mode also uses looser first solves; see
+[Interpolated tool motion](../design.md#interpolated-tool-motion).
 
 Fast mode trades a small duration margin (typically ~0.2–0.4% from the `0.99`
 initial scaling on acceleration and jerk limits, while velocity limits stay at

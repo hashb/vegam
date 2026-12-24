@@ -125,6 +125,8 @@ std::vector<Eigen::Vector3d> buildSphereDirections(int K) {
   return dirs;
 }
 
+}  // namespace
+
 // Build inscribed polyhedron {y : N * y <= rho} in the unit sphere with vertices at +-e1
 // via the dual convex hull of K antipodal face normals on S^2.
 void buildInscribed3DPolyhedron(int K, Matrix& normalsOut, value_type& rhoOut) {
@@ -225,6 +227,8 @@ void buildInscribed3DPolyhedron(int K, Matrix& normalsOut, value_type& rhoOut) {
   for (int i = 0; i < n; ++i) normalsOut.row(i) = (Q * pts[i]).transpose();
   rhoOut = 1.0 / Rmax;
 }
+
+namespace {
 
 // Limit disk in plane (e1, e2): squared radius R_sq and e2 offset d2 of D.
 bool planarLimitDisk(value_type limit, const Vector& D, const Vector& e1, const Vector& e2,

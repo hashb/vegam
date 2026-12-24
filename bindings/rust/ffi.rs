@@ -71,6 +71,7 @@ pub mod ffi {
         max_iterations: i32,
         tolerance: f64,
         zero_end_acceleration: bool,
+        stop_at_first_valid: bool,
     }
 
     /// Optional position bounds and solver settings for path smoothing.

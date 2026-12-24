@@ -1,6 +1,7 @@
 #ifndef VEGAM_SRC_ALGORITHM_TOPPRA3_CORE_HPP
 #define VEGAM_SRC_ALGORITHM_TOPPRA3_CORE_HPP
 
+#include <Eigen/Core>
 #include <array>
 #include <memory>
 #include <vector>
@@ -9,6 +10,9 @@
 
 namespace vegam {
 class PiecewisePolyPath;
+namespace detail {
+struct NormFaces;
+}  // namespace detail
 namespace solver {
 class BandedLP;
 }  // namespace solver
@@ -52,6 +56,17 @@ class Toppra3Core : public ToppraCore {
   static constexpr int kFastEndpointRefinement = 6;    // fewer endpoint levels in fast mode
   static constexpr int kJerkSamples = 3;               // collocation points per interior interval
   static constexpr int kEndpointJerkSamples = 17;      // collocation points on end intervals
+  // Tuning of fast mode with tool curves, whose rows are the largest part of the programs.
+  static constexpr value_type kToolContinuationFactor = 14.0;  // per-step divisor
+  static constexpr int kToolEndpointJerkSamples = 5;           // samples on end intervals
+  // Above this third-order violation, the programs are coarse: solved loosely, with fewer faces of
+  // the tool polytopes and, with tool jerk limits, no samples inside most intervals.
+  static constexpr value_type kCoarseViolation = 1.1;
+  static constexpr value_type kCoarseLpTolerance = 1e-1;
+  // The next step of each gridpoint stays within this multiple of the last step around it, or
+  // within the minimum radius.
+  static constexpr value_type kLocalRadiusFactor = 2.0;
+  static constexpr value_type kMinLocalRadius = 0.1;
   static constexpr value_type kJerkRegularization = 3e-4;
   static constexpr value_type kAccelerationRegularization = 1.2e-3;
   static constexpr int kEndpointRefinement = 8;
@@ -77,6 +92,8 @@ class Toppra3Core : public ToppraCore {
   value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
   bool fastMode() const { return m_options.tolerance >= 5e-4; }
   bool fastSolve() const { return fastMode() && !m_strictFallback; }
+  // Whether to use the tuning for tool curves. Without them, it does not save time.
+  bool toolSolve() const { return fastSolve() && !toolCurves().empty(); }
   value_type initialLimitScale(std::size_t cid) const override {
     if (!(fastMode() && limitsEnforced() && hasThirdOrderConstraints())) return 1;
     const LinearConstraint& lc = *m_constraints[cid];
@@ -112,10 +129,14 @@ class Toppra3Core : public ToppraCore {
   }
   ReturnCode refine() override;
   ReturnCode refineImpl(bool allowLocal);
+  bool interpolatesToolMotion() const override {
+    return fastMode() && m_enforcement.tolerance >= 5e-4;
+  }
   struct RefinementState;
   void initializeWarmStart(Vector& xbest, Vector& abest,
                            std::vector<value_type>* initViolations = nullptr,
                            value_type* initThirdOrderViolation = nullptr);
+  void setLocalRadii(const Vector& x, const Vector& a, const Vector& x0, const Vector& a0);
   ReturnCode runContinuationPhase(RefinementState& st, value_type tolV, value_type tolT);
   ReturnCode runOptimizationPhase(RefinementState& st, value_type tolV, value_type tolT);
   bool restrictToChanges(const Vector& x, const Vector& a,
@@ -194,6 +215,18 @@ class Toppra3Core : public ToppraCore {
                         const IntervalModel& m);
   void addThirdOrderRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                          const IntervalModel& m);
+  // Tool norm limits, from the tool curves (src/algorithm/toppra3_tool_rows.cpp).
+  const std::vector<const vegam::detail::ToolCurve*>& toolCurves() const;
+  bool onToolCurve(std::size_t cid) const;
+  bool hasToolJerkCurve() const;
+  struct NormRow;
+  void addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
+  void addNormRows(Subproblem& sp, Eigen::Index k, const IntervalModel& m, const NormRow& row,
+                   const vegam::detail::NormFaces& faces);
+  // Largest relative violations at one sample (-infty if there is no such limit).
+  void toolViolation(Eigen::Index k, value_type theta, value_type pos, value_type sd,
+                     value_type sdd, value_type sddd, value_type& acceleration,
+                     value_type& jerk) const;
   void addRegularizationCost(const Subproblem& sp, value_type weight);
   void addElasticPenalties(value_type regWeight);
 
@@ -210,6 +243,7 @@ class Toppra3Core : public ToppraCore {
   std::vector<Vector> m_previousLimitScale;
   std::vector<char> m_newSampleIntervals;
   bool m_localResolve = false;
+  Vector m_localRadius;  // trust region radius per gridpoint (empty: no local limit)
   bool m_strictFallback = false;
   std::size_t m_lpSolves = 0, m_localLpSolves = 0;
   bool hasThirdOrderConstraints() const {

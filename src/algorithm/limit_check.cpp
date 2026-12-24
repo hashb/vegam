@@ -58,7 +58,7 @@ ParameterizerPtr detail::AlgorithmCore::sampleOutput(bool incremental) {
   const bool anyStatic =
       std::any_of(m_hasStaticPart.begin(), m_hasStaticPart.end(), [](char s) { return s != 0; });
   m_samples->sample(*trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement,
-                    incremental, !(anyStatic || m_anyStageExcludesRest));
+                    m_toolCurves.get(), incremental, !(anyStatic || m_anyStageExcludesRest));
   return trajectory;
 }
 
@@ -67,8 +67,8 @@ value_type detail::AlgorithmCore::requiredStretch(const Parameterizer& trajector
   if (m_samples->isPartial()) {
     const bool anyStatic =
         std::any_of(m_hasStaticPart.begin(), m_hasStaticPart.end(), [](char s) { return s != 0; });
-    m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement, false,
-                      !(anyStatic || m_anyStageExcludesRest));
+    m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement,
+                      m_toolCurves.get(), false, !(anyStatic || m_anyStageExcludesRest));
   }
   const detail::OutputSamples& samples = *m_samples;
   const std::size_t nsamples = static_cast<std::size_t>(samples.count());

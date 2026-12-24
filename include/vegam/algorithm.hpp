@@ -129,10 +129,14 @@ struct TOPPRA3Options {
   /// Fix path acceleration a = 0 at rest endpoints (left free where ||q'|| ~ 0,
   /// since joint acceleration q' a + q'' x vanishes at rest regardless).
   bool zero_end_acceleration = true;
+  /// Stop at the first motion that meets all limits instead of shortening it further. Faster to
+  /// compute, but the motion can take longer.
+  bool stop_at_first_valid = false;
 
   bool operator==(const TOPPRA3Options& other) const {
     return max_iterations == other.max_iterations && tolerance == other.tolerance &&
-           zero_end_acceleration == other.zero_end_acceleration;
+           zero_end_acceleration == other.zero_end_acceleration &&
+           stop_at_first_valid == other.stop_at_first_valid;
   }
   bool operator!=(const TOPPRA3Options& other) const { return !(*this == other); }
 };

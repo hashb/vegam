@@ -41,7 +41,7 @@ To optionsFrom(const From& from) {
   to.enforcement = {e.enabled,          e.max_iterations,   e.tolerance,
                     e.grid_refinements, e.uniform_slowdown, e.samples_per_segment};
   const auto& t = from.toppra3;
-  to.toppra3 = {t.max_iterations, t.tolerance, t.zero_end_acceleration};
+  to.toppra3 = {t.max_iterations, t.tolerance, t.zero_end_acceleration, t.stop_at_first_valid};
   return to;
 }
 

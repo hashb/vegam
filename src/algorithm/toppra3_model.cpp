@@ -7,6 +7,7 @@
 
 #include "log_internal.hpp"
 
+#include "toppra3_subproblem.hpp"
 #include "toppra3_types.hpp"
 
 #include "hard_constraint_rows.hpp"
@@ -628,6 +629,7 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
   value_type v3 = 0;
   const bool hasJointJerk = !m_jointJerkConstraints.empty();
   const bool hasGeneral = !m_thirdOrderParams.empty();
+  const bool hasToolCurves = !toolCurves().empty();
   const Eigen::Index dof = m_path->dof();
   if (perInterval) perInterval->assign(m_N, 0);
   auto add = [&](Eigen::Index k, value_type v) {
@@ -686,6 +688,12 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
           }
         }
       }
+      if (hasToolCurves) {
+        value_type va, vj;
+        toolViolation(k, c.theta, pos, sd, sdd, sddd, va, vj);
+        if (interior) add(k, va);
+        add3(k, vj);
+      }
       if (hasGeneral) {
         const value_type lam = c.theta <= 0   ? 0.0
                                : c.theta >= 1 ? 1.0
@@ -707,45 +715,6 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
   return violation;
 }
 
-struct Toppra3Core::Subproblem {
-  const Vector& xbar;
-  const Vector& abar;
-  SubproblemParams params;
-  bool relaxOthers = false;
-  Eigen::Index N = 0, ncols = 0;
-  detail::HardConstraintRows* hardRows = nullptr;
-  bool infeasible = false;
-  value_type wj = 0, wa = 0;
-  // Cached fast-path data for the active interval k (when all 4 vars are contiguous free columns).
-  Eigen::Index fastStart = -1;
-  bool fastActive = false;
-  std::array<value_type, 4> fastScale{}, fastMid{}, fastHalf{};
-
-  value_type value(Eigen::Index g) const { return (g % 2 == 0) ? xbar[g / 2] : abar[g / 2]; }
-};
-
-struct Toppra3Core::IntervalModel {
-  value_type D;
-  value_type v0, v1;
-  value_type a0, a1;
-  value_type vfloor0, vfloor1;
-  value_type T;
-  std::array<value_type, 4> g, zbar;
-  value_type c0;
-  value_type dvbar;
-  std::array<value_type, 4> ddv;
-};
-
-struct Toppra3Core::SampleModel {
-  const ProfilePoint& point;
-  PathDerivatives q;
-  bool interior;
-  Eigen::Index interiorIdx;
-  value_type sd, sdd, Nbar;
-  std::array<value_type, 4> dsd, dsdd, dN, ds;
-  value_type pos;
-};
-
 void Toppra3Core::setSubproblemBounds(Subproblem& sp) {
   const Eigen::Index N = sp.N;
   const Vector &xbar = sp.xbar, &abar = sp.abar;
@@ -765,8 +734,10 @@ void Toppra3Core::setSubproblemBounds(Subproblem& sp) {
   for (Eigen::Index g = 0; g < 2 * (N + 1); ++g) {
     const Eigen::Index col = m_colOf[g], k = g / 2;
     if (col < 0) continue;
+    const value_type rho =
+        m_localRadius.size() > 0 ? std::min(sp.params.rho, m_localRadius[k]) : sp.params.rho;
     if (g % 2 == 0) {
-      const value_type r = sp.params.rho * std::max(xbar[k], xFloor(xbar, k));
+      const value_type r = rho * std::max(xbar[k], xFloor(xbar, k));
       m_ub[col] = std::min(m_xUpperAtGridpoints[k], xbar[k] + r);
       m_lb[col] = std::max({m_xBounds[k][0], xbar[k] - r, 0.0});
       m_scale[col] = std::max(xbar[k], xFloor(xbar, k));
@@ -782,8 +753,8 @@ void Toppra3Core::setSubproblemBounds(Subproblem& sp) {
             0.5 * (std::sqrt(flooredX(xbar, j)) + std::sqrt(flooredX(xbar, j + 1)));
         ref = std::min(ref, std::max(std::abs(abar[k]), 3 * beta * beta / m_deltas[j]));
       }
-      m_ub[col] = abar[k] + sp.params.rho * ref;
-      m_lb[col] = abar[k] - sp.params.rho * ref;
+      m_ub[col] = abar[k] + rho * ref;
+      m_lb[col] = abar[k] - rho * ref;
       m_scale[col] = ref;
     }
     if (m_lb[col] > m_ub[col]) m_lb[col] = m_ub[col];
@@ -1343,6 +1314,9 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   m_f.setZero(sp.ncols);
   const bool hasJointJerk = !m_jointJerkConstraints.empty();
   const bool hasGeneral = !m_thirdOrderParams.empty();
+  const bool hasToolCurves = !toolCurves().empty();
+  // Tool jerk rows are expensive enough that leaving out samples pays for the extra steps.
+  const bool coarseSamples = params.coarse && hasToolJerkCurve();
   auto intervalFree = [&](Eigen::Index k) {
     return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
            m_colOf[2 * k + 3] >= 0;
@@ -1373,11 +1347,15 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
       }
     }
     addVelocityHullRows(sp, k, m);
+    const bool skipInterior =
+        coarseSamples && std::min(k, N - 1 - k) >= static_cast<Eigen::Index>(m_endpointRefinement);
     for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p) {
+      if (skipInterior && m_interiorOfPoint[p] >= 0) continue;
       const SampleModel s = sampleModel(k, p, m);
       if (s.interior) addInteriorRows(sp, k, s, m);
       if (hasJointJerk) addJointJerkRows(sp, k, s, m);
       if (hasGeneral) addThirdOrderRows(sp, k, s, m);
+      if (hasToolCurves) addToolRows(sp, k, s, m);
     }
   }
   sp.fastActive = false;

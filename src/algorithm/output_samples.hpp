@@ -10,17 +10,21 @@
 namespace vegam {
 namespace detail {
 
+class ToolCurves;
+
 // Reusable sample buffers for continuous-output limit enforcement.
 // Trajectory derivatives and per-component constraint ratios are evaluated in
 // cache-resident chunks so fresh solves avoid large allocations and page faults.
 // On subsequent enforcement iterations of the same grid (incremental = true),
 // intervals whose endpoint velocities (and accelerations for QuinticSpline) did
 // not change and were previously clean reuse their cached per-interval summary.
+// Tool norm constraints covered by a curve in `toolCurves` are evaluated from it.
 class OutputSamples {
  public:
   void sample(const Parameterizer& traj, const Vector& gridpoints, const GeometricPath& path,
               const LinearConstraintPtrs& constraints, const LimitEnforcementOptions& options,
-              bool incremental = false, bool allowAdaptive = true);
+              const ToolCurves* toolCurves = nullptr, bool incremental = false,
+              bool allowAdaptive = true);
 
   void pathChanged() {
     m_segmentTurn.clear();
@@ -84,10 +88,12 @@ class OutputSamples {
   void addPieceFractions(const value_type* kinks, std::size_t numKinks, Eigen::Index firstPiece,
                          int M, int Mk);
   class PeakSearch;
-  void evaluateChunk(const Parameterizer& traj, const LinearConstraintPtrs& constraints,
-                     std::size_t first, std::size_t count, PeakSearch* peaks,
-                     bool checkCoarseRefine, value_type tol);
+  void evaluateChunk(const Parameterizer& traj, const Vector& gridpoints,
+                     const LinearConstraintPtrs& constraints, std::size_t first, std::size_t count,
+                     PeakSearch* peaks, bool checkCoarseRefine, value_type tol);
   void reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof);
+  // Limit ratios of the samples in m_posScratch, starting at sample `first`, from the tool curves.
+  void evaluateToolCurves(const Vector& gridpoints, std::size_t first, std::size_t count);
 
   Matrix m_chunkQ, m_chunkQd, m_chunkQdd, m_chunkQddd;
   Eigen::Index m_count = 0;
@@ -108,6 +114,12 @@ class OutputSamples {
   std::vector<char> m_peakMiddle;
   std::vector<Eigen::Index> m_peakIntervals;
   Matrix m_batch;  // limit ratios of one constraint for one chunk
+
+  // Tool curves of the current sample() call (null: none usable), the derivatives that the
+  // constraints without a curve need, and the ratios from the curves (constraint, sample).
+  const ToolCurves* m_toolCurves = nullptr;
+  unsigned m_chunkMask = LinearConstraint::kNeedAllDerivatives;
+  Matrix m_toolRatios;
 
   // Two-stage adaptive coarse-to-fine state.
   std::vector<char> m_intervalCoarse;

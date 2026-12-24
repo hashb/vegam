@@ -351,6 +351,7 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.max_iterations += 1; });
     checkField([](auto& o) { o.tolerance *= 2; });
     checkField([](auto& o) { o.zero_end_acceleration = !o.zero_end_acceleration; });
+    checkField([](auto& o) { o.stop_at_first_valid = !o.stop_at_first_valid; });
   }
   {
     auto checkField = checkFields(PathSmoothingOptions{});

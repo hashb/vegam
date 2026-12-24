@@ -8,6 +8,10 @@
 #include <vegam/constraint/limit_functions.hpp>
 
 namespace vegam {
+namespace detail {
+class ToolCurves;
+}  // namespace detail
+
 namespace constraint {
 
 /// Euclidean norm tool jerk constraint: `|j(q, qd, qdd, qddd)|_2 <= limit(s)` on selected `axes`
@@ -77,6 +81,9 @@ class ToolJerkNorm : public LinearConstraint {
   // in the unit sphere with vertices at (+1, 0, 0) and (-1, 0, 0).
   Matrix m_normals3D;
   value_type m_rho3D = 1;
+
+ private:
+  friend class vegam::detail::ToolCurves;  // The solvers share the polyhedron.
 };
 
 }  // namespace constraint

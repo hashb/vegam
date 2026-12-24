@@ -8,6 +8,7 @@
 #include "output_samples.hpp"
 #include "parameterizer_internal.hpp"
 #include "tolerances.hpp"
+#include "tool_curve.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -374,29 +375,63 @@ void OutputSamples::checkAvailability(std::size_t constraint, bool physical) {
   previous = physical;
 }
 
-void OutputSamples::evaluateChunk(const Parameterizer& traj,
+void OutputSamples::evaluateToolCurves(const Vector& gridpoints, std::size_t first,
+                                       std::size_t count) {
+  m_toolRatios.resize(static_cast<Eigen::Index>(m_ratio.size()), static_cast<Eigen::Index>(count));
+  const bool third = m_posScratch.sddd.size() == static_cast<Eigen::Index>(count);
+  for (const ToolCurve* curve : m_toolCurves->ready()) {
+    for (std::size_t i = 0; i < count; ++i) {
+      const Eigen::Index col = static_cast<Eigen::Index>(i), k = m_seg[first + i];
+      const value_type s = m_posScratch.s[col];
+      value_type norms[3];
+      curve->norms(k, s - gridpoints[k], m_posScratch.sd[col], m_posScratch.sdd[col],
+                   third ? m_posScratch.sddd[col] : 0, norms);
+      auto store = [&](const auto* constraint, ToolCurve::Quantity quantity) {
+        if (!constraint) return;
+        const value_type norm = norms[quantity], limit = constraint->limitAt(s);
+        m_toolRatios(static_cast<Eigen::Index>(curve->constraintId(quantity)), col) =
+            norm == 0   ? 0
+            : limit > 0 ? norm / limit
+                        : infty;
+      };
+      store(curve->velocity(), ToolCurve::kVelocity);
+      store(curve->acceleration(), ToolCurve::kAcceleration);
+      store(curve->jerk(), ToolCurve::kJerk);
+    }
+  }
+}
+
+void OutputSamples::evaluateChunk(const Parameterizer& traj, const Vector& gridpoints,
                                   const LinearConstraintPtrs& constraints, std::size_t first,
                                   std::size_t count, PeakSearch* peaks, bool checkCoarseRefine,
                                   value_type tol) {
   if (count == 0) return;
   const Eigen::Index eCount = static_cast<Eigen::Index>(count);
   reserveChunk(eCount, traj.configSize(), traj.dof());
-  auto qSlice = m_chunkQ.leftCols(eCount);
-  auto qdSlice = m_chunkQd.leftCols(eCount);
-  auto qddSlice = m_chunkQdd.leftCols(eCount);
-  auto qdddSlice = m_chunkQddd.leftCols(eCount);
+  auto needed = [&](Matrix& m, unsigned bit) {
+    return m.topLeftCorner((m_chunkMask & bit) ? m.rows() : 0, eCount);
+  };
+  auto qSlice = needed(m_chunkQ, LinearConstraint::kNeedQ);
+  auto qdSlice = needed(m_chunkQd, LinearConstraint::kNeedQd);
+  auto qddSlice = needed(m_chunkQdd, LinearConstraint::kNeedQdd);
+  auto qdddSlice = needed(m_chunkQddd, LinearConstraint::kNeedQddd);
 
   const Eigen::Map<const Vector> timesMap(m_timesScratch.data() + first, eCount);
-  detail::evalDerivativesMasked(traj, timesMap, m_seg.data() + first, m_derivMask, qSlice, qdSlice,
+  detail::evalDerivativesMasked(traj, timesMap, m_seg.data() + first, m_chunkMask, qSlice, qdSlice,
                                 qddSlice, qdddSlice, m_posScratch);
   std::copy_n(m_posScratch.s.data(), eCount, m_s.data() + first);
+
+  if (m_toolCurves) evaluateToolCurves(gridpoints, first, count);
 
   const value_type refineLimit = 1 + 0.5 * tol;
   const std::size_t nc = constraints.size();
   for (std::size_t c = 0; c < nc; ++c) {
     std::vector<value_type>& r = m_ratio[c];
     Matrix& batch = m_batch;
-    constraints[c]->limitRatios(m_posScratch.s, qSlice, qdSlice, qddSlice, qdddSlice, batch);
+    if (m_toolCurves && m_toolCurves->find(c))
+      batch = m_toolRatios.row(static_cast<Eigen::Index>(c));
+    else
+      constraints[c]->limitRatios(m_posScratch.s, qSlice, qdSlice, qddSlice, qdddSlice, batch);
     if (batch.cols() != eCount || batch.rows() == 0) {
       hasPhysicalRatios(batch, eCount);
       continue;
@@ -404,10 +439,10 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj,
     const std::size_t nr = static_cast<std::size_t>(batch.rows());
     const Matrix* signedVals = nullptr;
     if (checkCoarseRefine) {
-      if ((m_derivMask & LinearConstraint::kNeedQd) &&
+      if ((m_chunkMask & LinearConstraint::kNeedQd) &&
           dynamic_cast<const constraint::JointVelocity*>(constraints[c].get()) != nullptr)
         signedVals = &m_chunkQd;
-      else if ((m_derivMask & LinearConstraint::kNeedQdd) &&
+      else if ((m_chunkMask & LinearConstraint::kNeedQdd) &&
                dynamic_cast<const constraint::JointAcceleration*>(constraints[c].get()) != nullptr)
         signedVals = &m_chunkQdd;
       if (signedVals && static_cast<std::size_t>(signedVals->rows()) != nr) signedVals = nullptr;
@@ -493,8 +528,8 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj,
 
 void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
                            const GeometricPath& path, const LinearConstraintPtrs& constraints,
-                           const LimitEnforcementOptions& options, bool incremental,
-                           bool allowAdaptive) {
+                           const LimitEnforcementOptions& options, const ToolCurves* toolCurves,
+                           bool incremental, bool allowAdaptive) {
   unsigned mask = 0;
   for (const LinearConstraintPtr& c : constraints)
     mask |= c->requiredDerivatives() & LinearConstraint::kNeedAllDerivatives;
@@ -510,6 +545,22 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   } else if (typeid(traj) == typeid(parameterizer::QuinticSpline)) {
     kind = ParamKind::QuinticSpline;
     spline = static_cast<const parameterizer::QuinticSpline*>(&traj);
+  }
+
+  // The curves need the grid intervals of the samples.
+  const bool curvesUsable = toolCurves && !toolCurves->ready().empty() &&
+                            kind != ParamKind::Other && toolCurves->onGrid(gridpoints);
+  m_toolCurves = curvesUsable ? toolCurves : nullptr;
+  m_chunkMask = mask;
+  if (m_toolCurves) {
+    m_chunkMask = 0;
+    for (std::size_t c = 0; c < nc; ++c) {
+      if (!m_toolCurves->find(c))
+        m_chunkMask |=
+            constraints[c]->requiredDerivatives() & LinearConstraint::kNeedAllDerivatives;
+      else if (constraints[c]->order() == 3)
+        m_chunkMask |= LinearConstraint::kNeedQddd;  // for the path jerk
+    }
   }
 
   const auto* pp = typeid(path) == typeid(PiecewisePolyPath)
@@ -618,8 +669,8 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
     for (auto& r : m_ratio) r.resize(total, -1.0);
     for (std::size_t chunkStart = peakStart; chunkStart < total; chunkStart += chunkSize) {
       const std::size_t chunkEnd = std::min(total, chunkStart + chunkSize);
-      evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, nullptr, false,
-                    options.tolerance);
+      evaluateChunk(traj, gridpoints, constraints, chunkStart, chunkEnd - chunkStart, nullptr,
+                    false, options.tolerance);
     }
   };
 
@@ -633,7 +684,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
       std::size_t chunkEnd = std::min(n0, chunkStart + chunkSize);
       while (chunkEnd < n0 && m_seg[chunkEnd] == m_seg[chunkEnd - 1]) ++chunkEnd;
       if (n0 - chunkEnd < chunkSize / 4) chunkEnd = n0;
-      evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, &peaks,
+      evaluateChunk(traj, gridpoints, constraints, chunkStart, chunkEnd - chunkStart, &peaks,
                     coarseDivisions > 0, options.tolerance);
       chunkStart = chunkEnd;
     }
@@ -655,8 +706,8 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
         std::size_t chunkEnd = std::min(refEnd, chunkStart + chunkSize);
         while (chunkEnd < refEnd && m_seg[chunkEnd] == m_seg[chunkEnd - 1]) ++chunkEnd;
         if (refEnd - chunkEnd < chunkSize / 4) chunkEnd = refEnd;
-        evaluateChunk(traj, constraints, chunkStart, chunkEnd - chunkStart, &refPeaks, false,
-                      options.tolerance);
+        evaluateChunk(traj, gridpoints, constraints, chunkStart, chunkEnd - chunkStart, &refPeaks,
+                      false, options.tolerance);
         chunkStart = chunkEnd;
       }
       appendAndEvalPeaks(refPeaks);
