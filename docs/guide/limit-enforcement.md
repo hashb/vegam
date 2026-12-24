@@ -22,7 +22,9 @@ slowdown):
 
 1. **Sample the output trajectory.** `OutputSamples` evaluates
    `samples_per_segment` base samples per grid interval (`4` by default for
-   `ConstAccel` on cubic `PiecewisePolyPath`, at least `16` for `QuinticSpline`,
+   `ConstAccel` on cubic `PiecewisePolyPath`, at least `8` for constant
+   built-in joint-limit cubic `QuinticSpline`, `10` for other constant-limit
+   cubic `QuinticSpline`, `16` for position-dependent `QuinticSpline`,
    higher-degree or custom paths, and tolerances below `5e-4`, and `32` in
    `strictPlanOptions()`), one-sided samples on both sides of interior
    gridpoints, samples near polynomial breakpoints, and predicted parabolic
@@ -38,12 +40,15 @@ slowdown):
    static term is present), with a fixed margin of `3e-3`, at gridpoints up to
    1 (velocity), 2 (second-order), or 3 (third-order) gridpoints away.
 3. **Intermediate tolerance and local re-solves.** Under `TOPPRA3Options`
-   struct defaults, intermediate enforcement iterations use a looser SLP
-   tolerance (`3e-4` vs. `1e-4`); `plan()` uses `5e-4` throughout. In `TOPPRA3`,
-   re-solves freeze variables farther than 2 gridpoints from any tightened
-   limit, inserted sample, warm-start drop, or nonzero model violation—falling
-   back to a full-path solve if the local subproblem fails or triggers early
-   divergence abort.
+   struct defaults (strict mode, `tolerance < 5e-4`), intermediate enforcement
+   iterations use a looser SLP tolerance (`3e-4` vs. `1e-4`) and freeze
+   variables farther than `2` gridpoints from any tightened limit, inserted
+   sample, warm-start drop, or nonzero model violation. Under fast mode
+   (`tolerance >= 5e-4`, used by `plan()`), intermediate solves use `5e-4`
+   throughout, initial second- and third-order limits start at `0.99` (keeping
+   velocity limits at `1.0`) to avoid extra re-solves, and the local re-solve
+   window widens to `6` gridpoints. In both modes, a local subproblem falls back
+   to a full-path solve if it fails or triggers early divergence abort.
 4. **Coarse-grid remedies (`LimitEnforcementOptions`).**
    - *Small uniform slowdown:* after 4 solves (before bisecting), if a uniform
      time scale $\le 1.001$ eliminates the residual overshoot, it is applied

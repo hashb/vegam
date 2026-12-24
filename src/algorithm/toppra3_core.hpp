@@ -34,16 +34,24 @@ class Toppra3Core : public ToppraCore {
                                   int minIntervals = 40, int maxIntervals = 0);
 
   // Fixed SLP tuning (not part of TOPPRA3Options; see docs/design.md).
-  static constexpr value_type kContinuationFactor = 4.0;  // per-step divisor for initial violations
-  static constexpr value_type kTrustRegion = 0.5;         // initial relative trust-region radius
-  static constexpr value_type kMaxTrustRegion = 1.0;      // cap on the relative radius
-  static constexpr value_type kMinTrustRegion = 1e-4;     // stopping floor on the relative radius
-  // Relative margin (factor 1 - kFeasibilityTolerance) tightening third-order and interior
-  // second-order limits in subproblems so iterates within this model violation satisfy the
-  // actual limits.
+  static constexpr value_type kContinuationFactor = 4.0;       // per-step divisor (strict)
+  static constexpr value_type kFastContinuationFactor = 10.0;  // per-step divisor (fast mode)
+  static constexpr value_type kTrustRegion = 0.5;              // initial relative radius
+  static constexpr value_type kMaxTrustRegion = 1.0;           // cap on the relative radius
+  static constexpr value_type kMinTrustRegion = 1e-4;  // stopping floor on the relative radius
+  // Relative margin (factor 1 - kFeasibilityTolerance) for subproblem feasibility and SLP
+  // acceptance threshold tolV.
   static constexpr value_type kFeasibilityTolerance = 5e-3;
-  static constexpr int kJerkSamples = 3;           // collocation points per interior interval
-  static constexpr int kEndpointJerkSamples = 17;  // collocation points on end intervals
+  // Relative margin (factor 1 - kLimitMargin = 0.99) applied via initialLimitScale(cid) to
+  // second- and third-order (non-pure-velocity) constraints when fast mode and limit enforcement
+  // are active so inter-sample overshoots stay below 100% and avoid extra enforcement re-solves.
+  static constexpr value_type kLimitMargin = 1e-2;
+  static constexpr int kFastIntervalsPerSegment = 10;  // sparser grid in fast mode
+  static constexpr int kFastLocalResolveWindow = 6;    // wider local re-solve in fast mode
+  static constexpr int kFastEndpointJerkSamples = 3;   // flat interior/end samples in fast mode
+  static constexpr int kFastEndpointRefinement = 6;    // fewer endpoint levels in fast mode
+  static constexpr int kJerkSamples = 3;               // collocation points per interior interval
+  static constexpr int kEndpointJerkSamples = 17;      // collocation points on end intervals
   static constexpr value_type kJerkRegularization = 3e-4;
   static constexpr value_type kAccelerationRegularization = 1.2e-3;
   static constexpr int kEndpointRefinement = 8;
@@ -51,12 +59,14 @@ class Toppra3Core : public ToppraCore {
   // Test-only overrides for fixed internal SLP tuning.
   void setEndpointRefinement(int levels) {
     m_endpointRefinement = levels;
+    m_customEndpointRefinement = true;
     m_initialized = false;
     invalidateResult();
   }
   void setRegularization(value_type jerk, value_type acceleration) {
     m_jerkRegularization = jerk;
     m_accelerationRegularization = acceleration;
+    m_customRegularization = true;
     invalidateResult();
   }
 
@@ -65,7 +75,26 @@ class Toppra3Core : public ToppraCore {
   void evaluateThirdOrderConstraints(const detail::PathDerivativeCache& pathData) override;
   void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst) override;
   value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
-  Vector defaultGridpoints() const override { return proposeGridpoints(*m_path); }
+  bool fastMode() const { return m_options.tolerance >= 5e-4; }
+  bool fastSolve() const { return fastMode() && !m_strictFallback; }
+  value_type initialLimitScale(std::size_t cid) const override {
+    if (!(fastMode() && limitsEnforced() && hasThirdOrderConstraints())) return 1;
+    const LinearConstraint& lc = *m_constraints[cid];
+    if (lc.order() == 2) {
+      bool pureXBound = !lc.hasLinearInequalities() && lc.hasXbounds() && !lc.hasUbounds();
+      for (const ConstraintParams& p : m_params) {
+        if (p.cid == cid) {
+          pureXBound = !p.hasLinear() && p.hasXbounds && !p.hasUbounds;
+          break;
+        }
+      }
+      if (pureXBound) return 1;
+    }
+    return 1 - kLimitMargin;
+  }
+  Vector defaultGridpoints() const override {
+    return proposeGridpoints(*m_path, fastMode() ? kFastIntervalsPerSegment : 15);
+  }
   Vector refineGridpoints(const Vector& gridpoints) const override;
   Vector refineForwardGrid() const override;
   bool constantAccelerationOutput() const override {
@@ -115,7 +144,7 @@ class Toppra3Core : public ToppraCore {
   static value_type tightenedHeadroom(value_type scaleLimit, value_type tight, value_type g,
                                       value_type fd) {
     const value_type head = scaledHeadroom(scaleLimit, g, fd);
-    return head - (1 - tight) * std::max<value_type>(0.0, head);
+    return head > 0 ? tight * head : head;
   }
   static void thirdOrderRowEnd(value_type scaleLimit, value_type tight, value_type g, value_type fd,
                                value_type& rhs, value_type& scale);
@@ -171,7 +200,9 @@ class Toppra3Core : public ToppraCore {
   TOPPRA3Options m_options;
   value_type m_jerkRegularization = kJerkRegularization;
   value_type m_accelerationRegularization = kAccelerationRegularization;
+  bool m_customRegularization = false;
   int m_endpointRefinement = kEndpointRefinement;
+  bool m_customEndpointRefinement = false;
   value_type m_regularizationTime = 1;
   Vector m_jerkWeight, m_accelWeight;
   Vector m_previousX, m_previousA;
@@ -179,6 +210,7 @@ class Toppra3Core : public ToppraCore {
   std::vector<Vector> m_previousLimitScale;
   std::vector<char> m_newSampleIntervals;
   bool m_localResolve = false;
+  bool m_strictFallback = false;
   std::size_t m_lpSolves = 0, m_localLpSolves = 0;
   bool hasThirdOrderConstraints() const {
     return !m_jointJerkConstraints.empty() || !m_generalThirdOrderConstraints.empty();

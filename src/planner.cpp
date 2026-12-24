@@ -46,8 +46,9 @@ void applyPositionDependentGrid(const GeometricPathPtr& path, PlanOptions& optio
     const bool useThirdOrder = options.algorithm == PlanOptions::Algorithm::TOPPRA3 ||
                                (options.algorithm == PlanOptions::Algorithm::Auto && thirdOrder);
     if (useThirdOrder) {
+      const int perSeg = options.toppra3.tolerance >= 5e-4 ? 10 : 15;
       options.gridpoints =
-          algorithm::Toppra3Core::proposeGridpoints(*path, 15, kPositionDependentMinIntervals);
+          algorithm::Toppra3Core::proposeGridpoints(*path, perSeg, kPositionDependentMinIntervals);
     } else {
       options.gridpoints =
           detail::AlgorithmCore::proposeGridpoints(*path, 1e-4, kPositionDependentMinIntervals + 1);

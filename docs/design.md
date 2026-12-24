@@ -42,7 +42,8 @@ constraint rows, `kCostWidth = 6` for L1 cost terms):
   Eliminating $t$ analytically contributes
   $\frac{4 d_1 d_2}{d_1 + d_2} c c^T$ directly to the normal equations without
   growing the column count or bandwidth, specialized for width-4 vs. width-6
-  terms.
+  terms (choosing the `<4>` Cholesky whenever no width-6 term is active, such
+  as `TOPPRA3` fast mode).
 - **Branchless steps, fused passes, and striped reductions.** Predictor and
   corrector RHS / $A^T$ passes are fused, `affineStep` uses a single division,
   and reductions use 4-lane striped accumulators so Clang vectorizes even
@@ -61,8 +62,15 @@ constraint rows, `kCostWidth = 6` for L1 cost terms):
   buffers across SLP iterations via `reset()` with native variable bounds,
   branchless 8-bucket midpoint/half-width dominance screening, online
   domination pre-screening, and an `addNormalized` fast path.
-- **Adaptive LP tolerances.** Continuation runs at `1e-5` and tightens to
-  `1e-8` near convergence.
+- **Vectorized joint-jerk screening.** `addJointJerkRows` uses a fixed 8-wide
+  SoA layout for `dof <= 8` to screen upper and lower jerk rows together before
+  emitting only active constraints.
+- **Adaptive LP tolerances.** Strict mode (`tolerance < 5e-4`) runs
+  continuation at `1e-5` and tightens to `1e-8` near convergence; fast mode
+  (`tolerance >= 5e-4`, used by `plan()`) starts continuation at `1e-2`/`1e-3`,
+  drops jerk-jump regularization so `BandedLP` stays in width-4 mode, scales
+  initial enforced second- and third-order limits to `0.99` (leaving velocity
+  limits at `1.0`), and widens the local re-solve window to `6` gridpoints.
 - **Incremental interior caching.** `prepareInteriorCache()` caches pointwise
   `constantF || directJointAccel` constraints incrementally while keeping
   variable-frame constraints (such as `ToolAccelerationNorm`) consistent and
@@ -88,9 +96,9 @@ prevent worst-case quadratic behavior across platforms.
 When neither explicit `gridpoints` nor `intervals` is specified, `TOPPRA3`
 constructs a unit-invariant grid from path geometry:
 
-- Each segment of a `PiecewisePolyPath` receives `intervalsPerSegment` (`15`)
-  intervals, with global floor `minIntervals` (`40`) and optional cap
-  `maxIntervals` (default `0`, uncapped).
+- Each segment of a `PiecewisePolyPath` receives `intervalsPerSegment` (`10`
+  in fast mode, `15` in strict mode) intervals, with global floor
+  `minIntervals` (`40`) and optional cap `maxIntervals` (default `0`, uncapped).
 - Segments shorter than `15 / 400` of total path length receive intervals
   proportional to length or angular turn in $q'$ (whichever is larger),
   keeping tight blends resolved without oversampling dense splines.
