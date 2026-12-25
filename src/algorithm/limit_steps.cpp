@@ -41,14 +41,40 @@ const Constraint* exactly(const LinearConstraint& c) {
 }
 
 // Interpolated scale points can give slightly different values for the same factor.
+bool sameScalar(value_type a, value_type b) {
+  constexpr value_type kRounding = 1e-12;
+  return a == b || std::abs(a - b) <= kRounding * std::min(std::abs(a), std::abs(b));
+}
+
 template <class A, class B>
 bool sameLimits(const A& a, const B& b) {
-  constexpr value_type kRounding = 1e-12;
   for (Eigen::Index j = 0; j < a.size(); ++j)
-    if (a[j] != b[j] &&
-        !(std::abs(a[j] - b[j]) <= kRounding * std::min(std::abs(a[j]), std::abs(b[j]))))
-      return false;
+    if (!sameScalar(a[j], b[j])) return false;
   return true;
+}
+
+// Compares box limits [lower; upper] on the two sides of a step. Sets tighterBefore if any bound
+// is tighter before the step, and bothSides if different bounds tighten on opposite sides.
+template <class A, class B>
+void compareBoxStep(const A& before, const B& after, bool& tighterBefore, bool& bothSides) {
+  const Eigen::Index n = before.size() / 2;
+  bool anyBefore = false, anyAfter = false;
+  for (Eigen::Index j = 0; j < n; ++j) {
+    if (!sameScalar(before[j], after[j])) (before[j] > after[j] ? anyBefore : anyAfter) = true;
+    if (!sameScalar(before[n + j], after[n + j]))
+      (before[n + j] < after[n + j] ? anyBefore : anyAfter) = true;
+  }
+  bothSides = anyBefore && anyAfter;
+  tighterBefore = anyBefore;
+}
+
+void compareScaleStep(const constraint::ComponentwiseConstraint& box, value_type f0, value_type f1,
+                      bool& tighterBefore, bool& bothSides) {
+  const Eigen::Index n = box.count();
+  Vector before(2 * n), after(2 * n);
+  box.writeScaledBounds(f0, before.head(n), before.tail(n));
+  box.writeScaledBounds(f1, after.head(n), after.tail(n));
+  compareBoxStep(before, after, tighterBefore, bothSides);
 }
 
 // Null unless the limits of a constraint are those of the ComponentwiseConstraint. A derived class
@@ -106,15 +132,24 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
       for (Eigen::Index i = 0; i < at.size();) {
         Eigen::Index last = i;  // of the points at the same position
         while (last + 1 < at.size() && at[last + 1] == at[i]) ++last;
-        if (factor[last] != factor[i] && at[i] > m_start && at[i] < m_end)
-          out.steps.push_back({at[i], factor[i] < factor[last]});
+        if (factor[last] != factor[i] && at[i] > m_start && at[i] < m_end) {
+          bool tighterBefore = false, bothSides = false;
+          compareScaleStep(*box, factor[i], factor[last], tighterBefore, bothSides);
+          out.steps.push_back({at[i], tighterBefore, bothSides});
+        }
         i = last + 1;
         if (i < at.size() && factor[i] != factor[last] && at[i] > m_start && at[last] < m_end)
           out.kind = Kind::kContinuous;
       }
     } else {
       const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
+      bool searchScales = false;
       if (box->isScaled()) {
+        Vector lo(box->count()), hi(box->count());
+        box->writeScaledBounds(1, lo, hi);
+        searchScales = !(lo.array() > 0).any() && !(hi.array() < 0).any();
+      }
+      if (searchScales) {
         Vector scales;
         box->evalScales(s, scales);
         Vector position(1), scale(1);
@@ -132,7 +167,7 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
         };
         Matrix samples(2 * n, kSamples);
         for (Eigen::Index i = 0; i < kSamples; ++i) samples.col(i) = limitsAt(s[i]);
-        out = search(samples, limitsAt);
+        out = search(samples, limitsAt, /*boxLimits=*/true);
       }
     }
   } else {
@@ -160,7 +195,8 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
 // Finds the steps between samples that differ. `samples` has the limits at kSamples evenly spaced
 // path positions, and `limitAt` returns them at any other one.
 template <class LimitAt>
-LimitSteps::Limits LimitSteps::search(const Matrix& samples, const LimitAt& limitAt) const {
+LimitSteps::Limits LimitSteps::search(const Matrix& samples, const LimitAt& limitAt,
+                                      bool boxLimits) const {
   Limits out;
   const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
   Vector limit;
@@ -192,8 +228,14 @@ LimitSteps::Limits LimitSteps::search(const Matrix& samples, const LimitAt& limi
         return out;
       }
     }
-    if (hi > m_start && hi < m_end)
-      out.steps.push_back({hi, (before.array().abs() < after.array().abs()).any()});
+    if (hi > m_start && hi < m_end) {
+      bool tighterBefore = false, bothSides = false;
+      if (boxLimits)
+        compareBoxStep(before, after, tighterBefore, bothSides);
+      else
+        tighterBefore = before[0] < after[0];
+      out.steps.push_back({hi, tighterBefore, bothSides});
+    }
   }
   return out;
 }
@@ -238,23 +280,36 @@ void LimitSteps::setGrid(const Vector& grid) {
   }
 }
 
+value_type LimitSteps::before(Eigen::Index i) const {
+  return m_grid[i] - kOneSidedOffset * (m_grid[i] - m_grid[i - 1]);
+}
+
+value_type LimitSteps::after(Eigen::Index i) const {
+  return m_grid[i] + kOneSidedOffset * (m_grid[i + 1] - m_grid[i]);
+}
+
 std::vector<LimitSteps::GridStep> LimitSteps::gridSteps(std::size_t constraint) const {
   std::vector<GridStep> out;
   Eigen::Index i = 1;
   for (const Step& step : m_limits[constraint].steps) {
     while (i + 2 < m_grid.size() && 0.5 * (m_grid[i] + m_grid[i + 1]) < step.position) ++i;
-    if (stepsAt(i) && isAt(i, step.position)) out.push_back({i, step.tighterBefore});
+    if (stepsAt(i) && isAt(i, step.position))
+      out.push_back({i, step.tighterBefore, step.bothSides});
   }
+  return out;
+}
+
+std::vector<Eigen::Index> LimitSteps::mixedGridSteps(std::size_t constraint) const {
+  std::vector<Eigen::Index> out;
+  for (const GridStep& step : gridSteps(constraint))
+    if (step.bothSides) out.push_back(step.gridpoint);
   return out;
 }
 
 Vector LimitSteps::tighterSides(std::size_t constraint) const {
   Vector out = m_grid;
-  for (const GridStep& step : gridSteps(constraint)) {
-    const Eigen::Index i = step.gridpoint;
-    out[i] += step.tighterBefore ? -kOneSidedOffset * (m_grid[i] - m_grid[i - 1])
-                                 : kOneSidedOffset * (m_grid[i + 1] - m_grid[i]);
-  }
+  for (const GridStep& step : gridSteps(constraint))
+    out[step.gridpoint] = step.tighterBefore ? before(step.gridpoint) : after(step.gridpoint);
   return out;
 }
 

@@ -356,6 +356,13 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::torqueCurveParams
     if (varies || i == 0) curve.constraint().limitsInto(at[i], lower, upper);
     p.G.col(i) << upper, -lower;
   }
+  if (varies) {
+    for (const Eigen::Index i : m_limitSteps->mixedGridSteps(p.cid)) {
+      curve.constraint().limitsInto(m_limitSteps->after(i), lower, upper);
+      p.G.col(i).head(dof) = p.G.col(i).head(dof).cwiseMin(upper);
+      p.G.col(i).tail(dof) = p.G.col(i).tail(dof).cwiseMin(-lower);
+    }
+  }
   if (p.Fc.isZero(0)) p.Fc.resize(0, 0);
   return p;
 }
@@ -413,6 +420,13 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
           acc.limitsInto(positions[i], lo, hi);
         p.G.col(i).head(ndofs) = hi;
         p.G.col(i).tail(ndofs) = -lo;
+      }
+      if (varies) {
+        for (const Eigen::Index i : m_limitSteps->mixedGridSteps(c)) {
+          acc.limitsInto(m_limitSteps->after(i), lo, hi);
+          p.G.col(i).head(ndofs) = p.G.col(i).head(ndofs).cwiseMin(hi);
+          p.G.col(i).tail(ndofs) = p.G.col(i).tail(ndofs).cwiseMin(-lo);
+        }
       }
       m_params.push_back(std::move(p));
       continue;
@@ -475,6 +489,38 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
         }
       }
       if (!anyNonZeroFc) p.Fc.resize(0, 0);
+    }
+    if (lc.isPositionDependent()) {
+      const std::vector<Eigen::Index> mixed = m_limitSteps->mixedGridSteps(c);
+      if (!mixed.empty()) {
+        Vector afterPos(static_cast<Eigen::Index>(mixed.size()));
+        for (std::size_t idx = 0; idx < mixed.size(); ++idx)
+          afterPos[static_cast<Eigen::Index>(idx)] = m_limitSteps->after(mixed[idx]);
+        Vectors a2, b2, cc2, g2;
+        Matrices F2;
+        Bounds u2, x2;
+        detail::computeRawParams(lc, *m_path, afterPos, a2, b2, cc2, F2, g2, u2, x2);
+        for (std::size_t idx = 0; idx < mixed.size(); ++idx) {
+          const Eigen::Index i = mixed[idx];
+          const std::size_t iu = static_cast<std::size_t>(i);
+          if (hasLinear && !g2.empty()) {
+            const std::size_t idxG = g2.size() == 1 ? 0 : idx;
+            if (g2[idxG].size() != k || g2[idxG].hasNaN())
+              throw std::invalid_argument(name + ": F or g is not a number.");
+            p.G.col(i) = p.G.col(i).cwiseMin(g2[idxG]);
+          }
+          if (p.hasUbounds && idx < u2.size()) {
+            if (u2[idx].hasNaN()) throw std::invalid_argument(name + ": a bound is not a number.");
+            p.ubound[iu][0] = std::max(p.ubound[iu][0], u2[idx][0]);
+            p.ubound[iu][1] = std::min(p.ubound[iu][1], u2[idx][1]);
+          }
+          if (p.hasXbounds && idx < x2.size()) {
+            if (x2[idx].hasNaN()) throw std::invalid_argument(name + ": a bound is not a number.");
+            p.xbound[iu][0] = std::max(p.xbound[iu][0], x2[idx][0]);
+            p.xbound[iu][1] = std::min(p.xbound[iu][1], x2[idx][1]);
+          }
+        }
+      }
     }
     m_params.push_back(std::move(p));
   }

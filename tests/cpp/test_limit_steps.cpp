@@ -414,3 +414,126 @@ TEST(LimitSteps, TorqueCurveHasTheLimitsOfEachInterval) {
       torque, Limits(kTorque).scaled(Zones{0.3, 0.6, 0}.function()))};
   EXPECT_FALSE(create(none, LimitSteps(none, *path)));
 }
+
+TEST(LimitSteps, HandlesMixedAndSignedSteps) {
+  const auto path = spline(1);
+  auto inspect = [&](const LinearConstraintPtr& c) {
+    LimitSteps steps({c}, *path);
+    const Vector grid = steps.addTo(Vector::LinSpaced(21, 0, 1));
+    steps.setGrid(grid);
+    return std::make_pair(steps.gridSteps(0), steps.mixedGridSteps(0));
+  };
+  // Opposite per-joint steps: joint 0 loosens while joint 1 tightens.
+  const auto oppJoints = limit(Limits(2, constraint::symmetricLimits([](double s) {
+                                        return s < 0.5 ? vec({1, 4}) : vec({4, 0.4});
+                                      })));
+  {
+    const auto [gs, mixed] = inspect(oppJoints);
+    ASSERT_EQ(gs.size(), 1u);
+    EXPECT_TRUE(gs[0].bothSides);
+    ASSERT_EQ(mixed.size(), 1u);
+    EXPECT_EQ(mixed[0], gs[0].gridpoint);
+  }
+  // Asymmetric opposite step: lower bound loosens while upper bound tightens.
+  const auto oppAsym = limit(Limits(2, [](double s) -> std::pair<Vector, Vector> {
+    if (s < 0.5) return {vec({-10, -10}), vec({5, 10})};
+    return {vec({-20, -10}), vec({0.4, 10})};
+  }));
+  {
+    const auto [gs, mixed] = inspect(oppAsym);
+    ASSERT_EQ(gs.size(), 1u);
+    EXPECT_TRUE(gs[0].bothSides);
+    EXPECT_EQ(mixed.size(), 1u);
+  }
+  // Shifted positive bounds [1, 5] -> [2, 5]: side after the step is strictly tighter.
+  const auto shiftedPos = limit(Limits(2, [](double s) -> std::pair<Vector, Vector> {
+    return {s < 0.5 ? vec({1, -3}) : vec({2, -3}), vec({5, 3})};
+  }));
+  {
+    const auto [gs, mixed] = inspect(shiftedPos);
+    ASSERT_EQ(gs.size(), 1u);
+    EXPECT_FALSE(gs[0].bothSides);
+    EXPECT_FALSE(gs[0].tighterBefore);
+    EXPECT_TRUE(mixed.empty());
+  }
+  // Shifted negative bounds [-5, -1] -> [-5, -2]: side after the step is strictly tighter.
+  const auto shiftedNeg = limit(Limits(2, [](double s) -> std::pair<Vector, Vector> {
+    return {vec({-5, -3}), s < 0.5 ? vec({-1, 3}) : vec({-2, 3})};
+  }));
+  {
+    const auto [gs, mixed] = inspect(shiftedNeg);
+    ASSERT_EQ(gs.size(), 1u);
+    EXPECT_FALSE(gs[0].bothSides);
+    EXPECT_FALSE(gs[0].tighterBefore);
+    EXPECT_TRUE(mixed.empty());
+  }
+  // Scaled shifted bounds: lower bound tightens after while upper bound tightens before.
+  const auto scaledShifted =
+      limit(Limits(vec({1, -3}), vec({5, 3})).scaled(vec({0, 0.5, 0.5, 1}), vec({0.5, 0.5, 1, 1})));
+  {
+    const auto [gs, mixed] = inspect(scaledShifted);
+    ASSERT_EQ(gs.size(), 1u);
+    EXPECT_TRUE(gs[0].bothSides);
+    EXPECT_EQ(mixed.size(), 1u);
+  }
+}
+
+TEST(LimitSteps, PlansWithOppositePerJointSteps) {
+  const auto path = spline(2);
+  PlanOptions off = fastPlanOptions();
+  off.enforcement.enabled = false;
+
+  // Joint velocity stepping in opposite directions on joints 0 and 1.
+  const auto oppVel = limit(Limits(2, constraint::symmetricLimits([](double s) {
+                                     return s < 0.5 ? vec({1, 4}) : vec({4, 0.4});
+                                   })));
+  const auto oppAcc = limit<constraint::JointAcceleration>(Limits(
+      2,
+      constraint::symmetricLimits([](double s) { return s < 0.5 ? vec({8, 25}) : vec({25, 4}); })));
+  const auto oppTorque = std::make_shared<constraint::JointTorque>(
+      torque, Limits(2, [](double s) -> std::pair<Vector, Vector> {
+        if (s < 0.5) return {vec({-25, -60}), vec({110, 60})};
+        return {vec({-110, -15}), vec({20, 15})};
+      }));
+  auto toolJerk = [](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
+    return vec({0.6 * qddd[0], 0.5 * qddd[1],
+                0.2 * (q[0] * qddd[1] + 3 * qd[0] * qdd[1] + 3 * qdd[0] * qd[1] + qddd[0] * q[1])});
+  };
+  const auto oppToolJerk = std::make_shared<constraint::ToolJerk>(
+      toolJerk, Limits(3, constraint::symmetricLimits([](double s) {
+                         return s < 0.5 ? vec({40, 200, 200}) : vec({200, 30, 200});
+                       })));
+  const LinearConstraintPtrs secondOrder{oppVel, oppAcc, oppTorque};
+  const LinearConstraintPtrs thirdOrder{
+      oppVel, oppAcc, oppTorque, std::make_shared<constraint::JointJerk>(kJerk), oppToolJerk};
+
+  for (const auto& constraints : {secondOrder, thirdOrder}) {
+    const PlanResult resOff = plan(path, constraints, off);
+    ASSERT_TRUE(resOff.ok()) << resOff.data.message;
+    // Near the step, both sides must already be respected before enforcement runs.
+    EXPECT_LE(worstRatio(resOff, constraints, [](double s) { return std::abs(s - 0.5) > 0.05; }),
+              1.02);
+
+    const PlanResult resOn = plan(path, constraints, fastPlanOptions());
+    ASSERT_TRUE(resOn.ok()) << resOn.data.message;
+    EXPECT_TRUE(resOn.data.limits_satisfied);
+    EXPECT_LE(worstRatio(resOn, constraints), 1 + 1.5e-3);
+  }
+
+  // Velocity-only comparison against two separate single-joint constraints: durations should match.
+  const auto acc = limit<constraint::JointAcceleration>(kAcceleration);
+  const LinearConstraintPtrs combined{oppVel, acc};
+  const LinearConstraintPtrs split{
+      limit(Limits(2, constraint::symmetricLimits(
+                          [](double s) { return s < 0.5 ? vec({1, infty}) : vec({4, infty}); }))),
+      limit(Limits(2, constraint::symmetricLimits(
+                          [](double s) { return s < 0.5 ? vec({infty, 4}) : vec({infty, 0.4}); }))),
+      acc,
+  };
+  const PlanResult rCombined = plan(path, combined, fastPlanOptions());
+  const PlanResult rSplit = plan(path, split, fastPlanOptions());
+  ASSERT_TRUE(rCombined.ok() && rSplit.ok());
+  EXPECT_LE(worstRatio(rCombined, combined), 1 + 1.5e-3);
+  EXPECT_NEAR(rCombined.trajectory->duration(), rSplit.trajectory->duration(),
+              0.02 * rSplit.trajectory->duration());
+}

@@ -44,8 +44,14 @@ class LimitSteps {
   struct GridStep {
     Eigen::Index gridpoint;
     bool tighterBefore;
+    bool bothSides = false;  // different bounds tighten on opposite sides of the step
   };
   std::vector<GridStep> gridSteps(std::size_t constraint) const;
+  // Gridpoints where a constraint tightens some bounds before the step and others after.
+  std::vector<Eigen::Index> mixedGridSteps(std::size_t constraint) const;
+  // Path positions just before and just after interior gridpoint i.
+  value_type before(Eigen::Index i) const;
+  value_type after(Eigen::Index i) const;
   // The gridpoints, moved slightly to the side with the tighter limits where they step.
   Vector tighterSides(std::size_t constraint) const;
   // One path position in each part of the path between the steps of a constraint.
@@ -56,6 +62,7 @@ class LimitSteps {
   struct Step {
     value_type position;
     bool tighterBefore;
+    bool bothSides = false;
   };
   struct Limits {
     Kind kind = Kind::kConstant;
@@ -64,7 +71,7 @@ class LimitSteps {
   bool isAt(Eigen::Index i, value_type s) const;
   Limits find(const LinearConstraint& constraint) const;
   template <class LimitAt>
-  Limits search(const Matrix& samples, const LimitAt& limitAt) const;
+  Limits search(const Matrix& samples, const LimitAt& limitAt, bool boxLimits = false) const;
 
   std::vector<Limits> m_limits;         // of each constraint
   std::vector<value_type> m_positions;  // of all steps, in order
