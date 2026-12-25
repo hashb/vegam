@@ -1829,6 +1829,23 @@ TEST(Constraints, PiecewiseLinearScalePointsAndSteps) {
   EXPECT_THROW(constraint::piecewiseLinearScale(Vector::LinSpaced(2, 0, 1), negFac),
                std::invalid_argument);
 
+  // Duplicate first knot: non-monotonic s revisiting kp[0] must use kv[0], not kv[1].
+  {
+    Vector dupPos(3), dupFac(3);
+    dupPos << 0.0, 0.0, 1.0;
+    dupFac << 2.0, 1.0, 1.0;
+    const constraint::JointVelocity dupVel(constraint::Limits(vlim).scaled(dupPos, dupFac));
+    Vector sRev(3);
+    sRev << 0.5, 0.0, 0.25;
+    Matrix qdRev(2, 3), emptyMat(0, 3), dupRatios;
+    qdRev.setOnes();
+    dupVel.limitRatios(sRev, emptyMat, qdRev, emptyMat, emptyMat, dupRatios);
+    EXPECT_NEAR(dupRatios(0, 0), 1.0 / (1.0 * vlim[0]), 1e-12);
+    EXPECT_NEAR(dupRatios(0, 1), 1.0 / (2.0 * vlim[0]), 1e-12);
+    EXPECT_NEAR(dupRatios(1, 1), 1.0 / (2.0 * vlim[1]), 1e-12);
+    EXPECT_NEAR(dupRatios(0, 2), 1.0 / (1.0 * vlim[0]), 1e-12);
+  }
+
   // NaN path positions must throw cleanly rather than reading past the knot arrays.
   const double nan = std::numeric_limits<double>::quiet_NaN();
   EXPECT_THROW(vel.limitsAt(nan), std::invalid_argument);

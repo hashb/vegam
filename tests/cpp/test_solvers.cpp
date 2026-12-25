@@ -718,3 +718,77 @@ TEST(Solvers, BandedLPAbortsDivergingSolveWhenEnabled) {
   ASSERT_EQ(feasible.solve(-f, xOpt), solver::BandedLP::Status::Optimal);
   EXPECT_TRUE(xOpt.isApprox(xRef, 1e-7));
 }
+
+TEST(Solvers, BandedLPQuadraticCostMatchesExactOptimum) {
+  // Width-4 constrained QP: min -2 x0 - x1 + 0.5 * 2 * (x0 - 0.5)^2 + 0.5 * 4 * (x0 + x1 - 1)^2
+  // subject to x0 in [0, 2], x1 in [0, 2], x0 + x1 <= 1.2.
+  // Unconstrained minimizer satisfies:
+  //   -2 + 2(x0 - 0.5) + 4(x0 + x1 - 1) = 0  =>  6 x0 + 4 x1 = 7
+  //   -1 + 4(x0 + x1 - 1) = 0                =>  4 x0 + 4 x1 = 5  =>  x0 = 1, x1 = 0.25 (x0+x1=1.25 > 1.2).
+  // So x0 + x1 = 1.2 binds: minimizing -2 x0 - (1.2 - x0) + (x0 - 0.5)^2 + 2*(0.2)^2
+  // gives -1 + 2(x0 - 0.5) = 0 => x0 = 1.0, x1 = 0.2.
+  {
+    solver::BandedLP qp;
+    qp.reset(2);
+    qp.setVariableBounds(Vector::Zero(2), Vector::Constant(2, 2.0));
+    const double sumRow[4] = {1, 1, 0, 0};
+    qp.addRow(0, sumRow, 1.2);
+    const double c0[4] = {1, 0, 0, 0};
+    qp.addQuadraticCost(0, c0, 0.5, 2.0, 1);
+    qp.addQuadraticCost(0, sumRow, 1.0, 4.0, 2);
+    Vector f(2);
+    f << -2.0, -1.0;
+    Vector x = Vector::Constant(2, 0.5);
+    qp.options().tolerance = 1e-9;
+    ASSERT_EQ(qp.solve(f, x), solver::BandedLP::Status::Optimal);
+    EXPECT_NEAR(x[0], 1.0, 1e-7);
+    EXPECT_NEAR(x[1], 0.2, 1e-7);
+  }
+
+  // Width-6 banded QP with strictly interior optimum matches dense linear solve Q x + f = 0,
+  // and warm-starting from the optimum converges cleanly.
+  {
+    constexpr int n = 10;
+    solver::BandedLP qp;
+    qp.reset(n);
+    qp.setVariableBounds(Vector::Constant(n, -10.0), Vector::Constant(n, 10.0));
+    Matrix Q = Matrix::Zero(n, n);
+    Vector f = Vector::LinSpaced(n, -1.0, 1.5);
+    Vector qLin = Vector::Zero(n);
+    const double c6[6] = {1.0, -1.5, 0.5, -0.5, 1.5, -1.0};
+    for (int i = 0; i < n; ++i) {
+      const double one = 1.0;
+      const double d = 0.2 * i;
+      qp.addQuadraticCost(i, &one, d, 2.0, 1);
+      Q(i, i) += 2.0;
+      qLin[i] -= 2.0 * d;
+      if (i + 5 < n) {
+        const double w = 0.5, t = 0.1 * i;
+        qp.addQuadraticCost(i, c6, t, w, 6);
+        for (int a = 0; a < 6; ++a) {
+          qLin[i + a] -= w * t * c6[a];
+          for (int b = 0; b < 6; ++b) Q(i + a, i + b) += w * c6[a] * c6[b];
+        }
+      }
+    }
+    const Vector xExact = Q.ldlt().solve(-(f + qLin));
+    Vector x = Vector::Zero(n);
+    solver::BandedLP::WarmStart warm;
+    qp.options().tolerance = 1e-9;
+    ASSERT_EQ(qp.solve(f, x, &warm), solver::BandedLP::Status::Optimal);
+    EXPECT_TRUE(x.isApprox(xExact, 1e-6));
+    ASSERT_TRUE(warm.valid());
+    Vector xWarm = Vector::Zero(n);
+    ASSERT_EQ(qp.solve(f, xWarm, &warm), solver::BandedLP::Status::Optimal);
+    EXPECT_TRUE(xWarm.isApprox(xExact, 1e-6));
+  }
+
+  // Invalid quadratic cost inputs throw.
+  {
+    solver::BandedLP qp;
+    qp.reset(4);
+    const double one = 1.0;
+    EXPECT_THROW(qp.addQuadraticCost(0, &one, 0.0, -1.0, 1), std::invalid_argument);
+    EXPECT_THROW(qp.addQuadraticCost(0, &one, infty, 1.0, 1), std::invalid_argument);
+  }
+}

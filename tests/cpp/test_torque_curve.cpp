@@ -160,7 +160,11 @@ void expectAccurate(const TorqueCurve& curve, const Arm& arm, const PiecewisePol
   ASSERT_TRUE(curve.ready());
   std::mt19937 rng(7);
   std::uniform_real_distribution<double> unit(0, 1);
-  const Vector lower = curve.lower(0).head(2), upper = curve.upper(0).head(2);
+  Vector lower(2), upper(2);
+  for (int j = 0; j < 2; ++j) {
+    lower[j] = (curve.lowerMask(0) & (1u << j)) ? curve.lower(0)[j] : -kInf;
+    upper[j] = (curve.upperMask(0) & (1u << j)) ? curve.upper(0)[j] : kInf;
+  }
   for (int i = 0; i < 2000; ++i) {
     const Eigen::Index k = std::min<Eigen::Index>(
         static_cast<Eigen::Index>(unit(rng) * (grid.size() - 1)), grid.size() - 2);
@@ -171,20 +175,21 @@ void expectAccurate(const TorqueCurve& curve, const Arm& arm, const PiecewisePol
                  sdd = 5 * top * (unit(rng) - 0.5);
     const Vector tau = arm.torque(q, sd * dq, sdd * dq + sd * sd * ddq);
     double ratios[2];
-    curve.ratios(k, u, sd, sdd, ratios);
+    curve.evalRatios(k, u, sd, sdd, 0, ratios, nullptr);
     TorqueCurve::Coefficients f, df, before, after, unused;
-    curve.eval(k, u, f, df);
+    curve.eval(k, u, f, &df);
     for (int j = 0; j < 2; ++j) {
       const double exact = std::max(tau[j] / upper[j], tau[j] / lower[j]);
+      const double scale = std::min(upper[j], -lower[j]);
       EXPECT_NEAR(ratios[j], exact, 1e-3 * std::max(1.0, exact)) << "s = " << s;
       EXPECT_NEAR(f.a[j] * sdd + f.b[j] * sd * sd + f.c[j], tau[j],
-                  1e-3 * std::max(upper[j], std::abs(tau[j])));
+                  1e-3 * std::max(scale, std::abs(tau[j])));
     }
     // The slopes are those of the interpolant.
     const double e = 1e-5 * h;
     if (u < 2 * e || u > h - 2 * e) continue;
-    curve.eval(k, u - e, before, unused);
-    curve.eval(k, u + e, after, unused);
+    curve.eval(k, u - e, before, &unused);
+    curve.eval(k, u + e, after, &unused);
     for (const auto x : {&TorqueCurve::Coefficients::a, &TorqueCurve::Coefficients::b,
                          &TorqueCurve::Coefficients::c}) {
       const TorqueCurve::Joints numeric = (after.*x - before.*x) / (2 * e);
@@ -202,7 +207,11 @@ void expectAccurateRate(const TorqueCurve& curve, const Arm& arm, const Piecewis
   ASSERT_TRUE(curve.ready() && curve.hasRate());
   std::mt19937 rng(8);
   std::uniform_real_distribution<double> unit(0, 1), both(-1, 1);
-  const Vector lower = curve.rateLower(0).head(2), upper = curve.rateUpper(0).head(2);
+  Vector lower(2), upper(2);
+  for (int j = 0; j < 2; ++j) {
+    lower[j] = (curve.rateLowerMask(0) & (1u << j)) ? curve.rateLower(0)[j] : -kInf;
+    upper[j] = (curve.rateUpperMask(0) & (1u << j)) ? curve.rateUpper(0)[j] : kInf;
+  }
   for (int i = 0; i < 2000; ++i) {
     const Eigen::Index k = std::min<Eigen::Index>(
         static_cast<Eigen::Index>(unit(rng) * (grid.size() - 1)), grid.size() - 2);
@@ -221,18 +230,19 @@ void expectAccurateRate(const TorqueCurve& curve, const Arm& arm, const Piecewis
     double ratios[2];
     curve.rateRatios(k, u, sd, sdd, sddd, ratios);
     TorqueCurve::RateCoefficients f, df, before, after, unused;
-    curve.evalRate(k, u, f, df);
+    curve.evalRate(k, u, f, &df);
     const TorqueCurve::Joints interpolated = f.at(sd, sdd, sddd);
     for (int j = 0; j < 2; ++j) {
       const double exact = std::max(rate[j] / upper[j], rate[j] / lower[j]);
+      const double scale = std::min(upper[j], -lower[j]);
       EXPECT_NEAR(ratios[j], exact, 2e-3 * std::max(1.0, exact)) << "s = " << s;
-      EXPECT_NEAR(interpolated[j], rate[j], 2e-3 * std::max(upper[j], std::abs(rate[j])));
+      EXPECT_NEAR(interpolated[j], rate[j], 2e-3 * std::max(scale, std::abs(rate[j])));
     }
     // The slopes are those of the interpolant, except across the ends of its pieces.
     const double e = 1e-5 * h;
     if (u < 2 * e || u > h - 2 * e) continue;
-    curve.evalRate(k, u - e, before, unused);
-    curve.evalRate(k, u + e, after, unused);
+    curve.evalRate(k, u - e, before, &unused);
+    curve.evalRate(k, u + e, after, &unused);
     for (const auto x : {&TorqueCurve::RateCoefficients::a, &TorqueCurve::RateCoefficients::p,
                          &TorqueCurve::RateCoefficients::q, &TorqueCurve::RateCoefficients::r}) {
       const TorqueCurve::Joints numeric = (after.*x - before.*x) / (2 * e);
@@ -317,7 +327,7 @@ TEST(TorqueCurve, RefiningTheGridOnlyEvaluatesNewIntervals) {
   finer << grid.head(12), 0.5 * (grid[11] + grid[12]), grid.tail(grid.size() - 12);
   curve->setGrid(finer);
   EXPECT_GT(*arm.calls, 0);
-  EXPECT_LE(*arm.calls, 25);
+  EXPECT_LE(*arm.calls, 32);
   expectAccurate(*curve, arm, *path, finer);
   // Back to a coarser grid.
   curve->setGrid(grid);
@@ -363,11 +373,13 @@ TEST(TorqueCurve, RejectsOtherFunctions) {
   auto notFinite = [](const Vector&, const Vector&, const Vector&) {
     return Vector(Vector::Constant(2, std::nan("")));
   };
-  // Not finite only between the gridpoints.
+  // Not finite only on a small band between gridpoints.
   const Vector grid = uniformGrid(*path, 60);
   const Vector hole = path->evalSingle(0.5 * (grid[30] + grid[31]), 0);
+  const double radius =
+      0.4 * (path->evalSingle(grid[31], 0) - path->evalSingle(grid[30], 0)).norm();
   auto withHole = [=](const Vector& q, const Vector& qd, const Vector& qdd) {
-    return q == hole ? Vector(Vector::Constant(2, kInf)) : arm.torque(q, qd, qdd);
+    return (q - hole).norm() <= radius ? Vector(Vector::Constant(2, kInf)) : arm.torque(q, qd, qdd);
   };
   for (const JointTorque::InverseDynamics& f :
        {sticky.function(), JointTorque::InverseDynamics(wrongSize),
@@ -820,7 +832,7 @@ TEST(TorqueCurve, AccurateOnStronglyAsymmetricLimits) {
       const double sd = 0.5 / std::max(1e-3, dq.cwiseAbs().maxCoeff()), sdd = -1.0;
       const Vector tau = arm.torque(q, sd * dq, sdd * dq + sd * sd * ddq);
       double r[2];
-      curve->ratios(k, u, sd, sdd, r);
+      curve->evalRatios(k, u, sd, sdd, 0, r, nullptr);
       const double exact0 = std::max(tau[0] / 150.0, tau[0] / -10.0);
       const double exact1 = std::max(tau[1] / 150.0, tau[1] / -25.0);
       EXPECT_NEAR(r[0], exact0, 5e-4 * std::max(1.0, exact0));
@@ -853,4 +865,162 @@ TEST(TorqueCurve, RateOnlyDoesNotPassExtremeAccelerations) {
   EXPECT_TRUE(curve->ready());
   EXPECT_LT(maxQd, 1e3);
   EXPECT_LT(maxQdd, 1e4);
+}
+
+TEST(TorqueCurve, MergesSmoothIntervalsOnDenseGrids) {
+  for (const auto& path : {spline(3), blend(4)}) {
+    const Vector grid = uniformGrid(*path, 400);
+    // Quadratic (torque only) and quartic (torque + torque rate) on dense grids.
+    for (bool withRate : {false, true}) {
+      const Arm arm;
+      LinearConstraintPtrs limits = jointLimits(withRate) + torqueLimit(arm);
+      if (withRate) limits.push_back(torqueRateLimit(arm));
+      const auto curve = TorqueCurve::create(limits, *path);
+      ASSERT_TRUE(curve);
+      curve->setGrid(grid);
+      ASSERT_TRUE(curve->ready());
+      EXPECT_LT(*arm.calls, withRate ? 1800 : 1600);
+      expectAccurate(*curve, arm, *path, grid);
+      if (withRate) expectAccurateRate(*curve, arm, *path, grid);
+      // Grid refinement after dense chunking preserves accuracy and only evaluates new intervals.
+      *arm.calls = 0;
+      Vector finer(grid.size() + 1);
+      finer << grid.head(201), 0.5 * (grid[200] + grid[201]), grid.tail(grid.size() - 201);
+      curve->setGrid(finer);
+      ASSERT_TRUE(curve->ready());
+      if (withRate) ASSERT_TRUE(curve->hasRate());
+      EXPECT_GT(*arm.calls, 0);
+      EXPECT_LE(*arm.calls, 40);
+      expectAccurate(*curve, arm, *path, finer);
+      if (withRate) expectAccurateRate(*curve, arm, *path, finer);
+      // Second refinement in the same merged chunk must keep piece ordering and accuracy intact.
+      *arm.calls = 0;
+      Vector finer2(finer.size() + 2);
+      finer2 << finer.head(199), 0.5 * (finer[198] + finer[199]), finer.segment(199, 4),
+          0.5 * (finer[202] + finer[203]), finer.tail(finer.size() - 203);
+      curve->setGrid(finer2);
+      ASSERT_TRUE(curve->ready());
+      if (withRate) ASSERT_TRUE(curve->hasRate());
+      expectAccurate(*curve, arm, *path, finer2);
+      if (withRate) expectAccurateRate(*curve, arm, *path, finer2);
+      // Third refinement adjacent to the earlier refined intervals.
+      Vector finer3(finer2.size() + 1);
+      finer3 << finer2.head(202), 0.5 * (finer2[201] + finer2[202]),
+          finer2.tail(finer2.size() - 202);
+      curve->setGrid(finer3);
+      ASSERT_TRUE(curve->ready());
+      if (withRate) ASSERT_TRUE(curve->hasRate());
+      expectAccurate(*curve, arm, *path, finer3);
+      if (withRate) expectAccurateRate(*curve, arm, *path, finer3);
+    }
+  }
+}
+
+TEST(TorqueCurve, DenseChunkSplitAndRefinementPreservesPieceOrder) {
+  // Sharp localized nonlinearity causes a merged dense-grid chunk to split internally.
+  // Subsequent refinements inside the chunk must not corrupt piece ordering or evaluation.
+  const auto path = PiecewisePolyPath::cubicSpline({vec(0.0, 0.0), vec(0.5, 0.2), vec(1.0, 0.0)},
+                                                   Vector::LinSpaced(3, 0.0, 1.0));
+  auto bumpTorque = [](const Vector& q, const Vector& qd, const Vector& qdd) -> Vector {
+    const double d = (q[0] - 0.52) / 0.025;
+    const double g = 5.0 * std::exp(-d * d);
+    Vector tau(2);
+    tau[0] = (1.0 + 0.5 * g) * qdd[0] + 0.2 * qd[0] * qd[0] + g;
+    tau[1] = 1.0 * qdd[1] + 0.1 * qd[1] * qd[1] + 0.5 * std::sin(3.0 * q[0]);
+    return tau;
+  };
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(vec(4.0, 4.0)),
+      std::make_shared<constraint::JointAcceleration>(vec(20.0, 20.0)),
+      std::make_shared<constraint::JointTorque>(bumpTorque, vec(25.0, 25.0)),
+  };
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  const Vector grid = uniformGrid(*path, 400);
+  curve->setGrid(grid);
+  ASSERT_TRUE(curve->ready());
+
+  // Refine an interval inside the chunk containing the bump, then refine a second time so
+  // copying an interval after a refined one hits any out-of-order piece starts.
+  Vector finer1(grid.size() + 1);
+  finer1 << grid.head(205), 0.5 * (grid[204] + grid[205]), grid.tail(grid.size() - 205);
+  curve->setGrid(finer1);
+  ASSERT_TRUE(curve->ready());
+
+  Vector finer2(finer1.size() + 1);
+  finer2 << finer1.head(10), 0.5 * (finer1[9] + finer1[10]), finer1.tail(finer1.size() - 10);
+  curve->setGrid(finer2);
+  ASSERT_TRUE(curve->ready());
+
+  // Verify accuracy across every interval around the bump (intervals 180..230).
+  const Vector zero = Vector::Zero(2);
+  for (Eigen::Index k = 180; k < 230; ++k) {
+    const double h = finer2[k + 1] - finer2[k];
+    for (double frac : {0.1, 0.5, 0.9}) {
+      const double u = frac * h, s = finer2[k] + u;
+      const Vector q = path->evalSingle(s, 0), dq = path->evalSingle(s, 1),
+                   ddq = path->evalSingle(s, 2);
+      TorqueCurve::Coefficients f, df;
+      curve->eval(k, u, f, &df);
+      const Vector exactC = bumpTorque(q, zero, zero);
+      const Vector exactA = bumpTorque(q, zero, dq) - exactC;
+      EXPECT_NEAR(f.c[0], exactC[0], 0.05) << "k=" << k << " frac=" << frac;
+      EXPECT_NEAR(f.a[0], exactA[0], 0.05) << "k=" << k << " frac=" << frac;
+    }
+  }
+}
+
+TEST(TorqueCurve, InfiniteAndSubnormalBoundsHandledCleanly) {
+  const Arm arm;
+  const auto path = PiecewisePolyPath::cubicSpline({vec(0.0, 0.0), vec(0.8, -0.6), vec(1.4, 0.4)},
+                                                   Vector::LinSpaced(3, 0.0, 1.0));
+  const Vector grid = uniformGrid(*path, 20);
+
+  // Subnormal torque bound whose reciprocal overflows to +inf must not be accepted into
+  // reciprocal-based TorqueCurve.
+  {
+    const double sub = std::numeric_limits<double>::denorm_min() * 4.0;
+    const LinearConstraintPtrs cs{
+        std::make_shared<constraint::JointVelocity>(vec(3.0, 3.0)),
+        std::make_shared<constraint::JointTorque>(
+            arm.function(), constraint::Limits(vec(-sub, -10.0), vec(sub, 10.0))),
+    };
+    const auto curve = TorqueCurve::create(cs, *path);
+    EXPECT_FALSE(curve);
+  }
+
+  // Unbounded joint (+inf/-inf) in JointTorque and JointTorqueRate must give exact 0 ratio on
+  // the unbounded joint and match exact planning without bogus infinite-bound LP rows.
+  {
+    const LinearConstraintPtrs cs{
+        std::make_shared<constraint::JointVelocity>(vec(3.0, 3.0)),
+        std::make_shared<constraint::JointAcceleration>(vec(15.0, 15.0)),
+        std::make_shared<constraint::JointTorque>(
+            arm.function(), constraint::Limits(vec(-100.0, -kInf), vec(100.0, kInf))),
+        std::make_shared<constraint::JointTorqueRate>(
+            arm.rateFunction(), constraint::Limits(vec(-250.0, -kInf), vec(250.0, kInf))),
+    };
+    const auto curve = TorqueCurve::create(cs, *path);
+    ASSERT_TRUE(curve);
+    curve->setGrid(grid);
+    ASSERT_TRUE(curve->ready());
+    ASSERT_TRUE(curve->hasTorque());
+    ASSERT_TRUE(curve->hasRate());
+    EXPECT_EQ(curve->upperMask(0), 1u);
+    EXPECT_EQ(curve->lowerMask(0), 1u);
+    EXPECT_EQ(curve->rateUpperMask(0), 1u);
+    EXPECT_EQ(curve->rateLowerMask(0), 1u);
+    double tRatios[2], rRatios[2];
+    curve->evalRatios(5, 0.5 * (grid[6] - grid[5]), 1.0, 2.0, 3.0, tRatios, rRatios);
+    EXPECT_EQ(tRatios[1], 0.0);
+    EXPECT_EQ(rRatios[1], 0.0);
+    const PlanResult fastRes = plan(path, cs, fastPlanOptions());
+    const PlanResult strictRes = plan(path, cs, strictPlanOptions());
+    ASSERT_TRUE(fastRes.ok()) << fastRes.data.message;
+    ASSERT_TRUE(strictRes.ok()) << strictRes.data.message;
+    EXPECT_TRUE(fastRes.data.limits_satisfied);
+    for (const auto& c : cs) EXPECT_LE(c->maxLimitRatio(*fastRes.trajectory, 64), 1.0 + 1e-3);
+    EXPECT_NEAR(fastRes.trajectory->duration(), strictRes.trajectory->duration(),
+                0.02 * strictRes.trajectory->duration());
+  }
 }

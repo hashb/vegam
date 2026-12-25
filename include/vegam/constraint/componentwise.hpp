@@ -10,6 +10,8 @@ namespace vegam::constraint {
 
 /// Base class for constraints with componentwise `[lower(s), upper(s)]` box limits.
 class ComponentwiseConstraint : public LinearConstraint {
+  friend struct vegam::detail::ConstraintAccess;
+
  public:
   /// Number of bounded components.
   Eigen::Index count() const { return m_count; }

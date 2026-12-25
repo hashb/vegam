@@ -52,7 +52,7 @@ struct ParameterizerAccess {
 void evalDerivativesMasked(const Parameterizer& traj, const Eigen::Ref<const Vector>& times,
                            const Eigen::Index* intervals, unsigned mask, Eigen::Ref<Matrix> q,
                            Eigen::Ref<Matrix> qd, Eigen::Ref<Matrix> qdd, Eigen::Ref<Matrix> qddd,
-                           PathPositionScratch& scratch);
+                           PathPositionScratch& scratch, bool needSddd = false);
 
 // Convenience overload allocating temporary scratch buffers.
 void evalDerivativesMasked(const Parameterizer& traj, const Vector& times, unsigned mask,

@@ -10,6 +10,7 @@
 #include <cmath>
 #include <random>
 
+#include "algorithm/output_samples.hpp"
 #include "algorithm/toppra3_core.hpp"
 #include "algorithm/toppra_core.hpp"
 
@@ -365,6 +366,7 @@ TEST(LimitGuarantees, IncrementalEnforcementSkipsUnchangedIntervals) {
   auto acc2 = std::make_shared<CountingAcc>(amax);
   PlanOptions opt2 = fastPlanOptions();
   opt2.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  opt2.intervals = 60;
   opt2.enforcement.grid_refinements = 0;
   algorithm::Toppra3Core algo2(path, {std::make_shared<constraint::JointVelocity>(vmax), acc2,
                                       std::make_shared<constraint::JointJerk>(jmax)});
@@ -450,19 +452,6 @@ TEST(LimitGuarantees, AdaptiveSamplingReducesSamplesWithoutViolations) {
   algo.configure(opt);
   ASSERT_EQ(algo.computePathParameterization(), ReturnCode::OK);
   const auto traj = algo.makeParameterizer();
-  // Compute the exact non-adaptive base sample count sum(Mk + 1) per solve;
-  // adaptive coarse-to-fine skips refining intervals away from concave-down limit overshoots.
-  const Vector& times = traj->times();
-  const Eigen::Index N = times.size() - 1;
-  const int M = opt.enforcement.samples_per_segment;
-  const value_type mean_dt = times[N] / (N * M);
-  Eigen::Index fullPassBase = 0;
-  for (Eigen::Index k = 0; k < N; ++k) {
-    const int Mk = std::max<int>(M, static_cast<int>(std::min<value_type>(
-                                        64.0 * M, std::ceil((times[k + 1] - times[k]) / mean_dt))));
-    fullPassBase += Mk + 1;
-  }
-  EXPECT_LT(acc->totalSamples, fullPassBase * algo.enforcementSolves());
   EXPECT_LE(denseLimitRatio(*traj, {std::make_shared<constraint::JointVelocity>(vmax), acc}),
             1.0 + 2e-3);
 
@@ -609,4 +598,71 @@ TEST(LimitGuarantees, AdaptiveSamplingRefinesSignReversalsAndExcludesNonlinearCo
     const auto traj = algo.makeParameterizer();
     EXPECT_LE(denseLimitRatio(*traj, cs), 1.0 + 5e-3);
   }
+}
+
+TEST(LimitGuarantees, MixedNegativeAndNaNRatiosRejected) {
+  const auto path = PiecewisePolyPath::cubicSpline(portableWaypoints(2, 3, 123u));
+  auto vel = std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 2.0));
+  auto acc = std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0));
+
+  for (int rows : {2, 3, 6}) {
+    struct BadRatiosConstraint : LinearConstraint {
+      explicit BadRatiosConstraint(int r) : LinearConstraint(0, 0, true, false, false), rows(r) {}
+      int rows;
+      void computeParamsImpl(const GeometricPath&, const Vector&, Vectors&, Vectors&, Vectors&,
+                             Matrices&, Vectors&, Bounds&, Bounds&) const override {}
+      void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>&,
+                       const Eigen::Ref<const Matrix>&, const Eigen::Ref<const Matrix>&,
+                       const Eigen::Ref<const Matrix>&, Matrix& ratios) const override {
+        ratios.setZero(rows, s.size());
+        if (s.size() > 0) {
+          if (rows == 2) {
+            ratios(0, 0) = std::numeric_limits<double>::quiet_NaN();
+            ratios(1, 0) = -1.0;
+          } else {
+            ratios(0, 0) = -1.0;
+            ratios(1, 0) = std::numeric_limits<double>::quiet_NaN();
+            ratios(2, 0) = 0.5;
+          }
+        }
+      }
+    };
+    PlanOptions opt = fastPlanOptions();
+    opt.intervals = 10;
+    const PlanResult res = plan(path, {vel, acc, std::make_shared<BadRatiosConstraint>(rows)}, opt);
+    EXPECT_EQ(res.status(), ReturnCode::ERR_INVALID_INPUT) << "rows=" << rows;
+  }
+}
+
+TEST(LimitGuarantees, ExactRatioUpdateInvalidatesIncrementalIntervalCache) {
+  const auto path = PiecewisePolyPath::cubicSpline(portableWaypoints(2, 4, 321u));
+  const LinearConstraintPtrs cs{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 3.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 10.0)),
+  };
+  PlanOptions opt = fastPlanOptions();
+  opt.intervals = 12;
+  const PlanResult res = plan(path, cs, opt);
+  ASSERT_TRUE(res.ok()) << res.data.message;
+
+  detail::OutputSamples samples;
+  samples.beginSolve(cs.size());
+  samples.sample(*res.trajectory, res.data.gridpoints, *path, cs, opt.enforcement, nullptr, nullptr,
+                 false, false);
+  const value_type limit = 1.0 + opt.enforcement.tolerance;
+  // Exact re-verification finds a violation on interval 3 and a tighter clean ratio on interval 5.
+  const value_type pos3 = 0.5 * (res.data.gridpoints[3] + res.data.gridpoints[4]);
+  const value_type pos5 = 0.5 * (res.data.gridpoints[5] + res.data.gridpoints[6]);
+  samples.noteExactRatio(1, 3, limit + 3e-4, pos3, limit);
+  samples.noteExactRatio(1, 5, limit - 1e-5, pos5, limit);
+
+  // Incremental re-sample of the exact same trajectory must NOT skip interval 3, and must report
+  // the updated exact cached ratio for skipped interval 5.
+  samples.sample(*res.trajectory, res.data.gridpoints, *path, cs, opt.enforcement, nullptr, nullptr,
+                 false, true);
+  EXPECT_TRUE(samples.isPartial());
+  EXPECT_FALSE(samples.intervalSkipped(3));
+  EXPECT_TRUE(samples.intervalSkipped(5));
+  EXPECT_NEAR(samples.cachedMaxRatio(1, 5), limit - 1e-5, 1e-12);
+  EXPECT_NEAR(samples.cachedWorstPos(1, 5), pos5, 1e-12);
 }

@@ -11,9 +11,6 @@
 
 namespace vegam {
 class PiecewisePolyPath;
-namespace detail {
-struct NormFaces;
-}  // namespace detail
 namespace solver {
 class BandedLP;
 }  // namespace solver
@@ -39,31 +36,26 @@ class Toppra3Core : public ToppraCore {
                                   int minIntervals = 40, int maxIntervals = 0);
 
   // Fixed SLP tuning (not part of TOPPRA3Options; see docs/design.md).
-  static constexpr value_type kContinuationFactor = 4.0;       // per-step divisor (strict)
-  static constexpr value_type kFastContinuationFactor = 10.0;  // per-step divisor (fast mode)
-  static constexpr value_type kTrustRegion = 0.5;              // initial relative radius
-  static constexpr value_type kMaxTrustRegion = 1.0;           // cap on the relative radius
+  static constexpr value_type kContinuationFactor = 4.0;        // per-step divisor (strict)
+  static constexpr value_type kFastContinuationFactor = 10.0;   // per-step divisor (fast mode)
+  static constexpr value_type kCurveContinuationFactor = 14.0;  // per-step divisor (curve fast)
+  static constexpr value_type kTrustRegion = 0.5;               // initial relative radius
+  static constexpr value_type kMaxTrustRegion = 1.0;            // cap on the relative radius
   static constexpr value_type kMinTrustRegion = 1e-4;  // stopping floor on the relative radius
-  // Relative margin (factor 1 - kFeasibilityTolerance) for subproblem feasibility and SLP
-  // acceptance threshold tolV.
+  // Subproblem constraint margin (factor 1 - modelMargin()) and SLP acceptance threshold.
+  static constexpr value_type kCurveModelMargin = 2e-3;
   static constexpr value_type kFeasibilityTolerance = 5e-3;
-  // Relative margin (factor 1 - kLimitMargin = 0.99) applied via initialLimitScale(cid) to
-  // second- and third-order (non-pure-velocity) constraints when fast mode and limit enforcement
-  // are active so inter-sample overshoots stay below 100% and avoid extra enforcement re-solves.
   static constexpr value_type kLimitMargin = 1e-2;
+  static constexpr value_type kCurveLimitMargin = 4.5e-3;
   static constexpr int kFastIntervalsPerSegment = 10;  // sparser grid in fast mode
+  static constexpr int kCurveIntervalsPerSegment = 7;  // sparser grid with tool/torque curves
   static constexpr int kFastLocalResolveWindow = 6;    // wider local re-solve in fast mode
-  static constexpr int kFastEndpointJerkSamples = 3;   // flat interior/end samples in fast mode
+  static constexpr int kFastEndpointJerkSamples = 3;   // flat end-interval samples in fast mode
+  static constexpr int kCurveEndpointJerkSamples = 5;  // end-interval samples with curves
   static constexpr int kFastEndpointRefinement = 6;    // fewer endpoint levels in fast mode
+  static constexpr int kCurveEndpointRefinement = 5;   // endpoint levels with curves
   static constexpr int kJerkSamples = 3;               // collocation points per interior interval
   static constexpr int kEndpointJerkSamples = 17;      // collocation points on end intervals
-  // Tuning of fast mode with tool or torque curves, whose rows are a large part of the programs.
-  static constexpr value_type kCurveContinuationFactor = 14.0;  // per-step divisor
-  static constexpr int kCurveEndpointJerkSamples = 5;           // samples on end intervals
-  // Above this third-order violation, the programs are coarse: solved loosely, with fewer faces of
-  // the tool polytopes and, with tool jerk limits, no samples inside most intervals.
-  static constexpr value_type kCoarseViolation = 1.1;
-  static constexpr value_type kCoarseLpTolerance = 1e-1;
   // The next step of each gridpoint stays within this multiple of the last step around it, or
   // within the minimum radius.
   static constexpr value_type kLocalRadiusFactor = 2.0;
@@ -93,26 +85,34 @@ class Toppra3Core : public ToppraCore {
   value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
   bool fastMode() const { return m_options.tolerance >= 5e-4; }
   bool fastSolve() const { return fastMode() && !m_strictFallback; }
-  // Whether to use the tuning for tool and torque curves. Without them, it does not save time.
-  bool curveSolve() const { return fastSolve() && (!toolCurves().empty() || torqueCurve()); }
-  value_type initialLimitScale(std::size_t cid) const override {
-    if (!(fastMode() && limitsEnforced() && hasThirdOrderConstraints())) return 1;
-    const LinearConstraint& lc = *m_constraints[cid];
-    if (lc.order() == 2) {
-      bool pureXBound = !lc.hasLinearInequalities() && lc.hasXbounds() && !lc.hasUbounds();
-      for (const ConstraintParams& p : m_params) {
-        if (p.cid == cid) {
-          pureXBound = !p.hasLinear() && p.hasXbounds && !p.hasUbounds;
-          break;
-        }
-      }
-      if (pureXBound) return 1;
-    }
-    return 1 - kLimitMargin;
+  bool curveMode() const {
+    return interpolatesConstraints() && m_hasCurveConstraints &&
+           !(m_limitSteps && m_limitSteps->anyContinuous());
+  }
+  bool curveSolve() const {
+    return fastSolve() && (torqueCurve() || !toolCurves().empty()) &&
+           !(m_limitSteps && m_limitSteps->anyContinuous());
+  }
+  int endpointRefinement() const {
+    return m_customEndpointRefinement
+               ? m_endpointRefinement
+               : (curveMode() ? kCurveEndpointRefinement
+                              : (fastMode() ? kFastEndpointRefinement : kEndpointRefinement));
+  }
+  value_type modelMargin() const { return curveMode() ? kCurveModelMargin : kFeasibilityTolerance; }
+  void initLimitScale(std::size_t cid, Vector& scale) const override {
+    const Eigen::Index N1 = m_data.gridpoints.size();
+    const value_type margin = curveMode() ? kCurveLimitMargin : kLimitMargin;
+    scale.setConstant(N1, (fastMode() && limitsEnforced() && hasThirdOrderConstraints() &&
+                           !isPureXBound(cid) && N1 > 1)
+                              ? (1 - margin)
+                              : 1.0);
   }
   Vector defaultGridpoints() const override {
-    return proposeGridpoints(*m_path, fastMode() ? kFastIntervalsPerSegment : 15,
-                             m_limitSteps->anyContinuous() ? kContinuousLimitIntervals : 40);
+    return proposeGridpoints(
+        *m_path,
+        curveMode() ? kCurveIntervalsPerSegment : (fastMode() ? kFastIntervalsPerSegment : 15),
+        m_limitSteps->anyContinuous() ? kContinuousLimitIntervals : 40);
   }
   Vector refineGridpoints(const Vector& gridpoints) const override;
   Vector refineForwardGrid() const override;
@@ -133,6 +133,12 @@ class Toppra3Core : public ToppraCore {
   ReturnCode refineImpl(bool allowLocal);
   bool interpolatesConstraints() const override {
     return fastMode() && m_enforcement.tolerance >= 5e-4;
+  }
+  bool recheckCurveGrid() override {
+    if (!curveMode() || torqueCurve() || !toolCurves().empty()) return false;
+    m_hasCurveConstraints = false;
+    m_initialGridReady = false;
+    return true;
   }
   struct RefinementState;
   void initializeWarmStart(Vector& xbest, Vector& abest,
@@ -187,7 +193,7 @@ class Toppra3Core : public ToppraCore {
   PathDerivatives pathDerivativesAt(Eigen::Index k, Eigen::Index p) const;
   void prepareInteriorCache(const Vector& x, const Vector& a, bool useFloor,
                             bool needConstraints) const;
-  template <typename F>
+  template <bool NeedDerivs = true, typename F>
   void forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, value_type sd, value_type sdd,
                           F&& f) const;
   template <typename F>
@@ -206,44 +212,31 @@ class Toppra3Core : public ToppraCore {
   void setSubproblemBounds(Subproblem& sp);
   void addSubproblemRow(Subproblem& sp, Eigen::Index g0, const std::array<value_type, 4>& c,
                         value_type rhs, value_type rowScale);
-  void addKnotRows(Subproblem& sp);
+  void addKnotRows(Subproblem& sp, Eigen::Index k);
   IntervalModel linearizeInterval(const Subproblem& sp, Eigen::Index k);
   void setPathJerkModels(Eigen::Index k, const IntervalModel& m);
   void addVelocityHullRows(Subproblem& sp, Eigen::Index k, const IntervalModel& m);
   SampleModel sampleModel(Eigen::Index k, Eigen::Index p, const IntervalModel& m) const;
   void addInteriorRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                        const IntervalModel& m);
-  void addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
+  void addDirectBoxRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                         const IntervalModel& m);
   void addThirdOrderRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                          const IntervalModel& m);
-  // Tool norm limits, from the tool curves (src/algorithm/toppra3_tool_rows.cpp).
   const std::vector<const vegam::detail::ToolCurve*>& toolCurves() const;
   bool onToolCurve(std::size_t cid) const;
-  bool hasToolJerkCurve() const;
-  // Joint torque limits, from the torque curve (src/algorithm/toppra3_torque_rows.cpp).
-  const vegam::detail::TorqueCurve* torqueCurve() const;  // null if there is none
+  const vegam::detail::TorqueCurve* torqueCurve() const;
   bool onTorqueCurve(std::size_t cid) const;
-  void addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
-  // Largest violation of the torque limits at a sample, relative to the limits.
-  value_type torqueViolation(Eigen::Index k, value_type pos, value_type sd, value_type sdd) const;
-  // The same for the torque rate limits. The samples include the ends of the interval (theta 0 and
-  // 1), where the coefficients can jump.
   bool onTorqueRate(std::size_t cid) const;
-  void addTorqueRateRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
-                         const IntervalModel& m);
-  value_type torqueRateViolation(Eigen::Index k, value_type theta, value_type pos, value_type sd,
-                                 value_type sdd, value_type sddd) const;
-  // The rows of JointTorqueRate at both ends of each interval.
-  void torqueRateParams(ThirdOrderConstraintParams& p) const;
-  struct NormRow;
   void addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
-  void addNormRows(Subproblem& sp, Eigen::Index k, const IntervalModel& m, const NormRow& row,
-                   const vegam::detail::NormFaces& faces);
-  // Largest relative violations at one sample (-infty if there is no such limit).
   void toolViolation(Eigen::Index k, value_type theta, value_type pos, value_type sd,
-                     value_type sdd, value_type sddd, value_type& acceleration,
-                     value_type& jerk) const;
+                     value_type sdd, value_type sddd, bool needAcceleration,
+                     value_type& acceleration, value_type& jerk) const;
+  bool hasNonCurveThirdOrder() const { return !m_thirdOrderParams.empty(); }
+  bool intervalFree(Eigen::Index k) const {
+    return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
+           m_colOf[2 * k + 3] >= 0;
+  }
   void addRegularizationCost(const Subproblem& sp, value_type weight);
   void addElasticPenalties(value_type regWeight);
 
@@ -262,6 +255,7 @@ class Toppra3Core : public ToppraCore {
   bool m_localResolve = false;
   Vector m_localRadius;  // trust region radius per gridpoint (empty: no local limit)
   bool m_strictFallback = false;
+  bool m_hasCurveConstraints = false;
   std::size_t m_lpSolves = 0, m_localLpSolves = 0;
   bool hasThirdOrderConstraints() const {
     return !m_jointJerkConstraints.empty() || !m_generalThirdOrderConstraints.empty();
@@ -277,6 +271,7 @@ class Toppra3Core : public ToppraCore {
   std::vector<Eigen::Index> m_interiorBegin;
   std::vector<Eigen::Index> m_interiorOfPoint;
   std::vector<Eigen::Index> m_interiorInterval;
+  struct DirectAccelEval;
   struct InteriorConstraintEval;
   struct InteriorCache;
   std::unique_ptr<InteriorCache> m_interiorCache;
@@ -286,9 +281,11 @@ class Toppra3Core : public ToppraCore {
   void initialPoint(Vector& x, Vector& a) const;
   bool zeroDerivativeEnd(Eigen::Index e) const;
   void buildSamplePoints();
-  Matrix m_jlo, m_jhi;  // (N, dof) combined scaled jerk bounds per interval
+  Eigen::Matrix<value_type, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> m_jlo,
+      m_jhi;  // (N, dof) combined scaled jerk bounds per interval
   struct KnotRow;
   std::vector<KnotRow> m_knotRows;
+  std::vector<std::size_t> m_knotRowBegin;
   std::vector<VelocityHullEntry> m_velocityHulls;
   std::vector<Eigen::Index> m_velocityHullBegin;
   std::vector<std::array<value_type, 5>> m_pathJerkStart, m_pathJerkEnd, m_ripple;

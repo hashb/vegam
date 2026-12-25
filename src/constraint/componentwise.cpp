@@ -31,7 +31,7 @@ inline value_type evalScalePointsCursor(const value_type* kp, const value_type* 
     idx = static_cast<Eigen::Index>(std::upper_bound(kp, kp + nk, x) - kp);
   }
   const value_type s0 = kp[idx - 1], s1 = kp[idx];
-  if (s1 <= s0) return kv[idx];
+  if (s1 <= s0 || kv[idx - 1] == kv[idx]) return kv[idx];
   const value_type ds = s1 - s0;
   const value_type w =
       std::isfinite(ds) ? (x - s0) / ds : (0.5 * x - 0.5 * s0) / (0.5 * s1 - 0.5 * s0);
@@ -175,6 +175,17 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
   if (values.cols() != n)
     throw std::invalid_argument("Limit ratios: sample counts of s and the values must match.");
   ratios.resize(values.rows(), n);
+  auto evalFastCols = [&](Eigen::Index i0, Eigen::Index i1, const value_type* invL,
+                          const value_type* invU, Eigen::Index m) {
+    for (Eigen::Index i = i0; i < i1; ++i) {
+      const value_type* vcol = values.col(i).data();
+      value_type* rcol = ratios.col(i).data();
+      for (Eigen::Index j = 0; j < m; ++j) {
+        const value_type v = vcol[j];
+        rcol[j] = v > 0 ? v * invU[j] : (v < 0 ? v * invL[j] : v);
+      }
+    }
+  };
   if (m_scaleFn) {
     const Eigen::Index m = m_count;
     if (values.rows() != m)
@@ -182,19 +193,34 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
     const bool fastRecip = m_invLower.size() != 0;
     const value_type* invL = fastRecip ? m_invLower.data() : nullptr;
     const value_type* invU = fastRecip ? m_invUpper.data() : nullptr;
-    Vector loBuf, hiBuf;
+    Vector loBuf, hiBuf, sInvL, sInvU;
+    value_type prevScale = -1;
+    bool prevScaledOk = false;
+    auto prepScale = [&](value_type scale) {
+      if (scale == prevScale) return prevScaledOk;
+      prevScale = scale;
+      prevScaledOk = false;
+      if (!fastRecip || !(scale > 0)) return false;
+      const value_type invScale = 1.0 / scale;
+      if (!std::isfinite(invScale)) return false;
+      if (sInvL.size() != m) {
+        sInvL.resize(m);
+        sInvU.resize(m);
+      }
+      for (Eigen::Index j = 0; j < m; ++j) {
+        sInvL[j] = invL[j] * invScale;
+        sInvU[j] = invU[j] * invScale;
+        if ((std::isfinite(invL[j]) && !std::isfinite(sInvL[j])) ||
+            (std::isfinite(invU[j]) && !std::isfinite(sInvU[j])))
+          return false;
+      }
+      prevScaledOk = true;
+      return true;
+    };
     auto evalSample = [&](Eigen::Index i, value_type scale) {
-      if (fastRecip && scale > 0) {
-        const value_type invScale = 1.0 / scale;
-        if (std::isfinite(invScale)) {
-          const value_type* vcol = values.col(i).data();
-          value_type* rcol = ratios.col(i).data();
-          for (Eigen::Index j = 0; j < m; ++j) {
-            const value_type v = vcol[j];
-            rcol[j] = v > 0 ? (v * invU[j]) * invScale : (v < 0 ? (v * invL[j]) * invScale : v);
-          }
-          return;
-        }
+      if (prepScale(scale)) {
+        evalFastCols(i, i + 1, sInvL.data(), sInvU.data(), m);
+        return;
       }
       if (loBuf.size() != m) {
         loBuf.resize(m);
@@ -209,11 +235,25 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
       const Eigen::Index nk = m_scalePositions.size();
       Eigen::Index idx = 0;
       value_type prevX = infty;
-      for (Eigen::Index i = 0; i < n; ++i) {
+      for (Eigen::Index i = 0; i < n;) {
         const value_type x = s[i];
         const value_type scale = evalScalePointsCursor(kp, kv, nk, x, prevX, idx);
         prevX = x;
-        evalSample(i, scale);
+        // Run-length fast path when consecutive samples stay inside a constant scale piece.
+        if (idx > 0 && idx < nk && kv[idx - 1] == kv[idx] && prepScale(scale)) {
+          const value_type lo = kp[idx - 1], hi = kp[idx];
+          Eigen::Index j = i + 1;
+          if (lo == kp[0] && kv[0] != scale) {
+            while (j < n && s[j] > lo && s[j] < hi) ++j;
+          } else {
+            while (j < n && s[j] >= lo && s[j] < hi) ++j;
+          }
+          evalFastCols(i, j, sInvL.data(), sInvU.data(), m);
+          prevX = s[j - 1];
+          i = j;
+          continue;
+        }
+        evalSample(i++, scale);
       }
     } else if (m_batchScaleFn) {
       Vector scales;
@@ -226,17 +266,7 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
   }
   if (!m_limitFn) {
     if (m_invLower.size() != 0 && values.rows() == m_count) {
-      const value_type* invL = m_invLower.data();
-      const value_type* invU = m_invUpper.data();
-      const Eigen::Index m = m_count;
-      for (Eigen::Index i = 0; i < n; ++i) {
-        const value_type* vcol = values.col(i).data();
-        value_type* rcol = ratios.col(i).data();
-        for (Eigen::Index j = 0; j < m; ++j) {
-          const value_type v = vcol[j];
-          rcol[j] = v > 0 ? v * invU[j] : (v < 0 ? v * invL[j] : v);
-        }
-      }
+      evalFastCols(0, n, m_invLower.data(), m_invUpper.data(), m_count);
       return;
     }
     for (Eigen::Index i = 0; i < n; ++i)

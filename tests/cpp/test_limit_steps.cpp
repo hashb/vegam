@@ -403,7 +403,7 @@ TEST(LimitSteps, TorqueCurveHasTheLimitsOfEachInterval) {
     EXPECT_TRUE(curve->rateUpper(k).head(2).matrix().isApprox(factor * kTorqueRate));
     double ratios[2];
     const double u = 0.3 * (grid[k + 1] - grid[k]), s = grid[k] + u;
-    curve->ratios(k, u, 0.8, 1.5, ratios);
+    curve->evalRatios(k, u, 0.8, 1.5, 0, ratios, nullptr);
     const Vector dq = path->evalSingle(s, 1), ddq = path->evalSingle(s, 2);
     const Vector tau = torque(path->evalSingle(s, 0), 0.8 * dq, 1.5 * dq + 0.64 * ddq);
     for (int j = 0; j < 2; ++j)
@@ -536,4 +536,38 @@ TEST(LimitSteps, PlansWithOppositePerJointSteps) {
   EXPECT_LE(worstRatio(rCombined, combined), 1 + 1.5e-3);
   EXPECT_NEAR(rCombined.trajectory->duration(), rSplit.trajectory->duration(),
               0.02 * rSplit.trajectory->duration());
+}
+
+TEST(LimitSteps, PreservesStepsNearFilteredSmoothKnots) {
+  const Vector knots = Vector::LinSpaced(60, 0.0, 1.0);
+  Vectors wps;
+  wps.reserve(static_cast<size_t>(knots.size()));
+  for (Eigen::Index i = 0; i < knots.size(); ++i) {
+    const double s = knots[i];
+    wps.push_back(vec({s * s, 0.5 * s}));
+  }
+  const auto path = PiecewisePolyPath::cubicSpline(wps, knots);
+  // Test both the 0.2*h merge window and the 1e-6*h snap window around a filtered smooth knot.
+  for (const double offset : {5e-9, 5e-4}) {
+    const double step = knots[30] + offset;
+    const Vector pos = vec({0.0, step, step, 1.0}), fac = vec({0.05, 0.05, 1.0, 1.0});
+    int tauCalls = 0;
+    auto tauFn = [&](const Vector& q, const Vector&, const Vector& qdd) {
+      ++tauCalls;
+      return vec({qdd[0] + 0.1 * q[0], qdd[1]});
+    };
+    const LinearConstraintPtrs cs{
+        limit(Limits(vec({2.0, 2.0})).scaled(pos, fac)),
+        limit<constraint::JointAcceleration>(vec({10.0, 10.0})),
+        std::make_shared<constraint::JointJerk>(vec({50.0, 50.0})),
+        std::make_shared<constraint::JointTorque>(tauFn,
+                                                  Limits(vec({20.0, 20.0})).scaled(pos, fac)),
+    };
+    const PlanResult res = plan(path, cs, fastPlanOptions());
+    ASSERT_TRUE(res.ok()) << res.data.message;
+    EXPECT_TRUE(res.data.limits_satisfied);
+    EXPECT_TRUE(contains(res.data.gridpoints, step, 1e-13)) << offset;
+    EXPECT_LT(tauCalls, 1500) << offset;  // TorqueCurve remains active because step stays on-grid
+    EXPECT_LE(worstRatio(res, cs), 1 + 1.5e-3) << offset;
+  }
 }
