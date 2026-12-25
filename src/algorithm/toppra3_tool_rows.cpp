@@ -118,8 +118,16 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
     if (!curve->acceleration()) continue;  // the speed limit bounds x at the gridpoints
     ToolCurve::Point p;
     curve->eval(k, u, p);
-    const value_type n1 = p.d1.norm();
-    const V3 e1 = n1 > 1e-12 * p.d2.norm() * D ? V3(p.d1 / n1) : V3(p.d2.normalized());
+    const value_type n1 = p.d1.norm(), n2 = p.d2.norm();
+    V3 e1;
+    if (n1 > 1e-12 * n2 * D)
+      e1 = p.d1 / n1;
+    else if (n2 > 0)
+      e1 = p.d2 / n2;
+    else if (const value_type n3 = p.d3.norm(); n3 > 0)
+      e1 = p.d3 / n3;
+    else
+      e1 = V3::UnitX();
     NormRow row;
 
     // The end of an interval is the start of the next one, unless p'' jumps there.
@@ -166,21 +174,26 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
           row.g[w] += T * scale * slope * s.ds[w];
         }
       }
-      row.frame.row(0) = e1;
       const V3& normal = curve->planeNormal(k);
       const bool planar = !normal.isZero(0);
-      V3 e2;
+      V3 e1j = e1, e2;
       if (planar) {
-        e2 = normal.cross(e1);
+        e2 = normal.cross(e1j);
+        if (e2.squaredNorm() <= 1e-12) {
+          e1j = normal.unitOrthogonal();
+          e2 = normal.cross(e1j);
+        }
       } else {
         // Fixed axis across the interval, so that the frame turns smoothly as the sample moves.
         int axis = 0;
         curve->d1(k).cwiseAbs().minCoeff(&axis);
-        e2 = V3::Unit(axis) - e1[axis] * e1;
+        if (std::abs(e1j[axis]) > 0.9) e1j.cwiseAbs().minCoeff(&axis);
+        e2 = V3::Unit(axis) - e1j[axis] * e1j;
       }
       e2.normalize();
+      row.frame.row(0) = e1j;
       row.frame.row(1) = e2;
-      row.frame.row(2) = e1.cross(e2);
+      row.frame.row(2) = e1j.cross(e2);
       addNormRows(sp, k, m, row, curve->jerkFaces(planar, sp.params.coarse));
     }
   }

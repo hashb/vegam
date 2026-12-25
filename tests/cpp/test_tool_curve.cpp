@@ -387,6 +387,94 @@ TEST(ToolCurve, RejectedFunctionsStillLimitTheMotion) {
   expectValid(plan(path, limits, fastPlanOptions()), limits);
 }
 
+// Speed limits on another link (e.g. elbow) must not be combined with TCP acceleration/jerk limits.
+TEST(ToolCurve, RejectsDifferentLinksWithJerk) {
+  const Arm arm;
+  auto elbowVelocity = [](const Vector& q, const Vector& qd) {
+    const double s0 = std::sin(q[0]), c0 = std::cos(q[0]);
+    const double s1 = std::sin(q[1]), c1 = std::cos(q[1]);
+    const double r = 0.6 * c1, dr = -0.6 * s1 * qd[1];
+    return (Vector(3) << dr * c0 - r * s0 * qd[0], dr * s0 + r * c0 * qd[0], 0.6 * c1 * qd[1])
+        .finished();
+  };
+  const auto path = spline(2);
+  const LinearConstraintPtrs elbowPlusTcp =
+      jointLimits() +
+      LinearConstraintPtrs{
+          std::make_shared<constraint::ToolVelocityNorm>(elbowVelocity, 0.25),
+          std::make_shared<constraint::ToolAccelerationNorm>(arm.acceleration(), 5.0, kLinear),
+          std::make_shared<constraint::ToolJerkNorm>(arm.jerk(), 60.0, kLinear),
+      };
+  expectValid(plan(path, elbowPlusTcp, fastPlanOptions()), elbowPlusTcp);
+
+  LinearConstraintPtrs bothLinks = elbowPlusTcp;
+  bothLinks.push_back(std::make_shared<constraint::ToolVelocityNorm>(arm.velocity(), 0.5, kLinear));
+  expectValid(plan(path, bothLinks, fastPlanOptions()), bothLinks);
+}
+
+// Degenerate tool frames (p'=p''=0 at a C2 transition into translation, or e1 turning onto the
+// interval's reference axis in 3D) must still emit valid jerk constraints.
+TEST(ToolCurve, HandlesDegenerateJerkFrames) {
+  auto idVel = [](const Vector&, const Vector& qd) { return qd; };
+  auto idAcc = [](const Vector&, const Vector&, const Vector& qdd) { return qdd; };
+  auto idJerk = [](const Vector&, const Vector&, const Vector&, const Vector& qddd) {
+    return qddd;
+  };
+
+  // Pure wrist rotation (q3 moves while TCP x,y,z stay stationary) transitioning C2 into translation.
+  {
+    auto tcpVel = [](const Vector&, const Vector& qd) { return Vector(qd.head<3>()); };
+    auto tcpAcc = [](const Vector&, const Vector&, const Vector& qdd) {
+      return Vector(qdd.head<3>());
+    };
+    auto tcpJerk = [](const Vector&, const Vector&, const Vector&, const Vector& qddd) {
+      return Vector(qddd.head<3>());
+    };
+    Matrix c0 = Matrix::Zero(4, 4), c1 = Matrix::Zero(4, 4);
+    c0(2, 3) = 1.0;  // q3 = s on [0, 1]
+    c1(0, 0) = 1.0;  // x = (s - 1)^3 on [1, 2]: p'=0, p''=0, p'''=6 at s=1+
+    c1(2, 3) = 1.0;
+    c1(3, 3) = 1.0;
+    const auto path =
+        std::make_shared<PiecewisePolyPath>(Matrices{c0, c1}, std::vector<double>{0.0, 1.0, 2.0});
+    const LinearConstraintPtrs limits{
+        std::make_shared<constraint::JointVelocity>(Vector::Constant(4, 5.0)),
+        std::make_shared<constraint::JointAcceleration>(Vector::Constant(4, 20.0)),
+        std::make_shared<constraint::ToolVelocityNorm>(tcpVel, 5.0),
+        std::make_shared<constraint::ToolAccelerationNorm>(tcpAcc, 20.0),
+        std::make_shared<constraint::ToolJerkNorm>(tcpJerk, 5.0),
+    };
+    const PlanResult fast = plan(path, limits, fastPlanOptions());
+    const PlanResult strict = plan(path, limits, strictPlanOptions());
+    expectValid(fast, limits);
+    ASSERT_TRUE(strict.ok());
+    EXPECT_LT(fast.trajectory->duration(), 1.05 * strict.trajectory->duration());
+  }
+
+  // 3D C2 blend from XY approach into pure vertical +Z lift (e1 == Unit(2) where axis == 2).
+  {
+    Matrix c0(5, 3), c1 = Matrix::Zero(5, 3);
+    c0.col(0) << 0.0, -10.0, 30.0, -30.0, 10.0;
+    c0.col(1) << 20.0, -70.0, 90.0, -50.0, 10.0;
+    c0.col(2) << 0.0, -0.05 / 3.0, 0.05, 0.0, -0.05 * 2.0 / 3.0;
+    c1(3, 2) = 0.05;
+    const auto path =
+        std::make_shared<PiecewisePolyPath>(Matrices{c0, c1}, std::vector<double>{0.0, 1.0, 2.0});
+    const LinearConstraintPtrs limits{
+        std::make_shared<constraint::JointVelocity>(Vector::Constant(3, 50.0)),
+        std::make_shared<constraint::JointAcceleration>(Vector::Constant(3, 200.0)),
+        std::make_shared<constraint::ToolVelocityNorm>(idVel, 50.0),
+        std::make_shared<constraint::ToolAccelerationNorm>(idAcc, 200.0),
+        std::make_shared<constraint::ToolJerkNorm>(idJerk, 10.0),
+    };
+    const PlanResult fast = plan(path, limits, fastPlanOptions());
+    const PlanResult strict = plan(path, limits, strictPlanOptions());
+    expectValid(fast, limits);
+    ASSERT_TRUE(strict.ok());
+    EXPECT_LT(fast.trajectory->duration(), 1.05 * strict.trajectory->duration());
+  }
+}
+
 TEST(ToolCurve, PlansMatchDirectEvaluation) {
   const Arm arm, directArm;
   const Vector knots = (Vector(4) << 0, 0.4, 0.6, 1).finished(),

@@ -88,7 +88,7 @@ bool ToolCurve::usable() const { return m_acceleration || (m_velocity && !m_jerk
 
 bool ToolCurve::read(const Vector& v, V3& out) {
   if (m_components == 0) m_components = v.size();
-  if (v.size() != m_components || v.size() < 1 || v.size() > 3) return false;
+  if (v.size() != m_components || v.size() < 1 || v.size() > 3 || !v.allFinite()) return false;
   out.setZero();
   out.head(v.size()) = v;
   return true;
@@ -286,9 +286,9 @@ bool ToolCurve::addPieces(const PiecewisePolyPath& path, value_type origin, valu
          addPieces(path, origin, mid, s1, node, n1, splits + 1);
 }
 
-// Compares a piece that starts at `start` and has length h with a call of the highest-order
-// function at distance u. Also catches functions in a moving frame, of different tool points, or
-// that are not derivatives of each other.
+// Compares a piece that starts at `start` and has length h with calls of the kinematics functions
+// at distance u. Also catches functions in a moving frame, of different tool points, or that are
+// not derivatives of each other.
 bool ToolCurve::matches(const PiecewisePolyPath& path, const Piece& piece, value_type start,
                         value_type u, value_type h) {
   const value_type s = start + u;
@@ -299,8 +299,8 @@ bool ToolCurve::matches(const PiecewisePolyPath& path, const Piece& piece, value
   // Size of the tool velocity per unit path speed around this point.
   const value_type speed = p.d1.norm() + h * p.d2.norm();
   V3 exact;
-  if (!m_acceleration)
-    return callVelocity(m_q, m_dq, exact) && (exact - p.d1).norm() <= kMaxError * speed;
+  if (!callVelocity(m_q, m_dq, exact) || (exact - p.d1).norm() > kMaxError * speed) return false;
+  if (!m_acceleration) return true;
   path.evalInto(s, 2, m_ddq);
   value_type ratio = 0;  // to the tool speed limit, per unit path speed
   if (m_velocity) {
@@ -313,8 +313,9 @@ bool ToolCurve::matches(const PiecewisePolyPath& path, const Piece& piece, value
     const value_type atSpeedLimit = std::isfinite(limit) ? std::pow(ratio, order + 1) * limit : 0;
     return (exact - approx).norm() <= kMaxError * std::max(exact.norm(), atSpeedLimit) + rounding;
   };
-  if (!m_jerk)
-    return callAcceleration(m_q, m_dq, m_ddq, exact) && close(p.d2, m_acceleration->limitAt(s), 1);
+  if (!callAcceleration(m_q, m_dq, m_ddq, exact) || !close(p.d2, m_acceleration->limitAt(s), 1))
+    return false;
+  if (!m_jerk) return true;
   path.evalInto(s, 3, m_dddq);
   return callJerk(m_q, m_dq, m_ddq, m_dddq, exact) && close(p.d3, m_jerk->limitAt(s), 2);
 }
@@ -349,11 +350,40 @@ void ToolCurve::findPlane(std::size_t k, value_type h) {
 }
 
 bool ToolCurve::restsWithoutMotion(const PiecewisePolyPath& path) {
-  // Gravity or another term at rest is not part of the curve.
-  const Vector q = path.evalSingle(path.pathInterval()[0], 0), zero = Vector::Zero(path.dof());
+  // Gravity or another term at rest is not part of the curve. Also check that the velocity,
+  // acceleration and jerk functions share the same Jacobian J(q) q' (i.e. same link and frame).
+  const Bound I = path.pathInterval();
+  const Vector zero = Vector::Zero(path.dof());
+  Vector q = path.evalSingle(I[0], 0);
   V3 a = V3::Zero(), j = V3::Zero();
-  return (!m_acceleration || callAcceleration(q, zero, zero, a)) &&
-         (!m_jerk || callJerk(q, zero, zero, zero, j)) && a.isZero(0) && j.isZero(0);
+  if ((m_acceleration && !callAcceleration(q, zero, zero, a)) ||
+      (m_jerk && !callJerk(q, zero, zero, zero, j)) || !a.isZero(0) || !j.isZero(0))
+    return false;
+  if (!m_acceleration || (!m_velocity && !m_jerk)) return true;
+  Vector dq = path.evalSingle(I[0], 1);
+  for (const value_type frac : {0.25, 0.5, 0.75}) {
+    const value_type s = I[0] + frac * (I[1] - I[0]);
+    const Vector candidate = path.evalSingle(s, 1);
+    if (candidate.squaredNorm() > dq.squaredNorm()) {
+      q = path.evalSingle(s, 0);
+      dq = candidate;
+    }
+  }
+  if (dq.isZero(0)) return true;
+  V3 va;
+  if (!callAcceleration(q, zero, dq, va)) return false;
+  auto same = [](const V3& u, const V3& v) {
+    return (u - v).norm() <= 1e-6 * std::max(u.norm(), v.norm());
+  };
+  if (m_velocity) {
+    V3 vv;
+    if (!read(m_velocity->toolVelocity(q, dq), vv) || !same(vv, va)) return false;
+  }
+  if (m_jerk) {
+    V3 vj;
+    if (!callJerk(q, zero, zero, dq, vj) || !same(vj, va)) return false;
+  }
+  return true;
 }
 
 void ToolCurve::norms(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd,
