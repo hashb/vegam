@@ -68,7 +68,7 @@ struct Toppra3Core::InteriorCache {
   Vectors aScratch, bScratch, cScratch, gScratch;
   Matrices FScratch;
   Bounds uScratch, xScratch;
-  vegam::algorithm::detail::HardConstraintRows hardRows;
+  vegam::detail::HardConstraintRows hardRows;
 };
 
 // cx * x_k + ca * a_k <= rhs
