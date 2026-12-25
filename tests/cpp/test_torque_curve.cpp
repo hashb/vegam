@@ -881,6 +881,79 @@ TEST(TorqueCurve, MergesSmoothIntervalsOnDenseGrids) {
       EXPECT_LE(*arm.calls, withRate ? 40 : 25);
       expectAccurate(*curve, arm, *path, finer);
       if (withRate) expectAccurateRate(*curve, arm, *path, finer);
+      // Second refinement in the same merged chunk must keep piece ordering and accuracy intact.
+      *arm.calls = 0;
+      Vector finer2(finer.size() + 2);
+      finer2 << finer.head(199), 0.5 * (finer[198] + finer[199]), finer.segment(199, 4),
+          0.5 * (finer[202] + finer[203]), finer.tail(finer.size() - 203);
+      curve->setGrid(finer2);
+      ASSERT_TRUE(curve->ready());
+      if (withRate) ASSERT_TRUE(curve->hasRate());
+      expectAccurate(*curve, arm, *path, finer2);
+      if (withRate) expectAccurateRate(*curve, arm, *path, finer2);
+      // Third refinement adjacent to the earlier refined intervals.
+      Vector finer3(finer2.size() + 1);
+      finer3 << finer2.head(202), 0.5 * (finer2[201] + finer2[202]),
+          finer2.tail(finer2.size() - 202);
+      curve->setGrid(finer3);
+      ASSERT_TRUE(curve->ready());
+      if (withRate) ASSERT_TRUE(curve->hasRate());
+      expectAccurate(*curve, arm, *path, finer3);
+      if (withRate) expectAccurateRate(*curve, arm, *path, finer3);
+    }
+  }
+}
+
+TEST(TorqueCurve, DenseChunkSplitAndRefinementPreservesPieceOrder) {
+  // Sharp localized nonlinearity causes a merged dense-grid chunk to split internally.
+  // Subsequent refinements inside the chunk must not corrupt piece ordering or evaluation.
+  const auto path = PiecewisePolyPath::cubicSpline({vec(0.0, 0.0), vec(0.5, 0.2), vec(1.0, 0.0)},
+                                                   Vector::LinSpaced(3, 0.0, 1.0));
+  auto bumpTorque = [](const Vector& q, const Vector& qd, const Vector& qdd) -> Vector {
+    const double d = (q[0] - 0.52) / 0.025;
+    const double g = 5.0 * std::exp(-d * d);
+    Vector tau(2);
+    tau[0] = (1.0 + 0.5 * g) * qdd[0] + 0.2 * qd[0] * qd[0] + g;
+    tau[1] = 1.0 * qdd[1] + 0.1 * qd[1] * qd[1] + 0.5 * std::sin(3.0 * q[0]);
+    return tau;
+  };
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(vec(4.0, 4.0)),
+      std::make_shared<constraint::JointAcceleration>(vec(20.0, 20.0)),
+      std::make_shared<constraint::JointTorque>(bumpTorque, vec(25.0, 25.0)),
+  };
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  const Vector grid = uniformGrid(*path, 400);
+  curve->setGrid(grid);
+  ASSERT_TRUE(curve->ready());
+
+  // Refine an interval inside the chunk containing the bump, then refine a second time so
+  // copying an interval after a refined one hits any out-of-order piece starts.
+  Vector finer1(grid.size() + 1);
+  finer1 << grid.head(205), 0.5 * (grid[204] + grid[205]), grid.tail(grid.size() - 205);
+  curve->setGrid(finer1);
+  ASSERT_TRUE(curve->ready());
+
+  Vector finer2(finer1.size() + 1);
+  finer2 << finer1.head(10), 0.5 * (finer1[9] + finer1[10]), finer1.tail(finer1.size() - 10);
+  curve->setGrid(finer2);
+  ASSERT_TRUE(curve->ready());
+
+  // Verify accuracy across every interval around the bump (intervals 180..230).
+  const Vector zero = Vector::Zero(2);
+  for (Eigen::Index k = 180; k < 230; ++k) {
+    const double h = finer2[k + 1] - finer2[k];
+    for (double frac : {0.1, 0.5, 0.9}) {
+      const double u = frac * h, s = finer2[k] + u;
+      const Vector q = path->evalSingle(s, 0), dq = path->evalSingle(s, 1),
+                   ddq = path->evalSingle(s, 2);
+      TorqueCurve::Coefficients f, df;
+      curve->eval(k, u, f, df);
+      const Vector exactC = bumpTorque(q, zero, zero);
+      const Vector exactA = bumpTorque(q, zero, dq) - exactC;
+      EXPECT_NEAR(f.c[0], exactC[0], 0.05) << "k=" << k << " frac=" << frac;
+      EXPECT_NEAR(f.a[0], exactA[0], 0.05) << "k=" << k << " frac=" << frac;
     }
   }
 }

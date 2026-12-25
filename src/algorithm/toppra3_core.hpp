@@ -47,10 +47,10 @@ class Toppra3Core : public ToppraCore {
   // Relative margin (factor 1 - kFeasibilityTolerance) for subproblem feasibility and SLP
   // acceptance threshold tolV.
   static constexpr value_type kFeasibilityTolerance = 5e-3;
-  // Relative margin applied via initialLimitScale(cid) to second- and third-order
-  // (non-pure-velocity) constraints when fast mode and limit enforcement are active so
-  // inter-sample overshoots stay below 100% without excessive conservatism.
-  static constexpr value_type kLimitMargin = 8e-3;
+  // Relative margin (factor 1 - kLimitMargin = 0.99) applied via initialLimitScale(cid) to
+  // second- and third-order (non-pure-velocity) constraints when fast mode and limit enforcement
+  // are active so inter-sample overshoots stay below 100% and avoid extra enforcement re-solves.
+  static constexpr value_type kLimitMargin = 1e-2;
   static constexpr int kFastIntervalsPerSegment = 10;  // sparser grid in fast mode
   static constexpr int kFastLocalResolveWindow = 6;    // wider local re-solve in fast mode
   static constexpr int kFastEndpointJerkSamples = 5;   // samples on end intervals in fast mode

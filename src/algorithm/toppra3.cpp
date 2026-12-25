@@ -365,8 +365,11 @@ void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
             std::min(limitScale(c, k), limitScale(c, k + 1)) * (1 - kFeasibilityTolerance);
         Vector lo(box.count()), hi(box.count());
         box.limitsInto(g[e], lo, hi);
-        for (Eigen::Index j = 0; j < box.count(); ++j)
-          tighten(3 * std::abs(curve->d2(e)[j]), kappa * std::min(hi[j], -lo[j]));
+        for (Eigen::Index j = 0; j < box.count(); ++j) {
+          const value_type fb = (end == 0 ? 3 : -3) * curve->d2(e)[j];
+          tighten(fb, kappa * hi[j]);
+          tighten(-fb, kappa * (-lo[j]));
+        }
       }
     }
     if (!std::isfinite(K)) continue;
@@ -603,9 +606,10 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
           box.limitsInto(m_data.gridpoints[k], lo, hi);
           const value_type kappa = limitScale(c, k) * (1 - kFeasibilityTolerance);
           for (Eigen::Index j = 0; j < box.count(); ++j) {
-            const value_type lim = kappa * std::max(hi[j], -lo[j]);
-            if (lim > 0 && std::isfinite(lim))
-              m_jerkWeight[k] = std::max(m_jerkWeight[k], std::abs(curve->d1(k)[j]) / lim);
+            const value_type fa = std::abs(curve->d1(k)[j]);
+            for (const value_type bound : {hi[j], -lo[j]})
+              if (std::isfinite(bound) && kappa * bound > 0)
+                m_jerkWeight[k] = std::max(m_jerkWeight[k], fa / (kappa * bound));
           }
         }
       }
@@ -772,7 +776,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
   const bool fast = fastSolve();
   const bool curves = curveSolve();
   // Start with the coarse model when the first solve of the grid is far from its limits.
-  bool coarse = curves && m_solveIndex == 0 && lambda > kCoarseViolation;
+  bool coarse = curves && m_solveIndex == 0 && lambda > kCurveContinuationFactor;
   value_type kappa = curves ? kCurveContinuationFactor
                      : fast ? kFastContinuationFactor
                             : kContinuationFactor;
@@ -794,7 +798,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     SubproblemParams params{rho1, target, /*aFloor=*/1.0, /*interiorKeep=*/1.0, /*elastic=*/false,
                             lpTol};
     params.coarse = coarse && lambda > kCoarseViolation;
-    if (params.coarse && hasToolJerkCurve()) params.lpTolerance = kCoarseLpTolerance;
+    if (params.coarse) params.lpTolerance = kCoarseLpTolerance;
     bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
     // On a local re-solve, fall back to full-path solve rather than elastic.
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;

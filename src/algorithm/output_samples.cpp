@@ -413,11 +413,8 @@ void OutputSamples::evaluateToolCurves(const Vector& gridpoints, std::size_t fir
 
 void OutputSamples::evaluateToolConstraint(std::size_t c, const ToolCurve& curve, std::size_t count,
                                            Matrix& ratios) const {
-  const auto& curves = m_toolCurves->ready();
-  const std::size_t ci =
-      static_cast<std::size_t>(std::find(curves.begin(), curves.end(), &curve) - curves.begin());
   const ToolCurve::Quantity quantity = m_toolCurves->quantity(c);
-  const auto& vals = m_toolValues[quantity][ci];
+  const auto& vals = m_toolValues[quantity][m_toolCurves->curveIndex(c)];
   const Eigen::Index eCount = static_cast<Eigen::Index>(count);
   if (!m_toolCurves->isBox(c)) {
     ratios.resize(1, eCount);
@@ -463,18 +460,47 @@ void OutputSamples::evaluateToolConstraint(std::size_t c, const ToolCurve& curve
   }
 }
 
-void OutputSamples::evalConstraintRatios(
-    std::size_t c, const LinearConstraint& lc, const Vector& gridpoints, std::size_t first,
-    std::size_t count, bool useCurves, const Eigen::Ref<const Matrix>& q,
-    const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
-    const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const {
+void OutputSamples::evalChunkDerivatives(const Parameterizer& traj, const Vector& gridpoints,
+                                         std::size_t first, std::size_t count, unsigned mask,
+                                         value_type c1, bool useCurves) {
+  const Eigen::Index eCount = static_cast<Eigen::Index>(count);
+  reserveChunk(eCount, traj.configSize(), traj.dof());
+  auto slice = [&](Matrix& m, unsigned bit) {
+    return m.topLeftCorner((mask & bit) ? m.rows() : 0, eCount);
+  };
+  auto q = slice(m_chunkQ, LinearConstraint::kNeedQ);
+  auto qd = slice(m_chunkQd, LinearConstraint::kNeedQd);
+  auto qdd = slice(m_chunkQdd, LinearConstraint::kNeedQdd);
+  auto qddd = slice(m_chunkQddd, LinearConstraint::kNeedQddd);
+  const Eigen::Map<const Vector> timesMap(m_timesScratch.data() + first, eCount);
+  detail::evalDerivativesMasked(traj, timesMap, m_seg.data() + first, mask, q, qd, qdd, qddd,
+                                m_posScratch);
+  if (c1 != 1) {
+    const value_type c2 = c1 * c1, c3 = c2 * c1;
+    if (qd.rows() > 0) qd *= c1;
+    if (qdd.rows() > 0) qdd *= c2;
+    if (qddd.rows() > 0) qddd *= c3;
+    if (useCurves) {
+      m_posScratch.sd *= c1;
+      m_posScratch.sdd *= c2;
+      if (m_posScratch.sddd.size() == eCount) m_posScratch.sddd *= c3;
+    }
+  }
+  if (useCurves && m_toolCurves) evaluateToolCurves(gridpoints, first, count);
+}
+
+void OutputSamples::evalConstraintRatios(std::size_t c, const LinearConstraint& lc,
+                                         const Vector& gridpoints, std::size_t first,
+                                         std::size_t count, unsigned mask, bool useCurves,
+                                         Matrix& ratios) const {
+  const Eigen::Index eCount = static_cast<Eigen::Index>(count);
   if (useCurves) {
     if (const ToolCurve* curve = m_toolCurves ? m_toolCurves->find(c) : nullptr) {
       evaluateToolConstraint(c, *curve, count, ratios);
       return;
     }
     if (m_torqueCurve && m_torqueCurve->constraintId() == c) {
-      ratios.resize(m_torqueCurve->dof(), static_cast<Eigen::Index>(count));
+      ratios.resize(m_torqueCurve->dof(), eCount);
       for (std::size_t i = 0; i < count; ++i) {
         const Eigen::Index col = static_cast<Eigen::Index>(i), k = m_seg[first + i];
         m_torqueCurve->ratios(k, m_posScratch.s[col] - gridpoints[k], m_posScratch.sd[col],
@@ -483,8 +509,8 @@ void OutputSamples::evalConstraintRatios(
       return;
     }
     if (m_torqueCurve && m_torqueCurve->rateId() == c) {
-      const bool third = m_posScratch.sddd.size() == static_cast<Eigen::Index>(count);
-      ratios.resize(m_torqueCurve->dof(), static_cast<Eigen::Index>(count));
+      const bool third = m_posScratch.sddd.size() == eCount;
+      ratios.resize(m_torqueCurve->dof(), eCount);
       for (std::size_t i = 0; i < count; ++i) {
         const Eigen::Index col = static_cast<Eigen::Index>(i), k = m_seg[first + i];
         m_torqueCurve->rateRatios(k, m_posScratch.s[col] - gridpoints[k], m_posScratch.sd[col],
@@ -494,7 +520,13 @@ void OutputSamples::evalConstraintRatios(
       return;
     }
   }
-  lc.limitRatios(m_posScratch.s, q, qd, qdd, qddd, ratios);
+  auto slice = [&](const Matrix& m, unsigned bit) {
+    return m.topLeftCorner((mask & bit) ? m.rows() : 0, eCount);
+  };
+  lc.limitRatios(m_posScratch.s, slice(m_chunkQ, LinearConstraint::kNeedQ),
+                 slice(m_chunkQd, LinearConstraint::kNeedQd),
+                 slice(m_chunkQdd, LinearConstraint::kNeedQdd),
+                 slice(m_chunkQddd, LinearConstraint::kNeedQddd), ratios);
 }
 
 void OutputSamples::evaluateChunk(const Parameterizer& traj, const Vector& gridpoints,
@@ -503,29 +535,15 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj, const Vector& gridp
                                   value_type tol) {
   if (count == 0) return;
   const Eigen::Index eCount = static_cast<Eigen::Index>(count);
-  reserveChunk(eCount, traj.configSize(), traj.dof());
-  auto needed = [&](Matrix& m, unsigned bit) {
-    return m.topLeftCorner((m_chunkMask & bit) ? m.rows() : 0, eCount);
-  };
-  auto qSlice = needed(m_chunkQ, LinearConstraint::kNeedQ);
-  auto qdSlice = needed(m_chunkQd, LinearConstraint::kNeedQd);
-  auto qddSlice = needed(m_chunkQdd, LinearConstraint::kNeedQdd);
-  auto qdddSlice = needed(m_chunkQddd, LinearConstraint::kNeedQddd);
-
-  const Eigen::Map<const Vector> timesMap(m_timesScratch.data() + first, eCount);
-  detail::evalDerivativesMasked(traj, timesMap, m_seg.data() + first, m_chunkMask, qSlice, qdSlice,
-                                qddSlice, qdddSlice, m_posScratch);
+  evalChunkDerivatives(traj, gridpoints, first, count, m_chunkMask, 1, true);
   std::copy_n(m_posScratch.s.data(), eCount, m_s.data() + first);
-
-  if (m_toolCurves) evaluateToolCurves(gridpoints, first, count);
 
   const value_type refineLimit = 1 + 0.5 * tol;
   const std::size_t nc = constraints.size();
   for (std::size_t c = 0; c < nc; ++c) {
     std::vector<value_type>& r = m_ratio[c];
     Matrix& batch = m_batch;
-    evalConstraintRatios(c, *constraints[c], gridpoints, first, count, true, qSlice, qdSlice,
-                         qddSlice, qdddSlice, batch);
+    evalConstraintRatios(c, *constraints[c], gridpoints, first, count, m_chunkMask, true, batch);
     if (batch.cols() != eCount || batch.rows() == 0) {
       hasPhysicalRatios(batch, eCount);
       continue;
@@ -859,41 +877,18 @@ const std::vector<std::vector<value_type>>& OutputSamples::evaluateStretched(
   if (total == 0) return m_stretchedRatio;
 
   const std::size_t chunkSize = chunkSizeFor(constraints);
-  const value_type c2 = c1 * c1, c3 = c2 * c1;
   const Vector& gridpoints = traj.gridpoints();
   const bool useCurves = (m_toolCurves || m_torqueCurve) && gridpoints.size() >= 2;
   const unsigned mask = useCurves ? m_chunkMask : m_derivMask;
-  auto needed = [&](Matrix& m, unsigned bit, Eigen::Index cols) {
-    return m.topLeftCorner((mask & bit) ? m.rows() : 0, cols);
-  };
   for (std::size_t chunkStart = 0; chunkStart < total; chunkStart += chunkSize) {
-    const std::size_t chunkEnd = std::min(total, chunkStart + chunkSize);
-    const std::size_t count = chunkEnd - chunkStart;
+    const std::size_t count = std::min(total, chunkStart + chunkSize) - chunkStart;
     const Eigen::Index eCount = static_cast<Eigen::Index>(count);
-    reserveChunk(eCount, traj.configSize(), traj.dof());
-    auto qSlice = needed(m_chunkQ, LinearConstraint::kNeedQ, eCount);
-    auto qdSlice = needed(m_chunkQd, LinearConstraint::kNeedQd, eCount);
-    auto qddSlice = needed(m_chunkQdd, LinearConstraint::kNeedQdd, eCount);
-    auto qdddSlice = needed(m_chunkQddd, LinearConstraint::kNeedQddd, eCount);
-
-    const Eigen::Map<const Vector> timesMap(m_timesScratch.data() + chunkStart, eCount);
-    detail::evalDerivativesMasked(traj, timesMap, m_seg.data() + chunkStart, mask, qSlice, qdSlice,
-                                  qddSlice, qdddSlice, m_posScratch);
-    if (qdSlice.rows() > 0) qdSlice *= c1;
-    if (qddSlice.rows() > 0) qddSlice *= c2;
-    if (qdddSlice.rows() > 0) qdddSlice *= c3;
-    if (useCurves) {
-      m_posScratch.sd *= c1;
-      m_posScratch.sdd *= c2;
-      if (m_posScratch.sddd.size() == eCount) m_posScratch.sddd *= c3;
-      if (m_toolCurves) evaluateToolCurves(gridpoints, chunkStart, count);
-    }
-
+    evalChunkDerivatives(traj, gridpoints, chunkStart, count, mask, c1, useCurves);
     for (std::size_t c = 0; c < nc; ++c) {
       if (m_ratio[c][chunkStart] < 0) continue;
       Matrix& batch = m_batch;
-      evalConstraintRatios(c, *constraints[c], gridpoints, chunkStart, count, useCurves, qSlice,
-                           qdSlice, qddSlice, qdddSlice, batch);
+      evalConstraintRatios(c, *constraints[c], gridpoints, chunkStart, count, mask, useCurves,
+                           batch);
       const bool physical = hasPhysicalRatios(batch, eCount);
       checkAvailability(c, physical);
       if (!physical) continue;

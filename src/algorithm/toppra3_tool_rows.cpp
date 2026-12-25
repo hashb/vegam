@@ -50,10 +50,13 @@ void boxLimitsAndSlopes(const constraint::ComponentwiseConstraint& constraint, b
   constraint.limitsInto(s1, lo1, hi1);
   const value_type invH = 1.0 / (s1 - s0);
   for (Eigen::Index j = 0; j < m; ++j) {
-    const value_type chLo = lo1[j] - lo0[j], chHi = hi1[j] - hi0[j];
-    if (std::isfinite(chLo)) dLo[j] = chLo * invH;
-    if (std::isfinite(chHi)) dHi[j] = chHi * invH;
+    if (const value_type ch = lo1[j] - lo0[j]; std::isfinite(ch)) dLo[j] = ch * invH;
+    if (const value_type ch = hi1[j] - hi0[j]; std::isfinite(ch)) dHi[j] = ch * invH;
   }
+}
+
+value_type sampleOffset(value_type theta, value_type pos, value_type D) {
+  return theta <= 0 ? 0 : theta >= 1 ? D : vegam::detail::insideInterval(pos, D);
 }
 
 }  // namespace
@@ -149,10 +152,7 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
                               const IntervalModel& m) {
   const value_type D = m.D, T = m.T, theta = s.point.theta;
   const value_type s0 = m_data.gridpoints[k], s1 = m_data.gridpoints[k + 1];
-  const value_type u = theta <= 0   ? 0
-                       : theta >= 1 ? D
-                                    : vegam::detail::insideInterval(s.pos, D),
-                   lam = u / D;
+  const value_type u = sampleOffset(theta, s.pos, D), lam = u / D;
   const value_type sd = s.sd, sdd = s.sdd, sd2 = sd * sd;
   constexpr value_type kTight = 1 - kFeasibilityTolerance;
   auto scaleOf = [&](std::size_t cid, value_type& slope) {
@@ -173,24 +173,22 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
     for (Eigen::Index j = 0; j < box.count(); ++j) {
       for (const value_type sign : {1.0, -1.0}) {
         const value_type G = sign > 0 ? hi[j] : -lo[j];
-        if (std::isinf(G) && G > 0) continue;
-        if (thirdOrder && std::isinf(G) && G < 0) {
-          sp.infeasible = true;
+        if (std::isinf(G)) {
+          if (G < 0) sp.infeasible = true;
           continue;
         }
         const value_type dG = sign > 0 ? dHi[j] : -dLo[j];
-        value_type room = 0, dRoom = 0, rowScale = 0;
+        value_type room = 0, rowScale = 0;
         if (thirdOrder) {
-          value_type rhsEnd;
-          thirdOrderRowEnd(scale, kTight, G, 0, rhsEnd, rowScale);
-          room = rhsEnd + (sp.params.relax - 1) * rowScale;
-          dRoom = G > 0 ? sp.params.relax * kTight * (scale * dG + scaleSlope * G) : dG;
+          thirdOrderRowEnd(scale, kTight, G, 0, room, rowScale);
+          room += (sp.params.relax - 1) * rowScale;
           rowScale *= T;
         } else {
           room = G > 0 ? kTight * scale * G : G;
-          dRoom = G > 0 ? kTight * (scale * dG + scaleSlope * G) : dG;
-          rowScale = std::abs(scale * G);
+          rowScale = G > 0 ? scale * G : std::max<value_type>(std::abs(scale * G), 1.0);
         }
+        const value_type relaxMul = thirdOrder ? sp.params.relax : 1.0;
+        const value_type dRoom = G > 0 ? relaxMul * kTight * (scale * dG + scaleSlope * G) : dG;
         const value_type excess = sign * W[j] - (thirdOrder ? T * room : room);
         const value_type slack =
             (!thirdOrder && sp.relaxOthers)
@@ -235,16 +233,18 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
       }
       if (curve->acceleration()) {
         NormRow row;
-        value_type slope, scaleSlope;
+        value_type rawR, slope, scaleSlope;
         const std::size_t cid = curve->constraintId(ToolCurve::kAcceleration);
         limitAndSlope(*curve->acceleration(), m_limitSteps->constantInIntervals(cid), s0 + u, s0,
-                      s1, row.R, slope);
-        const value_type scale = scaleOf(cid, scaleSlope) * kTight;
-        row.R *= scale;
+                      s1, rawR, slope);
+        const value_type scale = scaleOf(cid, scaleSlope);
+        row.R = kTight * scale * rawR;
         row.keep = sp.relaxOthers ? sp.params.interiorKeep : 0;
         row.W = W;
         row.M = M;
-        for (int w = 0; w < 4; ++w) row.g[w] = s.interior ? scale * slope * s.ds[w] : 0;
+        const value_type dR =
+            s.interior && std::isfinite(rawR) ? kTight * (scale * slope + scaleSlope * rawR) : 0;
+        for (int w = 0; w < 4; ++w) row.g[w] = dR * s.ds[w];
         row.frame.setZero();
         row.frame.row(0) = e1;
         const V3 e2 = p.d2 - p.d2.dot(e1) * e1;
@@ -270,20 +270,20 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
       }
       if (curve->jerk()) {
         NormRow row;
-        value_type R, slope, scaleSlope;
+        value_type rawR, slope, scaleSlope;
         const std::size_t cid = curve->constraintId(ToolCurve::kJerk);
-        limitAndSlope(*curve->jerk(), m_limitSteps->constantInIntervals(cid), s0 + u, s0, s1, R,
+        limitAndSlope(*curve->jerk(), m_limitSteps->constantInIntervals(cid), s0 + u, s0, s1, rawR,
                       slope);
-        const value_type scale = scaleOf(cid, scaleSlope) * kTight * sp.params.relax;
-        R *= scale;
+        const value_type scale = scaleOf(cid, scaleSlope), factor = kTight * sp.params.relax;
+        const value_type R = factor * scale * rawR;
         row.R = R * T;
         row.keep = 0;
         row.W = W;
         row.M = M;
-        for (int w = 0; w < 4; ++w) {
-          row.g[w] = R * m.g[w];
-          if (s.interior) row.g[w] += T * scale * slope * s.ds[w];
-        }
+        const value_type dR = s.interior && std::isfinite(rawR)
+                                  ? T * factor * (scale * slope + scaleSlope * rawR)
+                                  : 0;
+        for (int w = 0; w < 4; ++w) row.g[w] = R * m.g[w] + dR * s.ds[w];
         const V3& normal = curve->planeNormal(k);
         const bool planar = !normal.isZero(0);
         V3 e1j = e1, e2;
@@ -302,7 +302,8 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
         e2.normalize();
         row.frame.row(0) = e1j;
         row.frame.row(1) = e2;
-        row.frame.row(2) = e1j.cross(e2);
+        // Leave row(2) zero when planar so addNormRows rotates strictly inside the plane.
+        row.frame.row(2) = planar ? V3::Zero() : V3(e1j.cross(e2));
         addNormRows(sp, k, m, row,
                     planar ? ToolCurve::unitPolygon2D() : ToolCurve::unitPolyhedron3D());
       }
@@ -316,13 +317,8 @@ void Toppra3Core::toolViolation(Eigen::Index k, value_type theta, value_type pos
                                 value_type sdd, value_type sddd, value_type& acceleration,
                                 value_type& jerk) const {
   acceleration = jerk = -infty;
-  const value_type D = m_deltas[k];
-  const value_type u = theta <= 0   ? 0
-                       : theta >= 1 ? D
-                                    : vegam::detail::insideInterval(pos, D),
-                   lam = u / D;
+  const value_type D = m_deltas[k], u = sampleOffset(theta, pos, D), lam = u / D;
   constexpr value_type kTight = 1 - kFeasibilityTolerance;
-  constexpr value_type least = std::numeric_limits<value_type>::min();
   auto overNorm = [&](std::size_t cid, value_type norm, const auto& constraint) {
     const value_type a = limitScale(cid, k), b = limitScale(cid, k + 1);
     const value_type at = m_limitSteps->constantInIntervals(cid) ? 0.5 * D : u;
@@ -349,7 +345,7 @@ void Toppra3Core::toolViolation(Eigen::Index k, value_type theta, value_type pos
           continue;
         }
         value_type room = G > 0 ? kTight * scale * G : G;
-        value_type rScale = std::max(std::abs(scale * G), least);
+        value_type rScale = G > 0 ? scale * G : std::max<value_type>(std::abs(scale * G), 1.0);
         if (thirdOrder) thirdOrderRowEnd(scale, kTight, G, 0, room, rScale);
         worst = std::max(worst, (sign * val[j] - room) / rScale);
       }

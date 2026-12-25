@@ -105,59 +105,9 @@ inline void evalPolyDerivsAt(const PiecewisePolyPath& pp, std::size_t seg, value
 inline void evalPolyOrderAt(const PiecewisePolyPath& pp, std::size_t seg, value_type pos,
                             value_type sd, value_type sdd, value_type sddd, int order,
                             value_type* out) {
-  const auto& breaks = pp.breakpoints();
-  const value_type lo = breaks.front(), hi = breaks.back();
-  const value_type* segData = pp.segmentCoefficients(seg).data();
-  const Eigen::Index rows = static_cast<Eigen::Index>(pp.degree()) + 1;
-  const Eigen::Index dof = pp.dof();
-  if (pos < lo || pos > hi) {
-    if (order > 0) {
-      std::fill_n(out, dof, value_type(0));
-      return;
-    }
-    pos = std::clamp(pos, lo, hi);
-  }
-  const value_type tau = pos - breaks[seg];
-  if (order == 0) {
-    if (rows == 4) {
-      for (Eigen::Index j = 0; j < dof; ++j) {
-        const value_type* col = segData + j * 4;
-        out[j] = ((col[0] * tau + col[1]) * tau + col[2]) * tau + col[3];
-      }
-    } else {
-      for (Eigen::Index j = 0; j < dof; ++j) {
-        const value_type* col = segData + j * rows;
-        value_type v = col[0];
-        for (Eigen::Index k = 1; k < rows; ++k) v = v * tau + col[k];
-        out[j] = v;
-      }
-    }
-    return;
-  }
-  if (order == 1) {
-    for (Eigen::Index j = 0; j < dof; ++j) {
-      value_type p0, p1, p2, p3;
-      evalPolyJointDerivs(segData + j * rows, rows, tau, p0, p1, p2, p3);
-      out[j] = p1 * sd;
-    }
-    return;
-  }
-  const value_type sd2 = sd * sd;
-  if (order == 2) {
-    for (Eigen::Index j = 0; j < dof; ++j) {
-      value_type p0, p1, p2, p3;
-      evalPolyJointDerivs(segData + j * rows, rows, tau, p0, p1, p2, p3);
-      out[j] = p2 * sd2 + p1 * sdd;
-    }
-    return;
-  }
-  const value_type sd3 = sd2 * sd;
-  const value_type c32 = 3 * sd * sdd;
-  for (Eigen::Index j = 0; j < dof; ++j) {
-    value_type p0, p1, p2, p3;
-    evalPolyJointDerivs(segData + j * rows, rows, tau, p0, p1, p2, p3);
-    out[j] = p3 * sd3 + p2 * c32 + p1 * sddd;
-  }
+  evalPolyDerivsAt(pp, seg, pos, sd, sdd, sddd, order == 0 ? out : nullptr,
+                   order == 1 ? out : nullptr, order == 2 ? out : nullptr,
+                   order == 3 ? out : nullptr);
 }
 
 }  // namespace
@@ -552,15 +502,17 @@ void detail::evalDerivativesMasked(const Parameterizer& traj, const Vector& time
 void detail::ParameterizerAccess::evalPathPositionSingleInInterval(
     const Parameterizer& traj, value_type time, Eigen::Index interval, value_type& s,
     value_type& sd, value_type& sdd, value_type& sddd) {
-  if (typeid(traj) == typeid(parameterizer::ConstAccel)) {
-    evalConstAccelSingle(static_cast<const parameterizer::ConstAccel&>(traj), time, interval, s, sd,
-                         sdd, sddd);
-    return;
-  }
-  if (typeid(traj) == typeid(parameterizer::QuinticSpline)) {
-    evalQuinticSingle(static_cast<const parameterizer::QuinticSpline&>(traj), time, interval, s, sd,
-                      sdd, sddd);
-    return;
+  if (interval >= 0) {
+    if (typeid(traj) == typeid(parameterizer::ConstAccel)) {
+      evalConstAccelSingle(static_cast<const parameterizer::ConstAccel&>(traj), time, interval, s,
+                           sd, sdd, sddd);
+      return;
+    }
+    if (typeid(traj) == typeid(parameterizer::QuinticSpline)) {
+      evalQuinticSingle(static_cast<const parameterizer::QuinticSpline&>(traj), time, interval, s,
+                        sd, sdd, sddd);
+      return;
+    }
   }
   traj.evalPathPositionSingle(time, s, sd, sdd, sddd);
 }
@@ -631,31 +583,8 @@ void detail::evalDerivativesSingleInInterval(const Parameterizer& traj, value_ty
 
 void Parameterizer::evalDerivativesSingle(value_type t, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
                                           Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd) const {
-  if (q.size() != m_configSize || qd.size() != m_dof || qdd.size() != m_dof || qddd.size() != m_dof)
-    throw std::invalid_argument(
-        "Parameterizer::evalDerivativesSingle: output buffer size mismatch.");
-  value_type s = 0, sd = 0, sdd = 0, sddd = 0;
-  evalPathPositionSingle(t, s, sd, sdd, sddd);
-  if (const auto* pp = exactPiecewisePoly(*m_path)) {
-    const std::size_t seg = findPolySegment(pp->breakpoints(), s);
-    evalPolyDerivsAt(*pp, seg, s, sd, sdd, sddd, q.data(), qd.data(), qdd.data(), qddd.data());
-    return;
-  }
-  m_path->evalInto(s, 0, q);
-  m_path->evalInto(s, 1, qd);
-  m_path->evalInto(s, 2, qdd);
-  m_path->evalInto(s, 3, qddd);
-  const value_type sd2 = sd * sd;
-  const value_type sd3 = sd2 * sd;
-  const value_type c32 = 3 * sd * sdd;
-  for (Eigen::Index j = 0; j < m_dof; ++j) {
-    const value_type q1 = qd[j];
-    const value_type q2 = qdd[j];
-    const value_type q3 = qddd[j];
-    qd[j] = q1 * sd;
-    qdd[j] = q2 * sd2 + q1 * sdd;
-    qddd[j] = q3 * sd3 + q2 * c32 + q1 * sddd;
-  }
+  detail::evalDerivativesSingleInInterval(*this, t, -1, LinearConstraint::kNeedAllDerivatives, q,
+                                          qd, qdd, qddd);
 }
 
 void Parameterizer::sampleAtCycle(value_type dt, Vector& times, Vectors& q, Vectors& qd,

@@ -196,7 +196,8 @@ bool TorqueCurve::rebuild(const Vector& grid) {
   // verified interpolant.
   const auto& breaks = m_path->breakpoints();
   const value_type segFraction = m_rate ? 0.5 : 0.125;
-  std::size_t b = 0;
+  const std::size_t nTerms = termCount();
+  std::size_t b = 0, lastOldPiece = kNone;
   for (std::size_t k = 0; k < N;) {
     if (old[k] >= 0 && old[k + 1] == old[k] + 1) {
       const std::size_t o = static_cast<std::size_t>(old[k]);
@@ -204,23 +205,42 @@ bool TorqueCurve::rebuild(const Vector& grid) {
       std::size_t pEnd = pBegin + 1;
       const value_type oEnd = m_grid[static_cast<Eigen::Index>(o) + 1];
       while (pEnd < oldStarts.size() && oldStarts[pEnd] < oEnd) ++pEnd;
-      if (!m_pieceStarts.empty() && m_pieceStarts.back() == oldStarts[pBegin]) {
+      if (pBegin == lastOldPiece) {
         m_firstPiece[k] = m_pieceStarts.size() - 1;
         ++pBegin;
       } else {
         m_firstPiece[k] = m_pieceStarts.size();
+        const value_type sk = grid[static_cast<Eigen::Index>(k)];
+        if (oldStarts[pBegin] < sk) {
+          // Re-center a merged chunk's piece at grid[k] so m_pieceStarts stays strictly increasing
+          // even after an earlier interval of the same chunk was refined.
+          const value_type d = sk - oldStarts[pBegin];
+          Coefficients shifted[kQuarticTerms];
+          for (std::size_t i = 0; i < nTerms; ++i) shifted[i] = oldTerms[pBegin * nTerms + i];
+          for (std::size_t step = 0; step < nTerms; ++step)
+            for (std::size_t i = nTerms - 1; i > step; --i) {
+              shifted[i - 1].a += d * shifted[i].a;
+              shifted[i - 1].b += d * shifted[i].b;
+              shifted[i - 1].c += d * shifted[i].c;
+            }
+          m_pieceStarts.push_back(sk);
+          m_terms.insert(m_terms.end(), shifted, shifted + nTerms);
+          ++pBegin;
+        }
       }
       if (pBegin < pEnd) {
         m_pieceStarts.insert(m_pieceStarts.end(),
                              oldStarts.begin() + static_cast<std::ptrdiff_t>(pBegin),
                              oldStarts.begin() + static_cast<std::ptrdiff_t>(pEnd));
         m_terms.insert(m_terms.end(),
-                       oldTerms.begin() + static_cast<std::ptrdiff_t>(pBegin * termCount()),
-                       oldTerms.begin() + static_cast<std::ptrdiff_t>(pEnd * termCount()));
+                       oldTerms.begin() + static_cast<std::ptrdiff_t>(pBegin * nTerms),
+                       oldTerms.begin() + static_cast<std::ptrdiff_t>(pEnd * nTerms));
       }
+      lastOldPiece = pEnd - 1;
       ++k;
       continue;
     }
+    lastOldPiece = kNone;
 
     const Eigen::Index ik = static_cast<Eigen::Index>(k);
     const std::size_t kEnd =

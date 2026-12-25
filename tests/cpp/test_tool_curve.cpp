@@ -760,3 +760,68 @@ TEST(ToolCurve, SkipsComponentwiseWithMoreThanThreeAxes) {
   const PlanResult result = plan(path, jointLimits() + fullTwist, fastPlanOptions());
   expectValid(result, jointLimits() + fullTwist);
 }
+
+TEST(ToolCurve, ComponentwiseOneSidedZeroAndInfiniteBounds) {
+  auto v3 = [](double x, double y, double z) { return Vector((Vector(3) << x, y, z).finished()); };
+  auto vel = [](const Vector&, const Vector& dq) { return dq; };
+  auto acc = [](const Vector&, const Vector&, const Vector& ddq) { return ddq; };
+  auto jrk = [](const Vector&, const Vector&, const Vector&, const Vector& dddq) { return dddq; };
+  const Vector vLo = v3(-0.5, -1.0, -1.0), vHi = v3(1.0, 1.0, 1.0);
+  // One-sided zero lower bound a_y >= 0 on the first half of the path (where y accelerates in +y),
+  // and symmetric bounds on the second half; plus one-sided infinite jerk bounds.
+  auto accLim = constraint::Limits(3, [=](value_type s) -> std::pair<Vector, Vector> {
+    return {s >= 0.1 && s < 0.3 ? v3(-4.0, 0.0, -4.0) : v3(-4.0, -4.0, -4.0), v3(4.0, 4.0, 4.0)};
+  });
+  const Vector jLo = v3(-infty, -30.0, -30.0), jHi = v3(30.0, 30.0, infty);
+  const auto path = PiecewisePolyPath::cubicSpline(
+      {v3(0.0, 0.0, 0.0), v3(0.5, 0.05, 0.1), v3(1.0, 0.20, 0.2)}, Vector::LinSpaced(3, 0.0, 1.0));
+  const LinearConstraintPtrs fastLimits =
+      jointLimits() +
+      LinearConstraintPtrs{
+          std::make_shared<constraint::ToolVelocity>(vel, constraint::Limits(vLo, vHi)),
+          std::make_shared<constraint::ToolAcceleration>(acc, accLim),
+          std::make_shared<constraint::ToolJerk>(jrk, constraint::Limits(jLo, jHi))};
+  const LinearConstraintPtrs directLimits =
+      jointLimits() +
+      LinearConstraintPtrs{std::make_shared<DirectToolVelocity>(vel, constraint::Limits(vLo, vHi)),
+                           std::make_shared<DirectToolAcceleration>(acc, accLim),
+                           std::make_shared<DirectToolJerk>(jrk, constraint::Limits(jLo, jHi))};
+  const PlanResult fast = plan(path, fastLimits, fastPlanOptions());
+  const PlanResult direct = plan(path, directLimits, fastPlanOptions());
+  EXPECT_TRUE(fast.ok()) << fast.data.message;
+  EXPECT_TRUE(direct.ok()) << direct.data.message;
+  if (!fast.ok() || !direct.ok()) return;
+  expectValid(fast, directLimits);
+  expectValid(direct, directLimits);
+  EXPECT_NEAR(fast.trajectory->duration(), direct.trajectory->duration(),
+              0.02 * direct.trajectory->duration());
+}
+
+TEST(ToolCurve, PlanarXZToolJerkNormStaysConstrained) {
+  auto v3 = [](double x, double y, double z) { return Vector((Vector(3) << x, y, z).finished()); };
+  // Planar path in the XZ plane (y == 0, plane normal = +e_y). When tool jerk W aligns with e_z
+  // (centripetal jerk), rotating as a 3D frame puts unitOrthogonal(e_z) = e_y into frame.row(1),
+  // leaving the in-plane x component unconstrained by unitPolygon2D().
+  const auto path =
+      PiecewisePolyPath::cubicSpline({v3(0.0, 0.0, 0.0), v3(0.5, 0.0, 0.0), v3(0.8, 0.0, 0.3),
+                                      v3(0.5, 0.0, 0.6), v3(0.0, 0.0, 0.6)},
+                                     Vector::LinSpaced(5, 0.0, 1.0));
+  auto vel = [](const Vector&, const Vector& dq) { return dq; };
+  auto acc = [](const Vector&, const Vector&, const Vector& ddq) { return ddq; };
+  auto jrk = [](const Vector&, const Vector&, const Vector&, const Vector& dddq) { return dddq; };
+  const LinearConstraintPtrs limits =
+      jointLimits() +
+      LinearConstraintPtrs{std::make_shared<constraint::ToolVelocityNorm>(vel, 1.0),
+                           std::make_shared<constraint::ToolAccelerationNorm>(acc, 3.0),
+                           std::make_shared<constraint::ToolJerkNorm>(jrk, 15.0)};
+  PlanOptions opts = fastPlanOptions();
+  opts.enforcement.enabled = false;
+  opts.enforcement.grid_refinements = 0;
+  const PlanResult result = plan(path, limits, opts);
+  ASSERT_TRUE(result.ok()) << result.data.message;
+  const Vector t = Vector::LinSpaced(2001, 0, result.trajectory->duration());
+  const Vectors qddd = result.trajectory->eval(t, 3);
+  double maxJerk = 0;
+  for (const Vector& j : qddd) maxJerk = std::max(maxJerk, j.norm());
+  EXPECT_LE(maxJerk, 15.0 * 1.05);
+}

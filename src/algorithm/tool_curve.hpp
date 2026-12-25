@@ -59,8 +59,8 @@ class ToolCurve {
 
   // Unit normal of the plane that contains the curve in interval k, or zero if there is none.
   const V3& planeNormal(Eigen::Index k) const { return m_normal[static_cast<std::size_t>(k)]; }
-  // Inscribed regular 2D polygon (for single-pass 2nd-order TOPPRA) and circumscribed unit-radius
-  // polytopes (used with the exact tangent cut in TOPPRA3 SLP).
+  // Inscribed regular 2D polygon (for single-pass 2nd-order TOPPRA) and unit-sphere inscribed
+  // polytopes with a vertex at +e1 (rotated onto W in TOPPRA3 SLP).
   static NormFaces inscribedPolygon(int sides);
   static const NormFaces& unitPolygon2D();
   static const NormFaces& unitPolyhedron3D();
@@ -162,6 +162,7 @@ class ToolCurves {
 
   const std::vector<const ToolCurve*>& ready() const { return m_ready; }
   const ToolCurve* find(std::size_t id) const { return m_curveOf[id]; }
+  std::size_t curveIndex(std::size_t id) const { return m_curveIdxOf[id]; }
   ToolCurve::Quantity quantity(std::size_t id) const { return m_quantityOf[id]; }
   bool isBox(std::size_t id) const { return m_isBox[id] != 0; }
 
@@ -170,6 +171,7 @@ class ToolCurves {
   Vector m_grid;
   std::vector<ToolCurve> m_curves;
   std::vector<const ToolCurve*> m_ready, m_curveOf;
+  std::vector<std::size_t> m_curveIdxOf;
   std::vector<ToolCurve::Quantity> m_quantityOf;
   std::vector<char> m_isBox;
 };

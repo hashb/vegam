@@ -48,8 +48,8 @@ value_type boxLimitScale(const constraint::ComponentwiseConstraint& c, value_typ
   c.limitsInto(s, lo, hi);
   value_type out = infty;
   for (Eigen::Index j = 0; j < c.count(); ++j) {
-    if (std::isfinite(hi[j])) out = std::min(out, std::abs(hi[j]));
-    if (std::isfinite(lo[j])) out = std::min(out, std::abs(lo[j]));
+    if (hi[j] > 0 && std::isfinite(hi[j])) out = std::min(out, hi[j]);
+    if (lo[j] < 0 && std::isfinite(lo[j])) out = std::min(out, -lo[j]);
   }
   return out;
 }
@@ -69,22 +69,15 @@ const NormFaces& ToolCurve::unitPolyhedron3D() {
 }
 
 bool ToolCurve::add(const LinearConstraint& c, std::size_t id) {
-  auto takeNorm = [&](const auto*& slot, Quantity quantity) {
+  auto take = [&](const auto*& slot, std::size_t& idSlot, bool checkCount) {
     const auto& x = static_cast<std::remove_reference_t<decltype(*slot)>&>(c);
     if (slot || (m_hasAxes && m_axes != x.axes())) return false;
-    slot = &x;
-    m_id[quantity] = id;
-    if (!m_hasAxes) {
-      m_axes = x.axes();
-      m_hasAxes = true;
+    if constexpr (std::is_base_of_v<constraint::ComponentwiseConstraint,
+                                    std::remove_cv_t<std::remove_reference_t<decltype(*slot)>>>) {
+      if (checkCount && (x.count() < 1 || x.count() > 3)) return false;
     }
-    return true;
-  };
-  auto takeBox = [&](const auto*& slot, Quantity quantity) {
-    const auto& x = static_cast<std::remove_reference_t<decltype(*slot)>&>(c);
-    if (slot || x.count() < 1 || x.count() > 3 || (m_hasAxes && m_axes != x.axes())) return false;
     slot = &x;
-    m_boxId[quantity] = id;
+    idSlot = id;
     if (!m_hasAxes) {
       m_axes = x.axes();
       m_hasAxes = true;
@@ -92,14 +85,14 @@ bool ToolCurve::add(const LinearConstraint& c, std::size_t id) {
     return true;
   };
   // Exact types: a derived constraint may override anything.
-  if (typeid(c) == typeid(constraint::ToolVelocityNorm)) return takeNorm(m_velocity, kVelocity);
+  if (typeid(c) == typeid(constraint::ToolVelocityNorm)) return take(m_velocity, m_id[0], false);
   if (typeid(c) == typeid(constraint::ToolAccelerationNorm))
-    return takeNorm(m_acceleration, kAcceleration);
-  if (typeid(c) == typeid(constraint::ToolJerkNorm)) return takeNorm(m_jerk, kJerk);
-  if (typeid(c) == typeid(constraint::ToolVelocity)) return takeBox(m_velocityBox, kVelocity);
+    return take(m_acceleration, m_id[1], false);
+  if (typeid(c) == typeid(constraint::ToolJerkNorm)) return take(m_jerk, m_id[2], false);
+  if (typeid(c) == typeid(constraint::ToolVelocity)) return take(m_velocityBox, m_boxId[0], true);
   if (typeid(c) == typeid(constraint::ToolAcceleration))
-    return takeBox(m_accelerationBox, kAcceleration);
-  if (typeid(c) == typeid(constraint::ToolJerk)) return takeBox(m_jerkBox, kJerk);
+    return take(m_accelerationBox, m_boxId[1], true);
+  if (typeid(c) == typeid(constraint::ToolJerk)) return take(m_jerkBox, m_boxId[2], true);
   return false;
 }
 
@@ -474,6 +467,7 @@ std::unique_ptr<ToolCurves> ToolCurves::create(const LinearConstraintPtrs& const
   out->m_path = pp;
   out->m_curves = std::move(curves);
   out->m_curveOf.assign(constraints.size(), nullptr);
+  out->m_curveIdxOf.assign(constraints.size(), 0);
   out->m_quantityOf.assign(constraints.size(), ToolCurve::kVelocity);
   out->m_isBox.assign(constraints.size(), 0);
   return out;
@@ -487,11 +481,13 @@ void ToolCurves::setGrid(const Vector& grid) {
   std::fill(m_isBox.begin(), m_isBox.end(), 0);
   for (ToolCurve& t : m_curves) {
     if (!t.setGrid(*m_path, grid)) continue;
+    const std::size_t ci = m_ready.size();
     m_ready.push_back(&t);
     auto cover = [&](const void* constraint, std::size_t cid, ToolCurve::Quantity quantity,
                      bool box) {
       if (!constraint) return;
       m_curveOf[cid] = &t;
+      m_curveIdxOf[cid] = ci;
       m_quantityOf[cid] = quantity;
       m_isBox[cid] = box ? 1 : 0;
     };
