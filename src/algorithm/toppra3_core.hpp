@@ -11,16 +11,12 @@
 
 namespace vegam {
 class PiecewisePolyPath;
-namespace detail {
-struct NormFaces;
-}  // namespace detail
 namespace solver {
 class BandedLP;
 }  // namespace solver
 namespace algorithm {
 
 std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path);
-struct BoxBounds8;
 
 class Toppra3Core : public ToppraCore {
  public:

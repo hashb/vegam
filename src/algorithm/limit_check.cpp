@@ -247,8 +247,14 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
           const auto d = samples.load(trajectory, t);
           const value_type exact = detail::maxLimitRatioAt(lc, samples.position(t), d.q, d.qd,
                                                            d.qdd, d.qddd, m_ratioScratch);
-          if (std::isnan(exact)) return exact;
-          if (exact >= 0) r = exact;
+          if (std::isnan(exact)) {
+            samples.noteExactRatio(c, samples.interval(t), exact, samples.position(t), 1 + tol);
+            return exact;
+          }
+          if (exact >= 0) {
+            r = exact;
+            samples.noteExactRatio(c, samples.interval(t), r, samples.position(t), 1 + tol);
+          }
         }
         noteLimitRatio(c, samples.position(t), r, max_ratio);
         if (r > 1 + tol) {

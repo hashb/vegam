@@ -1,6 +1,7 @@
 #ifndef VEGAM_ALGORITHM_OUTPUT_SAMPLES_HPP
 #define VEGAM_ALGORITHM_OUTPUT_SAMPLES_HPP
 
+#include <cmath>
 #include <optional>
 #include <vector>
 #include <vegam/algorithm.hpp>
@@ -54,6 +55,16 @@ class OutputSamples {
   }
   value_type cachedWorstPos(std::size_t c, Eigen::Index k) const {
     return m_cachedWorstPos[c][static_cast<std::size_t>(k)];
+  }
+  void noteExactRatio(std::size_t c, Eigen::Index k, value_type r, value_type pos,
+                      value_type limit) {
+    if (!m_intervalCacheValid) return;
+    const std::size_t uk = static_cast<std::size_t>(k);
+    if (std::isnan(r) || r > limit) m_intervalClean[uk] = 0;
+    if (std::isnan(r) || r > m_cachedMaxRatio[c][uk]) {
+      m_cachedMaxRatio[c][uk] = r;
+      m_cachedWorstPos[c][uk] = pos;
+    }
   }
 
   value_type position(Eigen::Index t) const { return m_s[static_cast<std::size_t>(t)]; }

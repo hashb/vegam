@@ -66,7 +66,8 @@ void forEachToolBoxSide(const ToolCurve& curve, ToolCurve::Quantity qty, Eigen::
       value_type room = G > 0 ? (thirdOrder ? kTight : tight) * scale * G : G;
       const value_type rowScale =
           thirdOrder ? (room > 0 ? room : std::max<value_type>(std::abs(G), 1.0))
-                     : (G > 0 ? scale * G : std::max<value_type>(std::abs(scale * G), 1.0));
+                     : (G > 0 ? std::max(scale * G, std::numeric_limits<value_type>::min())
+                              : std::max<value_type>(std::abs(scale * G), 1.0));
       if (thirdOrder) room += (relax - 1) * rowScale;
       onSide(j, sign, G, sign > 0 ? dHi[j] : -dLo[j], room, rowScale);
     }

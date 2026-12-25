@@ -243,7 +243,11 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
         if (idx > 0 && idx < nk && kv[idx - 1] == kv[idx] && prepScale(scale)) {
           const value_type lo = kp[idx - 1], hi = kp[idx];
           Eigen::Index j = i + 1;
-          while (j < n && s[j] >= lo && s[j] < hi) ++j;
+          if (lo == kp[0] && kv[0] != scale) {
+            while (j < n && s[j] > lo && s[j] < hi) ++j;
+          } else {
+            while (j < n && s[j] >= lo && s[j] < hi) ++j;
+          }
           evalFastCols(i, j, sInvL.data(), sInvU.data(), m);
           prevX = s[j - 1];
           i = j;

@@ -561,8 +561,10 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
           TorqueCurve::Coefficients f;
           curve->eval(k, u, f);
           BoxBounds8 lim;
+          const unsigned hiM = curve->upperMask(k), loM = curve->lowerMask(k);
           for (Eigen::Index j = 0; j < curve->dof(); ++j)
-            lim.set(j, curve->upper(k)[j], -curve->lower(k)[j]);
+            lim.set(j, (hiM & (1u << j)) ? curve->upper(k)[j] : infty,
+                    (loM & (1u << j)) ? -curve->lower(k)[j] : infty);
           add(k, evalBox2ndViolation(curve->dof(), f.a * sdd + f.b * (sd * sd), f.c, lim,
                                      scaleAt(curve->constraintId(), k, lam), tight));
         }
@@ -572,7 +574,7 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
         if (!isInterior) {
           const Arr8 rate =
               (c.theta <= 0 ? curve->rateStart(k) : curve->rateEnd(k)).at(sd, sdd, sddd);
-          ratios = (rate / curve->rateUpper(k)).max(rate / curve->rateLower(k));
+          ratios = (rate * curve->rateInvUpper(k)).max(rate * curve->rateInvLower(k));
         } else {
           curve->rateRatios(k, u, sd, sdd, sddd, ratios.data());
         }
@@ -921,10 +923,9 @@ void Toppra3Core::addDirectBoxRows(Subproblem& sp, Eigen::Index k, const SampleM
       curve->eval(k, u, f, &df);
       value_type slope;
       const value_type sc = scaleOf(curve->constraintId(), slope);
-      const Eigen::Index cdof = curve->dof();
-      const unsigned allMask = (1u << cdof) - 1u;
-      sp.emitBox2nd<true>(k, s, m, cdof, f.a, f.b, f.c, df.a, df.b, df.c, curve->upper(k),
-                          -curve->lower(k), allMask, allMask, sc, slope, tight);
+      sp.emitBox2nd<true>(k, s, m, curve->dof(), f.a, f.b, f.c, df.a, df.b, df.c, curve->upper(k),
+                          -curve->lower(k), curve->upperMask(k), curve->lowerMask(k), sc, slope,
+                          tight);
     }
   }
   if (const TorqueCurve* curve = torqueCurve(); curve && curve->hasRate()) {
@@ -948,13 +949,12 @@ void Toppra3Core::addDirectBoxRows(Subproblem& sp, Eigen::Index k, const SampleM
     }
     value_type slope;
     const value_type sc = scaleOf(curve->rateId(), slope), rt = sp.params.relax * tight;
-    const Eigen::Index cdof = curve->dof();
-    const unsigned allMask = (1u << cdof) - 1u;
     const Arr8 upper = curve->rateUpper(k), negLo = -curve->rateLower(k);
     const Arr8 drHi = (rt * slope) * upper, drLo = (rt * slope) * negLo;
     const bool vary = s.interior && slope != 0;
-    sp.emitBox3rd(k, s, m, cdof, H, d, (rt * sc) * upper, (rt * sc) * negLo, sc * upper, sc * negLo,
-                  vary ? &drHi : nullptr, vary ? &drLo : nullptr, allMask, allMask);
+    sp.emitBox3rd(k, s, m, curve->dof(), H, d, (rt * sc) * upper, (rt * sc) * negLo, sc * upper,
+                  sc * negLo, vary ? &drHi : nullptr, vary ? &drLo : nullptr,
+                  curve->rateUpperMask(k), curve->rateLowerMask(k));
   }
   if (!m_jointJerkConstraints.empty()) {
     const value_type sd3 = sd2 * sd, sdsdd3 = 3 * sd * sdd, Tsdsdd3 = T * sdsdd3, Tsd3 = T * sd3;

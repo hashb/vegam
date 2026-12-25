@@ -311,9 +311,10 @@ void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
       const value_type kappa =
           std::min(limitScale(tc->rateId(), k), limitScale(tc->rateId(), k + 1)) * tight;
       const auto& rc = end == 0 ? tc->rateStart(0) : tc->rateEnd(N - 1);
+      const unsigned hiM = tc->rateUpperMask(k), loM = tc->rateLowerMask(k);
       for (Eigen::Index j = 0; j < tc->dof(); ++j) {
-        capK(sign * rc.p[j], kappa * tc->rateUpper(k)[j]);
-        capK(-sign * rc.p[j], kappa * (-tc->rateLower(k)[j]));
+        if (hiM & (1u << j)) capK(sign * rc.p[j], kappa * tc->rateUpper(k)[j]);
+        if (loM & (1u << j)) capK(-sign * rc.p[j], kappa * (-tc->rateLower(k)[j]));
       }
     }
     for (const vegam::detail::ToolCurve* curve : toolCurves()) {
@@ -558,9 +559,10 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
         const value_type kappa = limitScale(tc->rateId(), k) * tight;
         auto accumRate = [&](Eigen::Index iv,
                              const vegam::detail::TorqueCurve::RateCoefficients& rc) {
+          const unsigned hiM = tc->rateUpperMask(iv), loM = tc->rateLowerMask(iv);
           for (Eigen::Index j = 0; j < tc->dof(); ++j) {
-            bump(std::abs(rc.a[j]), kappa * tc->rateUpper(iv)[j]);
-            bump(std::abs(rc.a[j]), kappa * (-tc->rateLower(iv)[j]));
+            if (hiM & (1u << j)) bump(std::abs(rc.a[j]), kappa * tc->rateUpper(iv)[j]);
+            if (loM & (1u << j)) bump(std::abs(rc.a[j]), kappa * (-tc->rateLower(iv)[j]));
           }
         };
         if (k < N) accumRate(k, tc->rateStart(k));

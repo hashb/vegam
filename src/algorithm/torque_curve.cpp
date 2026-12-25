@@ -12,7 +12,7 @@ namespace detail {
 
 namespace {
 constexpr value_type kMaxError = 2e-4, kMaxRateError = 5e-4, kCheckQuarticAt = 0.09,
-                     kCheckRateAt = 0.025, kNoLimit = 1e30;
+                     kCheckRateAt = 0.025;
 constexpr int kMaxSplits = 5;
 constexpr std::size_t kMaxPieces = 8, kMinNodes = 64;
 
@@ -32,20 +32,32 @@ bool TorqueCurve::limitsAt(const Constraint& constraint, value_type s, Limits& o
   Eigen::Matrix<value_type, kMaxDof, 1> lo, hi;
   constraint.limitsInto(s, lo.head(dof), hi.head(dof));
   if (!(lo.head(dof).maxCoeff() < 0) || !(hi.head(dof).minCoeff() > 0)) return false;
-  out.lower.setConstant(-kNoLimit);
-  out.upper.setConstant(kNoLimit);
+  out.lower.setZero();
+  out.upper.setZero();
+  out.invLower.setZero();
+  out.invUpper.setZero();
   out.range.setConstant(infty);
   out.span.setConstant(infty);
+  out.loMask = out.hiMask = 0;
   for (Eigen::Index j = 0; j < dof; ++j) {
-    out.lower[j] = std::max(lo[j], -kNoLimit);
-    out.upper[j] = std::min(hi[j], kNoLimit);
+    if (std::fpclassify(lo[j]) == FP_SUBNORMAL || std::fpclassify(hi[j]) == FP_SUBNORMAL)
+      return false;
+    if (std::isfinite(lo[j])) {
+      out.lower[j] = lo[j];
+      out.invLower[j] = 1.0 / lo[j];
+      if (!std::isfinite(out.invLower[j])) return false;
+      out.loMask |= (1u << j);
+    }
+    if (std::isfinite(hi[j])) {
+      out.upper[j] = hi[j];
+      out.invUpper[j] = 1.0 / hi[j];
+      if (!std::isfinite(out.invUpper[j])) return false;
+      out.hiMask |= (1u << j);
+    }
     out.range[j] = std::min(hi[j], -lo[j]);
-    out.span[j] = (out.lower[j] > -kNoLimit && out.upper[j] < kNoLimit)
-                      ? 0.5 * (out.upper[j] - out.lower[j])
-                      : out.range[j];
+    out.span[j] =
+        (std::isfinite(lo[j]) && std::isfinite(hi[j])) ? 0.5 * (hi[j] - lo[j]) : out.range[j];
   }
-  out.invLower = out.lower.inverse();
-  out.invUpper = out.upper.inverse();
   return true;
 }
 

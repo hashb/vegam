@@ -54,8 +54,14 @@ class TorqueCurve {
   Eigen::Index dof() const { return m_dof; }
   const Joints& lower(Eigen::Index k) const { return m_limits.at(k).lower; }
   const Joints& upper(Eigen::Index k) const { return m_limits.at(k).upper; }
+  unsigned lowerMask(Eigen::Index k) const { return m_limits.at(k).loMask; }
+  unsigned upperMask(Eigen::Index k) const { return m_limits.at(k).hiMask; }
   const Joints& rateLower(Eigen::Index k) const { return m_rateLimits.at(k).lower; }
   const Joints& rateUpper(Eigen::Index k) const { return m_rateLimits.at(k).upper; }
+  const Joints& rateInvLower(Eigen::Index k) const { return m_rateLimits.at(k).invLower; }
+  const Joints& rateInvUpper(Eigen::Index k) const { return m_rateLimits.at(k).invUpper; }
+  unsigned rateLowerMask(Eigen::Index k) const { return m_rateLimits.at(k).loMask; }
+  unsigned rateUpperMask(Eigen::Index k) const { return m_rateLimits.at(k).hiMask; }
 
   const Joints& a(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].a; }
   const Joints& b(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].b[kAfter]; }
@@ -87,6 +93,7 @@ class TorqueCurve {
   };
   struct Limits {
     Joints lower, upper, invLower, invUpper, range, span;
+    unsigned loMask = 0, hiMask = 0;
   };
   struct IntervalLimits {
     std::vector<Limits> each;

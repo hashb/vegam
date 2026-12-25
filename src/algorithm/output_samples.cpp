@@ -95,53 +95,62 @@ void crossingFractions(const Parameterizer& traj, const std::vector<Eigen::Index
 }
 
 template <int NR>
-void reduceFixed(const value_type* base, std::size_t count, value_type* out, value_type& minAll) {
+void reduceFixed(const value_type* base, std::size_t count, value_type* out, bool& anyNeg) {
+  value_type minN[NR] = {};
   for (std::size_t col = 0; col < count; ++col) {
     const value_type* e = base + col * NR;
     if constexpr (NR == 1) {
       const value_type v = e[0];
-      minAll = v < minAll ? v : minAll;
+      minN[0] = v < minN[0] ? v : minN[0];
       out[col] = v;
     } else if constexpr (NR == 3) {
       const value_type a0 = e[0], a1 = e[1], a2 = e[2], sum = (a0 + a1) + a2;
-      minAll = std::min(minAll, std::min(a0 < a1 ? a0 : a1, a2));
+      minN[0] = a0 < minN[0] ? a0 : minN[0];
+      minN[1] = a1 < minN[1] ? a1 : minN[1];
+      minN[2] = a2 < minN[2] ? a2 : minN[2];
       out[col] = (sum == sum) ? std::max(a0 > a1 ? a0 : a1, a2) : sum;
     } else {
       const value_type a0 = e[0], a1 = e[1], a2 = e[2], a3 = e[3], a4 = e[4], a5 = e[5];
+      minN[0] = a0 < minN[0] ? a0 : minN[0];
+      minN[1] = a1 < minN[1] ? a1 : minN[1];
+      minN[2] = a2 < minN[2] ? a2 : minN[2];
+      minN[3] = a3 < minN[3] ? a3 : minN[3];
+      minN[4] = a4 < minN[4] ? a4 : minN[4];
+      minN[5] = a5 < minN[5] ? a5 : minN[5];
       const value_type hi =
           std::max(a0 > a1 ? a0 : a1, std::max(a2 > a3 ? a2 : a3, a4 > a5 ? a4 : a5));
-      const value_type lo =
-          std::min(a0 < a1 ? a0 : a1, std::min(a2 < a3 ? a2 : a3, a4 < a5 ? a4 : a5));
       const value_type sum = ((a0 + a1) + (a2 + a3)) + (a4 + a5);
-      minAll = lo < minAll ? lo : minAll;
       out[col] = (sum == sum) ? hi : sum;
     }
   }
+  for (int k = 0; k < NR; ++k)
+    if (minN[k] < 0) anyNeg = true;
 }
 
 void reduceChunkMax(const value_type* base, std::size_t nr, std::size_t count, value_type* out,
                     bool& anyNeg) {
-  value_type minAll = 0;
   if (nr == 1)
-    reduceFixed<1>(base, count, out, minAll);
+    reduceFixed<1>(base, count, out, anyNeg);
   else if (nr == 3)
-    reduceFixed<3>(base, count, out, minAll);
+    reduceFixed<3>(base, count, out, anyNeg);
   else if (nr == 6)
-    reduceFixed<6>(base, count, out, minAll);
-  else
+    reduceFixed<6>(base, count, out, anyNeg);
+  else {
+    value_type minAll = 0;
     for (std::size_t col = 0; col < count; ++col) {
       const value_type* e = base + col * nr;
-      value_type hi = e[0], lo = hi, sum = hi;
+      value_type hi = e[0], sum = hi;
+      minAll = hi < minAll ? hi : minAll;
       for (std::size_t k = 1; k < nr; ++k) {
         const value_type ek = e[k];
         sum += ek;
         hi = ek > hi ? ek : hi;
-        lo = ek < lo ? ek : lo;
+        minAll = ek < minAll ? ek : minAll;
       }
-      minAll = lo < minAll ? lo : minAll;
       out[col] = (sum == sum) ? hi : sum;
     }
-  if (minAll < 0) anyNeg = true;
+    if (minAll < 0) anyNeg = true;
+  }
 }
 
 }  // namespace
@@ -535,10 +544,13 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj, const Vector& gridp
     const std::size_t nr = static_cast<std::size_t>(batch.rows());
     bool anyNeg = false;
     reduceChunkMax(batch.data(), nr, count, r.data() + first, anyNeg);
-    if (peaks && count >= 3) peaks->scanChunk(first, count, batch.data(), nr, r.data());
     const bool physical = anyNeg ? hasPhysicalRatios(batch, eCount) : true;
     checkAvailability(c, physical);
-    if (!physical) std::fill_n(r.data() + first, count, -1.0);
+    if (!physical) {
+      std::fill_n(r.data() + first, count, -1.0);
+      continue;
+    }
+    if (peaks && count >= 3) peaks->scanChunk(first, count, batch.data(), nr, r.data());
   }
 }
 
