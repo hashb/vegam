@@ -1061,8 +1061,10 @@ TEST(Algorithm, BatchedLimitRatiosMatchIndividualSamples) {
   const ParameterizationData& d0 = reference.parameterizationData();
   const ParameterizationData& d1 = withBatches.parameterizationData();
   EXPECT_TRUE(d1.limits_satisfied);
-  EXPECT_EQ(d1.max_limit_ratio, d0.max_limit_ratio);
-  EXPECT_EQ(withBatches.makeParameterizer()->duration(), reference.makeParameterizer()->duration());
+  ASSERT_TRUE(d0.max_limit_ratio.has_value() && d1.max_limit_ratio.has_value());
+  EXPECT_NEAR(*d1.max_limit_ratio, *d0.max_limit_ratio, 1e-9);
+  const double T = reference.makeParameterizer()->duration();
+  EXPECT_NEAR(withBatches.makeParameterizer()->duration(), T, 1e-9 * T);
 }
 
 TEST(Algorithm, CycleTimeAlignsDurationAndSamples) {

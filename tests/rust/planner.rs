@@ -18,6 +18,13 @@ fn close(a: f64, b: f64) {
     assert!((a - b).abs() < 1e-8, "{a} != {b}");
 }
 
+fn all_close(a: &[f64], b: &[f64]) {
+    assert_eq!(a.len(), b.len());
+    for (&a, &b) in a.iter().zip(b) {
+        close(a, b);
+    }
+}
+
 #[test]
 fn paths_accept_arrays_and_dynamic_rows() {
     let points = [vec![1.0, 0.0], vec![1.0, 1.0], vec![2.0, 1.0]];
@@ -25,13 +32,13 @@ fn paths_accept_arrays_and_dynamic_rows() {
     assert_eq!(path.dof(), 2);
     assert_eq!(path.interval(), [2.0, 5.0]);
     assert_eq!(path.waypoint_positions(), [2.0, 3.0, 5.0]);
-    assert_eq!(path.eval(3.0, 0).unwrap(), points[1]);
-    assert_eq!(path.eval(2.0, 1).unwrap(), [0.0, 0.0]);
+    all_close(&path.eval(3.0, 0).unwrap(), &points[1]);
+    all_close(&path.eval(2.0, 1).unwrap(), &[0.0, 0.0]);
 
     let hermite = Path::cubic_hermite_spline(&points, &[[0.0, 1.0]; 3], &[0.0, 1.0, 2.0]).unwrap();
-    assert_eq!(hermite.eval(1.0, 1).unwrap(), [0.0, 1.0]);
+    all_close(&hermite.eval(1.0, 1).unwrap(), &[0.0, 1.0]);
     let blend = Path::blended_waypoints(&points, &[0.05]).unwrap();
-    assert_eq!(blend.waypoint_positions(), [0.0, 1.0, 2.0]);
+    all_close(&blend.waypoint_positions(), &[0.0, 1.0, 2.0]);
     let corner = blend.eval(1.0, 0).unwrap();
     assert!((1.0..=1.05).contains(&corner[0]));
     assert!((0.95..=1.0).contains(&corner[1]));

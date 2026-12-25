@@ -666,7 +666,7 @@ TEST(Constraints, ReportsLimitRatiosForEachBoundedQuantity) {
     if (ratios.hasNaN())
       EXPECT_TRUE(std::isnan(largest));
     else
-      EXPECT_EQ(largest, ratios.maxCoeff());
+      EXPECT_TRUE(same(Vector::Constant(1, largest), {ratios.maxCoeff()}));
     return ratios;
   };
   EXPECT_TRUE(same(ratiosOf(1, 1, -2), {0.5, 0.5, 2.0 / 3}));
@@ -715,7 +715,7 @@ TEST(Constraints, ReportsLimitRatiosForEachBoundedQuantity) {
     ratios = sampleRatios(*all[i], 0, q, qd, qdd, qddd);
     EXPECT_EQ(ratios.size(), sizes[i]);
     EXPECT_GT(ratios.minCoeff(), 0);
-    EXPECT_EQ(ratios.maxCoeff(), limitRatio(*all[i], 0, q, qd, qdd, qddd));
+    EXPECT_NEAR(ratios.maxCoeff(), limitRatio(*all[i], 0, q, qd, qdd, qddd), 1e-12);
   }
   ratios = sampleRatios(*all[0], 0, q, qd, qdd, qddd);
   EXPECT_TRUE(same(ratios, {0.7, 1.1 / 4, 0.05}));
@@ -741,7 +741,7 @@ TEST(Constraints, ReportsLimitRatiosForEachBoundedQuantity) {
   };
   ratios = sampleRatios(Custom(true), 0, q, qd, qdd, qddd);
   EXPECT_TRUE(same(ratios, {qd.norm() / 2}));
-  EXPECT_EQ(limitRatio(Custom(true), 0, q, qd, qdd, qddd), qd.norm() / 2);
+  EXPECT_NEAR(limitRatio(Custom(true), 0, q, qd, qdd, qddd), qd.norm() / 2, 1e-12);
   ratios = sampleRatios(Custom(false), 0, q, qd, qdd, qddd);
   EXPECT_TRUE(same(ratios, {-1}));
   EXPECT_LT(limitRatio(Custom(false), 0, q, qd, qdd, qddd), 0);

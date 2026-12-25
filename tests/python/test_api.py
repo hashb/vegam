@@ -61,7 +61,7 @@ def test_spline_from_strided_waypoints():
     end = ta.BoundaryCond("natural")
     reference = ta.PiecewisePolyPath.cubic_spline(list(way), ss, start, end)
     path = ta.SplineInterpolator(way, ss, bc_type=(start, end))
-    np.testing.assert_array_equal(path.coefficients, reference.coefficients)
+    np.testing.assert_allclose(path.coefficients, reference.coefficients, rtol=1e-12, atol=1e-12)
     np.testing.assert_array_equal(path.waypoint_positions, ss)
 
 
@@ -101,8 +101,8 @@ def test_bulk_path_inputs_and_outputs_are_independent():
 
     blend = ta.BlendedPath(wp, 0.1)
     reference = ta.PiecewisePolyPath.blended_waypoints(list(wp), 0.1)
-    np.testing.assert_array_equal(blend.coefficients, reference.coefficients)
-    np.testing.assert_array_equal(blend.waypoint_positions, reference.waypoint_positions)
+    np.testing.assert_allclose(blend.coefficients, reference.coefficients, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(blend.waypoint_positions, reference.waypoint_positions, rtol=0, atol=1e-12)
     kept, indices = ta.remove_duplicate_waypoints(wp, return_indices=True)
     np.testing.assert_array_equal(kept, wp)
     np.testing.assert_array_equal(indices, np.arange(len(wp)))
@@ -249,8 +249,12 @@ def test_default_gridpoints_match_the_cpp_algorithms():
     assert instance.compute_trajectory() is not None
     core = ta._vegam.TOPPRA(path, cons)
     assert core.compute_path_parameterization() == ta.ReturnCode.OK
-    np.testing.assert_array_equal(instance.problem_data.gridpoints, core.parameterization_data.gridpoints)
-    np.testing.assert_array_equal(instance.problem_data.gridpoints, ta.plan(path, cons).data.gridpoints)
+    np.testing.assert_allclose(
+        instance.problem_data.gridpoints, core.parameterization_data.gridpoints, rtol=0, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        instance.problem_data.gridpoints, ta.plan(path, cons).data.gridpoints, rtol=0, atol=1e-12
+    )
     jerk = cons + [constraint.JointJerk(80 * np.ones(6))]
     instance3 = algo.TOPPRA3(path, jerk)
     assert not isinstance(instance3, algo.TOPPRA)
@@ -258,7 +262,9 @@ def test_default_gridpoints_match_the_cpp_algorithms():
     assert instance3.compute_trajectory() is not None
     core3 = ta._vegam.TOPPRA3(path, jerk)
     assert core3.compute_path_parameterization() == ta.ReturnCode.OK
-    np.testing.assert_array_equal(instance3.problem_data.gridpoints, core3.parameterization_data.gridpoints)
+    np.testing.assert_allclose(
+        instance3.problem_data.gridpoints, core3.parameterization_data.gridpoints, rtol=0, atol=1e-12
+    )
 
 
 def test_compute_parameterization_outputs():

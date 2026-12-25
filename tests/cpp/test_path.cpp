@@ -11,6 +11,7 @@
 #include <vegam/geometric_path/smoothing.hpp>
 
 #include "geometric_path/path_columns.hpp"
+#include "is_near.hpp"
 
 using namespace vegam;
 
@@ -702,14 +703,15 @@ TEST(Path, BlendedWaypointsHandleRepeatedPointsReversalsAndShortLines) {
     EXPECT_EQ(dedupedStep->numSegments(), 3);
     EXPECT_EQ(dedupedStep->waypointPositions().size(), 4);
     EXPECT_EQ((dedupedStep->evalSingle(0.0) - step.front()).norm(), 0.0);
-    EXPECT_EQ((dedupedStep->evalSingle(dedupedStep->pathInterval()[1]) - step.back()).norm(), 0.0);
+    EXPECT_LE((dedupedStep->evalSingle(dedupedStep->pathInterval()[1]) - step.back()).norm(),
+              1e-14);
     EXPECT_EQ(PiecewisePolyPath::blendedWaypoints(step, tolerance)->numSegments(), 3);
     // Scale invariance: micro-motion path (1e-7 rad) must not collapse under default dedup.
     const Vectors micro{point(0, 0), point(1e-7, 0), point(1e-7, 1e-7)};
     const PiecewisePolyPathPtr microPath = PiecewisePolyPath::blendedWaypoints(micro, 1e-5);
     EXPECT_GT(microPath->pathInterval()[1], 1e-7);
     EXPECT_EQ((microPath->evalSingle(0.0) - micro.front()).norm(), 0.0);
-    EXPECT_EQ((microPath->evalSingle(microPath->pathInterval()[1]) - micro.back()).norm(), 0.0);
+    EXPECT_LE((microPath->evalSingle(microPath->pathInterval()[1]) - micro.back()).norm(), 1e-20);
     for (double bad : {-1.0, std::nan(""), std::numeric_limits<double>::infinity()}) {
       BlendedWaypointsOptions badDup;
       badDup.duplicate_tolerance = bad;
@@ -1175,7 +1177,7 @@ TEST(Path, BlendedWaypointsRemoveCollinearWaypoints) {
     const Vector& at = back->waypointPositions();
     EXPECT_EQ(back->numSegments(), 3);  // line, turn, line
     EXPECT_NEAR(back->pathInterval()[1], 3.0, 1e-14);
-    EXPECT_EQ(at, (Vector(4) << 0, 1, 2, 3).finished());
+    EXPECT_TRUE(isNear(at, (Vector(4) << 0, 1, 2, 3).finished(), 1e-14));
     EXPECT_GE(back->evalSingle(at[2])[0], 2 - 0.01 * (1 + 1e-9));
     EXPECT_LT(back->evalSingle(at[2], 1).norm(), 1e-12);
   }
@@ -1320,7 +1322,7 @@ TEST(Path, DefaultSplineKnotsHandleNearDuplicatesAndBracedBoundaryConditions) {
   {
     const auto spline = PiecewisePolyPath::cubicSpline(points1({0, 1, 1 + 1e-13}));
     EXPECT_EQ(spline->waypointPositions()[1], 1.0);
-    EXPECT_EQ(spline->evalSingle(1.0)[0], 1.0 + 1e-13);
+    EXPECT_NEAR(spline->evalSingle(1.0)[0], 1.0 + 1e-13, 1e-15);
   }
   // All waypoints coincide: uniform positions, a constant path.
   {

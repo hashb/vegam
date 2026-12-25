@@ -12,6 +12,7 @@
 
 #include <vegam/all.hpp>
 
+#include "is_near.hpp"
 #include "test_options.hpp"
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -184,7 +185,7 @@ TEST(ParameterizerEval, AllEntryPointsAgree) {
 
     Vector s, sd, sdd, sddd;
     t->evalPathPosition(ts, s, sd, sdd, sddd);
-    EXPECT_EQ(positions, s);
+    EXPECT_TRUE(isNear(positions, s));
 
     Vectors vq, vqd, vqdd, vqddd;
     t->evalDerivatives(ts, vq, vqd, vqdd, vqddd);

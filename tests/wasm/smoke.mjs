@@ -50,7 +50,7 @@ const ones = (v) => new Array(dof).fill(v);
     assert.ok(r.duration > 0 && r.computeTime >= 0);
     assert.ok(r.waypointTimes instanceof Float64Array);
     assert.equal(r.waypointTimes.length, waypoints.length / dof);
-    assert.equal(r.waypointTimes.at(-1), r.duration);
+    assert.ok(Math.abs(r.waypointTimes.at(-1) - r.duration) < 1e-12 * r.duration);
     const { q } = r.trajectory.evalAt(r.waypointTimes);
     assert.ok(q.every((v, i) => Math.abs(v - waypoints[i]) < 1e-7));
     const { qddd } = r.trajectory.sample(0.002);

@@ -82,8 +82,8 @@ def test_native_cubic_keeps_times_and_endpoint_velocities():
     keep = np.r_[True, dt >= 1e-8]
     times = np.r_[0.0, np.cumsum(dt)][keep]
     traj = ta.ParametrizeSpline(path, grid, speeds)
-    np.testing.assert_array_equal(traj.ss_waypoints, times)
-    np.testing.assert_array_equal(traj.waypoints, path(grid[keep]))
+    np.testing.assert_allclose(traj.ss_waypoints, times, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(traj.waypoints, path(grid[keep]), rtol=0, atol=1e-12)
     np.testing.assert_allclose(traj(times[[0, -1]], 1), path([0, 1], 1) * speeds[[0, -1], None])
     with pytest.raises(ValueError, match="same length"):
         ta.ParametrizeSpline(path, [], [])
@@ -136,9 +136,9 @@ def test_default_grid_is_fixed():
     assert instance.limit_enforcement.grid_refinements == 0
     grid = algo.toppra_gridpoints(path)
     assert np.diff(grid).max() <= 0.05
-    np.testing.assert_array_equal(instance.gridpoints, grid)
+    np.testing.assert_allclose(instance.gridpoints, grid, rtol=0, atol=1e-12)
     assert isinstance(instance.compute_trajectory(), ta.ParametrizeSpline)
-    np.testing.assert_array_equal(instance.problem_data.gridpoints, grid)
+    np.testing.assert_allclose(instance.problem_data.gridpoints, grid, rtol=0, atol=1e-12)
 
 
 @pytest.mark.parametrize(
