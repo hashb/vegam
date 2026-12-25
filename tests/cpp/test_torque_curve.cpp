@@ -772,3 +772,85 @@ TEST(TorqueCurve, StrictOptionsCallTheTorqueRate) {
   EXPECT_EQ(*arm.calls, *directArm.calls);
   EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
 }
+
+// Viscous friction must still be rejected when the velocity limit puts sd_max = 1 (x = 1), where
+// evaluateNode() extracts b.
+TEST(TorqueCurve, RejectsFrictionAtUnitPathSpeed) {
+  Arm sticky;
+  sticky.friction = 5;
+  const auto path = PiecewisePolyPath::cubicSpline({vec(0, -0.5), vec(1, -0.5), vec(2, -0.5)});
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(vec(2, 2)),
+      std::make_shared<constraint::JointAcceleration>(vec(15, 15)),
+      torqueLimit(sticky, vec(62, 22)),
+  };
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  curve->setGrid(uniformGrid(*path, 20));
+  EXPECT_FALSE(curve->ready());
+  expectValid(plan(path, limits, fastPlanOptions()), limits);
+}
+
+// Asymmetric finite limits must check interpolation accuracy against the tighter side so errors on
+// the tighter limit stay below the enforcement tolerance.
+TEST(TorqueCurve, AccurateOnStronglyAsymmetricLimits) {
+  const Arm arm;
+  std::mt19937 rng(8);
+  std::uniform_real_distribution<double> step(-1.0, 1.0);
+  Vectors w{vec(1.4, -0.3)};
+  while (w.size() < 5) w.push_back(w.back() + vec(step(rng) * 0.4, step(rng) * 1.2));
+  const auto path = PiecewisePolyPath::cubicSpline(w);
+  const LinearConstraintPtr torque = torqueLimit(arm, Limits(vec(-10, -25), vec(150, 150)));
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(vec(3, 3)),
+      std::make_shared<constraint::JointAcceleration>(vec(20, 20)),
+      torque,
+  };
+  const Vector grid = uniformGrid(*path, 8);
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  curve->setGrid(grid);
+  ASSERT_TRUE(curve->ready());
+  for (Eigen::Index k = 0; k + 1 < grid.size(); ++k) {
+    const double h = grid[k + 1] - grid[k];
+    for (int m = 1; m < 10; ++m) {
+      const double u = h * m / 10.0, s = grid[k] + u;
+      const Vector q = path->evalSingle(s, 0), dq = path->evalSingle(s, 1),
+                   ddq = path->evalSingle(s, 2);
+      const double sd = 0.5 / std::max(1e-3, dq.cwiseAbs().maxCoeff()), sdd = -1.0;
+      const Vector tau = arm.torque(q, sd * dq, sdd * dq + sd * sd * ddq);
+      double r[2];
+      curve->ratios(k, u, sd, sdd, r);
+      const double exact0 = std::max(tau[0] / 150.0, tau[0] / -10.0);
+      const double exact1 = std::max(tau[1] / 150.0, tau[1] / -25.0);
+      EXPECT_NEAR(r[0], exact0, 5e-4 * std::max(1.0, exact0));
+      EXPECT_NEAR(r[1], exact1, 5e-4 * std::max(1.0, exact1));
+    }
+  }
+  const PlanResult result = plan(path, limits, fastPlanOptions());
+  expectValid(result, limits);
+  EXPECT_LE(worstRatio(result, {torque}), 1 + fastPlanOptions().enforcement.tolerance + 1e-4);
+}
+
+// Without a torque or joint acceleration constraint, matchesRate() must not pass huge dummy
+// accelerations (~1e15..1e30) to user dynamics callbacks.
+TEST(TorqueCurve, RateOnlyDoesNotPassExtremeAccelerations) {
+  const Arm arm;
+  double maxQd = 0, maxQdd = 0;
+  auto spy = [&](const Vector& q, const Vector& qd, const Vector& qdd) {
+    maxQd = std::max(maxQd, qd.cwiseAbs().maxCoeff());
+    maxQdd = std::max(maxQdd, qdd.cwiseAbs().maxCoeff());
+    return arm.torque(q, qd, qdd);
+  };
+  const auto path = PiecewisePolyPath::cubicSpline({vec(0, 0), vec(1, 0), vec(2, 0)});
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(vec(3, 3)),
+      std::make_shared<JointTorqueRate>(JointTorqueRate::InverseDynamics(spy), kTorqueRate),
+  };
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  curve->setGrid(uniformGrid(*path, 20));
+  EXPECT_TRUE(curve->ready());
+  EXPECT_LT(maxQd, 1e3);
+  EXPECT_LT(maxQdd, 1e4);
+}

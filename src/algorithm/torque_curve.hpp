@@ -105,9 +105,10 @@ class TorqueCurve {
   bool addPieces(value_type origin, value_type s0, value_type s1, const Node& n0, const Node& n1,
                  value_type maxX, int splits, const Node* middle = nullptr);
   bool matches(const Coefficients* terms, value_type start, value_type u, value_type sdd,
-               value_type x);
-  bool matchesRate(const Coefficients* terms, value_type start, value_type u, value_type sdd,
-                   value_type x);
+               value_type x, value_type xScale = 1);
+  bool matchesRate(const Coefficients* terms, value_type start, value_type u, value_type h,
+                   value_type sdd, value_type x, const Joints& aSize, const Joints& bSize,
+                   const Joints& cSize);
   template <class Constraints>
   value_type largestWithin(const Constraints& constraints, value_type s, const Vector& direction);
   Joints torques(const Coefficients* terms, value_type u, value_type sdd, value_type x) const;
