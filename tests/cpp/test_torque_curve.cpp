@@ -1,0 +1,856 @@
+// The interpolated joint torques that plan() uses in fast mode for the joint torque and torque rate
+// limits.
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <random>
+#include <string>
+#include <vegam/all.hpp>
+
+#include "algorithm/torque_curve.hpp"
+#include "limit_ratio_helpers.hpp"
+
+using namespace vegam;
+using constraint::JointTorque;
+using constraint::JointTorqueRate;
+using constraint::Limits;
+using detail::TorqueCurve;
+
+namespace {
+
+constexpr double kInf = std::numeric_limits<double>::infinity();
+
+// Shoulder and elbow pitch of an arm in a vertical plane, with link lengths of 0.6 m and 0.5 m and
+// their masses at the ends. `friction` adds a viscous term, which JointTorque does not allow.
+struct Arm {
+  double friction = 0;
+  std::shared_ptr<int> calls = std::make_shared<int>(0);
+
+  Vector torque(const Vector& q, const Vector& qd, const Vector& qdd) const {
+    constexpr double m1 = 4, m2 = 3, l1 = 0.6, l2 = 0.5, g = 9.81;
+    const double c2 = std::cos(q[1]), h = m2 * l1 * l2 * std::sin(q[1]);
+    const double m22 = m2 * l2 * l2, m12 = m22 + m2 * l1 * l2 * c2,
+                 m11 = m1 * l1 * l1 + m22 + m2 * l1 * l1 + 2 * m2 * l1 * l2 * c2;
+    const double elbow = m2 * g * l2 * std::cos(q[0] + q[1]);
+    Vector tau(2);
+    tau[0] = m11 * qdd[0] + m12 * qdd[1] - h * (2 * qd[0] * qd[1] + qd[1] * qd[1]) +
+             (m1 + m2) * g * l1 * std::cos(q[0]) + elbow;
+    tau[1] = m12 * qdd[0] + m22 * qdd[1] + h * qd[0] * qd[0] + elbow;
+    return tau + friction * qd;
+  }
+  // The time derivative of torque().
+  Vector torqueRate(const Vector& q, const Vector& qd, const Vector& qdd,
+                    const Vector& qddd) const {
+    constexpr double m1 = 4, m2 = 3, l1 = 0.6, l2 = 0.5, g = 9.81, k = m2 * l1 * l2;
+    const double s2 = std::sin(q[1]), c2 = std::cos(q[1]), h = k * s2, dh = k * c2 * qd[1];
+    const double m22 = m2 * l2 * l2, m12 = m22 + k * c2,
+                 m11 = m1 * l1 * l1 + m22 + m2 * l1 * l1 + 2 * k * c2, dm12 = -k * s2 * qd[1];
+    const double elbow = -m2 * g * l2 * std::sin(q[0] + q[1]) * (qd[0] + qd[1]);
+    Vector out(2);
+    out[0] = m11 * qddd[0] + m12 * qddd[1] + dm12 * (2 * qdd[0] + qdd[1]) -
+             dh * (2 * qd[0] * qd[1] + qd[1] * qd[1]) -
+             2 * h * (qdd[0] * qd[1] + qd[0] * qdd[1] + qd[1] * qdd[1]) -
+             (m1 + m2) * g * l1 * std::sin(q[0]) * qd[0] + elbow;
+    out[1] = m12 * qddd[0] + m22 * qddd[1] + dm12 * qdd[0] + dh * qd[0] * qd[0] +
+             2 * h * qd[0] * qdd[0] + elbow;
+    return out + friction * qdd;
+  }
+  JointTorque::InverseDynamics function() const {
+    return [arm = *this](const Vector& q, const Vector& qd, const Vector& qdd) {
+      ++*arm.calls;
+      return arm.torque(q, qd, qdd);
+    };
+  }
+  JointTorqueRate::InverseDynamicsDot rateFunction() const {
+    return [arm = *this](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
+      ++*arm.calls;
+      return arm.torqueRate(q, qd, qdd, qddd);
+    };
+  }
+};
+
+// Curves only cover the exact constraint type, so this always calls its function.
+struct DirectTorque : JointTorque {
+  using JointTorque::JointTorque;
+};
+struct DirectTorqueRate : JointTorqueRate {
+  using JointTorqueRate::JointTorqueRate;
+};
+
+Vector vec(double a, double b) { return (Vector(2) << a, b).finished(); }
+const Vector kTorque = vec(110, 35);
+const Vector kTorqueRate = vec(700, 250);
+
+template <typename Constraint = JointTorque>
+LinearConstraintPtr torqueLimit(const Arm& arm, const Limits& limits = kTorque) {
+  return std::make_shared<Constraint>(arm.function(), limits);
+}
+
+// Takes finite differences of the inverse dynamics.
+template <typename Constraint = JointTorqueRate>
+LinearConstraintPtr torqueRateLimit(const Arm& arm, const Limits& limits = kTorqueRate) {
+  return std::make_shared<Constraint>(arm.function(), limits);
+}
+// Calls the exact torque rate.
+template <typename Constraint = JointTorqueRate>
+LinearConstraintPtr exactRateLimit(const Arm& arm, const Limits& limits = kTorqueRate) {
+  return std::make_shared<Constraint>(arm.rateFunction(), limits);
+}
+
+LinearConstraintPtrs jointLimits(bool jerk) {
+  LinearConstraintPtrs out{std::make_shared<constraint::JointVelocity>(vec(3, 3)),
+                           std::make_shared<constraint::JointAcceleration>(vec(15, 15))};
+  if (jerk) out.push_back(std::make_shared<constraint::JointJerk>(vec(150, 150)));
+  return out;
+}
+
+LinearConstraintPtrs operator+(LinearConstraintPtrs a, const LinearConstraintPtr& b) {
+  a.push_back(b);
+  return a;
+}
+
+Vectors waypoints(unsigned seed, int count = 6) {
+  std::mt19937 rng(seed);
+  std::uniform_real_distribution<double> step(-0.9, 0.9);
+  Vectors w{vec(0.6, -1.0)};
+  while (static_cast<int>(w.size()) < count) w.push_back(w.back() + vec(step(rng), step(rng)));
+  return w;
+}
+
+PiecewisePolyPathPtr spline(unsigned seed) {
+  return PiecewisePolyPath::cubicSpline(waypoints(seed));
+}
+// The second derivative of this path jumps at its breakpoints.
+PiecewisePolyPathPtr blend(unsigned seed) {
+  return PiecewisePolyPath::blendedWaypoints(waypoints(seed), 0.05);
+}
+
+Vector uniformGrid(const GeometricPath& path, int n) {
+  return Vector::LinSpaced(n + 1, path.pathInterval()[0], path.pathInterval()[1]);
+}
+
+// Largest limit ratio on a dense grid of the trajectory, from the functions themselves.
+double worstRatio(const PlanResult& result, const LinearConstraintPtrs& constraints) {
+  constexpr int n = 4000;
+  const Vector ts = Vector::LinSpaced(n, 0, result.trajectory->duration());
+  Vector s, sd, sdd, sddd;
+  result.trajectory->evalPathPosition(ts, s, sd, sdd, sddd);
+  Vectors q, qd, qdd, qddd;
+  result.trajectory->evalDerivatives(ts, q, qd, qdd, qddd);
+  double worst = 0;
+  for (int i = 0; i < n; ++i) {
+    for (const auto& c : constraints)
+      worst = std::max(worst, limitRatio(*c, s[i], q[i], qd[i], qdd[i], qddd[i]));
+  }
+  return worst;
+}
+
+void expectValid(const PlanResult& result, const LinearConstraintPtrs& constraints) {
+  ASSERT_TRUE(result.ok()) << result.data.message;
+  EXPECT_TRUE(result.data.limits_satisfied);
+  EXPECT_LE(worstRatio(result, constraints), 1 + 1.5e-3);
+}
+
+// Checks the coefficients and limit ratios of the curve against the inverse dynamics.
+void expectAccurate(const TorqueCurve& curve, const Arm& arm, const PiecewisePolyPath& path,
+                    const Vector& grid) {
+  ASSERT_TRUE(curve.ready());
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> unit(0, 1);
+  const Vector lower = curve.lower().head(2), upper = curve.upper().head(2);
+  for (int i = 0; i < 2000; ++i) {
+    const Eigen::Index k = std::min<Eigen::Index>(
+        static_cast<Eigen::Index>(unit(rng) * (grid.size() - 1)), grid.size() - 2);
+    const double h = grid[k + 1] - grid[k], u = unit(rng) * h, s = grid[k] + u;
+    const Vector q = path.evalSingle(s, 0), dq = path.evalSingle(s, 1), ddq = path.evalSingle(s, 2);
+    // At most the joint speed limit, and the accelerations that it goes with.
+    const double top = 3 / std::max(1e-3, dq.cwiseAbs().maxCoeff()), sd = top * unit(rng),
+                 sdd = 5 * top * (unit(rng) - 0.5);
+    const Vector tau = arm.torque(q, sd * dq, sdd * dq + sd * sd * ddq);
+    double ratios[2];
+    curve.ratios(k, u, sd, sdd, ratios);
+    TorqueCurve::Coefficients f, df, before, after, unused;
+    curve.eval(k, u, f, df);
+    for (int j = 0; j < 2; ++j) {
+      const double exact = std::max(tau[j] / upper[j], tau[j] / lower[j]);
+      EXPECT_NEAR(ratios[j], exact, 1e-3 * std::max(1.0, exact)) << "s = " << s;
+      EXPECT_NEAR(f.a[j] * sdd + f.b[j] * sd * sd + f.c[j], tau[j],
+                  1e-3 * std::max(upper[j], std::abs(tau[j])));
+    }
+    // The slopes are those of the interpolant.
+    const double e = 1e-5 * h;
+    if (u < 2 * e || u > h - 2 * e) continue;
+    curve.eval(k, u - e, before, unused);
+    curve.eval(k, u + e, after, unused);
+    for (const auto x : {&TorqueCurve::Coefficients::a, &TorqueCurve::Coefficients::b,
+                         &TorqueCurve::Coefficients::c}) {
+      const TorqueCurve::Joints numeric = (after.*x - before.*x) / (2 * e);
+      const double size = (f.*x).abs().maxCoeff() / h + (df.*x).abs().maxCoeff();
+      // Pieces only meet continuously, so skip the few differences across their ends.
+      if (((unused.*x) - (df.*x)).abs().maxCoeff() > 1e-3 * size) continue;
+      EXPECT_LE((numeric - df.*x).abs().maxCoeff(), 1e-3 * size + 1e-9);
+    }
+  }
+}
+
+// The same for the torque rate, for motions at up to the joint limits.
+void expectAccurateRate(const TorqueCurve& curve, const Arm& arm, const PiecewisePolyPath& path,
+                        const Vector& grid) {
+  ASSERT_TRUE(curve.ready() && curve.hasRate());
+  std::mt19937 rng(8);
+  std::uniform_real_distribution<double> unit(0, 1), both(-1, 1);
+  const Vector lower = curve.rateLower().head(2), upper = curve.rateUpper().head(2);
+  for (int i = 0; i < 2000; ++i) {
+    const Eigen::Index k = std::min<Eigen::Index>(
+        static_cast<Eigen::Index>(unit(rng) * (grid.size() - 1)), grid.size() - 2);
+    const double h = grid[k + 1] - grid[k], u = unit(rng) * h, s = grid[k] + u;
+    const Vector q = path.evalSingle(s, 0), dq = path.evalSingle(s, 1), ddq = path.evalSingle(s, 2),
+                 dddq = path.evalSingle(s, 3);
+    auto within = [](double limit, const Vector& d) {
+      return limit / std::max(1e-3, d.cwiseAbs().maxCoeff());
+    };
+    const double sd = unit(rng) * std::min({within(3, dq), std::sqrt(within(15, ddq)),
+                                            std::cbrt(within(150, dddq))}),
+                 sdd = both(rng) * std::min(within(15, dq), within(50, ddq) / std::max(1e-3, sd)),
+                 sddd = both(rng) * within(150, dq);
+    const Vector rate = arm.torqueRate(q, sd * dq, sdd * dq + sd * sd * ddq,
+                                       sddd * dq + 3 * sd * sdd * ddq + sd * sd * sd * dddq);
+    double ratios[2];
+    curve.rateRatios(k, u, sd, sdd, sddd, ratios);
+    TorqueCurve::RateCoefficients f, df, before, after, unused;
+    curve.evalRate(k, u, f, df);
+    const TorqueCurve::Joints interpolated = f.at(sd, sdd, sddd);
+    for (int j = 0; j < 2; ++j) {
+      const double exact = std::max(rate[j] / upper[j], rate[j] / lower[j]);
+      EXPECT_NEAR(ratios[j], exact, 2e-3 * std::max(1.0, exact)) << "s = " << s;
+      EXPECT_NEAR(interpolated[j], rate[j], 2e-3 * std::max(upper[j], std::abs(rate[j])));
+    }
+    // The slopes are those of the interpolant, except across the ends of its pieces.
+    const double e = 1e-5 * h;
+    if (u < 2 * e || u > h - 2 * e) continue;
+    curve.evalRate(k, u - e, before, unused);
+    curve.evalRate(k, u + e, after, unused);
+    for (const auto x : {&TorqueCurve::RateCoefficients::a, &TorqueCurve::RateCoefficients::p,
+                         &TorqueCurve::RateCoefficients::q, &TorqueCurve::RateCoefficients::r}) {
+      const TorqueCurve::Joints numeric = (after.*x - before.*x) / (2 * e);
+      const double size = (f.*x).abs().maxCoeff() / h + (df.*x).abs().maxCoeff();
+      if (((unused.*x) - (df.*x)).abs().maxCoeff() > 1e-3 * size) continue;
+      EXPECT_LE((numeric - df.*x).abs().maxCoeff(), 1e-3 * size + 1e-6);
+    }
+  }
+}
+
+}  // namespace
+
+TEST(TorqueCurve, MatchesInverseDynamics) {
+  const Arm arm;
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    for (const auto& path : {spline(seed), blend(seed)}) {
+      SCOPED_TRACE(seed);
+      const LinearConstraintPtrs limits = jointLimits(true) + torqueLimit(arm);
+      const auto curve = TorqueCurve::create(limits, *path);
+      ASSERT_TRUE(curve);
+      EXPECT_FALSE(curve->ready());
+      EXPECT_EQ(curve->constraintId(), 3u);
+      EXPECT_EQ(curve->dof(), 2);
+      const Vector grid = uniformGrid(*path, 60);
+      curve->setGrid(grid);
+      EXPECT_TRUE(curve->onGrid(grid));
+      EXPECT_FALSE(curve->onGrid(uniformGrid(*path, 30)));
+      expectAccurate(*curve, arm, *path, grid);
+    }
+  }
+}
+
+// The coefficients at the gridpoints come from the same calls as in JointTorque, on both sides of a
+// jump of the second path derivative.
+TEST(TorqueCurve, HandlesJumpsAtGridpoints) {
+  const Arm arm;
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    SCOPED_TRACE(seed);
+    const auto path = blend(seed);
+    const std::vector<double>& breaks = path->breakpoints();
+    // The breakpoints, and the middles between them. The blends need many pieces per interval.
+    Vector grid(2 * static_cast<Eigen::Index>(breaks.size()) - 1);
+    for (std::size_t i = 0; i < breaks.size(); ++i) {
+      const Eigen::Index k = 2 * static_cast<Eigen::Index>(i);
+      grid[k] = breaks[i];
+      if (i > 0) grid[k - 1] = 0.5 * (breaks[i - 1] + breaks[i]);
+    }
+    const LinearConstraintPtrs limits{torqueLimit(arm)};
+    const auto curve = TorqueCurve::create(limits, *path);
+    ASSERT_TRUE(curve);
+    curve->setGrid(grid);
+    expectAccurate(*curve, arm, *path, grid);
+    const Vector zero = Vector::Zero(2);
+    for (Eigen::Index i = 0; i < grid.size(); ++i) {
+      const Vector q = path->evalSingle(grid[i], 0), dq = path->evalSingle(grid[i], 1);
+      const Vector c = arm.torque(q, zero, zero), a = arm.torque(q, zero, dq) - c;
+      EXPECT_EQ(Vector(curve->a(i).head(2)), a);
+      EXPECT_EQ(Vector(curve->c(i).head(2)), c);
+      if (i + 1 == grid.size()) continue;
+      const Vector ddq = path->evalSingle(grid[i] + 1e-9 * (grid[i + 1] - grid[i]), 2);
+      const Vector b = arm.torque(q, dq, ddq) - c;
+      EXPECT_LE((Vector(curve->b(i).head(2)) - b).norm(), 1e-6 * (1 + b.norm()));
+    }
+  }
+}
+
+TEST(TorqueCurve, RefiningTheGridOnlyEvaluatesNewIntervals) {
+  const Arm arm;
+  const auto path = spline(3);
+  const LinearConstraintPtrs limits = jointLimits(true) + torqueLimit(arm);
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  const Vector grid = uniformGrid(*path, 60);
+  curve->setGrid(grid);
+  // Three calls per gridpoint, three in each interval and two to check it, and some more in the
+  // intervals with a waypoint.
+  EXPECT_LE(*arm.calls, 10 * 60);
+  *arm.calls = 0;
+  curve->setGrid(grid);
+  EXPECT_EQ(*arm.calls, 0);
+  Vector finer(grid.size() + 1);
+  finer << grid.head(12), 0.5 * (grid[11] + grid[12]), grid.tail(grid.size() - 12);
+  curve->setGrid(finer);
+  EXPECT_GT(*arm.calls, 0);
+  EXPECT_LE(*arm.calls, 25);
+  expectAccurate(*curve, arm, *path, finer);
+  // Back to a coarser grid.
+  curve->setGrid(grid);
+  expectAccurate(*curve, arm, *path, grid);
+}
+
+TEST(TorqueCurve, OnlyCoversWhatItCanRepresent) {
+  const Arm arm;
+  const auto path = spline(4);
+  auto create = [&](const LinearConstraintPtrs& limits) {
+    return TorqueCurve::create(limits, *path);
+  };
+  EXPECT_TRUE(create({torqueLimit(arm)}));
+  EXPECT_TRUE(create({torqueLimit(arm, Limits(vec(-60, -30), vec(110, 35)))}));
+  EXPECT_TRUE(create({torqueLimit(arm, vec(110, kInf))}));
+  EXPECT_FALSE(create({}));
+  EXPECT_FALSE(create(jointLimits(true)));
+  EXPECT_FALSE(create({torqueLimit<DirectTorque>(arm)}));
+  EXPECT_FALSE(create({torqueLimit(arm), torqueLimit(arm)}));
+  EXPECT_FALSE(create({torqueLimit(arm, vec(110, 0))}));
+  EXPECT_FALSE(create({torqueLimit(arm, Limits(vec(10, -30), vec(110, 35)))}));
+  const Limits varying =
+      Limits(kTorque).scaled(vec(path->pathInterval()[0], path->pathInterval()[1]), vec(1, 0.8));
+  EXPECT_FALSE(create({torqueLimit(arm, varying)}));
+  // Too many joints, or another number of joints than the path.
+  auto inertia = [](const Vector&, const Vector&, const Vector& qdd) { return qdd; };
+  for (const Eigen::Index dof : {8, 9}) {
+    const auto wide =
+        PiecewisePolyPath::cubicSpline({Vector::Zero(dof), Vector::Ones(dof), Vector::Zero(dof)});
+    const LinearConstraintPtrs limits{
+        std::make_shared<JointTorque>(inertia, Vector(Vector::Ones(dof)))};
+    EXPECT_EQ(TorqueCurve::create(limits, *wide) != nullptr, dof <= TorqueCurve::kMaxDof);
+    EXPECT_FALSE(create(limits));
+  }
+}
+
+TEST(TorqueCurve, RejectsOtherFunctions) {
+  const auto path = spline(5);
+  Arm sticky;
+  sticky.friction = 5;
+  const Arm arm;
+  auto wrongSize = [](const Vector&, const Vector&, const Vector&) { return Vector(); };
+  auto notFinite = [](const Vector&, const Vector&, const Vector&) {
+    return Vector(Vector::Constant(2, std::nan("")));
+  };
+  // Not finite only between the gridpoints.
+  const Vector grid = uniformGrid(*path, 60);
+  const Vector hole = path->evalSingle(0.5 * (grid[30] + grid[31]), 0);
+  auto withHole = [=](const Vector& q, const Vector& qd, const Vector& qdd) {
+    return q == hole ? Vector(Vector::Constant(2, kInf)) : arm.torque(q, qd, qdd);
+  };
+  for (const JointTorque::InverseDynamics& f :
+       {sticky.function(), JointTorque::InverseDynamics(wrongSize),
+        JointTorque::InverseDynamics(notFinite), JointTorque::InverseDynamics(withHole)}) {
+    const LinearConstraintPtrs limits =
+        jointLimits(true) + std::make_shared<JointTorque>(f, kTorque);
+    const auto curve = TorqueCurve::create(limits, *path);
+    ASSERT_TRUE(curve);
+    curve->setGrid(grid);
+    EXPECT_FALSE(curve->ready());
+    EXPECT_FALSE(curve->onGrid(grid));
+  }
+  // The first interval already shows it, and other grids do not try again.
+  EXPECT_LE(*sticky.calls, 3 * grid.size() + 40);
+  const LinearConstraintPtrs limits = jointLimits(true) + torqueLimit(sticky);
+  const auto curve = TorqueCurve::create(limits, *path);
+  curve->setGrid(grid);
+  *sticky.calls = 0;
+  curve->setGrid(uniformGrid(*path, 80));
+  EXPECT_FALSE(curve->ready());
+  EXPECT_EQ(*sticky.calls, 0);
+}
+
+TEST(TorqueCurve, RejectedFunctionsBehaveAsBefore) {
+  Arm sticky;
+  sticky.friction = 1;
+  const auto path = spline(1);
+  const LinearConstraintPtrs limits = jointLimits(true) + torqueLimit(sticky),
+                             direct = jointLimits(true) + torqueLimit<DirectTorque>(sticky);
+  const PlanResult a = plan(path, limits, fastPlanOptions()),
+                   b = plan(path, direct, fastPlanOptions());
+  expectValid(a, limits);
+  ASSERT_TRUE(b.ok());
+  EXPECT_EQ(a.data.gridpoints, b.data.gridpoints);
+  EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+
+  auto wrongSize = [](const Vector&, const Vector&, const Vector&) { return Vector(); };
+  const PlanResult failed =
+      plan(path, jointLimits(true) + std::make_shared<JointTorque>(wrongSize, kTorque),
+           fastPlanOptions());
+  EXPECT_EQ(failed.status(), ReturnCode::ERR_INVALID_INPUT);
+  EXPECT_NE(failed.data.message.find("returned 0 torques for 2 torque limits"), std::string::npos)
+      << failed.data.message;
+}
+
+TEST(TorqueCurve, PlansMatchDirectEvaluation) {
+  const Arm arm, directArm;
+  struct Case {
+    const char* name;
+    Limits limits;
+    bool jerk;
+  };
+  const std::vector<Case> cases{
+      {"jerk", kTorque, true},
+      {"no jerk", kTorque, false},
+      {"tight", vec(80, 24), true},  // little more than gravity needs
+      {"tight, no jerk", vec(80, 24), false},
+      {"asymmetric", Limits(vec(-70, -30), vec(110, 35)), true},
+      {"unlimited joint", vec(90, kInf), true},
+      {"never reached", vec(2000, 1000), true},
+  };
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.name);
+    double total = 0, directTotal = 0;
+    *arm.calls = *directArm.calls = 0;
+    for (unsigned seed = 1; seed <= 6; ++seed) {
+      for (const auto& path : {spline(seed), blend(seed)}) {
+        SCOPED_TRACE(seed);
+        const LinearConstraintPtrs curve = jointLimits(test.jerk) + torqueLimit(arm, test.limits);
+        const LinearConstraintPtrs direct =
+            jointLimits(test.jerk) + torqueLimit<DirectTorque>(directArm, test.limits);
+        const PlanResult a = plan(path, curve, fastPlanOptions());
+        const PlanResult b = plan(path, direct, fastPlanOptions());
+        ASSERT_TRUE(a.ok() && b.ok()) << a.data.message << b.data.message;
+        EXPECT_LT(a.trajectory->duration(), 1.03 * b.trajectory->duration());
+        total += a.trajectory->duration();
+        directTotal += b.trajectory->duration();
+        const int calls = *arm.calls;
+        expectValid(a, curve);
+        *arm.calls = calls;
+      }
+    }
+    EXPECT_LT(total, 1.004 * directTotal);
+    // Without a jerk limit, TOPPRA evaluates fewer samples.
+    EXPECT_LT((test.jerk ? 2.5 : 1.5) * *arm.calls, *directArm.calls);
+  }
+}
+
+// With tool limits too, TOPPRA3 takes the rows of both from their curves.
+TEST(TorqueCurve, CombinesWithToolLimits) {
+  const Arm arm, directArm;
+  auto velocity = [](const Vector& q, const Vector& qd) {
+    const double t = q[0] + q[1], w = qd[0] + qd[1];
+    return Vector(vec(-0.6 * std::sin(q[0]) * qd[0] - 0.5 * std::sin(t) * w,
+                      0.6 * std::cos(q[0]) * qd[0] + 0.5 * std::cos(t) * w));
+  };
+  auto acceleration = [](const Vector& q, const Vector& qd, const Vector& qdd) {
+    const double t = q[0] + q[1], w = qd[0] + qd[1], wd = qdd[0] + qdd[1];
+    return Vector(vec(-0.6 * (std::sin(q[0]) * qdd[0] + std::cos(q[0]) * qd[0] * qd[0]) -
+                          0.5 * (std::sin(t) * wd + std::cos(t) * w * w),
+                      0.6 * (std::cos(q[0]) * qdd[0] - std::sin(q[0]) * qd[0] * qd[0]) +
+                          0.5 * (std::cos(t) * wd - std::sin(t) * w * w)));
+  };
+  const LinearConstraintPtrs others =
+      jointLimits(true) + std::make_shared<constraint::ToolVelocityNorm>(velocity, 1.0) +
+      std::make_shared<constraint::ToolAccelerationNorm>(acceleration, 5.0);
+  double total = 0, directTotal = 0;
+  for (unsigned seed = 1; seed <= 6; ++seed) {
+    SCOPED_TRACE(seed);
+    const auto path = spline(seed);
+    const LinearConstraintPtrs limits = others + torqueLimit(arm, vec(90, 28));
+    const PlanResult a = plan(path, limits, fastPlanOptions());
+    const PlanResult b =
+        plan(path, others + torqueLimit<DirectTorque>(directArm, vec(90, 28)), fastPlanOptions());
+    const int calls = *arm.calls;
+    expectValid(a, limits);
+    *arm.calls = calls;
+    ASSERT_TRUE(a.ok() && b.ok());
+    total += a.trajectory->duration();
+    directTotal += b.trajectory->duration();
+  }
+  EXPECT_LT(total, 1.004 * directTotal);
+  EXPECT_LT(2 * *arm.calls, *directArm.calls);
+}
+
+TEST(TorqueCurve, StrictOptionsCallTheFunction) {
+  const Arm arm, directArm;
+  const auto path = spline(2);
+  for (const bool jerk : {false, true}) {
+    const PlanResult a = plan(path, jointLimits(jerk) + torqueLimit(arm), strictPlanOptions());
+    const PlanResult b =
+        plan(path, jointLimits(jerk) + torqueLimit<DirectTorque>(directArm), strictPlanOptions());
+    ASSERT_TRUE(a.ok() && b.ok());
+    EXPECT_EQ(*arm.calls, *directArm.calls);
+    EXPECT_EQ(a.data.gridpoints, b.data.gridpoints);
+    EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+  }
+}
+
+TEST(TorqueCurve, RepeatedSolvesAgree) {
+  const Arm arm;
+  const auto path = blend(6);
+  algorithm::TOPPRA3 solver(path, jointLimits(true) + torqueLimit(arm), fastPlanOptions());
+  ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
+  const double duration = solver.makeParameterizer()->duration();
+  ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
+  EXPECT_NEAR(solver.makeParameterizer()->duration(), duration, 1e-3 * duration);
+}
+
+TEST(TorqueCurve, MatchesTorqueRate) {
+  const Arm arm;
+  struct Case {
+    const char* name;
+    LinearConstraintPtrs limits;
+    bool torque;
+  };
+  const std::vector<Case> cases{
+      {"both", {torqueLimit(arm), torqueRateLimit(arm)}, true},
+      {"exact rate", {torqueLimit(arm), exactRateLimit(arm)}, true},
+      {"rate only", {torqueRateLimit(arm)}, false},
+  };
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.name);
+    for (unsigned seed = 1; seed <= 6; ++seed) {
+      for (const auto& path : {spline(seed), blend(seed)}) {
+        SCOPED_TRACE(seed);
+        LinearConstraintPtrs limits = jointLimits(true);
+        limits.insert(limits.end(), test.limits.begin(), test.limits.end());
+        const auto curve = TorqueCurve::create(limits, *path);
+        ASSERT_TRUE(curve);
+        const Vector grid = uniformGrid(*path, 60);
+        curve->setGrid(grid);
+        ASSERT_TRUE(curve->ready());
+        EXPECT_EQ(curve->hasTorque(), test.torque);
+        EXPECT_EQ(curve->constraintId(), test.torque ? 3u : TorqueCurve::kNone);
+        EXPECT_EQ(curve->rateId(), limits.size() - 1);
+        expectAccurateRate(*curve, arm, *path, grid);
+        if (test.torque) expectAccurate(*curve, arm, *path, grid);
+      }
+    }
+  }
+}
+
+TEST(TorqueCurve, RefinesTheGridWithATorqueRate) {
+  const Arm arm;
+  const auto path = spline(3);
+  const LinearConstraintPtrs limits = jointLimits(true) + torqueLimit(arm) + exactRateLimit(arm);
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  const Vector grid = uniformGrid(*path, 60);
+  curve->setGrid(grid);
+  // Three calls per gridpoint, nine in each interval and three to check it, and some more in the
+  // intervals with a waypoint.
+  EXPECT_LE(*arm.calls, 18 * 60);
+  Vector finer(grid.size() + 1);
+  finer << grid.head(12), 0.5 * (grid[11] + grid[12]), grid.tail(grid.size() - 12);
+  *arm.calls = 0;
+  curve->setGrid(finer);
+  EXPECT_GT(*arm.calls, 0);
+  EXPECT_LE(*arm.calls, 40);
+  expectAccurateRate(*curve, arm, *path, finer);
+  curve->setGrid(grid);
+  expectAccurateRate(*curve, arm, *path, grid);
+}
+
+TEST(TorqueCurve, OnlyCoversTorqueRatesThatItCanRepresent) {
+  const Arm arm;
+  const auto path = spline(4);
+  const Limits varying =
+      Limits(kTorqueRate)
+          .scaled(vec(path->pathInterval()[0], path->pathInterval()[1]), vec(1, 0.8));
+  const LinearConstraintPtr torque = torqueLimit(arm), rate = torqueRateLimit(arm);
+  // Without the rate, the curve still covers the torques.
+  auto covers = [&](const LinearConstraintPtrs& limits, bool hasTorque, bool hasRate) {
+    const auto curve = TorqueCurve::create(limits, *path);
+    if (!hasTorque && !hasRate) return curve == nullptr;
+    return curve && curve->hasTorque() == hasTorque && curve->hasRate() == hasRate;
+  };
+  EXPECT_TRUE(covers({torque, rate}, true, true));
+  EXPECT_TRUE(covers({rate, torque}, true, true));
+  EXPECT_TRUE(covers({torque, exactRateLimit(arm)}, true, true));
+  EXPECT_TRUE(covers({rate}, false, true));
+  EXPECT_TRUE(covers({torqueRateLimit(arm, Limits(vec(-600, -200), vec(700, kInf)))}, false, true));
+  EXPECT_TRUE(covers({torqueLimit<DirectTorque>(arm), rate}, false, true));
+  EXPECT_TRUE(covers({torque, torque, rate}, false, true));
+  // There are no inverse dynamics to interpolate.
+  EXPECT_TRUE(covers({exactRateLimit(arm)}, false, false));
+  EXPECT_TRUE(covers({torqueLimit<DirectTorque>(arm), exactRateLimit(arm)}, false, false));
+  EXPECT_TRUE(covers({torque, rate, rate}, true, false));
+  EXPECT_TRUE(covers({torque, torqueRateLimit<DirectTorqueRate>(arm)}, true, false));
+  EXPECT_TRUE(covers({torque, torqueRateLimit(arm, varying)}, true, false));
+  EXPECT_TRUE(covers({torque, torqueRateLimit(arm, vec(700, 0))}, true, false));
+  EXPECT_TRUE(
+      covers({torque, torqueRateLimit(arm, Limits(vec(10, -30), vec(700, 250)))}, true, false));
+}
+
+// Limits on one side only are checked just as accurately.
+TEST(TorqueCurve, ChecksOneSidedLimits) {
+  const Arm arm;
+  Arm sticky;
+  sticky.friction = 5;
+  const auto path = spline(1);
+  const Vector grid = uniformGrid(*path, 60), unlimited = vec(kInf, kInf);
+  for (const Limits& torque : {Limits(-unlimited, kTorque), Limits(-kTorque, unlimited)}) {
+    for (const Limits& rate : {Limits(-unlimited, kTorqueRate), Limits(-kTorqueRate, unlimited)}) {
+      const LinearConstraintPtrs limits =
+          jointLimits(true) + torqueLimit(arm, torque) + torqueRateLimit(arm, rate);
+      const auto curve = TorqueCurve::create(limits, *path);
+      ASSERT_TRUE(curve);
+      curve->setGrid(grid);
+      expectAccurate(*curve, arm, *path, grid);
+      expectAccurateRate(*curve, arm, *path, grid);
+      expectValid(plan(path, limits, fastPlanOptions()), limits);
+
+      const LinearConstraintPtrs otherRate =
+          jointLimits(true) + torqueLimit(arm, torque) + torqueRateLimit(sticky, rate);
+      const auto torqueOnly = TorqueCurve::create(otherRate, *path);
+      torqueOnly->setGrid(grid);
+      EXPECT_TRUE(torqueOnly->ready());
+      EXPECT_FALSE(torqueOnly->hasRate());
+    }
+    const LinearConstraintPtrs friction = jointLimits(true) + torqueLimit(sticky, torque);
+    const auto rejected = TorqueCurve::create(friction, *path);
+    rejected->setGrid(grid);
+    EXPECT_FALSE(rejected->ready());
+  }
+}
+
+// The torques stay on the curve if only the rate does not match them. The plan is the same as with
+// a rate that never uses a curve.
+TEST(TorqueCurve, DropsOnlyTheRate) {
+  const Arm arm;
+  Arm sticky;
+  sticky.friction = 5;
+  const auto path = spline(1);
+  const Vector grid = uniformGrid(*path, 60);
+  for (const LinearConstraintPtr& rate : {exactRateLimit(sticky), torqueRateLimit(sticky)}) {
+    const LinearConstraintPtrs limits = jointLimits(true) + torqueLimit(arm) + rate;
+    const auto curve = TorqueCurve::create(limits, *path);
+    ASSERT_TRUE(curve);
+    EXPECT_TRUE(curve->hasRate());
+    curve->setGrid(grid);
+    EXPECT_TRUE(curve->hasTorque());
+    EXPECT_FALSE(curve->hasRate());
+    EXPECT_EQ(curve->rateId(), TorqueCurve::kNone);
+    expectAccurate(*curve, arm, *path, grid);
+  }
+  const LinearConstraintPtrs torque = jointLimits(true) + torqueLimit(arm);
+  const LinearConstraintPtrs limits = torque + torqueRateLimit(sticky);
+  const PlanResult a = plan(path, limits, fastPlanOptions()),
+                   b = plan(path, torque + torqueRateLimit<DirectTorqueRate>(sticky),
+                            fastPlanOptions());
+  expectValid(a, limits);
+  ASSERT_TRUE(b.ok());
+  EXPECT_EQ(a.data.gridpoints, b.data.gridpoints);
+  EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+}
+
+TEST(TorqueCurve, ReportsInvalidTorqueRates) {
+  const Arm arm;
+  const auto path = spline(1);
+  auto wrongSize = [](const Vector&, const Vector&, const Vector&, const Vector&) {
+    return Vector();
+  };
+  auto notFinite = [](const Vector&, const Vector&, const Vector&, const Vector&) {
+    return Vector(Vector::Constant(2, std::nan("")));
+  };
+  auto wrongTorqueSize = [](const Vector&, const Vector&, const Vector&) { return Vector(); };
+  const LinearConstraintPtrs torque = jointLimits(true) + torqueLimit(arm);
+  auto message = [&](const LinearConstraintPtr& rate) {
+    const PlanResult result = plan(path, torque + rate, fastPlanOptions());
+    EXPECT_EQ(result.status(), ReturnCode::ERR_INVALID_INPUT);
+    return result.data.message;
+  };
+  for (const JointTorqueRate::InverseDynamicsDot& f :
+       {JointTorqueRate::InverseDynamicsDot(wrongSize),
+        JointTorqueRate::InverseDynamicsDot(notFinite)})
+    EXPECT_EQ(message(std::make_shared<JointTorqueRate>(f, kTorqueRate)),
+              message(std::make_shared<DirectTorqueRate>(f, kTorqueRate)));
+  const JointTorqueRate::InverseDynamics f = wrongTorqueSize;
+  EXPECT_EQ(message(std::make_shared<JointTorqueRate>(f, kTorqueRate)),
+            message(std::make_shared<DirectTorqueRate>(f, kTorqueRate)));
+}
+
+// With friction in both functions, neither uses the curve.
+TEST(TorqueCurve, RejectsATorqueRateWithFriction) {
+  Arm sticky;
+  sticky.friction = 5;
+  const auto path = spline(1);
+  for (const LinearConstraintPtrs& own :
+       {LinearConstraintPtrs{torqueLimit(sticky), torqueRateLimit(sticky)},
+        LinearConstraintPtrs{torqueRateLimit(sticky)}}) {
+    LinearConstraintPtrs limits = jointLimits(true);
+    limits.insert(limits.end(), own.begin(), own.end());
+    const auto curve = TorqueCurve::create(limits, *path);
+    ASSERT_TRUE(curve);
+    curve->setGrid(uniformGrid(*path, 60));
+    EXPECT_FALSE(curve->ready());
+    expectValid(plan(path, limits, fastPlanOptions()), limits);
+  }
+}
+
+TEST(TorqueCurve, TorqueRatePlansMatchDirectEvaluation) {
+  const Arm arm, directArm;
+  struct Case {
+    const char* name;
+    Limits torque, rate;
+    bool jerk, exact, torqueLimited = true;
+  };
+  const std::vector<Case> cases{
+      {"finite differences", kTorque, kTorqueRate, true, false},
+      {"exact", kTorque, kTorqueRate, true, true},
+      {"no jerk limit", kTorque, kTorqueRate, false, false},
+      {"tight", vec(80, 24), vec(200, 60), true, true},
+      {"asymmetric", kTorque, Limits(vec(-300, -200), vec(500, 150)), true, false},
+      {"unlimited joint", kTorque, vec(400, kInf), true, false},
+      {"never reached", kTorque, vec(2e4, 1e4), true, true},
+      {"rate only", kTorque, kTorqueRate, true, false, false},
+      {"rate only, no jerk limit", kTorque, kTorqueRate, false, false, false},
+  };
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.name);
+    double total = 0, directTotal = 0;
+    *arm.calls = *directArm.calls = 0;
+    for (unsigned seed = 1; seed <= 6; ++seed) {
+      for (const auto& path : {spline(seed), blend(seed)}) {
+        SCOPED_TRACE(seed);
+        LinearConstraintPtrs curve = jointLimits(test.jerk), direct = curve;
+        if (test.torqueLimited) {
+          curve.push_back(torqueLimit(arm, test.torque));
+          direct.push_back(torqueLimit(directArm, test.torque));
+        }
+        curve.push_back(test.exact ? exactRateLimit(arm, test.rate)
+                                   : torqueRateLimit(arm, test.rate));
+        direct.push_back(test.exact ? exactRateLimit<DirectTorqueRate>(directArm, test.rate)
+                                    : torqueRateLimit<DirectTorqueRate>(directArm, test.rate));
+        const PlanResult a = plan(path, curve, fastPlanOptions());
+        const PlanResult b = plan(path, direct, fastPlanOptions());
+        ASSERT_TRUE(a.ok() && b.ok()) << a.data.message << b.data.message;
+        EXPECT_LT(a.trajectory->duration(), 1.03 * b.trajectory->duration());
+        total += a.trajectory->duration();
+        directTotal += b.trajectory->duration();
+        const int calls = *arm.calls;
+        expectValid(a, curve);
+        *arm.calls = calls;
+      }
+    }
+    EXPECT_LT(total, 1.004 * directTotal);
+    EXPECT_LT(2.5 * *arm.calls, *directArm.calls);
+  }
+}
+
+TEST(TorqueCurve, StrictOptionsCallTheTorqueRate) {
+  const Arm arm, directArm;
+  const auto path = spline(2);
+  const LinearConstraintPtrs limits = jointLimits(true) + torqueLimit(arm) + torqueRateLimit(arm),
+                             direct = jointLimits(true) + torqueLimit<DirectTorque>(directArm) +
+                                      torqueRateLimit<DirectTorqueRate>(directArm);
+  const PlanResult a = plan(path, limits, strictPlanOptions()),
+                   b = plan(path, direct, strictPlanOptions());
+  ASSERT_TRUE(a.ok() && b.ok());
+  EXPECT_EQ(*arm.calls, *directArm.calls);
+  EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+}
+
+// Viscous friction must still be rejected when the velocity limit puts sd_max = 1 (x = 1), where
+// evaluateNode() extracts b.
+TEST(TorqueCurve, RejectsFrictionAtUnitPathSpeed) {
+  Arm sticky;
+  sticky.friction = 5;
+  const auto path = PiecewisePolyPath::cubicSpline({vec(0, -0.5), vec(1, -0.5), vec(2, -0.5)});
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(vec(2, 2)),
+      std::make_shared<constraint::JointAcceleration>(vec(15, 15)),
+      torqueLimit(sticky, vec(62, 22)),
+  };
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  curve->setGrid(uniformGrid(*path, 20));
+  EXPECT_FALSE(curve->ready());
+  expectValid(plan(path, limits, fastPlanOptions()), limits);
+}
+
+// Asymmetric finite limits must check interpolation accuracy against the tighter side so errors on
+// the tighter limit stay below the enforcement tolerance.
+TEST(TorqueCurve, AccurateOnStronglyAsymmetricLimits) {
+  const Arm arm;
+  std::mt19937 rng(8);
+  std::uniform_real_distribution<double> step(-1.0, 1.0);
+  Vectors w{vec(1.4, -0.3)};
+  while (w.size() < 5) w.push_back(w.back() + vec(step(rng) * 0.4, step(rng) * 1.2));
+  const auto path = PiecewisePolyPath::cubicSpline(w);
+  const LinearConstraintPtr torque = torqueLimit(arm, Limits(vec(-10, -25), vec(150, 150)));
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(vec(3, 3)),
+      std::make_shared<constraint::JointAcceleration>(vec(20, 20)),
+      torque,
+  };
+  const Vector grid = uniformGrid(*path, 8);
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  curve->setGrid(grid);
+  ASSERT_TRUE(curve->ready());
+  for (Eigen::Index k = 0; k + 1 < grid.size(); ++k) {
+    const double h = grid[k + 1] - grid[k];
+    for (int m = 1; m < 10; ++m) {
+      const double u = h * m / 10.0, s = grid[k] + u;
+      const Vector q = path->evalSingle(s, 0), dq = path->evalSingle(s, 1),
+                   ddq = path->evalSingle(s, 2);
+      const double sd = 0.5 / std::max(1e-3, dq.cwiseAbs().maxCoeff()), sdd = -1.0;
+      const Vector tau = arm.torque(q, sd * dq, sdd * dq + sd * sd * ddq);
+      double r[2];
+      curve->ratios(k, u, sd, sdd, r);
+      const double exact0 = std::max(tau[0] / 150.0, tau[0] / -10.0);
+      const double exact1 = std::max(tau[1] / 150.0, tau[1] / -25.0);
+      EXPECT_NEAR(r[0], exact0, 5e-4 * std::max(1.0, exact0));
+      EXPECT_NEAR(r[1], exact1, 5e-4 * std::max(1.0, exact1));
+    }
+  }
+  const PlanResult result = plan(path, limits, fastPlanOptions());
+  expectValid(result, limits);
+  EXPECT_LE(worstRatio(result, {torque}), 1 + fastPlanOptions().enforcement.tolerance + 1e-4);
+}
+
+// Without a torque or joint acceleration constraint, matchesRate() must not pass huge dummy
+// accelerations (~1e15..1e30) to user dynamics callbacks.
+TEST(TorqueCurve, RateOnlyDoesNotPassExtremeAccelerations) {
+  const Arm arm;
+  double maxQd = 0, maxQdd = 0;
+  auto spy = [&](const Vector& q, const Vector& qd, const Vector& qdd) {
+    maxQd = std::max(maxQd, qd.cwiseAbs().maxCoeff());
+    maxQdd = std::max(maxQdd, qdd.cwiseAbs().maxCoeff());
+    return arm.torque(q, qd, qdd);
+  };
+  const auto path = PiecewisePolyPath::cubicSpline({vec(0, 0), vec(1, 0), vec(2, 0)});
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(vec(3, 3)),
+      std::make_shared<JointTorqueRate>(JointTorqueRate::InverseDynamics(spy), kTorqueRate),
+  };
+  const auto curve = TorqueCurve::create(limits, *path);
+  ASSERT_TRUE(curve);
+  curve->setGrid(uniformGrid(*path, 20));
+  EXPECT_TRUE(curve->ready());
+  EXPECT_LT(maxQd, 1e3);
+  EXPECT_LT(maxQdd, 1e4);
+}

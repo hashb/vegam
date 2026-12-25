@@ -11,6 +11,7 @@ namespace vegam {
 namespace detail {
 
 class ToolCurves;
+class TorqueCurve;
 
 // Reusable sample buffers for continuous-output limit enforcement.
 // Trajectory derivatives and per-component constraint ratios are evaluated in
@@ -18,13 +19,14 @@ class ToolCurves;
 // On subsequent enforcement iterations of the same grid (incremental = true),
 // intervals whose endpoint velocities (and accelerations for QuinticSpline) did
 // not change and were previously clean reuse their cached per-interval summary.
-// Tool norm constraints covered by a curve in `toolCurves` are evaluated from it.
+// Tool norm constraints covered by a curve in `toolCurves`, and the joint torque constraint of
+// `torqueCurve`, are evaluated from the curves.
 class OutputSamples {
  public:
   void sample(const Parameterizer& traj, const Vector& gridpoints, const GeometricPath& path,
               const LinearConstraintPtrs& constraints, const LimitEnforcementOptions& options,
-              const ToolCurves* toolCurves = nullptr, bool incremental = false,
-              bool allowAdaptive = true);
+              const ToolCurves* toolCurves = nullptr, const TorqueCurve* torqueCurve = nullptr,
+              bool incremental = false, bool allowAdaptive = true);
 
   void pathChanged() {
     m_segmentTurn.clear();
@@ -94,6 +96,11 @@ class OutputSamples {
   void reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof);
   // Limit ratios of the samples in m_posScratch, starting at sample `first`, from the tool curves.
   void evaluateToolCurves(const Vector& gridpoints, std::size_t first, std::size_t count);
+  // The same for each joint of the torque curve, into the columns of `ratios`.
+  void evaluateTorqueCurve(const Vector& gridpoints, std::size_t first, std::size_t count,
+                           Matrix& ratios) const;
+  void evaluateTorqueRateCurve(const Vector& gridpoints, std::size_t first, std::size_t count,
+                               Matrix& ratios) const;
 
   Matrix m_chunkQ, m_chunkQd, m_chunkQdd, m_chunkQddd;
   Eigen::Index m_count = 0;
@@ -118,6 +125,7 @@ class OutputSamples {
   // Tool curves of the current sample() call (null: none usable), the derivatives that the
   // constraints without a curve need, and the ratios from the curves (constraint, sample).
   const ToolCurves* m_toolCurves = nullptr;
+  const TorqueCurve* m_torqueCurve = nullptr;
   unsigned m_chunkMask = LinearConstraint::kNeedAllDerivatives;
   Matrix m_toolRatios;
 

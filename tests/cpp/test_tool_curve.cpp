@@ -131,9 +131,9 @@ LinearConstraintPtrs operator+(LinearConstraintPtrs a, const LinearConstraintPtr
   return a;
 }
 
-Vectors waypoints(unsigned seed, int count = 5) {
+Vectors waypoints(unsigned seed, int count = 5, double maxStep = 0.9) {
   std::mt19937 rng(seed);
-  std::uniform_real_distribution<double> step(-0.9, 0.9);
+  std::uniform_real_distribution<double> step(-maxStep, maxStep);
   Vectors w{(Vector(3) << 0.1, 0.5, -1.2).finished()};
   while (static_cast<int>(w.size()) < count) {
     Vector next = w.back();
@@ -589,4 +589,58 @@ TEST(ToolCurve, RepeatedSolvesAgree) {
   ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
   EXPECT_NEAR(solver.makeParameterizer()->duration(), duration, 1e-3 * duration);
   EXPECT_LT(*arm.calls, 1000);
+}
+
+// A step limit that is too tight leaves the linear program without a solution. The solver then
+// recovers with much larger programs, which made long paths slower than direct evaluation.
+TEST(ToolCurve, LongPathsNeedNoFallbackPrograms) {
+  const Arm arm;
+  PlanOptions options = fastPlanOptions();
+  options.enforcement.enabled = false;
+  options.enforcement.grid_refinements = 0;
+  for (unsigned seed = 1; seed <= 12; ++seed) {
+    SCOPED_TRACE(seed);
+    const auto path = PiecewisePolyPath::cubicSpline(waypoints(seed, 40, 0.5), {});
+    int programs = 0, failed = 0;
+    setLogHandler(
+        [&](LogLevel, const std::string& message) {
+          programs += message.find("lp its") != std::string::npos;
+          failed += message.find("BandedLP failed") != std::string::npos;
+        },
+        LogLevel::Debug);
+    const PlanResult result = plan(path, jointLimits() + toolLimits(arm, 1.0, 6.0, 25.0), options);
+    setLogHandler(LogHandler());
+    EXPECT_TRUE(result.ok());
+    EXPECT_GT(programs, 0);
+    EXPECT_EQ(failed, 0);
+  }
+}
+
+// The first jerk-limited motion can exceed the torque limits by a few percent while being faster
+// than any motion within them. The solver kept it instead of the first motion within the limits,
+// and then needed many small steps.
+TEST(ToolCurve, LeavesProfilesThatViolateTorqueLimits) {
+  const Arm arm;
+  auto torque = [](const Vector& q, const Vector&, const Vector& qdd) {
+    const double elbow = 15 * std::cos(q[1] + q[2]);
+    return Vector(2 * qdd + Eigen::Vector3d(0, 40 * std::cos(q[1]) + elbow, elbow));
+  };
+  LinearConstraintPtrs limits = jointLimits() + toolLimits(arm, 1.0, 6.0, 25.0);
+  limits.push_back(std::make_shared<constraint::JointTorque>(
+      torque, Vector(Eigen::Vector3d(31.5, 57.75, 15.75))));
+  PlanOptions options = fastPlanOptions();
+  options.enforcement.enabled = false;
+  options.enforcement.grid_refinements = 0;
+  int programs = 0;
+  setLogHandler(
+      [&](LogLevel, const std::string& message) {
+        programs += message.find("lp its") != std::string::npos;
+      },
+      LogLevel::Debug);
+  const PlanResult result =
+      plan(PiecewisePolyPath::cubicSpline(waypoints(27, 3), {}), limits, options);
+  setLogHandler(LogHandler());
+  EXPECT_TRUE(result.ok());
+  EXPECT_GT(programs, 0);
+  EXPECT_LE(programs, 8);
 }

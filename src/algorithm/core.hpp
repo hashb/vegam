@@ -29,6 +29,7 @@ namespace detail {
 class OutputSamples;
 class ToolCurve;
 class ToolCurves;
+class TorqueCurve;
 
 /// Fixed tuning of the limit enforcement. Not part of LimitEnforcementOptions: the
 /// defaults are the only supported values, and tests override them through the core.
@@ -190,15 +191,18 @@ class AlgorithmCore {
   void resetDiagnostics();
   void preparePathAndGrid();
   void evaluateSecondOrderConstraints();
-  // Whether to evaluate the tool norm constraints from an interpolant (see ToolCurves). Its error
-  // is too large for tighter tolerances, and only the limit check makes up for its setup here.
-  virtual bool interpolatesToolMotion() const {
+  // Whether to evaluate the tool norm and joint torque constraints from interpolants (see
+  // ToolCurves and TorqueCurve). Their error is too large for tighter tolerances, and only the
+  // limit check makes up for their setup here.
+  virtual bool interpolatesConstraints() const {
     return limitsEnforced() && m_enforcement.tolerance >= 5e-4;
   }
-  void prepareToolCurves();
+  void prepareCurves();
   struct ConstraintParams;
   // Parameters of tool norm constraint `c` at the gridpoints, from its curve.
   ConstraintParams toolCurveParams(std::size_t c, const ToolCurve& curve) const;
+  // Parameters of the joint torque constraint at the gridpoints, from its curve.
+  ConstraintParams torqueCurveParams() const;
   void estimateVelocityScale();
 
   void initialize();
@@ -367,7 +371,9 @@ class AlgorithmCore {
 
   OutputType m_outputType = OutputType::Default;
   std::unique_ptr<detail::OutputSamples> m_samples;
-  std::unique_ptr<detail::ToolCurves> m_toolCurves;  // null: every constraint calls its functions
+  // Null: every constraint calls its functions.
+  std::unique_ptr<detail::ToolCurves> m_toolCurves;
+  std::unique_ptr<detail::TorqueCurve> m_torqueCurve;
 
   std::unique_ptr<solver::LP2D> m_lp2d;
   std::unique_ptr<solver::LP2D> m_lp2dMin;
