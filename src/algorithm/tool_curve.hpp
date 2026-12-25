@@ -96,8 +96,9 @@ class ToolCurve {
  private:
   friend class ToolCurves;
   struct Probe {
-    Vector q, dq, zero;
-    bool moving = false;
+    static constexpr int kMax = 3;
+    Vector q[kMax], dq[kMax], zero;
+    int count = 0;
   };
   static constexpr std::size_t kCoefs = 6;
   enum Side { kBefore = 0, kAfter = 1 };
@@ -146,7 +147,7 @@ class ToolCurve {
   std::vector<Eigen::Index> m_axes;
   bool m_hasAxes = false, m_hasProbe = false, m_ready = false;
   Eigen::Index m_probeSize = 0, m_components = 0;
-  V3 m_probeVel = V3::Zero();
+  V3 m_probeVel[Probe::kMax] = {V3::Zero(), V3::Zero(), V3::Zero()};
   Vector m_grid;
   std::vector<Node> m_nodes;
   std::vector<Piece> m_pieces;

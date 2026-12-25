@@ -290,7 +290,8 @@ class Toppra3Core : public ToppraCore {
   void initialPoint(Vector& x, Vector& a) const;
   bool zeroDerivativeEnd(Eigen::Index e) const;
   void buildSamplePoints();
-  Matrix m_jlo, m_jhi;  // (N, dof) combined scaled jerk bounds per interval
+  Eigen::Matrix<value_type, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> m_jlo,
+      m_jhi;  // (N, dof) combined scaled jerk bounds per interval
   struct KnotRow;
   std::vector<KnotRow> m_knotRows;
   std::vector<VelocityHullEntry> m_velocityHulls;

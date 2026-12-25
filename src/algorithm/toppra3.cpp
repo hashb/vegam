@@ -878,7 +878,7 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
     const value_type looseTol = !curves ? 1e-4 : onlyTorque && firstStep ? 2e-2 : 5e-3;
     firstStep = false;
     const value_type lpTol =
-        (fast && st.rho >= 0.5 * kTrustRegion)
+        (fast && st.rho >= kTrustRegion)
             ? (intermediate ? looseTol : (nearConv ? value_type(1e-8) : value_type(1e-7)))
             : (intermediate ? value_type(1e-6) : (nearConv ? value_type(1e-8) : value_type(1e-7)));
     const SubproblemParams params{st.rho,

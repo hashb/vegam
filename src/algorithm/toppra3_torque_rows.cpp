@@ -33,6 +33,27 @@ bool Toppra3Core::onTorqueRate(std::size_t cid) const {
   return curve && curve->hasRate() && curve->rateId() == cid;
 }
 
+namespace {
+template <class Emit>
+void screenJointSide(Eigen::Index dof, const Joints& excess, const std::array<Joints, 4>& e,
+                     const std::array<value_type, 4>& mid, const std::array<value_type, 4>& half,
+                     const std::array<value_type, 4>& zbar, Emit&& emit) {
+  Joints largest = excess;
+  for (int w = 0; w < 4; ++w) largest += e[w] * mid[w] + e[w].abs() * half[w];
+  if (!(largest > 0).any()) return;
+  for (Eigen::Index j = 0; j < dof; ++j) {
+    if (!(largest[j] > 0)) continue;
+    std::array<value_type, 4> row;
+    value_type dot = 0;
+    for (int w = 0; w < 4; ++w) {
+      row[w] = e[w][j];
+      dot += row[w] * zbar[w];
+    }
+    emit(j, row, dot);
+  }
+}
+}  // namespace
+
 void Toppra3Core::addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                                 const IntervalModel& m) {
   const TorqueCurve& curve = *torqueCurve();
@@ -56,26 +77,16 @@ void Toppra3Core::addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleMode
         (headroom > 0).select(tight * (scale * dHeadroom + slope * headroom), dHeadroom);
     const Joints excess = sign * moving - room;
     std::array<Joints, 4> e;
-    Joints largest = excess;
-    for (int w = 0; w < 4; ++w) {
-      e[w] = sign * d[w] - dRoom * s.ds[w];
-      largest += e[w] * mid[w] + e[w].abs() * half[w];
-    }
-    if (!(largest > 0).any()) continue;
-    for (Eigen::Index j = 0; j < curve.dof(); ++j) {
-      if (!(largest[j] > 0)) continue;
-      const value_type rowScale = scale * limit[j];
-      value_type rhs = -excess[j];
-      if (sp.relaxOthers)
-        rhs +=
-            std::max({0.0, sp.params.interiorKeep * excess[j], (sp.params.relax - 1) * rowScale});
-      std::array<value_type, 4> row;
-      for (int w = 0; w < 4; ++w) {
-        row[w] = e[w][j];
-        rhs += row[w] * m.zbar[w];
-      }
-      addSubproblemRow(sp, 2 * k, row, rhs, rowScale);
-    }
+    for (int w = 0; w < 4; ++w) e[w] = sign * d[w] - dRoom * s.ds[w];
+    screenJointSide(curve.dof(), excess, e, mid, half, m.zbar,
+                    [&](Eigen::Index j, const std::array<value_type, 4>& row, value_type dot) {
+                      const value_type rowScale = scale * limit[j];
+                      const value_type slack =
+                          sp.relaxOthers ? std::max({0.0, sp.params.interiorKeep * excess[j],
+                                                     (sp.params.relax - 1) * rowScale})
+                                         : 0.0;
+                      addSubproblemRow(sp, 2 * k, row, slack - excess[j] + dot, rowScale);
+                    });
   }
 }
 
@@ -146,23 +157,13 @@ void Toppra3Core::addTorqueRateRows(Subproblem& sp, Eigen::Index k, const Sample
     const Joints limit = sign > 0 ? curve.rateUpper(k) : Joints(-curve.rateLower(k));
     const Joints excess = sign * H - (T * tight * scale) * limit;
     std::array<Joints, 4> e;
-    Joints largest = excess;
-    for (int w = 0; w < 4; ++w) {
+    for (int w = 0; w < 4; ++w)
       e[w] =
           sign * d[w] - (tight * (scale * m.g[w] + (s.interior ? T * slope * s.ds[w] : 0))) * limit;
-      largest += e[w] * mid[w] + e[w].abs() * half[w];
-    }
-    if (!(largest > 0).any()) continue;
-    for (Eigen::Index j = 0; j < curve.dof(); ++j) {
-      if (!(largest[j] > 0)) continue;
-      value_type rhs = -excess[j];
-      std::array<value_type, 4> row;
-      for (int w = 0; w < 4; ++w) {
-        row[w] = e[w][j];
-        rhs += row[w] * m.zbar[w];
-      }
-      addSubproblemRow(sp, 2 * k, row, rhs, T * scale * limit[j]);
-    }
+    screenJointSide(curve.dof(), excess, e, mid, half, m.zbar,
+                    [&](Eigen::Index j, const std::array<value_type, 4>& row, value_type dot) {
+                      addSubproblemRow(sp, 2 * k, row, dot - excess[j], T * scale * limit[j]);
+                    });
   }
 }
 

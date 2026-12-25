@@ -233,7 +233,12 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
         Eigen::Matrix3d frame = Eigen::Matrix3d::Zero();
         frame.row(0) = e1;
         const V3 e2 = p.d2 - p.d2.dot(e1) * e1;
-        if (e2.norm() > 1e-9 * n2) frame.row(1) = e2.normalized();
+        if (e2.norm() > 1e-9 * n2) {
+          frame.row(1) = e2.normalized();
+        } else if (s.interior) {
+          const V3 e3 = p.d3 - p.d3.dot(e1) * e1;
+          if (e3.norm() > 1e-9 * p.d3.norm()) frame.row(1) = e3.normalized();
+        }
         emitNorm(*curve, ToolCurve::kAcceleration, W, M, frame, ToolCurve::unitPolygon2D(), false);
       }
       if (curve->accelerationBox())

@@ -911,3 +911,84 @@ TEST(ToolCurve, SeparatesLinearNormAndAngularBoxWithEmptyAxes) {
   EXPECT_NEAR(fast.trajectory->duration(), direct.trajectory->duration(),
               0.015 * direct.trajectory->duration());
 }
+
+TEST(ToolCurve, Invalid4DNormDoesNotPoisonValid3DCurve) {
+  auto v3 = [](double x, double y, double z) { return Vector((Vector(3) << x, y, z).finished()); };
+  const auto path = PiecewisePolyPath::cubicSpline(
+      {v3(0, 0, 0), v3(0.4, 0.2, 0.1), v3(0.8, -0.1, 0.5), v3(1.2, 0.3, 0.4)},
+      Vector::LinSpaced(4, 0, 1));
+  auto vel4d = [](const Vector&, const Vector& dq) {
+    Vector out(4);
+    out << dq[0], dq[1], dq[2], dq[0] + dq[1];
+    return out;
+  };
+  auto acc3d = [](const Vector&, const Vector&, const Vector& ddq) { return ddq; };
+  const LinearConstraintPtrs cs{
+      std::make_shared<constraint::ToolVelocityNorm>(vel4d, 2.0),
+      std::make_shared<constraint::ToolAccelerationNorm>(acc3d, 5.0),
+  };
+  const auto curves = ToolCurves::create(cs, *path);
+  ASSERT_TRUE(curves);
+  curves->setGrid(uniformGrid(*path, 20));
+  EXPECT_EQ(curves->find(0), nullptr);
+  ASSERT_NE(curves->find(1), nullptr);
+  EXPECT_EQ(curves->ready().size(), 1u);
+}
+
+TEST(ToolCurve, SeparatesEmptyAxesMapsMatchingAtOnePoint) {
+  auto v3 = [](double x, double y, double z) { return Vector((Vector(3) << x, y, z).finished()); };
+  const auto path = PiecewisePolyPath::cubicSpline(
+      {v3(0, 0, 0), v3(0.3, 0.5, 0.2), v3(0.8, 0.1, 0.7), v3(1.1, 0.6, 0.3)},
+      Vector::LinSpaced(4, 0, 1));
+  const Vector qMid = path->evalSingle(0.5, 0);
+  auto velA = [](const Vector&, const Vector& dq) { return dq; };
+  auto accB = [qMid](const Vector& q, const Vector& dq, const Vector& ddq) {
+    const Vector d = q - qMid;
+    return Vector(ddq.array() + d.array() * ddq.array() + dq.array() * dq.array());
+  };
+  const LinearConstraintPtrs cs{
+      std::make_shared<constraint::ToolVelocityNorm>(velA, 1.5),
+      std::make_shared<constraint::ToolAcceleration>(accB, Vector::Constant(3, 5.0)),
+  };
+  const auto curves = ToolCurves::create(cs, *path);
+  ASSERT_TRUE(curves);
+  curves->setGrid(uniformGrid(*path, 20));
+  ASSERT_EQ(curves->ready().size(), 2u);
+  EXPECT_NE(curves->find(0), nullptr);
+  EXPECT_NE(curves->find(1), nullptr);
+  EXPECT_NE(curves->find(0), curves->find(1));
+}
+
+TEST(ToolCurve, SeparatesEmptyAxesMapsWhenSampleFractionsStationary) {
+  auto v3 = [](double x, double y, double z) { return Vector((Vector(3) << x, y, z).finished()); };
+  const std::vector<value_type> breaks = {0.0, 0.25, 0.5, 0.75, 1.0};
+  const Vectors wps = {v3(0, 0, 0), v3(0.4, 0.1, 0.2), v3(0.1, 0.5, 0.3), v3(0.6, 0.2, 0.7),
+                       v3(1.0, 0.8, 0.4)};
+  Matrices coefs;
+  for (int i = 0; i < 4; ++i) {
+    const double h = 0.25;
+    const Vector dp = wps[i + 1] - wps[i];
+    Matrix C(4, 3);
+    C.row(0) = (-2.0 / (h * h * h)) * dp.transpose();
+    C.row(1) = (3.0 / (h * h)) * dp.transpose();
+    C.row(2).setZero();
+    C.row(3) = wps[i].transpose();
+    coefs.push_back(C);
+  }
+  const auto path = std::make_shared<PiecewisePolyPath>(coefs, breaks);
+  auto velA = [](const Vector&, const Vector& dq) { return dq; };
+  auto accB = [](const Vector&, const Vector&, const Vector& ddq) {
+    return Vector((Vector(3) << ddq[1], -ddq[0], 2.0 * ddq[2]).finished());
+  };
+  const LinearConstraintPtrs cs{
+      std::make_shared<constraint::ToolVelocityNorm>(velA, 1.5),
+      std::make_shared<constraint::ToolAcceleration>(accB, Vector::Constant(3, 5.0)),
+  };
+  const auto curves = ToolCurves::create(cs, *path);
+  ASSERT_TRUE(curves);
+  curves->setGrid(uniformGrid(*path, 20));
+  ASSERT_EQ(curves->ready().size(), 2u);
+  EXPECT_NE(curves->find(0), nullptr);
+  EXPECT_NE(curves->find(1), nullptr);
+  EXPECT_NE(curves->find(0), curves->find(1));
+}

@@ -90,21 +90,31 @@ bool ToolCurve::add(const LinearConstraint& c, std::size_t id, const Probe& prob
       const auto& box = static_cast<const constraint::ComponentwiseConstraint&>(c);
       if (box.count() < 1 || box.count() > 3) return false;
     }
-    // Constraints with explicit axes (e.g. kLinear / kAngular) group by axes and verify
-    // consistency in setGrid(). Constraints with empty axes can represent distinct frames
-    // (e.g. linear vs angular 3D callbacks), so disambiguate them via their Jacobian probe.
+    // Explicit axes (e.g. kLinear / kAngular) group by axes and verify consistency in setGrid().
+    // Empty axes can represent distinct frames (e.g. linear vs angular 3D callbacks), so
+    // disambiguate them via Jacobian probes at up to 3 moving points and reject invalid callbacks
+    // immediately so they never poison a valid curve.
     bool gotProbe = false;
     Eigen::Index pSize = 0;
-    V3 pVel = V3::Zero();
-    if (x.axes().empty() && probe.moving) {
-      try {
-        gotProbe = readVec(probeFn(), pSize, pVel);
-      } catch (...) {
-        gotProbe = false;
+    V3 pVel[Probe::kMax] = {V3::Zero(), V3::Zero(), V3::Zero()};
+    if (x.axes().empty()) {
+      if (probe.count == 0) {
+        if (m_hasAxes) return false;
+      } else {
+        gotProbe = true;
+        for (int i = 0; i < probe.count && gotProbe; ++i) {
+          try {
+            gotProbe = readVec(probeFn(i), pSize, pVel[i]);
+          } catch (...) {
+            gotProbe = false;
+          }
+        }
+        if (m_hasAxes) {
+          if (!m_hasProbe || !gotProbe || pSize != m_probeSize) return false;
+          for (int i = 0; i < probe.count; ++i)
+            if (!sameVec(pVel[i], m_probeVel[i])) return false;
+        }
       }
-      if (m_hasAxes && m_hasProbe &&
-          (!gotProbe || pSize != m_probeSize || !sameVec(pVel, m_probeVel)))
-        return false;
     }
     if (isBox) {
       m_box[q] = static_cast<const constraint::ComponentwiseConstraint*>(&c);
@@ -119,7 +129,7 @@ bool ToolCurve::add(const LinearConstraint& c, std::size_t id, const Probe& prob
       if (gotProbe) {
         m_hasProbe = true;
         m_probeSize = pSize;
-        m_probeVel = pVel;
+        for (int i = 0; i < probe.count; ++i) m_probeVel[i] = pVel[i];
       }
     }
     return true;
@@ -127,31 +137,32 @@ bool ToolCurve::add(const LinearConstraint& c, std::size_t id, const Probe& prob
   // Exact types: a derived constraint may override anything.
   if (typeid(c) == typeid(constraint::ToolVelocityNorm)) {
     const auto& x = static_cast<const constraint::ToolVelocityNorm&>(c);
-    return take(kVelocity, false, x, [&] { return x.toolVelocity(probe.q, probe.dq); });
+    return take(kVelocity, false, x,
+                [&](int i) { return x.toolVelocity(probe.q[i], probe.dq[i]); });
   }
   if (typeid(c) == typeid(constraint::ToolAccelerationNorm)) {
     const auto& x = static_cast<const constraint::ToolAccelerationNorm&>(c);
     return take(kAcceleration, false, x,
-                [&] { return x.toolAcceleration(probe.q, probe.zero, probe.dq); });
+                [&](int i) { return x.toolAcceleration(probe.q[i], probe.zero, probe.dq[i]); });
   }
   if (typeid(c) == typeid(constraint::ToolJerkNorm)) {
     const auto& x = static_cast<const constraint::ToolJerkNorm&>(c);
     return take(kJerk, false, x,
-                [&] { return x.toolJerk(probe.q, probe.zero, probe.zero, probe.dq); });
+                [&](int i) { return x.toolJerk(probe.q[i], probe.zero, probe.zero, probe.dq[i]); });
   }
   if (typeid(c) == typeid(constraint::ToolVelocity)) {
     const auto& x = static_cast<const constraint::ToolVelocity&>(c);
-    return take(kVelocity, true, x, [&] { return x.toolVelocity(probe.q, probe.dq); });
+    return take(kVelocity, true, x, [&](int i) { return x.toolVelocity(probe.q[i], probe.dq[i]); });
   }
   if (typeid(c) == typeid(constraint::ToolAcceleration)) {
     const auto& x = static_cast<const constraint::ToolAcceleration&>(c);
     return take(kAcceleration, true, x,
-                [&] { return x.toolAcceleration(probe.q, probe.zero, probe.dq); });
+                [&](int i) { return x.toolAcceleration(probe.q[i], probe.zero, probe.dq[i]); });
   }
   if (typeid(c) == typeid(constraint::ToolJerk)) {
     const auto& x = static_cast<const constraint::ToolJerk&>(c);
     return take(kJerk, true, x,
-                [&] { return x.toolJerk(probe.q, probe.zero, probe.zero, probe.dq); });
+                [&](int i) { return x.toolJerk(probe.q[i], probe.zero, probe.zero, probe.dq[i]); });
   }
   return false;
 }
@@ -418,8 +429,7 @@ bool ToolCurve::restsWithoutMotion(const PiecewisePolyPath& path) {
     V3 u, v;
     return read(a, u) && read(b, v) && sameVec(u, v);
   };
-  for (const value_type frac : {0.25, 0.5, 0.75}) {
-    const value_type s = I[0] + frac * (I[1] - I[0]);
+  auto checkPairAt = [&](value_type s) {
     const Vector qs = path.evalSingle(s, 0), dqs = path.evalSingle(s, 1);
     if (dqs.squaredNorm() > dq.squaredNorm()) {
       q = qs;
@@ -440,6 +450,14 @@ bool ToolCurve::restsWithoutMotion(const PiecewisePolyPath& path) {
                        jerkBox()->toolJerk(qs, dqs, ddqs, dddqs)))
         return false;
     }
+    return true;
+  };
+  for (const value_type frac : {0.17, 0.5, 0.83})
+    if (!checkPairAt(I[0] + frac * (I[1] - I[0]))) return false;
+  if (dq.isZero(0)) {
+    const auto& breaks = path.breakpoints();
+    for (std::size_t i = 0; i + 1 < breaks.size() && dq.isZero(0); ++i)
+      if (!checkPairAt(0.5 * (breaks[i] + breaks[i + 1]))) return false;
   }
   if (!hasAcceleration() || dq.isZero(0)) return true;
   V3 va, v;
@@ -476,17 +494,20 @@ std::unique_ptr<ToolCurves> ToolCurves::create(const LinearConstraintPtrs& const
   const Bound I = pp->pathInterval();
   ToolCurve::Probe probe;
   probe.zero.setZero(path.dof());
-  probe.q = pp->evalSingle(I[0], 0);
-  probe.dq = pp->evalSingle(I[0], 1);
-  for (const value_type frac : {0.25, 0.5, 0.75}) {
-    const value_type s = I[0] + frac * (I[1] - I[0]);
+  auto tryProbe = [&](value_type s) {
+    if (probe.count >= ToolCurve::Probe::kMax) return;
     const Vector dqs = pp->evalSingle(s, 1);
-    if (dqs.squaredNorm() > probe.dq.squaredNorm()) {
-      probe.q = pp->evalSingle(s, 0);
-      probe.dq = dqs;
-    }
+    if (dqs.isZero(0)) return;
+    probe.q[probe.count] = pp->evalSingle(s, 0);
+    probe.dq[probe.count] = dqs;
+    ++probe.count;
+  };
+  for (const value_type frac : {0.17, 0.5, 0.83}) tryProbe(I[0] + frac * (I[1] - I[0]));
+  if (probe.count < ToolCurve::Probe::kMax) {
+    const auto& breaks = pp->breakpoints();
+    for (std::size_t i = 0; i + 1 < breaks.size() && probe.count < ToolCurve::Probe::kMax; ++i)
+      tryProbe(0.5 * (breaks[i] + breaks[i + 1]));
   }
-  probe.moving = !probe.dq.isZero(0);
 
   std::vector<ToolCurve> curves;
   for (std::size_t c = 0; c < constraints.size(); ++c) {

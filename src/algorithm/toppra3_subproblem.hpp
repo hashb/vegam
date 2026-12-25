@@ -4,8 +4,11 @@
 
 #include <Eigen/Core>
 #include <array>
+#include <cmath>
 
+#include "algorithm/hard_constraint_rows.hpp"
 #include "algorithm/toppra3_types.hpp"
+#include "tolerances.hpp"
 
 namespace vegam {
 namespace algorithm {
@@ -24,6 +27,43 @@ struct Toppra3Core::Subproblem {
   std::array<value_type, 4> fastScale{}, fastMid{}, fastHalf{};
 
   value_type value(Eigen::Index g) const { return (g % 2 == 0) ? xbar[g / 2] : abar[g / 2]; }
+
+  // Inline fast path for non-elastic intervals whose 4 variables are consecutive LP columns.
+  bool tryAddFastRow(const std::array<value_type, 4>& c, value_type rhs, bool localResolve) {
+    if (!fastActive) return false;
+    const value_type midDot =
+        c[0] * fastMid[0] + c[1] * fastMid[1] + c[2] * fastMid[2] + c[3] * fastMid[3];
+    const value_type halfDot = std::abs(c[0]) * fastHalf[0] + std::abs(c[1]) * fastHalf[1] +
+                               std::abs(c[2]) * fastHalf[2] + std::abs(c[3]) * fastHalf[3];
+    if (midDot + halfDot <= rhs) return true;
+    const value_type s0 = c[0] * fastScale[0], s1 = c[1] * fastScale[1], s2 = c[2] * fastScale[2],
+                     s3 = c[3] * fastScale[3];
+    value_type maxabs = std::abs(s0), dom = s0;
+    int axis = 0;
+    if (const value_type a1 = std::abs(s1); a1 > maxabs) {
+      maxabs = a1;
+      dom = s1;
+      axis = 1;
+    }
+    if (const value_type a2 = std::abs(s2); a2 > maxabs) {
+      maxabs = a2;
+      dom = s2;
+      axis = 2;
+    }
+    if (const value_type a3 = std::abs(s3); a3 > maxabs) {
+      maxabs = a3;
+      dom = s3;
+      axis = 3;
+    }
+    if (maxabs == 0) {
+      if (!localResolve && rhs < -detail::kFeasibilitySlack * std::abs(rhs)) infeasible = true;
+      return true;
+    }
+    const value_type invMax = 1.0 / maxabs;
+    hardRows->addNormalized(fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
+                            rhs * invMax, (rhs - midDot) * invMax, 2 * axis + (dom < 0));
+    return true;
+  }
 
   // Center and half-width of dz = z - zbar over the interval trust box.
   void trustBox(const std::vector<Eigen::Index>& colOf, const Vector& lb, const Vector& ub,
