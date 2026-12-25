@@ -319,32 +319,49 @@ std::vector<Eigen::Index> Toppra3Core::liftedVelocityStops() const {
   return stops;
 }
 
-Vector Toppra3Core::refineForwardGrid() const {
+Vector Toppra3Core::refineForwardGrid(bool& countRefinement) const {
+  countRefinement = false;
   if (!hasThirdOrderConstraints()) return {};
-  const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get());
-  if (!pp) return {};
-  const auto& knots = pp->breakpoints();
-  const auto n = static_cast<Eigen::Index>(knots.size());
-  if (n <= m_baseGrid.size() || n > m_activeGrid.size()) return {};
   const auto stops = findVelocityDips(ToppraCore::velocityDipThreshold());
-  if (stops.empty() || !std::includes(knots.begin(), knots.end(), m_baseGrid.data(),
-                                      m_baseGrid.data() + m_baseGrid.size()))
-    return {};
-  const Eigen::Map<const Vector> grid(knots.data(), n);
-  const Eigen::Index offset = endpointRefinement();
-  if (m_activeGrid.size() != n + 2 * offset ||
-      m_activeGrid.segment(offset + 1, n - 2) != grid.segment(1, n - 2))
-    return {};
-  std::vector<char> marked;
-  const Eigen::Index radius = std::max(1, m_tuning.jerk_window);
-  for (Eigen::Index k : stops) {
-    const Eigen::Index i = k - offset;
-    if (i <= 0 || i >= n - 1 || m_data.controllable_sets(k, 1) <= 0) continue;
-    if (marked.empty()) marked.assign(n - 1, 0);
-    std::fill(marked.begin() + std::max<Eigen::Index>(0, i - radius),
-              marked.begin() + std::min(n - 1, i + radius), 1);
+  if (stops.empty()) return {};
+  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get())) {
+    const auto& knots = pp->breakpoints();
+    const auto n = static_cast<Eigen::Index>(knots.size());
+    const Eigen::Index offset = endpointRefinement();
+    if (n > m_baseGrid.size() && m_activeGrid.size() == n + 2 * offset &&
+        std::includes(knots.begin(), knots.end(), m_baseGrid.data(),
+                      m_baseGrid.data() + m_baseGrid.size())) {
+      const Eigen::Map<const Vector> grid(knots.data(), n);
+      if (m_activeGrid.segment(offset + 1, n - 2) == grid.segment(1, n - 2)) {
+        std::vector<char> marked;
+        const Eigen::Index radius = std::max(1, m_tuning.jerk_window);
+        for (Eigen::Index k : stops) {
+          const Eigen::Index i = k - offset;
+          if (i <= 0 || i >= n - 1 || m_data.controllable_sets(k, 1) <= 0) continue;
+          if (marked.empty()) marked.assign(n - 1, 0);
+          std::fill(marked.begin() + std::max<Eigen::Index>(0, i - radius),
+                    marked.begin() + std::min(n - 1, i + radius), 1);
+        }
+        if (marked.empty()) return {};
+        Eigen::Index bisected = 0;
+        Vector refined = bisectGrid(grid, std::move(marked), &bisected);
+        if (bisected == 0) return {};
+        countRefinement = true;
+        return refined;
+      }
+    }
   }
-  return marked.empty() ? Vector{} : bisectGrid(grid, std::move(marked));
+  std::vector<char> marked;
+  for (Eigen::Index k : stops) {
+    // Finer gridpoints do not help where the limits themselves require a stop.
+    if (m_data.controllable_sets(k, 1) <= 0) continue;
+    if (marked.empty()) marked.assign(m_N, 0);
+    marked[k - 1] = marked[k] = 1;
+  }
+  if (marked.empty()) return {};
+  Eigen::Index bisected = 0;
+  Vector refined = adaptBaseGrid(marked, false, &bisected);
+  return bisected > 0 ? refined : Vector{};
 }
 
 Vector Toppra3Core::refineGridpoints(const Vector& input) const {
