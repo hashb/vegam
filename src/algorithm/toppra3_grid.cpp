@@ -331,7 +331,7 @@ Vector Toppra3Core::refineForwardGrid() const {
                                       m_baseGrid.data() + m_baseGrid.size()))
     return {};
   const Eigen::Map<const Vector> grid(knots.data(), n);
-  const Eigen::Index offset = m_endpointRefinement;
+  const Eigen::Index offset = endpointRefinement();
   if (m_activeGrid.size() != n + 2 * offset ||
       m_activeGrid.segment(offset + 1, n - 2) != grid.segment(1, n - 2))
     return {};
@@ -407,16 +407,17 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
     g = Eigen::Map<const Vector>(merged.data(), merged.size());
   }
   const Eigen::Index n = g.size();
-  if (m_endpointRefinement > 0 && n >= 2) {
+  const int epLevels = endpointRefinement();
+  if (epLevels > 0 && n >= 2) {
     const value_type d0 = g[1] - g[0], d1 = g[n - 1] - g[n - 2];
     std::vector<value_type> out{g[0]};
-    out.reserve(n + 2 * m_endpointRefinement);
+    out.reserve(n + 2 * epLevels);
     auto appendInterior = [&](value_type pt) {
       if (pt > out.back() && pt < g[n - 1]) out.push_back(pt);
     };
-    for (int l = m_endpointRefinement; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
+    for (int l = epLevels; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
     for (Eigen::Index i = 1; i + 1 < n; ++i) appendInterior(g[i]);
-    for (int l = 1; l <= m_endpointRefinement; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
+    for (int l = 1; l <= epLevels; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
     out.push_back(g[n - 1]);
     g = Eigen::Map<const Vector>(out.data(), out.size());
   }

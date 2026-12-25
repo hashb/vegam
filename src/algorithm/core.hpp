@@ -179,6 +179,7 @@ class AlgorithmCore {
   virtual bool interpolatesConstraints() const {
     return limitsEnforced() && m_enforcement.tolerance >= 5e-4;
   }
+  virtual bool recheckCurveGrid() { return false; }
   void prepareCurves();
   struct ConstraintParams;
   ConstraintParams toolCurveParams(std::size_t c, const ToolCurve& curve) const;

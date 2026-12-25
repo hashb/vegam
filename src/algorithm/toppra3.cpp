@@ -56,8 +56,19 @@ Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs cons
       m_lp(std::make_unique<solver::BandedLP>()) {
   if (!m_inputError.empty()) return;
   try {
+    const bool isPoly = dynamic_cast<const PiecewisePolyPath*>(m_path.get()) != nullptr;
+    const bool torqueDofOk = m_path->dof() <= vegam::detail::TorqueCurve::kMaxDof;
     for (std::size_t c = 0; c < m_constraints.size(); ++c) {
       const LinearConstraint& lc = *m_constraints[c];
+      if (isPoly) {
+        using namespace constraint;
+        const std::type_info& ti = typeid(lc);
+        if (ti == typeid(ToolVelocityNorm) || ti == typeid(ToolAccelerationNorm) ||
+            ti == typeid(ToolJerkNorm) || ti == typeid(ToolVelocity) ||
+            ti == typeid(ToolAcceleration) || ti == typeid(ToolJerk) ||
+            (torqueDofOk && (ti == typeid(JointTorque) || ti == typeid(JointTorqueRate))))
+          m_hasCurveConstraints = true;
+      }
       if (lc.order() < 3) continue;
       if (lc.order() > 3)
         throw std::invalid_argument("TOPPRA3 only supports second- and third-order constraints.");
@@ -227,7 +238,9 @@ void Toppra3Core::buildSamplePoints() {
   m_interiorInterval.clear();
   std::vector<value_type> thetas;
   Eigen::Index nInterior = 0;
-  const int endpointSamples = fastSolve() ? kFastEndpointJerkSamples : kEndpointJerkSamples;
+  const int endpointSamples = curveSolve()  ? kCurveEndpointJerkSamples
+                              : fastSolve() ? kFastEndpointJerkSamples
+                                            : kEndpointJerkSamples;
   for (Eigen::Index k = 0; k < N; ++k) {
     const Eigen::Index fromEnd = std::min(k, N - 1 - k);
     int n = kJerkSamples;
@@ -735,8 +748,10 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       1 + (st.initThirdOrderViolation >= 0 ? st.initThirdOrderViolation
                                            : modelViolation(st.xbest, st.abest, false));
   value_type hull = velocityHullViolation(st.xbest, st.abest);
-  const bool fast = fastSolve();
-  value_type kappa = fast ? kFastContinuationFactor : kContinuationFactor;
+  const bool fast = fastSolve(), curves = curveSolve();
+  value_type kappa = curves ? kCurveContinuationFactor
+                     : fast ? kFastContinuationFactor
+                            : kContinuationFactor;
   while (lambda > 1 + tolV && st.it < m_options.max_iterations) {
     ++st.it;
     const value_type target = std::max(1.0, lambda / kappa);
@@ -746,7 +761,8 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
                                   : st.rho;
     const value_type rho1 = std::max(radius, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
     const value_type lpTol = (fast && st.rho >= kTrustRegion)
-                                 ? (target > 1.1 ? 1e-1 : (target > 1.0 ? 5e-2 : 5e-3))
+                                 ? (curves ? (target > 1.1 ? 1e-1 : (target > 1.0 ? 5e-2 : 5e-3))
+                                           : (target > 1.0 ? 1e-2 : 1e-3))
                                  : (target > 1.0 ? 1e-5 : 1e-6);
     SubproblemParams params{rho1, target, 1.0, 1.0, false, lpTol};
     bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
@@ -772,7 +788,8 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       const value_type C = objective(st.xnew, st.anew);
       const bool stalled = target == 1 && lambda <= 1 + 10 * tolV && st.Cbest < infty &&
                            std::abs(st.Cbest - C) < tolT * st.Cbest;
-      if (fast && target == 1 && R <= 1 + tolV) setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
+      if (curves && target == 1 && R <= 1 + tolV)
+        setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;
@@ -869,13 +886,13 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
       st.xfeas = st.xnew;
       st.afeas = st.anew;
     }
-    const bool better =
-        first || (fast && V <= tolV && st.Vbest > tolV) || merit(C, V) < merit(st.Cbest, st.Vbest);
+    const bool better = first || (curveSolve() && V <= tolV && st.Vbest > tolV) ||
+                        merit(C, V) < merit(st.Cbest, st.Vbest);
     st.converged = (!first && V <= tolV && std::abs(st.Cbest - C) < tolT * st.Cbest) ||
                    ((m_solveIndex > 0 || m_options.stop_at_first_valid) && V <= tolV);
     if (better) {
       prevC = st.Cbest;
-      if (fast) setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
+      if (curveSolve()) setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;

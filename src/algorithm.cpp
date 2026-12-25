@@ -567,6 +567,8 @@ void detail::AlgorithmCore::initialize() {
     return;
   }
   preparePathAndGrid();
+  prepareCurves();
+  if (recheckCurveGrid()) preparePathAndGrid();
   m_samples->pathChanged();
   m_stationary = pathIsStationary();
   ensureDataSized();
