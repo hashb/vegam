@@ -123,8 +123,8 @@ class TorqueCurve {
   void dropTorque();
   void dropRate();
   bool rebuild(const Vector& grid);
-  bool addPieces(value_type origin, value_type s0, value_type s1, const Node& n0, const Node& n1,
-                 value_type maxX, int splits, const Node* middle = nullptr);
+  bool addPieces(value_type s0, value_type s1, const Node& n0, const Node& n1, value_type maxX,
+                 int splits, const Node* middle = nullptr);
   bool matches(const Coefficients* terms, value_type start, value_type u, value_type sdd,
                value_type x, value_type xScale = 1);
   bool matchesRate(const Coefficients* terms, value_type start, value_type u, value_type h,
@@ -156,9 +156,10 @@ class TorqueCurve {
   bool m_ready = false, m_rejected = false;
   Vector m_grid;
   std::vector<Node> m_nodes;              // at the gridpoints
-  std::vector<value_type> m_offsets;      // of each piece from the start of its interval, in order
+  std::vector<char> m_nodeExact;          // 1 if m_nodes[i] came from evaluateNode()
+  std::vector<value_type> m_pieceStarts;  // path position where each piece starts, in order
   std::vector<Coefficients> m_terms;      // termCount() for each piece
-  std::vector<std::size_t> m_firstPiece;  // of each interval, then the number of pieces
+  std::vector<std::size_t> m_firstPiece;  // first piece covering each interval
   Vector m_q, m_dq, m_ddq, m_dddq, m_side, m_zero, m_qd, m_qdd, m_qddd;  // scratch
   Vector m_tau, m_tauDot, m_limitLower, m_limitUpper;                    // scratch
 };

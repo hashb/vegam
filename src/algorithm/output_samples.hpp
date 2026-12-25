@@ -10,6 +10,7 @@
 namespace vegam {
 namespace detail {
 
+class ToolCurve;
 class ToolCurves;
 class TorqueCurve;
 
@@ -95,13 +96,15 @@ class OutputSamples {
                      const LinearConstraintPtrs& constraints, std::size_t first, std::size_t count,
                      PeakSearch* peaks, bool checkCoarseRefine, value_type tol);
   void reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof);
-  // Limit ratios of the samples in m_posScratch, starting at sample `first`, from the tool curves.
+  // Tool values of the samples in m_posScratch, starting at sample `first`, from the tool curves.
   void evaluateToolCurves(const Vector& gridpoints, std::size_t first, std::size_t count);
-  // The same for each joint of the torque curve, into the columns of `ratios`.
-  void evaluateTorqueCurve(const Vector& gridpoints, std::size_t first, std::size_t count,
-                           Matrix& ratios) const;
-  void evaluateTorqueRateCurve(const Vector& gridpoints, std::size_t first, std::size_t count,
-                               Matrix& ratios) const;
+  void evaluateToolConstraint(std::size_t c, const ToolCurve& curve, std::size_t count,
+                              Matrix& ratios) const;
+  void evalConstraintRatios(std::size_t c, const LinearConstraint& lc, const Vector& gridpoints,
+                            std::size_t first, std::size_t count, bool useCurves,
+                            const Eigen::Ref<const Matrix>& q, const Eigen::Ref<const Matrix>& qd,
+                            const Eigen::Ref<const Matrix>& qdd,
+                            const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const;
 
   Matrix m_chunkQ, m_chunkQd, m_chunkQdd, m_chunkQddd;
   Eigen::Index m_count = 0;
@@ -124,11 +127,11 @@ class OutputSamples {
   Matrix m_batch;  // limit ratios of one constraint for one chunk
 
   // Tool curves of the current sample() call (null: none usable), the derivatives that the
-  // constraints without a curve need, and the ratios from the curves (constraint, sample).
+  // constraints without a curve need, and per-curve cached tool (v, a, j) values for one chunk.
   const ToolCurves* m_toolCurves = nullptr;
   const TorqueCurve* m_torqueCurve = nullptr;
   unsigned m_chunkMask = LinearConstraint::kNeedAllDerivatives;
-  Matrix m_toolRatios;
+  std::vector<Eigen::Matrix<value_type, 3, Eigen::Dynamic>> m_toolValues[3];
 
   // Two-stage adaptive coarse-to-fine state.
   std::vector<char> m_intervalCoarse;

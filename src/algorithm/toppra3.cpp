@@ -33,10 +33,8 @@ constexpr value_type kUBoundInactive = 1e11;
 constexpr value_type kSampleSpacing = 0.02;
 // Looser SLP tolerance for intermediate enforcement solves (not the final one).
 constexpr value_type kIntermediateTolerance = 3e-4;
-// The same with joint torque limits and no tool curves: the solve after the limit check makes up for
-// most of the difference.
-constexpr value_type kIntermediateTorqueTolerance = 1e-2;
-// Largest violation of the model that such a solve accepts with a torque rate limit.
+constexpr value_type kFastIntermediateTolerance = 4e-3;
+// Largest violation of the model that an intermediate solve accepts with a torque rate limit.
 constexpr value_type kIntermediateRateTolerance = 1e-2;
 constexpr value_type kVelocityDrop = 0.81;  // > 10% drop in path velocity sd
 
@@ -257,9 +255,7 @@ void Toppra3Core::buildSamplePoints() {
   m_interiorInterval.clear();
   std::vector<value_type> thetas;
   Eigen::Index nInterior = 0;
-  const int endpointSamples = curveSolve()  ? kCurveEndpointJerkSamples
-                              : fastSolve() ? kFastEndpointJerkSamples
-                                            : kEndpointJerkSamples;
+  const int endpointSamples = fastSolve() ? kFastEndpointJerkSamples : kEndpointJerkSamples;
   for (Eigen::Index k = 0; k < N; ++k) {
     // The number of samples decays geometrically from the ends of the path.
     const Eigen::Index fromEnd = std::min(k, N - 1 - k);
@@ -353,12 +349,25 @@ void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
       }
     }
     for (const vegam::detail::ToolCurve* curve : toolCurves()) {
-      if (!curve->jerk()) continue;
-      const std::size_t c = curve->constraintId(vegam::detail::ToolCurve::kJerk);
-      const value_type kappa = std::min(limitScale(c, k), limitScale(c, k + 1));
-      const value_type head = kappa * curve->jerk()->limitAt(g[e]) * (1 - kFeasibilityTolerance);
-      const value_type b = 3 * curve->d2(e).norm();
-      if (b > 0 && head > 0) K = std::min(K, head / b);
+      auto tighten = [&](value_type b, value_type head) {
+        if (b > 0 && head > 0) K = std::min(K, head / b);
+      };
+      if (curve->jerk()) {
+        const std::size_t c = curve->constraintId(vegam::detail::ToolCurve::kJerk);
+        const value_type kappa = std::min(limitScale(c, k), limitScale(c, k + 1));
+        tighten(3 * curve->d2(e).norm(),
+                kappa * curve->jerk()->limitAt(g[e]) * (1 - kFeasibilityTolerance));
+      }
+      if (curve->jerkBox()) {
+        const auto& box = *curve->jerkBox();
+        const std::size_t c = curve->boxConstraintId(vegam::detail::ToolCurve::kJerk);
+        const value_type kappa =
+            std::min(limitScale(c, k), limitScale(c, k + 1)) * (1 - kFeasibilityTolerance);
+        Vector lo(box.count()), hi(box.count());
+        box.limitsInto(g[e], lo, hi);
+        for (Eigen::Index j = 0; j < box.count(); ++j)
+          tighten(3 * std::abs(curve->d2(e)[j]), kappa * std::min(hi[j], -lo[j]));
+      }
     }
     if (!std::isfinite(K)) continue;
     const value_type C = 2.25 * std::pow(K, 2.0 / 3.0);
@@ -581,11 +590,24 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
         }
       }
       for (const vegam::detail::ToolCurve* curve : toolCurves()) {
-        if (!curve->jerk()) continue;
-        const std::size_t c = curve->constraintId(vegam::detail::ToolCurve::kJerk);
-        const value_type head = limitScale(c, k) * curve->jerk()->limitAt(m_data.gridpoints[k]) *
-                                (1 - kFeasibilityTolerance);
-        if (head > 0) m_jerkWeight[k] = std::max(m_jerkWeight[k], curve->d1(k).norm() / head);
+        if (curve->jerk()) {
+          const std::size_t c = curve->constraintId(vegam::detail::ToolCurve::kJerk);
+          const value_type head = limitScale(c, k) * curve->jerk()->limitAt(m_data.gridpoints[k]) *
+                                  (1 - kFeasibilityTolerance);
+          if (head > 0) m_jerkWeight[k] = std::max(m_jerkWeight[k], curve->d1(k).norm() / head);
+        }
+        if (curve->jerkBox()) {
+          const auto& box = *curve->jerkBox();
+          const std::size_t c = curve->boxConstraintId(vegam::detail::ToolCurve::kJerk);
+          Vector lo(box.count()), hi(box.count());
+          box.limitsInto(m_data.gridpoints[k], lo, hi);
+          const value_type kappa = limitScale(c, k) * (1 - kFeasibilityTolerance);
+          for (Eigen::Index j = 0; j < box.count(); ++j) {
+            const value_type lim = kappa * std::max(hi[j], -lo[j]);
+            if (lim > 0 && std::isfinite(lim))
+              m_jerkWeight[k] = std::max(m_jerkWeight[k], std::abs(curve->d1(k)[j]) / lim);
+          }
+        }
       }
     }
   } else if (m_accelerationRegularization > 0) {
@@ -750,7 +772,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
   const bool fast = fastSolve();
   const bool curves = curveSolve();
   // Start with the coarse model when the first solve of the grid is far from its limits.
-  bool coarse = curves && m_solveIndex == 0 && lambda > kCurveContinuationFactor;
+  bool coarse = curves && m_solveIndex == 0 && lambda > kCoarseViolation;
   value_type kappa = curves ? kCurveContinuationFactor
                      : fast ? kFastContinuationFactor
                             : kContinuationFactor;
@@ -772,7 +794,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     SubproblemParams params{rho1, target, /*aFloor=*/1.0, /*interiorKeep=*/1.0, /*elastic=*/false,
                             lpTol};
     params.coarse = coarse && lambda > kCoarseViolation;
-    if (params.coarse) params.lpTolerance = kCoarseLpTolerance;
+    if (params.coarse && hasToolJerkCurve()) params.lpTolerance = kCoarseLpTolerance;
     bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
     // On a local re-solve, fall back to full-path solve rather than elastic.
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
@@ -846,20 +868,17 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   auto merit = [&](value_type C, value_type V) { return C * (1 + kMu * std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
   const bool fast = fastSolve(), curves = curveSolve();
-  const bool onlyTorque = curves && toolCurves().empty();
   st.rho = std::min(std::max(st.rho, kTrustRegion), kMaxTrustRegion);
   const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const value_type fallbackCap = fast ? value_type(1e-5) : value_type(1e-7);
   bool first = st.Cbest == infty;
   value_type prevC = st.Cbest;
-  bool firstStep = true;
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
     const bool nearConv =
         !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
-    const value_type looseTol = !curves ? 1e-4 : onlyTorque && firstStep ? 2e-2 : 5e-3;
-    firstStep = false;
+    const value_type looseTol = curves ? 5e-3 : 1e-4;
     const value_type lpTol =
-        (fast && st.rho >= kTrustRegion)
+        (fast && st.rho >= 0.5 * kTrustRegion)
             ? (intermediate ? looseTol : (nearConv ? value_type(1e-8) : value_type(1e-7)))
             : (intermediate ? value_type(1e-6) : (nearConv ? value_type(1e-8) : value_type(1e-7)));
     const SubproblemParams params{st.rho,
@@ -983,15 +1002,12 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   }
 
   const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
-  // The model of the torque rate leaves violations slightly above the usual tolerance, and more
-  // steps of a solve that the output verification follows up do not pay off.
   const bool looseRate = intermediate && curveSolve() && torqueCurve() && torqueCurve()->hasRate();
   const value_type tolV = looseRate ? kIntermediateRateTolerance : kFeasibilityTolerance;
-  const value_type tolT = intermediate
-                              ? std::max(m_options.tolerance, curveSolve() && toolCurves().empty()
-                                                                  ? kIntermediateTorqueTolerance
-                                                                  : kIntermediateTolerance)
-                              : m_options.tolerance;
+  const value_type tolT =
+      intermediate ? std::max(m_options.tolerance,
+                              fastSolve() ? kFastIntermediateTolerance : kIntermediateTolerance)
+                   : m_options.tolerance;
 
   ReturnCode rc = runContinuationPhase(st, tolV, tolT);
   if (rc != ReturnCode::OK) return rc;

@@ -43,17 +43,8 @@ void Toppra3Core::addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleMode
   const Joints moving = f.a * sdd + f.b * (sd * sd), along = df.a * sdd + df.b * (sd * sd);
   std::array<Joints, 4> d;
   std::array<value_type, 4> mid, half;  // center and half width of the trust region around zbar
-  for (int w = 0; w < 4; ++w) {
-    if (sp.fastActive) {
-      mid[w] = sp.fastMid[w] - m.zbar[w];
-      half[w] = sp.fastHalf[w];
-    } else {
-      const Eigen::Index col = m_colOf[2 * k + w];
-      mid[w] = col < 0 ? 0 : 0.5 * (m_lb[col] + m_ub[col]) - m.zbar[w];
-      half[w] = col < 0 ? 0 : 0.5 * (m_ub[col] - m_lb[col]);
-    }
-    d[w] = f.a * s.dsdd[w] + f.b * (2 * sd * s.dsd[w]) + along * s.ds[w];
-  }
+  sp.trustBox(m_colOf, m_lb, m_ub, k, m.zbar, mid, half);
+  for (int w = 0; w < 4; ++w) d[w] = f.a * s.dsdd[w] + f.b * (2 * sd * s.dsd[w]) + along * s.ds[w];
   for (const value_type sign : {1.0, -1.0}) {
     // sign * moving <= room, where only a positive headroom is scaled (see tightenedHeadroom).
     const Joints limit = sign > 0 ? curve.upper(k) : Joints(-curve.lower(k));
@@ -150,15 +141,8 @@ void Toppra3Core::addTorqueRateRows(Subproblem& sp, Eigen::Index k, const Sample
   const Joints along = df.a * s.Nbar + T * (df.p * (sd * sdd) + df.q * (sd2 * sd) + df.r * sd);
   std::array<Joints, 4> d;
   std::array<value_type, 4> mid, half;  // as in addTorqueRows
+  sp.trustBox(m_colOf, m_lb, m_ub, k, m.zbar, mid, half);
   for (int w = 0; w < 4; ++w) {
-    if (sp.fastActive) {
-      mid[w] = sp.fastMid[w] - m.zbar[w];
-      half[w] = sp.fastHalf[w];
-    } else {
-      const Eigen::Index col = m_colOf[2 * k + w];
-      mid[w] = col < 0 ? 0 : 0.5 * (m_lb[col] + m_ub[col]) - m.zbar[w];
-      half[w] = col < 0 ? 0 : 0.5 * (m_ub[col] - m_lb[col]);
-    }
     d[w] = f.a * s.dN[w] + P * m.g[w] + dPdsd * (T * s.dsd[w]) + dPdsdd * (T * s.dsdd[w]);
     if (s.interior) d[w] += along * s.ds[w];
   }

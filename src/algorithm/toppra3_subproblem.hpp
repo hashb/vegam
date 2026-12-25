@@ -19,12 +19,27 @@ struct Toppra3Core::Subproblem {
   detail::HardConstraintRows* hardRows = nullptr;
   bool infeasible = false;
   value_type wj = 0, wa = 0;
-  // Cached fast-path data for the active interval k (when all 4 vars are contiguous free columns).
   Eigen::Index fastStart = -1;
   bool fastActive = false;
   std::array<value_type, 4> fastScale{}, fastMid{}, fastHalf{};
 
   value_type value(Eigen::Index g) const { return (g % 2 == 0) ? xbar[g / 2] : abar[g / 2]; }
+
+  // Center and half-width of dz = z - zbar over the interval trust box.
+  void trustBox(const std::vector<Eigen::Index>& colOf, const Vector& lb, const Vector& ub,
+                Eigen::Index k, const std::array<value_type, 4>& zbar,
+                std::array<value_type, 4>& mid, std::array<value_type, 4>& half) const {
+    for (int w = 0; w < 4; ++w) {
+      if (fastActive) {
+        mid[w] = fastMid[w] - zbar[w];
+        half[w] = fastHalf[w];
+      } else {
+        const Eigen::Index col = colOf[2 * k + w];
+        mid[w] = col < 0 ? 0 : 0.5 * (lb[col] + ub[col]) - zbar[w];
+        half[w] = col < 0 ? 0 : 0.5 * (ub[col] - lb[col]);
+      }
+    }
+  }
 };
 
 struct Toppra3Core::IntervalModel {

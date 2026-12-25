@@ -324,27 +324,25 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
       const value_type dL = sp - sL, dR = sR - sp;
       const value_type kL = k0 + ((sL - g[k]) / D) * (k1 - k0);
       const value_type kR = k0 + ((sR - g[k]) / D) * (k1 - k0);
-      const bool hasLeftPos = dL > 0, hasRightPos = dR > 0;
-      for (Eigen::Index j = 0; j < dof; ++j) {
-        const value_type dqj = dqP[j], ddqj = ddqP[j];
-        const value_type aP = dqj * sdd + ddqj * sd2;
-        const value_type aL = dqL[j] * sdd + ddqL[j] * sd2;
-        const value_type aR = dqR[j] * sdd + ddqR[j] * sd2;
-        const value_type dsd2 = 2 * ddqj * sd;
-        for (int side = 0; side < 2; ++side) {
-          const Eigen::Index r = side == 0 ? j : j + dof;
-          const value_type Gv = GP[r];
-          if (std::isinf(Gv) && Gv > 0) continue;
-          const value_type sgn = side == 0 ? 1.0 : -1.0;
-          const value_type hP = sgn * aP - tightenedRhs(kP, Gv, 0.0);
-          const bool hasL = hasLeftPos && !(std::isinf(GL[r]) && GL[r] > 0);
-          const bool hasR = hasRightPos && !(std::isinf(GR[r]) && GR[r] > 0);
-          const value_type hL = hasL ? (sgn * aL - tightenedRhs(kL, GL[r], 0.0)) : 0.0;
-          const value_type hR = hasR ? (sgn * aR - tightenedRhs(kR, GR[r], 0.0)) : 0.0;
-          const value_type dhds = deriv3(hasL, dL, hL, hP, hasR, dR, hR);
-          f(hP, sgn * dqj, sgn * dsd2, dhds, std::abs(kP * Gv));
-        }
-      }
+      emitFiniteDiffRows(
+          2 * dof, kP, GP, GL, GR, dL > 0, dL, kL, dR > 0, dR, kR,
+          [&](Eigen::Index r, value_type& Fa, value_type& Fb, value_type& fcP) {
+            const Eigen::Index j = r < dof ? r : r - dof;
+            const value_type sgn = r < dof ? 1.0 : -1.0;
+            Fa = sgn * dqP[j];
+            Fb = sgn * ddqP[j];
+            fcP = 0;
+          },
+          [&](Eigen::Index r, value_type sK, value_type gL) {
+            const Eigen::Index j = r < dof ? r : r - dof;
+            const value_type sgn = r < dof ? 1.0 : -1.0;
+            return sgn * (dqL[j] * sdd + ddqL[j] * sd2) - tightenedRhs(sK, gL, 0.0);
+          },
+          [&](Eigen::Index r, value_type sK, value_type gR) {
+            const Eigen::Index j = r < dof ? r : r - dof;
+            const value_type sgn = r < dof ? 1.0 : -1.0;
+            return sgn * (dqR[j] * sdd + ddqR[j] * sd2) - tightenedRhs(sK, gR, 0.0);
+          });
       continue;
     }
 
@@ -808,24 +806,15 @@ void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
     const value_type halfDot = std::abs(c[0]) * sp.fastHalf[0] + std::abs(c[1]) * sp.fastHalf[1] +
                                std::abs(c[2]) * sp.fastHalf[2] + std::abs(c[3]) * sp.fastHalf[3];
     if (midDot + halfDot <= rhs) return;
-    const value_type s0 = c[0] * sp.fastScale[0], s1 = c[1] * sp.fastScale[1],
-                     s2 = c[2] * sp.fastScale[2], s3 = c[3] * sp.fastScale[3];
-    value_type maxabs = std::abs(s0), dom = s0;
+    std::array<value_type, 4> s;
+    value_type maxabs = 0;
     int axis = 0;
-    if (const value_type a1 = std::abs(s1); a1 > maxabs) {
-      maxabs = a1;
-      dom = s1;
-      axis = 1;
-    }
-    if (const value_type a2 = std::abs(s2); a2 > maxabs) {
-      maxabs = a2;
-      dom = s2;
-      axis = 2;
-    }
-    if (const value_type a3 = std::abs(s3); a3 > maxabs) {
-      maxabs = a3;
-      dom = s3;
-      axis = 3;
+    for (int w = 0; w < 4; ++w) {
+      s[w] = c[w] * sp.fastScale[w];
+      if (const value_type aw = std::abs(s[w]); aw > maxabs) {
+        maxabs = aw;
+        axis = w;
+      }
     }
     if (maxabs == 0) {
       if (!m_localResolve && rhs < -vegam::detail::kFeasibilitySlack * std::abs(rhs))
@@ -833,9 +822,9 @@ void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
       return;
     }
     const value_type invMax = 1.0 / maxabs;
-    const int key = 2 * axis + (dom < 0);
-    sp.hardRows->addNormalized(sp.fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
-                               rhs * invMax, (rhs - midDot) * invMax, key);
+    sp.hardRows->addNormalized(sp.fastStart,
+                               {s[0] * invMax, s[1] * invMax, s[2] * invMax, s[3] * invMax},
+                               rhs * invMax, (rhs - midDot) * invMax, 2 * axis + (s[axis] < 0));
     return;
   }
   std::array<value_type, 4> coef{};
@@ -1091,109 +1080,6 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
   std::array<value_type, 4> dsdSdd{};
   for (int w = 0; w < 4; ++w) dsdSdd[w] = s.dsd[w] * sdd + sd * s.dsdd[w];
   const Eigen::Index dof = m_path->dof();
-  const bool fast = sp.fastActive;
-  auto emitFast = [&](const value_type c0, const value_type c1, const value_type c2,
-                      const value_type c3, value_type rhs, value_type midDot) {
-    const value_type halfDot = std::abs(c0) * sp.fastHalf[0] + std::abs(c1) * sp.fastHalf[1] +
-                               std::abs(c2) * sp.fastHalf[2] + std::abs(c3) * sp.fastHalf[3];
-    if (midDot + halfDot <= rhs) return;
-    const value_type s0 = c0 * sp.fastScale[0], s1 = c1 * sp.fastScale[1],
-                     s2 = c2 * sp.fastScale[2], s3 = c3 * sp.fastScale[3];
-    value_type maxabs = std::abs(s0), dom = s0;
-    int axis = 0;
-    if (const value_type a1 = std::abs(s1); a1 > maxabs) {
-      maxabs = a1;
-      dom = s1;
-      axis = 1;
-    }
-    if (const value_type a2 = std::abs(s2); a2 > maxabs) {
-      maxabs = a2;
-      dom = s2;
-      axis = 2;
-    }
-    if (const value_type a3 = std::abs(s3); a3 > maxabs) {
-      maxabs = a3;
-      dom = s3;
-      axis = 3;
-    }
-    if (maxabs == 0) {
-      if (!m_localResolve && rhs < -vegam::detail::kFeasibilitySlack * std::abs(rhs))
-        sp.infeasible = true;
-      return;
-    }
-    const value_type invMax = 1.0 / maxabs;
-    const int key = 2 * axis + (dom < 0);
-    sp.hardRows->addNormalized(sp.fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
-                               rhs * invMax, (rhs - midDot) * invMax, key);
-  };
-  if (fast && dof <= 8) {
-    alignas(64) value_type C[4][16] = {}, R[16] = {}, MD[16] = {}, HD[16] = {};
-    alignas(64) value_type q1[8] = {}, q2[8] = {}, q3[8] = {}, hi[8] = {}, lo[8] = {};
-    bool active[16] = {};
-    for (Eigen::Index j = 0; j < dof; ++j) {
-      q1[j] = dq[j];
-      q2[j] = ddq[j];
-      q3[j] = dddq[j];
-      const value_type rawHi = m_jhi(k, j), rawLo = m_jlo(k, j);
-      if (std::isfinite(rawHi)) {
-        const value_type scaleHi = rawHi > 0 ? rawHi : std::max<value_type>(std::abs(rawHi), 1.0);
-        hi[j] = rawHi + relaxM1 * scaleHi;
-        active[j] = true;
-      }
-      if (std::isfinite(rawLo)) {
-        const value_type scaleLo = rawLo < 0 ? -rawLo : std::max<value_type>(std::abs(rawLo), 1.0);
-        lo[j] = rawLo - relaxM1 * scaleLo;
-        active[j + 8] = true;
-      }
-    }
-    alignas(64) value_type Pj[8], dJ[8], cst[8], ddm[8] = {};
-    for (int j = 0; j < 8; ++j) {
-      Pj[j] = q3[j] * sd3 + q2[j] * sdsdd3;
-      dJ[j] = s.Nbar * q2[j] + T3 * q3[j] * sd * sdd;
-      cst[j] = q1[j] * s.Nbar + T * Pj[j];
-    }
-    const value_type m0 = sp.fastMid[0], m1 = sp.fastMid[1], m2 = sp.fastMid[2], m3 = sp.fastMid[3];
-    const value_type ms[4] = {m0, m1, m2, m3};
-    for (int w = 0; w < 4; ++w) {
-      const value_type a1 = s.dN[w], a2 = T3sd2 * s.dsd[w], a3 = T3 * dsdSdd[w], a4 = g[w],
-                       a5 = s.ds[w], zb = m.zbar[w], mw = ms[w];
-      for (int j = 0; j < 8; ++j) {
-        const value_type d = q1[j] * a1 + q3[j] * a2 + q2[j] * a3 + Pj[j] * a4 + dJ[j] * a5;
-        cst[j] -= d * zb;
-        ddm[j] += d * mw;
-        C[w][j] = d - hi[j] * a4;
-        C[w][j + 8] = lo[j] * a4 - d;
-      }
-    }
-    const value_type gdm = g[0] * m0 + g[1] * m1 + g[2] * m2 + g[3] * m3;
-    for (int j = 0; j < 8; ++j) {
-      R[j] = hi[j] * m.c0 - cst[j];
-      R[j + 8] = cst[j] - lo[j] * m.c0;
-      MD[j] = ddm[j] - hi[j] * gdm;
-      MD[j + 8] = lo[j] * gdm - ddm[j];
-    }
-    const value_type h0 = sp.fastHalf[0], h1 = sp.fastHalf[1], h2 = sp.fastHalf[2],
-                     h3 = sp.fastHalf[3];
-    int bits[16];
-    int any = 0;
-    for (int r = 0; r < 16; ++r) {
-      HD[r] = MD[r] + std::abs(C[0][r]) * h0 + std::abs(C[1][r]) * h1 + std::abs(C[2][r]) * h2 +
-              std::abs(C[3][r]) * h3;
-      bits[r] = (active[r] && HD[r] > R[r]) ? 1 : 0;
-      any |= bits[r];
-    }
-    if (any) {
-      for (int j = 0; j < static_cast<int>(dof); ++j) {
-        if (bits[j]) emitFast(C[0][j], C[1][j], C[2][j], C[3][j], R[j], MD[j]);
-        if (bits[j + 8])
-          emitFast(C[0][j + 8], C[1][j + 8], C[2][j + 8], C[3][j + 8], R[j + 8], MD[j + 8]);
-      }
-    }
-    return;
-  }
-  const value_type gDotMid = fast ? (g[0] * sp.fastMid[0] + g[1] * sp.fastMid[1] +
-                                     g[2] * sp.fastMid[2] + g[3] * sp.fastMid[3])
-                                  : 0.0;
   for (Eigen::Index j = 0; j < dof; ++j) {
     const value_type dqj = dq[j], ddqj = ddq[j], dddqj = dddq[j];
     const value_type P = dddqj * sd3 + ddqj * sdsdd3;
@@ -1206,32 +1092,21 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
       d[w] = dqj * s.dN[w] + cDdd * s.dsd[w] + cDd * dsdSdd[w] + P * g[w] + dJds * s.ds[w];
       cst -= d[w] * m.zbar[w];
     }
-    const value_type dDotMid = fast ? (d[0] * sp.fastMid[0] + d[1] * sp.fastMid[1] +
-                                       d[2] * sp.fastMid[2] + d[3] * sp.fastMid[3])
-                                    : 0.0;
     const value_type rawHi = m_jhi(k, j), rawLo = m_jlo(k, j);
     if (std::isfinite(rawHi)) {
       const value_type scaleHi = rawHi > 0 ? rawHi : std::max<value_type>(std::abs(rawHi), 1.0);
       const value_type jhi = rawHi + relaxM1 * scaleHi;
-      if (fast)
-        emitFast(d[0] - jhi * g[0], d[1] - jhi * g[1], d[2] - jhi * g[2], d[3] - jhi * g[3],
-                 jhi * m.c0 - cst, dDotMid - jhi * gDotMid);
-      else
-        addSubproblemRow(
-            sp, 2 * k, {d[0] - jhi * g[0], d[1] - jhi * g[1], d[2] - jhi * g[2], d[3] - jhi * g[3]},
-            jhi * m.c0 - cst, std::max(std::abs(jhi), scaleHi) * T);
+      addSubproblemRow(sp, 2 * k,
+                       {d[0] - jhi * g[0], d[1] - jhi * g[1], d[2] - jhi * g[2], d[3] - jhi * g[3]},
+                       jhi * m.c0 - cst, std::max(std::abs(jhi), scaleHi) * T);
     }
     if (std::isfinite(rawLo)) {
       const value_type scaleLo = rawLo < 0 ? -rawLo : std::max<value_type>(std::abs(rawLo), 1.0);
       const value_type jlo = rawLo - relaxM1 * scaleLo;
-      if (fast)
-        emitFast(-d[0] + jlo * g[0], -d[1] + jlo * g[1], -d[2] + jlo * g[2], -d[3] + jlo * g[3],
-                 -jlo * m.c0 + cst, jlo * gDotMid - dDotMid);
-      else
-        addSubproblemRow(
-            sp, 2 * k,
-            {-d[0] + jlo * g[0], -d[1] + jlo * g[1], -d[2] + jlo * g[2], -d[3] + jlo * g[3]},
-            -jlo * m.c0 + cst, std::max(std::abs(jlo), scaleLo) * T);
+      addSubproblemRow(
+          sp, 2 * k,
+          {-d[0] + jlo * g[0], -d[1] + jlo * g[1], -d[2] + jlo * g[2], -d[3] + jlo * g[3]},
+          -jlo * m.c0 + cst, std::max(std::abs(jlo), scaleLo) * T);
     }
   }
 }
@@ -1388,10 +1263,9 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
         sp.fastActive = true;
         sp.fastStart = c0;
         for (int w = 0; w < 4; ++w) {
-          const value_type lb = m_lb[c0 + w], ub = m_ub[c0 + w];
           sp.fastScale[w] = m_scale[c0 + w];
-          sp.fastMid[w] = 0.5 * (lb + ub);
-          sp.fastHalf[w] = 0.5 * (ub - lb);
+          sp.fastMid[w] = 0.5 * (m_lb[c0 + w] + m_ub[c0 + w]);
+          sp.fastHalf[w] = 0.5 * (m_ub[c0 + w] - m_lb[c0 + w]);
         }
       }
     }

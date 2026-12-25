@@ -4,6 +4,7 @@
 #include <cmath>
 #include <typeinfo>
 
+#include "algorithm/curve_grid.hpp"
 #include "algorithm/limit_steps.hpp"
 #include "tolerances.hpp"
 
@@ -26,8 +27,7 @@ constexpr value_type kCheckRateAt = 0.025;
 constexpr int kMaxSplits = 5;          // halvings of a grid interval
 constexpr std::size_t kMaxPieces = 8;  // per gridpoint, on average, for at least kMinNodes
 constexpr std::size_t kMinNodes = 64;
-constexpr value_type kMinPiece = 1e-6;  // between breakpoints, relative to the interval
-constexpr value_type kNoLimit = 1e30;   // stands for an infinite limit
+constexpr value_type kNoLimit = 1e30;  // stands for an infinite limit
 
 }  // namespace
 
@@ -156,76 +156,127 @@ void TorqueCurve::setGrid(const Vector& grid) {
 
 bool TorqueCurve::rebuild(const Vector& grid) {
   const std::size_t n = static_cast<std::size_t>(grid.size()), N = n - 1;
-  const Eigen::Index nOld = m_ready ? m_grid.size() : 0;
+  const bool hadGrid = m_ready;
   std::vector<Node> oldNodes(n);
-  std::vector<value_type> oldOffsets;
+  std::vector<char> oldExact(n, 0);
+  std::vector<value_type> oldStarts;
   std::vector<Coefficients> oldTerms;
-  std::vector<std::size_t> oldFirst(1, 0);
-  oldOffsets.reserve(N);
+  std::vector<std::size_t> oldFirst(N, 0);
+  oldStarts.reserve(N);
   oldTerms.reserve(N * termCount());
-  oldFirst.reserve(n);
   oldNodes.swap(m_nodes);
-  oldOffsets.swap(m_offsets);
+  oldExact.swap(m_nodeExact);
+  oldStarts.swap(m_pieceStarts);
   oldTerms.swap(m_terms);
   oldFirst.swap(m_firstPiece);
-  std::vector<Eigen::Index> old(n, -1);  // index in the previous grid
-  for (Eigen::Index i = 0, o = 0; i < grid.size(); ++i) {
-    const std::size_t node = static_cast<std::size_t>(i);
-    while (o < nOld && m_grid[o] < grid[i]) ++o;
-    if (o < nOld && m_grid[o] == grid[i]) {
-      old[node] = o;
-      m_nodes[node] = oldNodes[static_cast<std::size_t>(o)];
-    } else if (!evaluateNode(grid[i], i > 0 ? grid[i] - grid[i - 1] : 0,
-                             node < N ? grid[i + 1] - grid[i] : 0, m_nodes[node])) {
-      return false;
+  const std::vector<Eigen::Index> old =
+      hadGrid ? matchGridNodes(m_grid, grid) : std::vector<Eigen::Index>(n, -1);
+  std::vector<char> nodeReady(n, 0);
+  for (std::size_t node = 0; node < n; ++node) {
+    if (old[node] >= 0) {
+      const std::size_t o = static_cast<std::size_t>(old[node]);
+      m_nodes[node] = oldNodes[o];
+      m_nodeExact[node] = oldExact[o];
+      nodeReady[node] = 1;
     }
   }
+  auto ensureNode = [&](std::size_t node) {
+    if (m_nodeExact[node]) return true;
+    const Eigen::Index i = static_cast<Eigen::Index>(node);
+    if (!evaluateNode(grid[i], i > 0 ? grid[i] - grid[i - 1] : 0,
+                      node < N ? grid[i + 1] - grid[i] : 0, m_nodes[node]))
+      return false;
+    m_nodeExact[node] = 1;
+    nodeReady[node] = 1;
+    return true;
+  };
 
-  const std::vector<value_type>& breaks = m_path->breakpoints();
+  // On dense grids, merge consecutive smooth intervals (without breakpoints or limit steps) into
+  // wider pieces scaled to the enclosing spline segment, and evaluate interior gridpoints from the
+  // verified interpolant.
+  const auto& breaks = m_path->breakpoints();
+  const value_type segFraction = m_rate ? 0.5 : 0.125;
   std::size_t b = 0;
-  for (std::size_t k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < N;) {
     if (old[k] >= 0 && old[k + 1] == old[k] + 1) {
       const std::size_t o = static_cast<std::size_t>(old[k]);
-      auto copy = [&](auto& to, const auto& from, std::size_t each) {
-        to.insert(to.end(), from.begin() + static_cast<std::ptrdiff_t>(each * oldFirst[o]),
-                  from.begin() + static_cast<std::ptrdiff_t>(each * oldFirst[o + 1]));
-      };
-      copy(m_offsets, oldOffsets, 1);
-      copy(m_terms, oldTerms, termCount());
-    } else {
-      // Pieces between the breakpoints inside the interval, where q'' has kinks.
-      const Eigen::Index i = static_cast<Eigen::Index>(k);
-      if (m_torque) {
-        m_range = m_limits.at(i).range;
-        m_span = m_limits.at(i).span;
+      std::size_t pBegin = oldFirst[o];
+      std::size_t pEnd = pBegin + 1;
+      const value_type oEnd = m_grid[static_cast<Eigen::Index>(o) + 1];
+      while (pEnd < oldStarts.size() && oldStarts[pEnd] < oEnd) ++pEnd;
+      if (!m_pieceStarts.empty() && m_pieceStarts.back() == oldStarts[pBegin]) {
+        m_firstPiece[k] = m_pieceStarts.size() - 1;
+        ++pBegin;
+      } else {
+        m_firstPiece[k] = m_pieceStarts.size();
       }
-      if (m_rate) m_rateRange = m_rateLimits.at(i).range;
-      const value_type end = grid[i + 1], gap = kMinPiece * (end - grid[i]);
-      value_type start = grid[i];
-      Node node = m_nodes[k];
-      while (b < breaks.size() && breaks[b] <= start + gap) ++b;
-      for (; b < breaks.size() && breaks[b] < end - gap; ++b) {
-        if (breaks[b] <= start + gap) continue;
-        Node next;
-        if (!evaluateNode(breaks[b], breaks[b] - start, end - breaks[b], next) ||
-            !addPieces(grid[i], start, breaks[b], node, next, infty, 0))
-          return false;
-        start = breaks[b];
-        node = next;
+      if (pBegin < pEnd) {
+        m_pieceStarts.insert(m_pieceStarts.end(),
+                             oldStarts.begin() + static_cast<std::ptrdiff_t>(pBegin),
+                             oldStarts.begin() + static_cast<std::ptrdiff_t>(pEnd));
+        m_terms.insert(m_terms.end(),
+                       oldTerms.begin() + static_cast<std::ptrdiff_t>(pBegin * termCount()),
+                       oldTerms.begin() + static_cast<std::ptrdiff_t>(pEnd * termCount()));
       }
-      if (!addPieces(grid[i], start, end, node, m_nodes[k + 1], infty, 0)) return false;
+      ++k;
+      continue;
     }
-    m_firstPiece.push_back(m_offsets.size());
+
+    const Eigen::Index ik = static_cast<Eigen::Index>(k);
+    const std::size_t kEnd =
+        smoothChunkEnd(grid, breaks, b, k, !hadGrid, segFraction,
+                       [&](Eigen::Index i) { return m_steps && m_steps->stepsAt(i); });
+    if (!ensureNode(k) || !ensureNode(kEnd)) return false;
+    if (m_torque) {
+      m_range = m_limits.at(ik).range;
+      m_span = m_limits.at(ik).span;
+    }
+    if (m_rate) m_rateRange = m_rateLimits.at(ik).range;
+    const std::size_t chunkStart = m_pieceStarts.size();
+    if (kEnd == k + 1) {
+      if (!forEachBreakpointSpan(
+              *m_path, grid[ik], grid[ik + 1], b, m_nodes[k], m_nodes[k + 1],
+              [&](value_type s, value_type hb, value_type ha, Node& out) {
+                return evaluateNode(s, hb, ha, out);
+              },
+              [&](value_type s0, value_type s1, const Node& n0, const Node& n1) {
+                return addPieces(s0, s1, n0, n1, infty, 0);
+              }))
+        return false;
+    } else if (!addPieces(grid[ik], grid[static_cast<Eigen::Index>(kEnd)], m_nodes[k],
+                          m_nodes[kEnd], infty, 0)) {
+      return false;
+    }
+    std::size_t p = chunkStart;
+    for (std::size_t i = k; i < kEnd; ++i) {
+      const value_type si = grid[static_cast<Eigen::Index>(i)];
+      while (p + 1 < m_pieceStarts.size() && m_pieceStarts[p + 1] <= si) ++p;
+      m_firstPiece[i] = p;
+      if (i > k && !nodeReady[i]) {
+        const Coefficients* terms = &m_terms[p * termCount()];
+        const value_type u = si - m_pieceStarts[p];
+        auto evalPoly = [&](Joints Coefficients::* x) -> Joints {
+          const Joints &k0 = terms[0].*x, &k1 = terms[1].*x, &k2 = terms[2].*x;
+          if (!m_rate) return k0 + u * (k1 + u * k2);
+          return k0 + u * (k1 + u * (k2 + u * (terms[3].*x + u * terms[4].*x)));
+        };
+        m_nodes[i].a = evalPoly(&Coefficients::a);
+        m_nodes[i].b[kBefore] = m_nodes[i].b[kAfter] = evalPoly(&Coefficients::b);
+        m_nodes[i].c = evalPoly(&Coefficients::c);
+        nodeReady[i] = 1;
+      }
+    }
+    k = kEnd;
   }
   m_grid = grid;
   return true;
 }
 
-// Interpolates [s0, s1], inside the interval that starts at `origin` and without breakpoints
-// strictly inside. Splits it in halves until the interpolant matches the constraints for squared
-// path speeds up to `maxX`. `middle` holds the values in the middle, if they are known.
-bool TorqueCurve::addPieces(value_type origin, value_type s0, value_type s1, const Node& n0,
-                            const Node& n1, value_type maxX, int splits, const Node* middle) {
+// Interpolates [s0, s1], without breakpoints strictly inside. Splits it in halves until the
+// interpolant matches the constraints for squared path speeds up to `maxX`. `middle` holds the
+// values in the middle, if they are known.
+bool TorqueCurve::addPieces(value_type s0, value_type s1, const Node& n0, const Node& n1,
+                            value_type maxX, int splits, const Node* middle) {
   const value_type h = s1 - s0, sm = s0 + h / 2;
   Node nm, quarters[2];
   if (middle)
@@ -238,7 +289,7 @@ bool TorqueCurve::addPieces(value_type origin, value_type s0, value_type s1, con
         !evaluateNode(s0 + 3 * h / 4, 0, 0, quarters[1]))
       return false;
     const value_type r = 4 / h;
-    auto fit = [&](Joints Coefficients::*x, const Joints& f0, const Joints& f1, const Joints& f2,
+    auto fit = [&](Joints Coefficients::* x, const Joints& f0, const Joints& f1, const Joints& f2,
                    const Joints& f3, const Joints& f4) {
       terms[0].*x = f0;
       terms[1].*x = (-25 * f0 + 48 * f1 - 36 * f2 + 16 * f3 - 3 * f4) * (r / 12);
@@ -251,7 +302,7 @@ bool TorqueCurve::addPieces(value_type origin, value_type s0, value_type s1, con
         n1.b[kBefore]);
     fit(&Coefficients::c, n0.c, quarters[0].c, nm.c, quarters[1].c, n1.c);
   } else {
-    auto fit = [&](Joints Coefficients::*x, const Joints& f0, const Joints& fm, const Joints& f1) {
+    auto fit = [&](Joints Coefficients::* x, const Joints& f0, const Joints& fm, const Joints& f1) {
       terms[0].*x = f0;
       terms[1].*x = (4 * fm - 3 * f0 - f1) / h;
       terms[2].*x = 2 * (f0 - 2 * fm + f1) / (h * h);
@@ -285,17 +336,18 @@ bool TorqueCurve::addPieces(value_type origin, value_type s0, value_type s1, con
     accurate = matches(terms, s0, kCheckAt * h, sdd, x) &&
                matches(terms, s0, (1 - kCheckAt) * h, -sdd, x, 0.25);
   if (accurate) {
-    m_offsets.push_back(s0 - origin);
+    m_pieceStarts.push_back(s0);
     m_terms.insert(m_terms.end(), terms, terms + termCount());
     return true;
   }
-  if (splits == kMaxSplits || m_offsets.size() >= kMaxPieces * std::max(m_nodes.size(), kMinNodes))
+  if (splits == kMaxSplits ||
+      m_pieceStarts.size() >= kMaxPieces * std::max(m_nodes.size(), kMinNodes))
     return false;
   // One half can allow much higher speeds than the other, e.g. where q'' rises from zero at the
   // start of a blend. A motion that gets through both only gains 2 sdd h on the way.
   const value_type halfX = x + 2 * sdd * h;
-  return addPieces(origin, s0, sm, n0, nm, halfX, splits + 1, m_rate ? &quarters[0] : nullptr) &&
-         addPieces(origin, sm, s1, nm, n1, halfX, splits + 1, m_rate ? &quarters[1] : nullptr);
+  return addPieces(s0, sm, n0, nm, halfX, splits + 1, m_rate ? &quarters[0] : nullptr) &&
+         addPieces(sm, s1, nm, n1, halfX, splits + 1, m_rate ? &quarters[1] : nullptr);
 }
 
 // The largest x for which `direction * x` stays within the looser one of the two limits of each
@@ -399,15 +451,11 @@ bool TorqueCurve::evaluateNode(value_type s, value_type hBefore, value_type hAft
   if (!call(m_q, m_zero, m_zero, out.c) || !call(m_q, m_zero, m_dq, out.a)) return false;
   bool jumps = false;
   if (hBefore > 0 && hAfter > 0) {
-    // Far below any jump that matters, and above the change of a smooth q'' over the offset.
-    constexpr value_type kSame = 1e-8;
     const value_type after = s + kOneSidedOffset * hAfter;
     m_path->evalInto(after, 3, m_side);
-    const value_type size =
-        m_ddq.cwiseAbs().maxCoeff() + std::max(hBefore, hAfter) * m_side.cwiseAbs().maxCoeff();
-    m_path->evalInto(s - kOneSidedOffset * hBefore, 2, m_side);
+    const value_type change = std::max(hBefore, hAfter) * m_side.cwiseAbs().maxCoeff();
     m_path->evalInto(after, 2, m_ddq);
-    jumps = (m_side - m_ddq).cwiseAbs().maxCoeff() > kSame * size;
+    jumps = pathDerivativeJumps(*m_path, 2, s, hBefore, hAfter, m_ddq, change, m_side);
     if (jumps && !call(m_q, m_dq, m_side, out.b[kBefore])) return false;
   }
   if (!call(m_q, m_dq, m_ddq, out.b[kAfter])) return false;
@@ -431,17 +479,16 @@ bool TorqueCurve::call(const Vector& q, const Vector& qd, const Vector& qdd, Joi
 // The terms of the piece of interval k at distance u, which becomes the distance from the start of
 // the piece.
 const TorqueCurve::Coefficients* TorqueCurve::locate(Eigen::Index k, value_type& u) const {
-  const std::size_t end = m_firstPiece[static_cast<std::size_t>(k) + 1];
-  std::size_t p = m_firstPiece[static_cast<std::size_t>(k)];
-  while (p + 1 < end && u >= m_offsets[p + 1]) ++p;
-  u -= m_offsets[p];
+  const std::size_t p = locateCurvePiece(
+      m_grid, m_firstPiece, m_pieceStarts.size(),
+      [&](std::size_t idx) { return m_pieceStarts[idx]; }, k, u);
   return &m_terms[p * termCount()];
 }
 
 void TorqueCurve::eval(Eigen::Index k, value_type u, Coefficients& value,
                        Coefficients& slope) const {
   const Coefficients* terms = locate(k, u);
-  for (Joints Coefficients::*x : {&Coefficients::a, &Coefficients::b, &Coefficients::c}) {
+  for (Joints Coefficients::* x : {&Coefficients::a, &Coefficients::b, &Coefficients::c}) {
     const Joints &k0 = terms[0].*x, &k1 = terms[1].*x, &k2 = terms[2].*x;
     if (!m_rate) {
       value.*x = k0 + u * (k1 + u * k2);
@@ -473,7 +520,7 @@ void TorqueCurve::ratios(Eigen::Index k, value_type u, value_type sd, value_type
 void TorqueCurve::rateCoefficients(const Coefficients* terms, value_type u, RateCoefficients& value,
                                    RateCoefficients* slope) {
   // Value, first and second derivative.
-  auto at = [&](Joints Coefficients::*x, Joints& f, Joints& d, Joints& dd) {
+  auto at = [&](Joints Coefficients::* x, Joints& f, Joints& d, Joints& dd) {
     const Joints &k0 = terms[0].*x, &k1 = terms[1].*x, &k2 = terms[2].*x, &k3 = terms[3].*x,
                  &k4 = terms[4].*x;
     f = k0 + u * (k1 + u * (k2 + u * (k3 + u * k4)));

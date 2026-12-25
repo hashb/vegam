@@ -47,21 +47,20 @@ class Toppra3Core : public ToppraCore {
   // Relative margin (factor 1 - kFeasibilityTolerance) for subproblem feasibility and SLP
   // acceptance threshold tolV.
   static constexpr value_type kFeasibilityTolerance = 5e-3;
-  // Relative margin (factor 1 - kLimitMargin = 0.99) applied via initialLimitScale(cid) to
-  // second- and third-order (non-pure-velocity) constraints when fast mode and limit enforcement
-  // are active so inter-sample overshoots stay below 100% and avoid extra enforcement re-solves.
-  static constexpr value_type kLimitMargin = 1e-2;
+  // Relative margin applied via initialLimitScale(cid) to second- and third-order
+  // (non-pure-velocity) constraints when fast mode and limit enforcement are active so
+  // inter-sample overshoots stay below 100% without excessive conservatism.
+  static constexpr value_type kLimitMargin = 8e-3;
   static constexpr int kFastIntervalsPerSegment = 10;  // sparser grid in fast mode
   static constexpr int kFastLocalResolveWindow = 6;    // wider local re-solve in fast mode
-  static constexpr int kFastEndpointJerkSamples = 3;   // flat interior/end samples in fast mode
+  static constexpr int kFastEndpointJerkSamples = 5;   // samples on end intervals in fast mode
   static constexpr int kFastEndpointRefinement = 6;    // fewer endpoint levels in fast mode
   static constexpr int kJerkSamples = 3;               // collocation points per interior interval
   static constexpr int kEndpointJerkSamples = 17;      // collocation points on end intervals
   // Tuning of fast mode with tool or torque curves, whose rows are a large part of the programs.
   static constexpr value_type kCurveContinuationFactor = 14.0;  // per-step divisor
-  static constexpr int kCurveEndpointJerkSamples = 5;           // samples on end intervals
-  // Above this third-order violation, the programs are coarse: solved loosely, with fewer faces of
-  // the tool polytopes and, with tool jerk limits, no samples inside most intervals.
+  // Above this third-order violation with tool jerk limits, continuation steps solve loosely and
+  // skip interior samples away from the path ends.
   static constexpr value_type kCoarseViolation = 1.1;
   static constexpr value_type kCoarseLpTolerance = 1e-1;
   // The next step of each gridpoint stays within this multiple of the last step around it, or

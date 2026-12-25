@@ -854,3 +854,33 @@ TEST(TorqueCurve, RateOnlyDoesNotPassExtremeAccelerations) {
   EXPECT_LT(maxQd, 1e3);
   EXPECT_LT(maxQdd, 1e4);
 }
+
+TEST(TorqueCurve, MergesSmoothIntervalsOnDenseGrids) {
+  for (const auto& path : {spline(3), blend(4)}) {
+    const Vector grid = uniformGrid(*path, 400);
+    // Quadratic (torque only) and quartic (torque + torque rate) on dense grids.
+    for (bool withRate : {false, true}) {
+      const Arm arm;
+      LinearConstraintPtrs limits = jointLimits(withRate) + torqueLimit(arm);
+      if (withRate) limits.push_back(torqueRateLimit(arm));
+      const auto curve = TorqueCurve::create(limits, *path);
+      ASSERT_TRUE(curve);
+      curve->setGrid(grid);
+      ASSERT_TRUE(curve->ready());
+      EXPECT_LT(*arm.calls, withRate ? 1800 : 1600);
+      expectAccurate(*curve, arm, *path, grid);
+      if (withRate) expectAccurateRate(*curve, arm, *path, grid);
+      // Grid refinement after dense chunking preserves accuracy and only evaluates new intervals.
+      *arm.calls = 0;
+      Vector finer(grid.size() + 1);
+      finer << grid.head(201), 0.5 * (grid[200] + grid[201]), grid.tail(grid.size() - 201);
+      curve->setGrid(finer);
+      ASSERT_TRUE(curve->ready());
+      if (withRate) ASSERT_TRUE(curve->hasRate());
+      EXPECT_GT(*arm.calls, 0);
+      EXPECT_LE(*arm.calls, withRate ? 40 : 25);
+      expectAccurate(*curve, arm, *path, finer);
+      if (withRate) expectAccurateRate(*curve, arm, *path, finer);
+    }
+  }
+}

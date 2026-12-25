@@ -107,6 +107,31 @@ void checkVectors(const Vectors& v, std::size_t n, Eigen::Index size, const std:
   }
 }
 
+void fillBoxLimits(const constraint::ComponentwiseConstraint& box, std::size_t cid,
+                   const Vector& positions, const detail::LimitSteps& steps, Matrix& G) {
+  const Eigen::Index m = box.count(), N1 = positions.size();
+  G.resize(2 * m, N1);
+  Vector lo(m), hi(m), scales;
+  const bool varies = box.isPositionDependent(), scaled = varies && box.isScaled();
+  if (!varies)
+    box.limitsInto(positions[0], lo, hi);
+  else if (scaled)
+    box.evalScales(positions, scales);
+  for (Eigen::Index i = 0; i < N1; ++i) {
+    if (scaled)
+      box.writeScaledBounds(scales[i], lo, hi);
+    else if (varies)
+      box.limitsInto(positions[i], lo, hi);
+    G.col(i) << hi, -lo;
+  }
+  if (!varies) return;
+  for (const Eigen::Index i : steps.mixedGridSteps(cid)) {
+    box.limitsInto(steps.after(i), lo, hi);
+    G.col(i).head(m) = G.col(i).head(m).cwiseMin(hi);
+    G.col(i).tail(m) = G.col(i).tail(m).cwiseMin(-lo);
+  }
+}
+
 }  // namespace
 
 const char* toString(ReturnCode code) {
@@ -287,23 +312,59 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
   const Vector at = m_limitSteps->tighterSides(c);
   const Eigen::Index N1 = at.size();
   const std::size_t n1 = static_cast<std::size_t>(N1);
+  const bool box = m_toolCurves->isBox(c);
   ConstraintParams p;
   p.cid = c;
   p.hasUbounds = false;
   p.hasXbounds = m_toolCurves->quantity(c) == ToolCurve::kVelocity;
   if (p.hasXbounds) {
     p.xbound.resize(n1);
-    for (Eigen::Index i = 0; i < N1; ++i) {
-      const value_type limit = curve.velocity()->limitAt(at[i]), w = curve.d1(i).norm();
-      const value_type sdmax = w > 0 ? limit / w : infty;
-      p.xbound[static_cast<std::size_t>(i)] << 0, sdmax * sdmax;
+    if (!box) {
+      for (Eigen::Index i = 0; i < N1; ++i) {
+        const value_type limit = curve.velocity()->limitAt(at[i]), w = curve.d1(i).norm();
+        const value_type sdmax = w > 0 ? limit / w : infty;
+        p.xbound[static_cast<std::size_t>(i)] << 0, sdmax * sdmax;
+      }
+      return p;
     }
+    const auto& vel = *curve.velocityBox();
+    const Eigen::Index m = vel.count();
+    Vector lo(m), hi(m);
+    const bool varies = vel.isPositionDependent();
+    if (!varies) vel.limitsInto(at[0], lo, hi);
+    for (Eigen::Index i = 0; i < N1; ++i) {
+      if (varies) vel.limitsInto(at[i], lo, hi);
+      p.xbound[static_cast<std::size_t>(i)] =
+          ConstraintAccess::velocityBound(curve.d1(i).head(m), lo, hi);
+    }
+    if (varies) {
+      for (const Eigen::Index i : m_limitSteps->mixedGridSteps(c)) {
+        vel.limitsInto(m_limitSteps->after(i), lo, hi);
+        const Bound b = ConstraintAccess::velocityBound(curve.d1(i).head(m), lo, hi);
+        const std::size_t iu = static_cast<std::size_t>(i);
+        p.xbound[iu][0] = std::max(p.xbound[iu][0], b[0]);
+        p.xbound[iu][1] = std::min(p.xbound[iu][1], b[1]);
+      }
+    }
+    return p;
+  }
+  if (box) {
+    const auto& acc = *curve.accelerationBox();
+    const Eigen::Index m = acc.count();
+    p.constantF = acc.constantF();
+    p.Fa.resize(2 * m, N1);
+    p.Fb.resize(2 * m, N1);
+    for (Eigen::Index i = 0; i < N1; ++i) {
+      p.Fa.col(i) << curve.d1(i).head(m), -curve.d1(i).head(m);
+      p.Fb.col(i) << curve.d2(i).head(m), -curve.d2(i).head(m);
+    }
+    fillBoxLimits(acc, c, at, *m_limitSteps, p.G);
     return p;
   }
   // As in ToolAccelerationNorm: the faces of a polygon in the plane of p' and p'', in a frame
   // (e1, e2) that turns continuously along the path.
   using V3 = ToolCurve::V3;
-  const NormFaces& faces = curve.accelerationFaces(/*coarse=*/false);
+  const NormFaces faces = ToolCurve::inscribedPolygon(curve.acceleration()->directions());
   const auto nx = faces.normals.col(0), ny = faces.normals.col(1);
   p.constantF = false;
   p.Fa.setZero(faces.normals.rows(), N1);
@@ -341,28 +402,17 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::torqueCurveParams
   // As in JointTorque: rows for the upper limits, then for the lower limits.
   const TorqueCurve& curve = *m_torqueCurve;
   const Eigen::Index N1 = m_data.gridpoints.size(), dof = curve.dof();
-  Vector lower(dof), upper(dof);
   ConstraintParams p;
   p.cid = curve.constraintId();
   p.hasUbounds = false;
   p.hasXbounds = false;
-  for (Matrix* m : {&p.Fa, &p.Fb, &p.Fc, &p.G}) m->resize(2 * dof, N1);
-  const bool varies = curve.constraint().isPositionDependent();
-  const Vector at = m_limitSteps->tighterSides(p.cid);
+  for (Matrix* m : {&p.Fa, &p.Fb, &p.Fc}) m->resize(2 * dof, N1);
   for (Eigen::Index i = 0; i < N1; ++i) {
     p.Fa.col(i) << curve.a(i).head(dof).matrix(), -curve.a(i).head(dof).matrix();
     p.Fb.col(i) << curve.b(i).head(dof).matrix(), -curve.b(i).head(dof).matrix();
     p.Fc.col(i) << curve.c(i).head(dof).matrix(), -curve.c(i).head(dof).matrix();
-    if (varies || i == 0) curve.constraint().limitsInto(at[i], lower, upper);
-    p.G.col(i) << upper, -lower;
   }
-  if (varies) {
-    for (const Eigen::Index i : m_limitSteps->mixedGridSteps(p.cid)) {
-      curve.constraint().limitsInto(m_limitSteps->after(i), lower, upper);
-      p.G.col(i).head(dof) = p.G.col(i).head(dof).cwiseMin(upper);
-      p.G.col(i).tail(dof) = p.G.col(i).tail(dof).cwiseMin(-lower);
-    }
-  }
+  fillBoxLimits(curve.constraint(), p.cid, m_limitSteps->tighterSides(p.cid), *m_limitSteps, p.G);
   if (p.Fc.isZero(0)) p.Fc.resize(0, 0);
   return p;
 }
@@ -401,33 +451,11 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
       p.constantF = acc.constantF();
       p.Fa.resize(2 * ndofs, N1);
       p.Fb.resize(2 * ndofs, N1);
-      p.G.resize(2 * ndofs, N1);
-      Vector lo(ndofs), hi(ndofs), scales;
-      const bool varies = acc.isPositionDependent();
-      const bool scaled = acc.isScaled();
-      if (!varies)
-        acc.limitsInto(grid[0], lo, hi);
-      else if (scaled)
-        acc.evalScales(positions, scales);
       for (Eigen::Index i = 0; i < N1; ++i) {
-        p.Fa.col(i).head(ndofs) = m_dq[i];
-        p.Fa.col(i).tail(ndofs) = -m_dq[i];
-        p.Fb.col(i).head(ndofs) = m_ddq[i];
-        p.Fb.col(i).tail(ndofs) = -m_ddq[i];
-        if (scaled)
-          acc.writeScaledBounds(scales[i], lo, hi);
-        else if (varies)
-          acc.limitsInto(positions[i], lo, hi);
-        p.G.col(i).head(ndofs) = hi;
-        p.G.col(i).tail(ndofs) = -lo;
+        p.Fa.col(i) << m_dq[i], -m_dq[i];
+        p.Fb.col(i) << m_ddq[i], -m_ddq[i];
       }
-      if (varies) {
-        for (const Eigen::Index i : m_limitSteps->mixedGridSteps(c)) {
-          acc.limitsInto(m_limitSteps->after(i), lo, hi);
-          p.G.col(i).head(ndofs) = p.G.col(i).head(ndofs).cwiseMin(hi);
-          p.G.col(i).tail(ndofs) = p.G.col(i).tail(ndofs).cwiseMin(-lo);
-        }
-      }
+      fillBoxLimits(acc, c, positions, *m_limitSteps, p.G);
       m_params.push_back(std::move(p));
       continue;
     }

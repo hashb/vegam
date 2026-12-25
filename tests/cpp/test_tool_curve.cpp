@@ -644,3 +644,119 @@ TEST(ToolCurve, LeavesProfilesThatViolateTorqueLimits) {
   EXPECT_GT(programs, 0);
   EXPECT_LE(programs, 8);
 }
+
+namespace {
+struct DirectToolVelocity : constraint::ToolVelocity {
+  using ToolVelocity::ToolVelocity;
+};
+struct DirectToolAcceleration : constraint::ToolAcceleration {
+  using ToolAcceleration::ToolAcceleration;
+};
+struct DirectToolJerk : constraint::ToolJerk {
+  using ToolJerk::ToolJerk;
+};
+}  // namespace
+
+TEST(ToolCurve, ComponentwiseMatchesDirectEvaluation) {
+  const Arm arm, directArm;
+  const Vector vLo = (Vector(3) << -0.6, -0.8, -0.7).finished(),
+               vHi = (Vector(3) << 0.8, 0.6, 0.9).finished();
+  const Vector aLo = (Vector(3) << -3.5, -4.0, -3.0).finished(),
+               aHi = (Vector(3) << 4.0, 3.5, 4.5).finished();
+  const Vector jLo = (Vector(3) << -45.0, -50.0, -40.0).finished(),
+               jHi = (Vector(3) << 50.0, 45.0, 55.0).finished();
+  const Vector pos = (Vector(4) << 0.0, 0.5, 0.5, 1.0).finished();
+  const Vector fac = (Vector(4) << 0.5, 0.5, 1.0, 1.0).finished();
+  for (bool stepped : {false, true}) {
+    auto lim = [&](const Vector& lo, const Vector& hi) {
+      return stepped ? constraint::Limits(lo, hi).scaled(pos, fac) : constraint::Limits(lo, hi);
+    };
+    const LinearConstraintPtrs fastLimits =
+        jointLimits() +
+        LinearConstraintPtrs{
+            std::make_shared<constraint::ToolVelocity>(arm.velocity(), lim(vLo, vHi), kLinear),
+            std::make_shared<constraint::ToolAcceleration>(arm.acceleration(), lim(aLo, aHi),
+                                                           kLinear),
+            std::make_shared<constraint::ToolJerk>(arm.jerk(), lim(jLo, jHi), kLinear)};
+    const LinearConstraintPtrs directLimits =
+        jointLimits() +
+        LinearConstraintPtrs{
+            std::make_shared<DirectToolVelocity>(directArm.velocity(), lim(vLo, vHi), kLinear),
+            std::make_shared<DirectToolAcceleration>(directArm.acceleration(), lim(aLo, aHi),
+                                                     kLinear),
+            std::make_shared<DirectToolJerk>(directArm.jerk(), lim(jLo, jHi), kLinear)};
+    for (const auto& path : {spline(3), blend(4)}) {
+      *arm.calls = *directArm.calls = 0;
+      const PlanResult fast = plan(path, fastLimits, fastPlanOptions());
+      const PlanResult direct = plan(path, directLimits, fastPlanOptions());
+      expectValid(fast, directLimits);
+      expectValid(direct, directLimits);
+      EXPECT_NEAR(fast.trajectory->duration(), direct.trajectory->duration(),
+                  0.015 * direct.trajectory->duration());
+      EXPECT_LT(*arm.calls, *directArm.calls / 2);
+    }
+  }
+}
+
+TEST(ToolCurve, SharesCurveBetweenNormAndComponentwise) {
+  const Arm arm, directArm;
+  const auto path = spline(5);
+  const LinearConstraintPtrs box{
+      std::make_shared<constraint::ToolVelocity>(arm.velocity(), Vector::Constant(3, 0.7), kLinear),
+      std::make_shared<constraint::ToolAcceleration>(arm.acceleration(), Vector::Constant(3, 3.2),
+                                                     kLinear),
+      std::make_shared<constraint::ToolJerk>(arm.jerk(), Vector::Constant(3, 40.0), kLinear)};
+  const LinearConstraintPtrs combined = toolLimits(arm, 0.9, 4.0, 50.0, kLinear) + box;
+  const auto curves = ToolCurves::create(combined, *path);
+  ASSERT_TRUE(curves);
+  curves->setGrid(uniformGrid(*path, 40));
+  ASSERT_EQ(curves->ready().size(), 1u);
+  for (std::size_t c = 0; c < combined.size(); ++c) EXPECT_EQ(curves->find(c), curves->ready()[0]);
+
+  const LinearConstraintPtrs direct =
+      jointLimits() + directToolLimits(directArm, 0.9, 4.0, 50.0, kLinear) +
+      LinearConstraintPtrs{
+          std::make_shared<DirectToolVelocity>(directArm.velocity(), Vector::Constant(3, 0.7),
+                                               kLinear),
+          std::make_shared<DirectToolAcceleration>(directArm.acceleration(),
+                                                   Vector::Constant(3, 3.2), kLinear),
+          std::make_shared<DirectToolJerk>(directArm.jerk(), Vector::Constant(3, 40.0), kLinear)};
+  *arm.calls = *directArm.calls = 0;
+  const PlanResult fast = plan(path, jointLimits() + combined, fastPlanOptions());
+  const PlanResult ref = plan(path, direct, fastPlanOptions());
+  expectValid(fast, direct);
+  expectValid(ref, direct);
+  EXPECT_NEAR(fast.trajectory->duration(), ref.trajectory->duration(),
+              0.015 * ref.trajectory->duration());
+  EXPECT_LT(*arm.calls, *directArm.calls / 3);
+}
+
+TEST(ToolCurve, RejectsMismatchedNormAndComponentwise) {
+  const Arm arm;
+  const auto path = spline(2);
+  auto doubledAcc = [fn = arm.acceleration()](const Vector& q, const Vector& qd,
+                                              const Vector& qdd) {
+    return Vector(2.0 * fn(q, qd, qdd));
+  };
+  const LinearConstraintPtrs mixed =
+      toolLimits(arm, 1.0, 5.0, 50.0, kLinear) +
+      LinearConstraintPtrs{std::make_shared<constraint::ToolAcceleration>(
+          doubledAcc, Vector::Constant(3, 4.0), kLinear)};
+  const auto curves = ToolCurves::create(mixed, *path);
+  ASSERT_TRUE(curves);
+  curves->setGrid(uniformGrid(*path, 30));
+  EXPECT_TRUE(curves->ready().empty());
+  const PlanResult result = plan(path, jointLimits() + mixed, fastPlanOptions());
+  expectValid(result, jointLimits() + mixed);
+}
+
+TEST(ToolCurve, SkipsComponentwiseWithMoreThanThreeAxes) {
+  const Arm arm;
+  const auto path = spline(2);
+  const LinearConstraintPtrs fullTwist{
+      std::make_shared<constraint::ToolVelocity>(arm.velocity(), Vector::Constant(6, 1.5)),
+      std::make_shared<constraint::ToolAcceleration>(arm.acceleration(), Vector::Constant(6, 8.0))};
+  EXPECT_EQ(ToolCurves::create(fullTwist, *path), nullptr);
+  const PlanResult result = plan(path, jointLimits() + fullTwist, fastPlanOptions());
+  expectValid(result, jointLimits() + fullTwist);
+}

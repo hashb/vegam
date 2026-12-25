@@ -79,20 +79,18 @@ void compareScaleStep(const constraint::ComponentwiseConstraint& box, value_type
 
 // Null unless the limits of a constraint are those of the ComponentwiseConstraint. A derived class
 // can override anything.
-const constraint::ComponentwiseConstraint* asComponentwise(const LinearConstraint& c) {
+template <class... Constraints>
+const constraint::ComponentwiseConstraint* asComponentwiseOf(const LinearConstraint& c) {
   const constraint::ComponentwiseConstraint* out = nullptr;
-  auto accept = [&](const auto* typed) {
-    if (typed) out = typed;
-  };
-  accept(exactly<constraint::JointVelocity>(c));
-  accept(exactly<constraint::JointAcceleration>(c));
-  accept(exactly<constraint::JointJerk>(c));
-  accept(exactly<constraint::JointTorque>(c));
-  accept(exactly<constraint::JointTorqueRate>(c));
-  accept(exactly<constraint::ToolVelocity>(c));
-  accept(exactly<constraint::ToolAcceleration>(c));
-  accept(exactly<constraint::ToolJerk>(c));
+  ((out = out ? out : exactly<Constraints>(c)), ...);
   return out;
+}
+
+const constraint::ComponentwiseConstraint* asComponentwise(const LinearConstraint& c) {
+  return asComponentwiseOf<constraint::JointVelocity, constraint::JointAcceleration,
+                           constraint::JointJerk, constraint::JointTorque,
+                           constraint::JointTorqueRate, constraint::ToolVelocity,
+                           constraint::ToolAcceleration, constraint::ToolJerk>(c);
 }
 
 }  // namespace
