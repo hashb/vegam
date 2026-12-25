@@ -94,6 +94,37 @@ void Toppra3Core::configureAlgorithm(const PlanOptions& options) {
   setTOPPRA3Options(options.toppra3);
 }
 
+void Toppra3Core::initLimitScale(std::size_t cid, Vector& scale) const {
+  const Eigen::Index N1 = m_data.gridpoints.size(), N = N1 - 1;
+  scale.setOnes(N1);
+  if (!fastMode() || !limitsEnforced() || !hasThirdOrderConstraints() || isPureXBound(cid) ||
+      N <= 0)
+    return;
+  const LinearConstraint& lc = *m_constraints[cid];
+  const value_type top = curveSolve() ? value_type(8.8e-3) : kLimitMargin;
+  if (!curveSolve() || (lc.isPositionDependent() && !m_limitSteps->constantInIntervals(cid))) {
+    scale.setConstant(1 - top);
+    return;
+  }
+  const value_type cap = lc.order() == 3 ? value_type(7.5e-3) : top;
+  const value_type floor =
+      (onTorqueCurve(cid) && !torqueCurve()->hasRate()) ? value_type(5.8e-3) : value_type(4.2e-3);
+  Vector turn(N);
+  for (Eigen::Index k = 0; k < N; ++k) {
+    const value_type dqMax = std::max(m_dq[k].norm(), m_dq[k + 1].norm());
+    turn[k] = dqMax > 0 ? (m_dq[k + 1] - m_dq[k]).norm() / dqMax : 0.0;
+  }
+  for (Eigen::Index i = 0; i <= N; ++i) {
+    bool nearStep = false;
+    for (Eigen::Index j = std::max<Eigen::Index>(0, i - 2); j <= std::min(N, i + 2); ++j)
+      nearStep = nearStep || m_limitSteps->stepsAt(j);
+    value_type localTurn = 0;
+    for (Eigen::Index k = std::max<Eigen::Index>(0, i - 2); k <= std::min(N - 1, i + 1); ++k)
+      localTurn = std::max(localTurn, turn[k]);
+    scale[i] = 1 - (nearStep ? cap : std::clamp(floor + 0.15 * localTurn, floor, cap));
+  }
+}
+
 void Toppra3Core::setTOPPRA3Options(const TOPPRA3Options& options) {
   if (options.max_iterations < 0)
     throw std::invalid_argument("TOPPRA3: max_iterations must be nonnegative.");
@@ -387,15 +418,20 @@ ReturnCode Toppra3Core::refine() {
   const vegam::detail::MessageLog messages = m_messages;
   auto refineChecked = [&](bool allowLocal) {
     const ReturnCode status = refineImpl(allowLocal);
-    if (status != ReturnCode::OK || constantAccelerationOutput()) return status;
-    // Constructing the spline checks the velocity polynomial throughout each
-    // interval, including between the refinement model's collocation points.
-    try {
-      makeParameterizer();
-    } catch (const std::invalid_argument& error) {
-      m_messages << "TOPPRA3: " << error.what() << '\n';
-      return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+    if (status != ReturnCode::OK) return status;
+    if (!constantAccelerationOutput()) {
+      // Constructing the spline checks the velocity polynomial throughout each
+      // interval, including between the refinement model's collocation points.
+      try {
+        makeParameterizer();
+      } catch (const std::invalid_argument& error) {
+        m_messages << "TOPPRA3: " << error.what() << '\n';
+        return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+      }
     }
+    m_previousX = m_data.path_velocities_squared;
+    m_previousA = m_data.path_accelerations;
+    m_previousLimitScale = m_limitScale;
     return ReturnCode::OK;
   };
   ReturnCode rc = refineChecked(true);
@@ -870,7 +906,7 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   constexpr value_type kMu = 1;
   auto merit = [&](value_type C, value_type V) { return C * (1 + kMu * std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
-  const bool fast = fastSolve(), curves = curveSolve();
+  const bool fast = fastSolve(), curves = curveSolve(), onlyTorque = curves && toolCurves().empty();
   st.rho = std::min(std::max(st.rho, kTrustRegion), kMaxTrustRegion);
   const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const value_type fallbackCap = fast ? value_type(1e-5) : value_type(1e-7);
@@ -879,8 +915,10 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
     const bool nearConv =
         !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
-    const value_type fastTol = canTightenMore ? (curves ? value_type(4e-3) : value_type(1e-4))
-                                              : (nearConv ? value_type(1e-8) : value_type(1e-7));
+    const value_type fastTol =
+        canTightenMore
+            ? (curves ? (onlyTorque ? value_type(4e-3) : value_type(5e-3)) : value_type(1e-4))
+            : (nearConv ? value_type(1e-8) : value_type(1e-7));
     const value_type lpTol =
         (fast && st.rho >= kTrustRegion)
             ? fastTol
@@ -1007,9 +1045,11 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   }
 
   const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
-  const value_type interTol =
-      curveSolve() && toolCurves().empty() ? value_type(6e-3) : value_type(3e-4);
-  const value_type tolV = kFeasibilityTolerance;
+  const bool onlyTorque = curveSolve() && toolCurves().empty();
+  const bool looseRate =
+      canTightenMore && curveSolve() && !onlyTorque && torqueCurve() && torqueCurve()->hasRate();
+  const value_type interTol = onlyTorque ? value_type(6e-3) : value_type(3e-4);
+  const value_type tolV = looseRate ? value_type(1e-2) : kFeasibilityTolerance;
   const value_type tolT =
       canTightenMore ? std::max(m_options.tolerance, interTol) : m_options.tolerance;
 
@@ -1035,9 +1075,6 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   }
   m_data.path_velocities_squared = st.xbest;
   m_data.path_accelerations = st.abest;
-  m_previousX = st.xbest;
-  m_previousA = st.abest;
-  m_previousLimitScale = m_limitScale;
   return ReturnCode::OK;
 }
 

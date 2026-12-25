@@ -48,7 +48,6 @@ class Toppra3Core : public ToppraCore {
   // acceptance threshold tolV.
   static constexpr value_type kFeasibilityTolerance = 5e-3;
   static constexpr value_type kLimitMargin = 1e-2;
-  static constexpr value_type kCurveLimitMargin = 8.8e-3;
   static constexpr int kFastIntervalsPerSegment = 10;  // sparser grid in fast mode
   static constexpr int kFastLocalResolveWindow = 6;    // wider local re-solve in fast mode
   static constexpr int kFastEndpointJerkSamples = 3;   // flat interior/end samples in fast mode
@@ -93,11 +92,7 @@ class Toppra3Core : public ToppraCore {
   bool fastSolve() const { return fastMode() && !m_strictFallback; }
   // Whether to use the tuning for tool and torque curves. Without them, it does not save time.
   bool curveSolve() const { return fastSolve() && (!toolCurves().empty() || torqueCurve()); }
-  value_type initialLimitScale(std::size_t cid) const override {
-    return (fastMode() && limitsEnforced() && hasThirdOrderConstraints() && !isPureXBound(cid))
-               ? 1 - (curveSolve() ? kCurveLimitMargin : kLimitMargin)
-               : 1;
-  }
+  void initLimitScale(std::size_t cid, Vector& scale) const override;
   Vector defaultGridpoints() const override {
     return proposeGridpoints(*m_path, fastMode() ? kFastIntervalsPerSegment : 15,
                              m_limitSteps->anyContinuous() ? kContinuousLimitIntervals : 40);
@@ -230,14 +225,12 @@ class Toppra3Core : public ToppraCore {
                                  value_type sdd, value_type sddd) const;
   // The rows of JointTorqueRate at both ends of each interval.
   void torqueRateParams(ThirdOrderConstraintParams& p) const;
-  struct NormRow;
   void addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
-  void addNormRows(Subproblem& sp, Eigen::Index k, const IntervalModel& m, const NormRow& row,
-                   const vegam::detail::NormFaces& faces);
   // Largest relative violations at one sample (-infty if there is no such limit).
   void toolViolation(Eigen::Index k, value_type theta, value_type pos, value_type sd,
-                     value_type sdd, value_type sddd, value_type& acceleration,
-                     value_type& jerk) const;
+                     value_type sdd, value_type sddd, bool needAcceleration,
+                     value_type& acceleration, value_type& jerk) const;
+  bool hasNonCurveThirdOrder() const;
   bool intervalFree(Eigen::Index k) const {
     return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
            m_colOf[2 * k + 3] >= 0;

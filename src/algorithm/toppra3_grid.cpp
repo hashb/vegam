@@ -85,10 +85,10 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
   // cannot deflate turning estimates elsewhere, while joints that move only
   // briefly keep their true active speed scale.
   Vector ref = Vector::Zero(pp.dof());
-  const std::size_t numSub = kTurnSamples * segments;
   std::vector<std::pair<value_type, value_type>> active;
-  active.reserve(numSub);
+  active.reserve(kTurnSamples * segments);
   for (Eigen::Index j = 0; j < peak.size(); ++j) {
+    active.clear();
     value_type weightedSum = 0.0;
     for (std::size_t i = 0; i < segments; ++i) {
       const value_type w = (pa.breaks[i + 1] - pa.breaks[i]) / kTurnSamples;
@@ -96,39 +96,15 @@ PolyAnalysis analyzePiecewisePoly(const PiecewisePolyPath& pp, const Bound& I, b
         const std::size_t idx = kTurnSamples * i + k;
         const value_type v = 0.5 * (std::abs(dq[idx][j]) + std::abs(dq[idx + 1][j]));
         weightedSum += w * v;
+        active.emplace_back(v, w);
       }
     }
-    const value_type meanSpeed = length > 0 ? weightedSum / length : 0.0;
-    const value_type activeFloor = kActiveSpeedFraction * meanSpeed;
-    active.clear();
-    value_type activeWeight = 0.0;
-    for (std::size_t i = 0; i < segments; ++i) {
-      const value_type w = (pa.breaks[i + 1] - pa.breaks[i]) / kTurnSamples;
-      for (int k = 0; k < kTurnSamples; ++k) {
-        const std::size_t idx = kTurnSamples * i + k;
-        const value_type v = 0.5 * (std::abs(dq[idx][j]) + std::abs(dq[idx + 1][j]));
-        if (v > activeFloor) {
-          active.emplace_back(v, w);
-          activeWeight += w;
-        }
-      }
-    }
-    if (active.empty() || activeWeight <= 0.0) {
-      ref[j] = peak[j];
-    } else {
-      std::sort(active.begin(), active.end(),
-                [](const auto& a, const auto& b) { return a.first < b.first; });
-      const value_type target = kRefSpeedQuantile * activeWeight;
-      value_type acc = 0.0;
-      ref[j] = active.back().first;
-      for (const auto& [v, w] : active) {
-        acc += w;
-        if (acc >= target) {
-          ref[j] = v;
-          break;
-        }
-      }
-    }
+    const value_type floor = length > 0 ? kActiveSpeedFraction * (weightedSum / length) : 0.0;
+    active.erase(
+        std::remove_if(active.begin(), active.end(),
+                       [floor](const auto& vw) { return !(vw.first > floor && vw.second > 0); }),
+        active.end());
+    ref[j] = active.empty() ? peak[j] : vegam::detail::weightedQuantile(active, kRefSpeedQuantile);
   }
   pa.refDqMax = ref.maxCoeff();
   const value_type qSpan = std::max<value_type>(pa.refDqMax * length, 1e-12);
@@ -552,6 +528,7 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
     const auto& breaks = pp->breakpoints();
     std::size_t bi = 0;
     for (Eigen::Index i = 1; i + 1 < g.size(); ++i) {
+      if (m_limitSteps && m_limitSteps->isStep(g[i])) continue;
       const value_type snapL = 1e-6 * (g[i] - g[i - 1]);
       const value_type snapR = 1e-6 * (g[i + 1] - g[i]);
       while (bi < breaks.size() && breaks[bi] < g[i] - snapL) ++bi;

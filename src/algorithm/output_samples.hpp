@@ -95,7 +95,7 @@ class OutputSamples {
   void evaluateChunk(const Parameterizer& traj, const Vector& gridpoints,
                      const LinearConstraintPtrs& constraints, std::size_t first, std::size_t count,
                      PeakSearch* peaks, bool checkCoarseRefine, value_type tol);
-  void reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof);
+  void reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof, unsigned mask);
   void evalChunkDerivatives(const Parameterizer& traj, const Vector& gridpoints, std::size_t first,
                             std::size_t count, unsigned mask, value_type c1, bool useCurves);
   // Tool values of the samples in m_posScratch, starting at sample `first`, from the tool curves.
@@ -131,6 +131,7 @@ class OutputSamples {
   const ToolCurves* m_toolCurves = nullptr;
   const TorqueCurve* m_torqueCurve = nullptr;
   unsigned m_chunkMask = LinearConstraint::kNeedAllDerivatives;
+  bool m_needSddd = false;
   std::vector<Eigen::Matrix<value_type, 3, Eigen::Dynamic>> m_toolValues[3];
 
   std::vector<char> m_intervalCoarse, m_needsRefine;

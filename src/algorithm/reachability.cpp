@@ -95,67 +95,29 @@ void detail::AlgorithmCore::compileStages() {
       if (p.hasLinear()) {
         const Eigen::Index k = p.G.rows();
         const bool hasFc = p.hasStaticFc();
-        const value_type* g0 = p.G.col(i).data();
-        const value_type* fc0 = hasFc ? p.Fc.col(i).data() : nullptr;
-        if (full) {
-          const value_type* fa0 = p.Fa.col(i).data();
-          const value_type* fb0 = p.Fb.col(i).data();
+        auto writeRows = [&](Eigen::Index col, value_type scale, value_type d2) {
+          const value_type* g = p.G.col(col).data();
+          const value_type* fc = hasFc ? p.Fc.col(col).data() : nullptr;
+          const value_type* fa = full ? p.Fa.col(col).data() : nullptr;
+          const value_type* fb = full ? p.Fb.col(col).data() : nullptr;
           for (Eigen::Index n = 0; n < k; ++n) {
-            m_stageRows(r + n, 0) = fa0[n];
-            m_stageRows(r + n, 1) = fb0[n];
-            const value_type rhs = scaledHeadroom(kappa, g0[n], fc0 ? fc0[n] : value_type(0));
+            if (full) {
+              const value_type faVal = d2 != 0 ? fa[n] + d2 * fb[n] : fa[n];
+              m_stageRows(r + n, 0) = faVal;
+              m_stageRows(r + n, 1) = fb[n];
+              if (d2 != 0 && !std::isfinite(faVal)) coeffInfeasible = stageInfeasible = true;
+            }
+            const value_type rhs = scaledHeadroom(scale, g[n], fc ? fc[n] : value_type(0));
             m_stageRows(r + n, 2) = rhs;
             if (!(rhs >= 0)) {
               restOk = false;
               if (std::isnan(rhs) || std::isinf(rhs)) stageInfeasible = true;
-            }
-          }
-        } else {
-          for (Eigen::Index n = 0; n < k; ++n) {
-            const value_type rhs = scaledHeadroom(kappa, g0[n], fc0 ? fc0[n] : value_type(0));
-            m_stageRows(r + n, 2) = rhs;
-            if (!(rhs >= 0)) {
-              restOk = false;
-              if (std::isnan(rhs) || std::isinf(rhs)) stageInfeasible = true;
-            }
-          }
-        }
-        r += k;
-        if (i + 1 < N1) {
-          const value_type kn = m_limitScale[p.cid][i + 1];
-          const value_type* g1 = p.G.col(i + 1).data();
-          const value_type* fc1 = hasFc ? p.Fc.col(i + 1).data() : nullptr;
-          if (full) {
-            const value_type d2 = 2 * m_deltas[i];
-            const value_type* fa1Base = p.Fa.col(i + 1).data();
-            const value_type* fb1 = p.Fb.col(i + 1).data();
-            for (Eigen::Index n = 0; n < k; ++n) {
-              const value_type fa1 = fa1Base[n] + d2 * fb1[n];
-              m_stageRows(r + n, 0) = fa1;
-              m_stageRows(r + n, 1) = fb1[n];
-              if (!std::isfinite(fa1)) {
-                coeffInfeasible = true;
-                stageInfeasible = true;
-              }
-              const value_type rhs = scaledHeadroom(kn, g1[n], fc1 ? fc1[n] : value_type(0));
-              m_stageRows(r + n, 2) = rhs;
-              if (!(rhs >= 0)) {
-                restOk = false;
-                if (std::isnan(rhs) || std::isinf(rhs)) stageInfeasible = true;
-              }
-            }
-          } else {
-            for (Eigen::Index n = 0; n < k; ++n) {
-              const value_type rhs = scaledHeadroom(kn, g1[n], fc1 ? fc1[n] : value_type(0));
-              m_stageRows(r + n, 2) = rhs;
-              if (!(rhs >= 0)) {
-                restOk = false;
-                if (std::isnan(rhs) || std::isinf(rhs)) stageInfeasible = true;
-              }
             }
           }
           r += k;
-        }
+        };
+        writeRows(i, kappa, 0);
+        if (i + 1 < N1) writeRows(i + 1, m_limitScale[p.cid][i + 1], 2 * m_deltas[i]);
       }
       if (p.hasXbounds) {
         xb[0] = std::max(xb[0], kappa * kappa * p.xbound[ui][0]);

@@ -278,7 +278,7 @@ void detail::evalDerivativesMasked(const Parameterizer& traj, const Eigen::Ref<c
                                    const Eigen::Index* intervals, unsigned mask,
                                    Eigen::Ref<Matrix> q, Eigen::Ref<Matrix> qd,
                                    Eigen::Ref<Matrix> qdd, Eigen::Ref<Matrix> qddd,
-                                   PathPositionScratch& scratch) {
+                                   PathPositionScratch& scratch, bool needSddd) {
   const Eigen::Index n = times.size();
   const unsigned m = mask & LinearConstraint::kNeedAllDerivatives;
   const bool needQ = m & LinearConstraint::kNeedQ, needQd = m & LinearConstraint::kNeedQd,
@@ -290,7 +290,7 @@ void detail::evalDerivativesMasked(const Parameterizer& traj, const Eigen::Ref<c
     throw std::invalid_argument(
         "Parameterizer::evalDerivatives: output matrix dimensions must match dof and times.");
 
-  ParameterizerAccess::evalPathPosition(traj, times, intervals, needQddd, scratch);
+  ParameterizerAccess::evalPathPosition(traj, times, intervals, needQddd || needSddd, scratch);
   if (m == 0) return;
   const Vector &s = scratch.s, &sd = scratch.sd, &sdd = scratch.sdd, &sddd = scratch.sddd;
   const bool needP1 = needQd || needQdd || needQddd, needP2 = needQdd || needQddd;

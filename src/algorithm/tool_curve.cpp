@@ -130,32 +130,30 @@ bool ToolCurve::add(const LinearConstraint& c, std::size_t id, const Probe& prob
     }
     return true;
   };
-  auto match = [&](auto* tag, Quantity q, bool isBox, auto&& eval) {
+  auto evalProbe = [&](Quantity q, const auto& x, int i) {
+    if constexpr (std::is_same_v<std::decay_t<decltype(x)>, constraint::ToolVelocity> ||
+                  std::is_same_v<std::decay_t<decltype(x)>, constraint::ToolVelocityNorm>)
+      return x.toolVelocity(probe.q[i], probe.dq[i]);
+    else if constexpr (std::is_same_v<std::decay_t<decltype(x)>, constraint::ToolAcceleration> ||
+                       std::is_same_v<std::decay_t<decltype(x)>, constraint::ToolAccelerationNorm>)
+      return x.toolAcceleration(probe.q[i], probe.zero, probe.dq[i]);
+    else
+      return x.toolJerk(probe.q[i], probe.zero, probe.zero, probe.dq[i]);
+    static_cast<void>(q);
+  };
+  auto match = [&](auto* tag, Quantity q, bool isBox) {
     using T = std::remove_pointer_t<decltype(tag)>;
     if (typeid(c) != typeid(T)) return false;
     const auto& x = static_cast<const T&>(c);
-    return take(q, isBox, x, [&](int i) { return eval(x, i); });
+    return take(q, isBox, x, [&](int i) { return evalProbe(q, x, i); });
   };
   using namespace constraint;
-  return match(static_cast<ToolVelocityNorm*>(nullptr), kVelocity, false,
-               [&](const auto& x, int i) { return x.toolVelocity(probe.q[i], probe.dq[i]); }) ||
-         match(static_cast<ToolAccelerationNorm*>(nullptr), kAcceleration, false,
-               [&](const auto& x, int i) {
-                 return x.toolAcceleration(probe.q[i], probe.zero, probe.dq[i]);
-               }) ||
-         match(static_cast<ToolJerkNorm*>(nullptr), kJerk, false,
-               [&](const auto& x, int i) {
-                 return x.toolJerk(probe.q[i], probe.zero, probe.zero, probe.dq[i]);
-               }) ||
-         match(static_cast<ToolVelocity*>(nullptr), kVelocity, true,
-               [&](const auto& x, int i) { return x.toolVelocity(probe.q[i], probe.dq[i]); }) ||
-         match(static_cast<ToolAcceleration*>(nullptr), kAcceleration, true,
-               [&](const auto& x, int i) {
-                 return x.toolAcceleration(probe.q[i], probe.zero, probe.dq[i]);
-               }) ||
-         match(static_cast<ToolJerk*>(nullptr), kJerk, true, [&](const auto& x, int i) {
-           return x.toolJerk(probe.q[i], probe.zero, probe.zero, probe.dq[i]);
-         });
+  return match(static_cast<ToolVelocityNorm*>(nullptr), kVelocity, false) ||
+         match(static_cast<ToolAccelerationNorm*>(nullptr), kAcceleration, false) ||
+         match(static_cast<ToolJerkNorm*>(nullptr), kJerk, false) ||
+         match(static_cast<ToolVelocity*>(nullptr), kVelocity, true) ||
+         match(static_cast<ToolAcceleration*>(nullptr), kAcceleration, true) ||
+         match(static_cast<ToolJerk*>(nullptr), kJerk, true);
 }
 
 bool ToolCurve::read(const Vector& v, V3& out) { return readVec(v, m_components, out); }

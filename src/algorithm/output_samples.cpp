@@ -450,7 +450,7 @@ void OutputSamples::evalChunkDerivatives(const Parameterizer& traj, const Vector
                                          std::size_t first, std::size_t count, unsigned mask,
                                          value_type c1, bool useCurves) {
   const Eigen::Index eCount = static_cast<Eigen::Index>(count);
-  reserveChunk(eCount, traj.configSize(), traj.dof());
+  reserveChunk(eCount, traj.configSize(), traj.dof(), mask);
   auto slice = [&](Matrix& m, unsigned bit) {
     return m.topLeftCorner((mask & bit) ? m.rows() : 0, eCount);
   };
@@ -460,7 +460,7 @@ void OutputSamples::evalChunkDerivatives(const Parameterizer& traj, const Vector
   auto qddd = slice(m_chunkQddd, LinearConstraint::kNeedQddd);
   const Eigen::Map<const Vector> timesMap(m_timesScratch.data() + first, eCount);
   detail::evalDerivativesMasked(traj, timesMap, m_seg.data() + first, mask, q, qd, qdd, qddd,
-                                m_posScratch);
+                                m_posScratch, useCurves && m_needSddd);
   if (c1 != 1) {
     const value_type c2 = c1 * c1, c3 = c2 * c1;
     if (qd.rows() > 0) qd *= c1;
@@ -615,16 +615,16 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
                       ? torqueCurve
                       : nullptr;
   m_chunkMask = mask;
+  m_needSddd = false;
   if (m_toolCurves || m_torqueCurve) {
     m_chunkMask = 0;
     for (std::size_t c = 0; c < nc; ++c) {
       const bool tool = m_toolCurves && m_toolCurves->find(c);
+      const bool torque = m_torqueCurve && m_torqueCurve->constraintId() == c;
       const bool rate = m_torqueCurve && m_torqueCurve->rateId() == c;
-      if (m_torqueCurve && m_torqueCurve->constraintId() == c)
-        m_chunkMask |= LinearConstraint::kNeedQdd;  // for the path acceleration
-      else if (rate || (tool && constraints[c]->order() == 3))
-        m_chunkMask |= LinearConstraint::kNeedQddd;  // for the path jerk
-      else if (!tool)
+      if (rate || (tool && constraints[c]->order() == 3))
+        m_needSddd = true;
+      else if (!tool && !torque)
         m_chunkMask |=
             constraints[c]->requiredDerivatives() & LinearConstraint::kNeedAllDerivatives;
     }
@@ -832,11 +832,12 @@ const std::vector<std::vector<value_type>>& OutputSamples::evaluateStretched(
   return m_stretchedRatio;
 }
 
-void OutputSamples::reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof) {
-  const Eigen::Index rq = (m_derivMask & LinearConstraint::kNeedQ) ? configSize : 0;
-  const Eigen::Index rqd = (m_derivMask & LinearConstraint::kNeedQd) ? dof : 0;
-  const Eigen::Index rqdd = (m_derivMask & LinearConstraint::kNeedQdd) ? dof : 0;
-  const Eigen::Index rqddd = (m_derivMask & LinearConstraint::kNeedQddd) ? dof : 0;
+void OutputSamples::reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof,
+                                 unsigned mask) {
+  const Eigen::Index rq = (mask & LinearConstraint::kNeedQ) ? configSize : 0;
+  const Eigen::Index rqd = (mask & LinearConstraint::kNeedQd) ? dof : 0;
+  const Eigen::Index rqdd = (mask & LinearConstraint::kNeedQdd) ? dof : 0;
+  const Eigen::Index rqddd = (mask & LinearConstraint::kNeedQddd) ? dof : 0;
   if (m_chunkQ.rows() != rq || m_chunkQd.rows() != rqd || m_chunkQdd.rows() != rqdd ||
       m_chunkQddd.rows() != rqddd || m_chunkQ.cols() < count) {
     const Eigen::Index cols = std::max(count, std::max<Eigen::Index>(m_chunkQ.cols(), 512));

@@ -92,17 +92,6 @@ struct Toppra3Core::SampleModel {
   value_type pos;
 };
 
-// |W + M dz| <= R + g . dz in the interval variables dz = z - zbar. The rows of `frame` are the axes
-// of the polytope. `keep` > 0 allows that share of the current violation of each face.
-struct Toppra3Core::NormRow {
-  Eigen::Vector3d W;
-  std::array<Eigen::Vector3d, 4> M;
-  value_type R = 0;
-  std::array<value_type, 4> g{};
-  Eigen::Matrix3d frame;
-  value_type keep = 0;
-};
-
 }  // namespace algorithm
 }  // namespace vegam
 

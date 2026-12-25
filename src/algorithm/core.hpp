@@ -13,6 +13,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include <vegam/algorithm.hpp>
 
@@ -31,6 +32,25 @@ class OutputSamples;
 class ToolCurve;
 class ToolCurves;
 class TorqueCurve;
+
+inline value_type weightedQuantileSorted(const std::vector<std::pair<value_type, value_type>>& vw,
+                                         value_type total, value_type quantile) {
+  const value_type target = quantile * total;
+  value_type acc = 0;
+  for (const auto& [v, w] : vw) {
+    acc += w;
+    if (acc >= target) return v;
+  }
+  return vw.back().first;
+}
+
+inline value_type weightedQuantile(std::vector<std::pair<value_type, value_type>>& vw,
+                                   value_type quantile) {
+  std::sort(vw.begin(), vw.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  value_type total = 0;
+  for (const auto& p : vw) total += p.second;
+  return weightedQuantileSorted(vw, total, quantile);
+}
 
 /// Fixed tuning of the limit enforcement. Not part of LimitEnforcementOptions: the
 /// defaults are the only supported values, and tests override them through the core.
@@ -213,7 +233,9 @@ class AlgorithmCore {
   virtual Vector defaultGridpoints() const;
   // Fewest intervals of the default grid if the limits change continuously along the path.
   static constexpr int kContinuousLimitIntervals = 100;
-  virtual value_type initialLimitScale(std::size_t /*cid*/) const { return 1; }
+  virtual void initLimitScale(std::size_t /*cid*/, Vector& scale) const {
+    scale.setOnes(m_data.gridpoints.size());
+  }
   virtual Vector refineGridpoints(const Vector& gridpoints) const { return gridpoints; }
   virtual bool constantAccelerationOutput() const {
     return m_outputType != OutputType::QuinticSpline;

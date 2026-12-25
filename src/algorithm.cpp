@@ -38,6 +38,7 @@
 #include "algorithm/toppra3_core.hpp"
 #include "constraint/bounds_helpers.hpp"
 #include <vegam/constraint/joint_acceleration.hpp>
+#include <vegam/constraint/joint_velocity.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer.hpp>
 #include <vegam/parameterizer/stationary.hpp>
@@ -72,25 +73,6 @@ bool keepFirstAttempt(const ParameterizationData& first, const ParameterizationD
            (retry.status != ReturnCode::ERR_LIMITS_NOT_SATISFIED ||
             first.max_limit_ratio.value_or(infty) <= retry.max_limit_ratio.value_or(infty));
   return false;
-}
-
-value_type weightedQuantileSorted(const std::vector<std::pair<value_type, value_type>>& vw,
-                                  value_type total, value_type quantile) {
-  const value_type target = quantile * total;
-  value_type acc = 0;
-  for (const auto& p : vw) {
-    acc += p.second;
-    if (acc >= target) return p.first;
-  }
-  return vw.back().first;
-}
-
-value_type weightedQuantile(std::vector<std::pair<value_type, value_type>>& vw,
-                            value_type quantile) {
-  std::sort(vw.begin(), vw.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  value_type total = 0;
-  for (const auto& p : vw) total += p.second;
-  return weightedQuantileSorted(vw, total, quantile);
 }
 
 void checkVectors(const Vectors& v, std::size_t n, Eigen::Index size, const std::string& what) {
@@ -129,6 +111,35 @@ void fillBoxLimits(const constraint::ComponentwiseConstraint& box, std::size_t c
     box.limitsInto(steps.after(i), lo, hi);
     G.col(i).head(m) = G.col(i).head(m).cwiseMin(hi);
     G.col(i).tail(m) = G.col(i).tail(m).cwiseMin(-lo);
+  }
+}
+
+template <class TangentAt>
+void fillVelocityBounds(const constraint::ComponentwiseConstraint& vel, std::size_t cid,
+                        const Vector& positions, const detail::LimitSteps& steps,
+                        TangentAt&& tangentAt, Bounds& xbound) {
+  const Eigen::Index m = vel.count(), N1 = positions.size();
+  xbound.resize(static_cast<std::size_t>(N1));
+  Vector lo(m), hi(m), scales;
+  const bool varies = vel.isPositionDependent(), scaled = varies && vel.isScaled();
+  if (!varies)
+    vel.limitsInto(positions[0], lo, hi);
+  else if (scaled)
+    vel.evalScales(positions, scales);
+  for (Eigen::Index i = 0; i < N1; ++i) {
+    if (scaled)
+      vel.writeScaledBounds(scales[i], lo, hi);
+    else if (varies)
+      vel.limitsInto(positions[i], lo, hi);
+    xbound[static_cast<std::size_t>(i)] =
+        detail::ConstraintAccess::velocityBound(tangentAt(i), lo, hi);
+  }
+  if (!varies) return;
+  for (const Eigen::Index i : steps.mixedGridSteps(cid)) {
+    vel.limitsInto(steps.after(i), lo, hi);
+    const Bound b = detail::ConstraintAccess::velocityBound(tangentAt(i), lo, hi);
+    Bound& dst = xbound[static_cast<std::size_t>(i)];
+    dst << std::max(dst[0], b[0]), std::min(dst[1], b[1]);
   }
 }
 
@@ -328,23 +339,8 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
     }
     const auto& vel = *curve.velocityBox();
     const Eigen::Index m = vel.count();
-    ToolCurve::V3 lo, hi;
-    const bool varies = vel.isPositionDependent();
-    if (!varies) vel.limitsInto(at[0], lo.head(m), hi.head(m));
-    for (Eigen::Index i = 0; i < N1; ++i) {
-      if (varies) vel.limitsInto(at[i], lo.head(m), hi.head(m));
-      p.xbound[static_cast<std::size_t>(i)] =
-          ConstraintAccess::velocityBound(curve.d1(i).head(m), lo.head(m), hi.head(m));
-    }
-    if (varies) {
-      for (const Eigen::Index i : m_limitSteps->mixedGridSteps(c)) {
-        vel.limitsInto(m_limitSteps->after(i), lo.head(m), hi.head(m));
-        const Bound b =
-            ConstraintAccess::velocityBound(curve.d1(i).head(m), lo.head(m), hi.head(m));
-        Bound& dst = p.xbound[static_cast<std::size_t>(i)];
-        dst << std::max(dst[0], b[0]), std::min(dst[1], b[1]);
-      }
-    }
+    fillVelocityBounds(
+        vel, c, at, *m_limitSteps, [&](Eigen::Index i) { return curve.d1(i).head(m); }, p.xbound);
     return p;
   }
   if (box) {
@@ -435,6 +431,20 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
     if (m_torqueCurve && m_torqueCurve->ready() && m_torqueCurve->constraintId() == c) {
       m_params.push_back(torqueCurveParams());
       m_hasStaticPart[c] = m_params.back().hasStaticFc();
+      continue;
+    }
+    if (typeid(lc) == typeid(constraint::JointVelocity)) {
+      const auto& vel = static_cast<const constraint::JointVelocity&>(lc);
+      constraint::checkDof(vel.dof(), m_path->dof(), "JointVelocity");
+      ConstraintParams p;
+      p.cid = c;
+      p.hasUbounds = false;
+      p.hasXbounds = true;
+      fillVelocityBounds(
+          vel, c, positions, *m_limitSteps,
+          [&](Eigen::Index i) -> const Vector& { return m_dq[static_cast<std::size_t>(i)]; },
+          p.xbound);
+      m_params.push_back(std::move(p));
       continue;
     }
     if (typeid(lc) == typeid(constraint::JointAcceleration)) {
@@ -599,8 +609,8 @@ void detail::AlgorithmCore::estimateVelocityScale() {
     std::sort(us.begin(), us.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     value_type totalU = 0;
     for (const auto& p : us) totalU += p.second;
-    uScale = 2 * weightedQuantileSorted(us, totalU, 0.5) * pathLength;
-    uCapScale = 2 * weightedQuantileSorted(us, totalU, 0.95) * pathLength;
+    uScale = 2 * detail::weightedQuantileSorted(us, totalU, 0.5) * pathLength;
+    uCapScale = 2 * detail::weightedQuantileSorted(us, totalU, 0.95) * pathLength;
   }
   for (Eigen::Index i = 0; i < N1; ++i) {
     const value_type xe = std::min(xGrid[static_cast<std::size_t>(i)], uScale);
@@ -610,7 +620,7 @@ void detail::AlgorithmCore::estimateVelocityScale() {
       xs.emplace_back(xe, w);
     }
   }
-  m_xScale = xs.empty() ? value_type(1) : weightedQuantile(xs, 0.5);
+  m_xScale = xs.empty() ? value_type(1) : detail::weightedQuantile(xs, 0.5);
   if (!std::isfinite(m_xScale) || !(m_xScale > 0)) m_xScale = 1;
   const value_type capBase =
       (std::isfinite(uCapScale) && uCapScale > 0) ? std::max(m_xScale, uCapScale) : m_xScale;
@@ -642,8 +652,7 @@ void detail::AlgorithmCore::initialize() {
 
   const Eigen::Index N1 = m_data.gridpoints.size();
   m_limitScale.resize(m_constraints.size());
-  for (std::size_t c = 0; c < m_constraints.size(); ++c)
-    m_limitScale[c] = Vector::Constant(N1, initialLimitScale(c));
+  for (std::size_t c = 0; c < m_constraints.size(); ++c) initLimitScale(c, m_limitScale[c]);
   m_stageRowOffset.assign(N1, 0);
   m_stageNbRows.assign(N1, 0);
   m_stageCoeffInfeasible.assign(N1, 0);
@@ -768,8 +777,7 @@ Vector detail::AlgorithmCore::defaultGridpoints() const {
 void detail::AlgorithmCore::restoreSolution(ParameterizationData data) { m_data = std::move(data); }
 
 ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
-  for (std::size_t c = 0; c < m_limitScale.size(); ++c)
-    m_limitScale[c].setConstant(initialLimitScale(c));
+  for (std::size_t c = 0; c < m_limitScale.size(); ++c) initLimitScale(c, m_limitScale[c]);
   m_stagesCompiled = false;
   const bool enforce = limitsEnforced();
   const int iterations = enforce ? m_enforcement.max_iterations : 1;

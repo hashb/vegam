@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 
 // Rows are grouped by start column in SoA layout for SIMD vectorization (see docs/design.md).
 namespace vegam {
@@ -13,6 +14,39 @@ namespace {
 constexpr int W = BandedLP::kWidth;
 constexpr int B = BandedLP::kCostWidth;
 static_assert(W <= B, "the kernels pad the problem to kCostWidth columns");
+
+template <int Band = B>
+inline value_type dotAbsCost(int width, const value_type* c, const value_type* x) {
+  if (width == W || Band != B) return c[0] * x[0] + c[1] * x[1] + c[2] * x[2] + c[3] * x[3];
+  return (c[0] * x[0] + c[1] * x[1] + c[2] * x[2]) + (c[3] * x[3] + c[4] * x[4] + c[5] * x[5]);
+}
+
+template <int Band = B>
+inline void axpyAbsCost(int width, value_type alpha, const value_type* c, value_type* y) {
+  if (width == W || Band != B) {
+    for (int w = 0; w < W; ++w) y[w] += alpha * c[w];
+  } else {
+    for (int w = 0; w < B; ++w) y[w] += alpha * c[w];
+  }
+}
+
+template <int Band>
+inline void accumNormalAbsCost(int width, value_type weight, value_type diff, const value_type* c,
+                               value_type* L, value_type* rk) {
+  auto accum = [&](auto widthTag) {
+    constexpr int K = decltype(widthTag)::value;
+    for (int i = 0; i < K; ++i) {
+      rk[i] += c[i] * diff;
+      if (c[i] == 0) continue;
+      const value_type wi = weight * c[i];
+      for (int j = 0; j <= i; ++j) L[i * Band + (i - j)] += wi * c[j];
+    }
+  };
+  if (width == W || Band != B)
+    accum(std::integral_constant<int, W>{});
+  else
+    accum(std::integral_constant<int, B>{});
+}
 
 #if defined(__GNUC__) || defined(__clang__)
 #define VEGAM_RESTRICT __restrict__
@@ -458,14 +492,7 @@ void BandedLP::multiply(const Vector& x, Vector& out) const {
   }
   for (Eigen::Index k = 0; k < K; ++k) {
     const AbsoluteCost& ac = m_absCosts[k];
-    const value_type* c = ac.coef.data();
-    const value_type* xs = xd + ac.start;
-    value_type v = 0;
-    if (ac.width == W)
-      v = c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2] + c[3] * xs[3];
-    else
-      v = (c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2]) +
-          (c[3] * xs[3] + c[4] * xs[4] + c[5] * xs[5]);
+    const value_type v = dotAbsCost(ac.width, ac.coef.data(), xd + ac.start);
     const value_type t = xd[nn + k];
     o[m + 2 * k] = v - t;
     o[m + 2 * k + 1] = -v - t;
@@ -497,15 +524,8 @@ void BandedLP::multiplyTransposed(const Vector& y, Vector& out) const {
   }
   for (Eigen::Index k = 0; k < K; ++k) {
     const AbsoluteCost& ac = m_absCosts[k];
-    const value_type* c = ac.coef.data();
-    value_type* os = o + ac.start;
     const value_type y1 = yd[m + 2 * k], y2 = yd[m + 2 * k + 1];
-    const value_type diff = y1 - y2;
-    if (ac.width == W) {
-      for (int w = 0; w < W; ++w) os[w] += c[w] * diff;
-    } else {
-      for (int w = 0; w < B; ++w) os[w] += c[w] * diff;
-    }
+    axpyAbsCost(ac.width, y1 - y2, ac.coef.data(), o + ac.start);
     o[nn + k] = -(y1 + y2);
   }
   if (m_hasBounds) {
@@ -550,29 +570,10 @@ bool BandedLP::factorNormalMatrixT(const Vector& d, const Vector& tmp, Vector& r
       m_absRatio[k] = off * invSum;
       const value_type weight = 4 * d1 * (d2 * invSum);
       const AbsoluteCost& ac = m_absCosts[k];
-      const value_type* c = ac.coef.data();
       const Eigen::Index st = ac.start;
-      value_type* L = m_L.data() + st * Band;
       const value_type t1 = tmpd[m + 2 * k], t2 = tmpd[m + 2 * k + 1];
-      const value_type diff = t1 - t2;
-      value_type* rk = rhss + st;
-      if (ac.width == W) {
-        for (int i = 0; i < W; ++i) {
-          rk[i] += c[i] * diff;
-          if (c[i] == 0) continue;
-          const value_type wi = weight * c[i];
-          for (int j = 0; j <= i; ++j) L[i * Band + (i - j)] += wi * c[j];
-        }
-      } else {
-        if constexpr (Band == B) {
-          for (int i = 0; i < B; ++i) {
-            rk[i] += c[i] * diff;
-            if (c[i] == 0) continue;
-            const value_type wi = weight * c[i];
-            for (int j = 0; j <= i; ++j) L[i * B + (i - j)] += wi * c[j];
-          }
-        }
-      }
+      accumNormalAbsCost<Band>(ac.width, weight, t1 - t2, ac.coef.data(), m_L.data() + st * Band,
+                               rhss + st);
       rhss[nn + k] = -(t1 + t2);
     }
   }
@@ -682,16 +683,7 @@ void BandedLP::solveNormalT(Vector& rhs) {
     // costs (see factorNormalMatrix).
     for (Eigen::Index k = 0; k < K; ++k) {
       const AbsoluteCost& ac = m_absCosts[k];
-      const value_type* c = ac.coef.data();
-      value_type* rk = r + ac.start;
-      const value_type g = m_absRatio[k] * r[nn + k];
-      if (ac.width == W) {
-        for (int w = 0; w < W; ++w) rk[w] -= g * c[w];
-      } else {
-        if constexpr (Band == B) {
-          for (int w = 0; w < B; ++w) rk[w] -= g * c[w];
-        }
-      }
+      axpyAbsCost<Band>(ac.width, -m_absRatio[k] * r[nn + k], ac.coef.data(), r + ac.start);
     }
   }
   constexpr int Sub = Band - 1;
@@ -768,14 +760,7 @@ void BandedLP::solveNormalT(Vector& rhs) {
   if (K > 0) {
     for (Eigen::Index k = 0; k < K; ++k) {
       const AbsoluteCost& ac = m_absCosts[k];
-      const value_type* c = ac.coef.data();
-      const value_type* xs = r + ac.start;
-      value_type v = 0;
-      if (ac.width == W)
-        v = c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2] + c[3] * xs[3];
-      else if constexpr (Band == B)
-        v = (c[0] * xs[0] + c[1] * xs[1] + c[2] * xs[2]) +
-            (c[3] * xs[3] + c[4] * xs[4] + c[5] * xs[5]);
+      const value_type v = dotAbsCost<Band>(ac.width, ac.coef.data(), r + ac.start);
       r[nn + k] = (r[nn + k] - m_absOff[k] * v) * m_absInvDiag[k];
     }
   }
@@ -810,20 +795,13 @@ void BandedLP::fusedCorrectorRhsMultiplyTransposed(value_type smu, Vector& out) 
   }
   for (Eigen::Index k = 0; k < K; ++k) {
     const AbsoluteCost& ac = m_absCosts[k];
-    const value_type* c = ac.coef.data();
-    value_type* os = o + ac.start;
     const Eigen::Index i1 = m + 2 * k, i2 = i1 + 1;
     const value_type c1 = (dsd[i1] * dyd[i1] - smu) / sd[i1];
     const value_type c2 = (dsd[i2] * dyd[i2] - smu) / sd[i2];
     zd[i1] = yd[i1] + c1;
     zd[i2] = yd[i2] + c2;
     const value_type tm1 = tmpd[i1] - c1, tm2 = tmpd[i2] - c2;
-    const value_type diff = tm1 - tm2;
-    if (ac.width == W) {
-      for (int w = 0; w < W; ++w) os[w] += c[w] * diff;
-    } else {
-      for (int w = 0; w < B; ++w) os[w] += c[w] * diff;
-    }
+    axpyAbsCost(ac.width, tm1 - tm2, ac.coef.data(), o + ac.start);
     o[nn + k] = -(tm1 + tm2);
   }
   if (m_hasBounds) {
@@ -994,7 +972,8 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
     }
     if (m_options.abort_on_divergence && m_iterations >= 6 &&
         ((rp > 10 * tol * (1 + bnorm) && rp >= 0.9 * rp_best && gap > 2 * bestGap) ||
-         (m_iterations >= 12 && gap > 1e2 * bestGap && gap > 10 * tol * (1 + std::abs(fx))))) {
+         (m_n >= 64 && m_iterations >= 12 && rp > std::min<value_type>(tol, 1e-3) * (1 + bnorm) &&
+          gap > 1e2 * bestGap && gap > 10 * tol * (1 + std::abs(fx))))) {
       status = Status::NumericalFailure;
       break;
     }
