@@ -25,13 +25,28 @@ constexpr value_type kNoLimit = 1e30;
 
 void shiftTerms(const TorqueCurve::Coefficients* src, std::size_t nTerms, value_type d,
                 TorqueCurve::Coefficients* dst) {
-  for (std::size_t i = 0; i < nTerms; ++i) dst[i] = src[i];
+  std::copy_n(src, nTerms, dst);
   for (std::size_t step = 0; step < nTerms; ++step)
     for (std::size_t i = nTerms - 1; i > step; --i) {
       dst[i - 1].a += d * dst[i].a;
       dst[i - 1].b += d * dst[i].b;
       dst[i - 1].c += d * dst[i].c;
     }
+}
+
+inline void evalField(const TorqueCurve::Coefficients* t, bool quartic, value_type u,
+                      TorqueCurve::Joints TorqueCurve::Coefficients::*x, TorqueCurve::Joints* val,
+                      TorqueCurve::Joints* d1 = nullptr, TorqueCurve::Joints* d2 = nullptr) {
+  const auto &k0 = t[0].*x, &k1 = t[1].*x, &k2 = t[2].*x;
+  if (!quartic) {
+    if (val) *val = k0 + u * (k1 + u * k2);
+    if (d1) *d1 = k1 + (2 * u) * k2;
+    return;
+  }
+  const auto &k3 = t[3].*x, &k4 = t[4].*x;
+  if (val) *val = k0 + u * (k1 + u * (k2 + u * (k3 + u * k4)));
+  if (d1) *d1 = k1 + u * (2 * k2 + u * (3 * k3 + (4 * u) * k4));
+  if (d2) *d2 = 2 * k2 + u * (6 * k3 + (12 * u) * k4);
 }
 
 }  // namespace
@@ -154,18 +169,18 @@ void TorqueCurve::setGrid(const Vector& grid) {
 bool TorqueCurve::rebuild(const Vector& grid) {
   const std::size_t n = static_cast<std::size_t>(grid.size()), N = n - 1, nTerms = termCount();
   const bool hadGrid = m_ready;
-  std::vector<Node> oldNodes(n);
-  std::vector<char> oldExact(n, 0);
-  std::vector<value_type> oldStarts;
-  std::vector<Coefficients> oldTerms;
-  std::vector<std::size_t> oldFirst(N, 0);
-  oldStarts.reserve(N);
-  oldTerms.reserve(N * nTerms);
-  oldNodes.swap(m_nodes);
-  oldExact.swap(m_nodeExact);
-  oldStarts.swap(m_pieceStarts);
-  oldTerms.swap(m_terms);
-  oldFirst.swap(m_firstPiece);
+  const auto oldNodes = std::move(m_nodes);
+  const auto oldExact = std::move(m_nodeExact);
+  const auto oldStarts = std::move(m_pieceStarts);
+  const auto oldTerms = std::move(m_terms);
+  const auto oldFirst = std::move(m_firstPiece);
+  m_nodes.resize(n);
+  m_nodeExact.assign(n, 0);
+  m_firstPiece.assign(N, 0);
+  m_pieceStarts.clear();
+  m_terms.clear();
+  m_pieceStarts.reserve(N);
+  m_terms.reserve(N * nTerms);
 
   const std::vector<Eigen::Index> old =
       hadGrid ? matchGridNodes(m_grid, grid) : std::vector<Eigen::Index>(n, -1);
@@ -255,14 +270,10 @@ bool TorqueCurve::rebuild(const Vector& grid) {
       if (i > k && !nodeReady[i]) {
         const Coefficients* terms = &m_terms[p * nTerms];
         const value_type u = si - m_pieceStarts[p];
-        auto evalPoly = [&](Joints Coefficients::* x) -> Joints {
-          const Joints &k0 = terms[0].*x, &k1 = terms[1].*x, &k2 = terms[2].*x;
-          return !m_rate ? Joints(k0 + u * (k1 + u * k2))
-                         : Joints(k0 + u * (k1 + u * (k2 + u * (terms[3].*x + u * terms[4].*x))));
-        };
-        m_nodes[i].a = evalPoly(&Coefficients::a);
-        m_nodes[i].b[kBefore] = m_nodes[i].b[kAfter] = evalPoly(&Coefficients::b);
-        m_nodes[i].c = evalPoly(&Coefficients::c);
+        evalField(terms, m_rate != nullptr, u, &Coefficients::a, &m_nodes[i].a);
+        evalField(terms, m_rate != nullptr, u, &Coefficients::b, &m_nodes[i].b[kAfter]);
+        m_nodes[i].b[kBefore] = m_nodes[i].b[kAfter];
+        evalField(terms, m_rate != nullptr, u, &Coefficients::c, &m_nodes[i].c);
         nodeReady[i] = 1;
       }
     }
@@ -286,7 +297,7 @@ bool TorqueCurve::addPieces(value_type s0, value_type s1, const Node& n0, const 
         !evaluateNode(s0 + 3 * h / 4, 0, 0, quarters[1]))
       return false;
     const value_type r = 4 / h;
-    auto fit = [&](Joints Coefficients::* x, const Joints& f0, const Joints& f1, const Joints& f2,
+    auto fit = [&](Joints Coefficients::*x, const Joints& f0, const Joints& f1, const Joints& f2,
                    const Joints& f3, const Joints& f4) {
       terms[0].*x = f0;
       terms[1].*x = (-25 * f0 + 48 * f1 - 36 * f2 + 16 * f3 - 3 * f4) * (r / 12);
@@ -299,7 +310,7 @@ bool TorqueCurve::addPieces(value_type s0, value_type s1, const Node& n0, const 
         n1.b[kBefore]);
     fit(&Coefficients::c, n0.c, quarters[0].c, nm.c, quarters[1].c, n1.c);
   } else {
-    auto fit = [&](Joints Coefficients::* x, const Joints& f0, const Joints& fm, const Joints& f1) {
+    auto fit = [&](Joints Coefficients::*x, const Joints& f0, const Joints& fm, const Joints& f1) {
       terms[0].*x = f0;
       terms[1].*x = (4 * fm - 3 * f0 - f1) / h;
       terms[2].*x = 2 * (f0 - 2 * fm + f1) / (h * h);
@@ -456,19 +467,10 @@ const TorqueCurve::Coefficients* TorqueCurve::locate(Eigen::Index k, value_type&
 }
 
 void TorqueCurve::eval(Eigen::Index k, value_type u, Coefficients& value,
-                       Coefficients& slope) const {
+                       Coefficients* slope) const {
   const Coefficients* terms = locate(k, u);
-  for (Joints Coefficients::* x : {&Coefficients::a, &Coefficients::b, &Coefficients::c}) {
-    const Joints &k0 = terms[0].*x, &k1 = terms[1].*x, &k2 = terms[2].*x;
-    if (!m_rate) {
-      value.*x = k0 + u * (k1 + u * k2);
-      slope.*x = k1 + (2 * u) * k2;
-    } else {
-      const Joints &k3 = terms[3].*x, &k4 = terms[4].*x;
-      value.*x = k0 + u * (k1 + u * (k2 + u * (k3 + u * k4)));
-      slope.*x = k1 + u * (2 * k2 + u * (3 * k3 + (4 * u) * k4));
-    }
-  }
+  for (Joints Coefficients::*x : {&Coefficients::a, &Coefficients::b, &Coefficients::c})
+    evalField(terms, m_rate != nullptr, u, x, &(value.*x), slope ? &(slope->*x) : nullptr);
 }
 
 TorqueCurve::Joints TorqueCurve::torques(const Coefficients* terms, value_type u, value_type sdd,
@@ -480,45 +482,38 @@ TorqueCurve::Joints TorqueCurve::torques(const Coefficients* terms, value_type u
 
 void TorqueCurve::ratios(Eigen::Index k, value_type u, value_type sd, value_type sdd,
                          value_type* out) const {
-  const Coefficients* terms = locate(k, u);
-  const Joints tau = torques(terms, u, sdd, sd * sd);
+  const Joints tau = torques(locate(k, u), u, sdd, sd * sd);
   const Joints ratio = (tau * m_limits.at(k).invUpper).max(tau * m_limits.at(k).invLower);
   for (Eigen::Index j = 0; j < m_dof; ++j) out[j] = ratio[j];
 }
 
 void TorqueCurve::rateCoefficients(const Coefficients* terms, value_type u, RateCoefficients& value,
                                    RateCoefficients* slope) {
-  auto at = [&](Joints Coefficients::* x, Joints& f, Joints& d, Joints& dd) {
-    const Joints &k0 = terms[0].*x, &k1 = terms[1].*x, &k2 = terms[2].*x, &k3 = terms[3].*x,
-                 &k4 = terms[4].*x;
-    f = k0 + u * (k1 + u * (k2 + u * (k3 + u * k4)));
-    d = k1 + u * (2 * k2 + u * (3 * k3 + (4 * u) * k4));
-    dd = 2 * k2 + u * (6 * k3 + (12 * u) * k4);
-  };
-  Joints da, dda, b, db, ddb, c, dc, ddc;
-  at(&Coefficients::a, value.a, da, dda);
-  at(&Coefficients::b, b, db, ddb);
-  at(&Coefficients::c, c, dc, ddc);
+  if (u == 0) {
+    value = {terms[0].a, terms[1].a + 2 * terms[0].b, terms[1].b, terms[1].c};
+    if (slope) *slope = {terms[1].a, 2 * (terms[2].a + terms[1].b), 2 * terms[2].b, 2 * terms[2].c};
+    return;
+  }
+  Joints da, dda, b;
+  evalField(terms, true, u, &Coefficients::a, &value.a, &da, slope ? &dda : nullptr);
+  evalField(terms, true, u, &Coefficients::b, &b, &value.q, slope ? &slope->q : nullptr);
+  evalField(terms, true, u, &Coefficients::c, nullptr, &value.r, slope ? &slope->r : nullptr);
   value.p = da + 2 * b;
-  value.q = db;
-  value.r = dc;
-  if (!slope) return;
-  slope->a = da;
-  slope->p = dda + 2 * db;
-  slope->q = ddb;
-  slope->r = ddc;
+  if (slope) {
+    slope->a = da;
+    slope->p = dda + 2 * value.q;
+  }
 }
 
 void TorqueCurve::evalRate(Eigen::Index k, value_type u, RateCoefficients& value,
-                           RateCoefficients& slope) const {
-  rateCoefficients(locate(k, u), u, value, &slope);
+                           RateCoefficients* slope) const {
+  rateCoefficients(locate(k, u), u, value, slope);
 }
 
 void TorqueCurve::rateRatios(Eigen::Index k, value_type u, value_type sd, value_type sdd,
                              value_type sddd, value_type* out) const {
-  const Coefficients* terms = locate(k, u);
   RateCoefficients f;
-  rateCoefficients(terms, u, f, nullptr);
+  rateCoefficients(locate(k, u), u, f, nullptr);
   const Joints rate = f.at(sd, sdd, sddd);
   const Joints ratio = (rate * m_rateLimits.at(k).invUpper).max(rate * m_rateLimits.at(k).invLower);
   for (Eigen::Index j = 0; j < m_dof; ++j) out[j] = ratio[j];

@@ -24,61 +24,27 @@ struct Toppra3Core::Subproblem {
   value_type wj = 0, wa = 0;
   Eigen::Index fastStart = -1;
   bool fastActive = false;
-  std::array<value_type, 4> fastScale{}, fastMid{}, fastHalf{};
+  std::array<value_type, 4> fastScale{};
 
   value_type value(Eigen::Index g) const { return (g % 2 == 0) ? xbar[g / 2] : abar[g / 2]; }
 
-  // Inline fast path for non-elastic intervals whose 4 variables are consecutive LP columns.
-  bool tryAddFastRow(const std::array<value_type, 4>& c, value_type rhs, bool localResolve) {
-    if (!fastActive) return false;
-    const value_type midDot =
-        c[0] * fastMid[0] + c[1] * fastMid[1] + c[2] * fastMid[2] + c[3] * fastMid[3];
-    const value_type halfDot = std::abs(c[0]) * fastHalf[0] + std::abs(c[1]) * fastHalf[1] +
-                               std::abs(c[2]) * fastHalf[2] + std::abs(c[3]) * fastHalf[3];
-    if (midDot + halfDot <= rhs) return true;
-    const value_type s0 = c[0] * fastScale[0], s1 = c[1] * fastScale[1], s2 = c[2] * fastScale[2],
-                     s3 = c[3] * fastScale[3];
-    value_type maxabs = std::abs(s0), dom = s0;
+  // Normalize and insert an already-screened 4-column row `c . z <= rhs` with box-center slack
+  // `midSlack = rhs - c . mid`.
+  void emitFastNormalized(const std::array<value_type, 4>& c, value_type rhs, value_type midSlack,
+                          bool localResolve) {
+    const std::array<value_type, 4> s{c[0] * fastScale[0], c[1] * fastScale[1], c[2] * fastScale[2],
+                                      c[3] * fastScale[3]};
     int axis = 0;
-    if (const value_type a1 = std::abs(s1); a1 > maxabs) {
-      maxabs = a1;
-      dom = s1;
-      axis = 1;
-    }
-    if (const value_type a2 = std::abs(s2); a2 > maxabs) {
-      maxabs = a2;
-      dom = s2;
-      axis = 2;
-    }
-    if (const value_type a3 = std::abs(s3); a3 > maxabs) {
-      maxabs = a3;
-      dom = s3;
-      axis = 3;
-    }
+    for (int i = 1; i < 4; ++i)
+      if (std::abs(s[i]) > std::abs(s[axis])) axis = i;
+    const value_type maxabs = std::abs(s[axis]);
     if (maxabs == 0) {
       if (!localResolve && rhs < -detail::kFeasibilitySlack * std::abs(rhs)) infeasible = true;
-      return true;
+      return;
     }
-    const value_type invMax = 1.0 / maxabs;
-    hardRows->addNormalized(fastStart, {s0 * invMax, s1 * invMax, s2 * invMax, s3 * invMax},
-                            rhs * invMax, (rhs - midDot) * invMax, 2 * axis + (dom < 0));
-    return true;
-  }
-
-  // Center and half-width of dz = z - zbar over the interval trust box.
-  void trustBox(const std::vector<Eigen::Index>& colOf, const Vector& lb, const Vector& ub,
-                Eigen::Index k, const std::array<value_type, 4>& zbar,
-                std::array<value_type, 4>& mid, std::array<value_type, 4>& half) const {
-    for (int w = 0; w < 4; ++w) {
-      if (fastActive) {
-        mid[w] = fastMid[w] - zbar[w];
-        half[w] = fastHalf[w];
-      } else {
-        const Eigen::Index col = colOf[2 * k + w];
-        mid[w] = col < 0 ? 0 : 0.5 * (lb[col] + ub[col]) - zbar[w];
-        half[w] = col < 0 ? 0 : 0.5 * (ub[col] - lb[col]);
-      }
-    }
+    const value_type inv = 1.0 / maxabs;
+    hardRows->addNormalized(fastStart, {s[0] * inv, s[1] * inv, s[2] * inv, s[3] * inv}, rhs * inv,
+                            midSlack * inv, 2 * axis + (s[axis] < 0));
   }
 };
 
@@ -88,11 +54,33 @@ struct Toppra3Core::IntervalModel {
   value_type a0, a1;
   value_type vfloor0, vfloor1;
   value_type T;
-  std::array<value_type, 4> g, zbar;
+  std::array<value_type, 4> g, zbar, dzMid, dzHalf;
   value_type c0;
   value_type dvbar;
   std::array<value_type, 4> ddv;
 };
+
+inline void Toppra3Core::emitPreScreenedRow(Subproblem& sp, Eigen::Index k,
+                                            const std::array<value_type, 4>& row, value_type rhs,
+                                            value_type midSlack, value_type rowScale) {
+  if (sp.fastActive)
+    sp.emitFastNormalized(row, rhs, midSlack, m_localResolve);
+  else
+    addSubproblemRow(sp, 2 * k, row, rhs, rowScale);
+}
+
+inline void Toppra3Core::emitScreenedRow(Subproblem& sp, Eigen::Index k, const IntervalModel& m,
+                                         const std::array<value_type, 4>& row, value_type excess,
+                                         value_type slack, value_type rowScale) {
+  const value_type midVal = excess + row[0] * m.dzMid[0] + row[1] * m.dzMid[1] +
+                            row[2] * m.dzMid[2] + row[3] * m.dzMid[3];
+  const value_type halfVal = std::abs(row[0]) * m.dzHalf[0] + std::abs(row[1]) * m.dzHalf[1] +
+                             std::abs(row[2]) * m.dzHalf[2] + std::abs(row[3]) * m.dzHalf[3];
+  if (midVal + halfVal <= slack) return;
+  const value_type rhs = slack - excess + row[0] * m.zbar[0] + row[1] * m.zbar[1] +
+                         row[2] * m.zbar[2] + row[3] * m.zbar[3];
+  emitPreScreenedRow(sp, k, row, rhs, slack - midVal, rowScale);
+}
 
 struct Toppra3Core::SampleModel {
   const ProfilePoint& point;

@@ -47,10 +47,8 @@ class Toppra3Core : public ToppraCore {
   // Relative margin (factor 1 - kFeasibilityTolerance) for subproblem feasibility and SLP
   // acceptance threshold tolV.
   static constexpr value_type kFeasibilityTolerance = 5e-3;
-  // Relative margin (factor 1 - kLimitMargin = 0.99) applied via initialLimitScale(cid) to
-  // second- and third-order (non-pure-velocity) constraints when fast mode and limit enforcement
-  // are active so inter-sample overshoots stay below 100% and avoid extra enforcement re-solves.
   static constexpr value_type kLimitMargin = 1e-2;
+  static constexpr value_type kCurveLimitMargin = 8.8e-3;
   static constexpr int kFastIntervalsPerSegment = 10;  // sparser grid in fast mode
   static constexpr int kFastLocalResolveWindow = 6;    // wider local re-solve in fast mode
   static constexpr int kFastEndpointJerkSamples = 3;   // flat interior/end samples in fast mode
@@ -96,19 +94,9 @@ class Toppra3Core : public ToppraCore {
   // Whether to use the tuning for tool and torque curves. Without them, it does not save time.
   bool curveSolve() const { return fastSolve() && (!toolCurves().empty() || torqueCurve()); }
   value_type initialLimitScale(std::size_t cid) const override {
-    if (!(fastMode() && limitsEnforced() && hasThirdOrderConstraints())) return 1;
-    const LinearConstraint& lc = *m_constraints[cid];
-    if (lc.order() == 2) {
-      bool pureXBound = !lc.hasLinearInequalities() && lc.hasXbounds() && !lc.hasUbounds();
-      for (const ConstraintParams& p : m_params) {
-        if (p.cid == cid) {
-          pureXBound = !p.hasLinear() && p.hasXbounds && !p.hasUbounds;
-          break;
-        }
-      }
-      if (pureXBound) return 1;
-    }
-    return 1 - kLimitMargin;
+    return (fastMode() && limitsEnforced() && hasThirdOrderConstraints() && !isPureXBound(cid))
+               ? 1 - (curveSolve() ? kCurveLimitMargin : kLimitMargin)
+               : 1;
   }
   Vector defaultGridpoints() const override {
     return proposeGridpoints(*m_path, fastMode() ? kFastIntervalsPerSegment : 15,
@@ -187,7 +175,7 @@ class Toppra3Core : public ToppraCore {
   PathDerivatives pathDerivativesAt(Eigen::Index k, Eigen::Index p) const;
   void prepareInteriorCache(const Vector& x, const Vector& a, bool useFloor,
                             bool needConstraints) const;
-  template <typename F>
+  template <bool NeedDerivs = true, typename F>
   void forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, value_type sd, value_type sdd,
                           F&& f) const;
   template <typename F>
@@ -206,6 +194,12 @@ class Toppra3Core : public ToppraCore {
   void setSubproblemBounds(Subproblem& sp);
   void addSubproblemRow(Subproblem& sp, Eigen::Index g0, const std::array<value_type, 4>& c,
                         value_type rhs, value_type rowScale);
+  inline void emitPreScreenedRow(Subproblem& sp, Eigen::Index k,
+                                 const std::array<value_type, 4>& row, value_type rhs,
+                                 value_type midSlack, value_type rowScale);
+  inline void emitScreenedRow(Subproblem& sp, Eigen::Index k, const IntervalModel& m,
+                              const std::array<value_type, 4>& row, value_type excess,
+                              value_type slack, value_type rowScale);
   void addKnotRows(Subproblem& sp);
   IntervalModel linearizeInterval(const Subproblem& sp, Eigen::Index k);
   void setPathJerkModels(Eigen::Index k, const IntervalModel& m);

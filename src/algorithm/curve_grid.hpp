@@ -45,7 +45,7 @@ inline std::size_t locateCurvePiece(const Vector& grid, const std::vector<std::s
 
 // Largest kEnd > k such that [grid[k], grid[kEnd]] contains no path breakpoints, no stops
 // flagged by `stopAt`, and spans at most `segFraction` of its enclosing path segment. Only merges
-// intervals on dense grids (N > 80) when `allowMerge` is true.
+// intervals on grids above 50 intervals when `allowMerge` is true.
 template <class StopAt>
 inline std::size_t smoothChunkEnd(const Vector& grid, const std::vector<value_type>& breaks,
                                   std::size_t& breakIdx, std::size_t k, bool allowMerge,
@@ -53,7 +53,7 @@ inline std::size_t smoothChunkEnd(const Vector& grid, const std::vector<value_ty
   const std::size_t N = static_cast<std::size_t>(grid.size()) - 1;
   const Eigen::Index ik = static_cast<Eigen::Index>(k);
   while (breakIdx < breaks.size() && breaks[breakIdx] <= grid[ik]) ++breakIdx;
-  if (!allowMerge || N <= 80 || (breakIdx < breaks.size() && breaks[breakIdx] < grid[ik + 1]))
+  if (!allowMerge || N <= 50 || (breakIdx < breaks.size() && breaks[breakIdx] < grid[ik + 1]))
     return k + 1;
   const value_type segStart = breakIdx > 0 ? breaks[breakIdx - 1] : grid[0];
   const value_type segEnd =

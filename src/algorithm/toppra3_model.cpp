@@ -95,11 +95,19 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
     m_interiorCache->constraintsValid = true;
     return;
   }
+  auto& ic = *m_interiorCache;
   const Vector& g = m_data.gridpoints;
-  Vector& sNext = m_interiorCache->sScratch;
+  Vector& sNext = ic.sScratch;
   sNext.resize(nInterior);
+  const bool reuseFrozen = m_localResolve && ic.valid && ic.s.size() == nInterior;
   for (Eigen::Index k = 0; k < m_N; ++k) {
     if (m_interiorBegin[k] == m_interiorBegin[k + 1]) continue;
+    if (reuseFrozen && !intervalFree(k) && (k == 0 || !intervalFree(k - 1)) &&
+        (k + 1 == m_N || !intervalFree(k + 1))) {
+      for (Eigen::Index idx = m_interiorBegin[k]; idx < m_interiorBegin[k + 1]; ++idx)
+        sNext[idx] = ic.s[idx];
+      continue;
+    }
     const value_type D = m_deltas[k];
     const value_type x0 = useFloor ? flooredX(x, k) : std::max(x[k], 0.0);
     const value_type x1 = useFloor ? flooredX(x, k + 1) : std::max(x[k + 1], 0.0);
@@ -117,7 +125,6 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
       sNext[idx] = g[k] + pos;
     }
   }
-  auto& ic = *m_interiorCache;
   const bool sameS = ic.valid && ic.s.size() == nInterior && ic.s == sNext;
   const bool canIncremental =
       ic.valid && ic.s.size() == nInterior && ic.dq.size() == static_cast<std::size_t>(nInterior);
@@ -226,159 +233,145 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
   }
 }
 
-template <typename F>
+template <bool NeedDerivs, typename F>
 void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, value_type sd,
                                      value_type sdd, F&& f) const {
   const Vector& g = m_data.gridpoints;
   const value_type D = m_deltas[k], sp = m_interiorCache->s[interiorIdx], lam = (sp - g[k]) / D;
   const value_type tight = 1 - kFeasibilityTolerance, sd2 = sd * sd;
+  auto slope3pt = [](value_type hP, bool hasL, value_type hL, value_type dL, bool hasR,
+                     value_type hR, value_type dR) {
+    if (hasL && hasR) return (((hR - hP) / dR) * dL + ((hP - hL) / dL) * dR) / (dL + dR);
+    return hasL ? (hP - hL) / dL : (hasR ? (hR - hP) / dR : 0.0);
+  };
+
   const Eigen::Index ib0 = m_interiorBegin[k], ib1 = m_interiorBegin[k + 1];
   const Eigen::Index nInterior = m_interiorCache->s.size();
   const value_type minStep = vegam::detail::kRelativeZero * D;
-  const bool leftInt = interiorIdx > ib0 && sp - m_interiorCache->s[interiorIdx - 1] > minStep;
-  const bool rightInt = interiorIdx + 1 < ib1 && m_interiorCache->s[interiorIdx + 1] - sp > minStep;
+  const bool leftInt =
+      NeedDerivs && interiorIdx > ib0 && sp - m_interiorCache->s[interiorIdx - 1] > minStep;
+  const bool rightInt =
+      NeedDerivs && interiorIdx + 1 < ib1 && m_interiorCache->s[interiorIdx + 1] - sp > minStep;
   const value_type sLGrid = leftInt ? m_interiorCache->s[interiorIdx - 1] : g[k];
   const value_type sRGrid = rightInt ? m_interiorCache->s[interiorIdx + 1] : g[k + 1];
   const value_type dLGrid = sp - sLGrid, dRGrid = sRGrid - sp;
-
-  auto emitRows = [&](Eigen::Index nrows, value_type kP, const Eigen::Ref<const Vector>& GP,
-                      const Eigen::Ref<const Vector>& GL, const Eigen::Ref<const Vector>& GR,
-                      bool hasLeft, value_type dL, value_type kL, bool hasRight, value_type dR,
-                      value_type kR, auto&& evalP, auto&& evalL, auto&& evalR) {
-    for (Eigen::Index r = 0; r < nrows; ++r) {
-      const value_type Gv = GP[r];
-      if (std::isinf(Gv) && Gv > 0) continue;
-      value_type Fa, Fb, FcP;
-      evalP(r, Fa, Fb, FcP);
-      const value_type hP = Fa * sdd + Fb * sd2 - tightenedHeadroom(kP, tight, Gv, FcP);
-      const bool hasL = hasLeft && !(std::isinf(GL[r]) && GL[r] > 0);
-      const bool hasR = hasRight && !(std::isinf(GR[r]) && GR[r] > 0);
-      const value_type hL = hasL ? evalL(r, kL, GL[r]) : 0.0;
-      const value_type hR = hasR ? evalR(r, kR, GR[r]) : 0.0;
-      const value_type dhds = (hasL && hasR)
-                                  ? (((hR - hP) / dR) * dL + ((hP - hL) / dL) * dR) / (dL + dR)
-                              : hasL ? (hP - hL) / dL
-                              : hasR ? (hR - hP) / dR
-                                     : 0.0;
-      f(hP, Fa, 2 * Fb * sd, dhds, std::abs(kP * Gv));
-    }
-  };
-
   static const Vector kEmptyVec;
+  using Ref = Eigen::Ref<const Vector>;
+
   for (const InteriorConstraintEval& ev : m_interiorCache->evals) {
     const ConstraintParams& prm = m_params[ev.paramIdx];
     const value_type k0 = limitScale(prm.cid, k), k1 = limitScale(prm.cid, k + 1);
     const value_type kP = k0 + lam * (k1 - k0);
-    const bool sameLimits = m_limitSteps->constantInIntervals(prm.cid);
     if (ev.directJointAccel) {
       const Eigen::Index dof = m_path->dof();
-      using Ref = Eigen::Ref<const Vector>;
       const Ref GP = ev.constantF ? Ref(prm.G.col(0)) : Ref(ev.G[interiorIdx]);
+      const Vector &dqP = m_interiorCache->dq[interiorIdx],
+                   &ddqP = m_interiorCache->ddq[interiorIdx];
+      if constexpr (!NeedDerivs) {
+        for (Eigen::Index r = 0; r < 2 * dof; ++r)
+          if (!(std::isinf(GP[r]) && GP[r] > 0))
+            f((r < dof ? 1.0 : -1.0) * (dqP[r % dof] * sdd + ddqP[r % dof] * sd2) -
+                  tightenedHeadroom(kP, tight, GP[r], 0.0),
+              0.0, 0.0, 0.0, std::abs(kP * GP[r]));
+        continue;
+      }
+      const bool sameLimits = m_limitSteps->constantInIntervals(prm.cid);
       const Ref GL = ev.constantF || sameLimits
                          ? GP
                          : (leftInt ? Ref(ev.G[interiorIdx - 1]) : Ref(prm.G.col(k)));
       const Ref GR = ev.constantF || sameLimits
                          ? GP
                          : (rightInt ? Ref(ev.G[interiorIdx + 1]) : Ref(prm.G.col(k + 1)));
-      const Vector &dqP = m_interiorCache->dq[interiorIdx],
-                   &ddqP = m_interiorCache->ddq[interiorIdx];
       const Vector &dqL = leftInt ? m_interiorCache->dq[interiorIdx - 1] : m_dq[k],
                    &ddqL = leftInt ? m_interiorCache->ddq[interiorIdx - 1] : m_ddq[k];
       const Vector &dqR = rightInt ? m_interiorCache->dq[interiorIdx + 1] : m_dq[k + 1],
                    &ddqR = rightInt ? m_interiorCache->ddq[interiorIdx + 1] : m_ddq[k + 1];
-      auto evalSide = [&](const Vector& dqS, const Vector& ddqS, Eigen::Index r, value_type sK,
-                          value_type gS) {
+      const value_type kL = k0 + ((sLGrid - g[k]) / D) * (k1 - k0);
+      const value_type kR = k0 + ((sRGrid - g[k]) / D) * (k1 - k0);
+      for (Eigen::Index r = 0; r < 2 * dof; ++r) {
+        const value_type Gv = GP[r];
+        if (std::isinf(Gv) && Gv > 0) continue;
         const Eigen::Index j = r < dof ? r : r - dof;
-        return (r < dof ? 1.0 : -1.0) * (dqS[j] * sdd + ddqS[j] * sd2) -
-               tightenedHeadroom(sK, tight, gS, 0.0);
-      };
-      emitRows(
-          2 * dof, kP, GP, GL, GR, dLGrid > 0, dLGrid, k0 + ((sLGrid - g[k]) / D) * (k1 - k0),
-          dRGrid > 0, dRGrid, k0 + ((sRGrid - g[k]) / D) * (k1 - k0),
-          [&](Eigen::Index r, value_type& Fa, value_type& Fb, value_type& fcP) {
-            const Eigen::Index j = r < dof ? r : r - dof;
-            const value_type sgn = r < dof ? 1.0 : -1.0;
-            Fa = sgn * dqP[j];
-            Fb = sgn * ddqP[j];
-            fcP = 0;
-          },
-          [&](Eigen::Index r, value_type sK, value_type gL) {
-            return evalSide(dqL, ddqL, r, sK, gL);
-          },
-          [&](Eigen::Index r, value_type sK, value_type gR) {
-            return evalSide(dqR, ddqR, r, sK, gR);
-          });
+        const value_type sgn = r < dof ? 1.0 : -1.0;
+        const value_type Fa = sgn * dqP[j], Fb = sgn * ddqP[j];
+        const value_type hP = Fa * sdd + Fb * sd2 - tightenedHeadroom(kP, tight, Gv, 0.0);
+        const bool hasL = dLGrid > 0 && !(std::isinf(GL[r]) && GL[r] > 0);
+        const bool hasR = dRGrid > 0 && !(std::isinf(GR[r]) && GR[r] > 0);
+        const value_type hL =
+            hasL ? sgn * (dqL[j] * sdd + ddqL[j] * sd2) - tightenedHeadroom(kL, tight, GL[r], 0.0)
+                 : 0.0;
+        const value_type hR =
+            hasR ? sgn * (dqR[j] * sdd + ddqR[j] * sd2) - tightenedHeadroom(kR, tight, GR[r], 0.0)
+                 : 0.0;
+        f(hP, Fa, 2 * Fb * sd, slope3pt(hP, hasL, hL, dLGrid, hasR, hR, dRGrid), std::abs(kP * Gv));
+      }
       continue;
     }
 
     const Vector &FaP = ev.Fa[interiorIdx], &FbP = ev.Fb[interiorIdx], &FcP = ev.Fc[interiorIdx],
                  &GP = ev.G[interiorIdx];
-    const bool leftOk =
-        ev.constantF ? (dLGrid > 0)
-                     : (interiorIdx > 0 && sp - m_interiorCache->s[interiorIdx - 1] > minStep);
-    const bool rightOk = ev.constantF ? (dRGrid > 0)
-                                      : (interiorIdx + 1 < nInterior &&
-                                         m_interiorCache->s[interiorIdx + 1] - sp > minStep);
-    auto scaleAtInterior = [&](Eigen::Index i) {
-      const Eigen::Index ki = m_interiorInterval[i];
-      const value_type li = (m_interiorCache->s[i] - g[ki]) / m_deltas[ki];
-      return limitScale(prm.cid, ki) + li * (limitScale(prm.cid, ki + 1) - limitScale(prm.cid, ki));
+    if constexpr (!NeedDerivs) {
+      for (Eigen::Index r = 0; r < GP.size(); ++r)
+        if (!(std::isinf(GP[r]) && GP[r] > 0))
+          f(FaP[r] * sdd + FbP[r] * sd2 - tightenedHeadroom(kP, tight, GP[r], FcP[r]), 0.0, 0.0,
+            0.0, std::abs(kP * GP[r]));
+      continue;
+    }
+    const bool sameLimits = m_limitSteps->constantInIntervals(prm.cid);
+    struct Side {
+      bool ok;
+      value_type d, scale;
+      Ref Fa, Fb, Fc, G;
     };
-    const value_type dL =
-        ev.constantF ? dLGrid : (leftOk ? sp - m_interiorCache->s[interiorIdx - 1] : 0.0);
-    const value_type dR =
-        ev.constantF ? dRGrid : (rightOk ? m_interiorCache->s[interiorIdx + 1] - sp : 0.0);
-    const value_type kL = ev.constantF ? k0 + ((sLGrid - g[k]) / D) * (k1 - k0)
-                                       : (leftOk ? scaleAtInterior(interiorIdx - 1) : kP);
-    const value_type kR = ev.constantF ? k0 + ((sRGrid - g[k]) / D) * (k1 - k0)
-                                       : (rightOk ? scaleAtInterior(interiorIdx + 1) : kP);
-    auto pick = [&](const Vectors& v, const Matrix& m, bool useInt, bool ok, Eigen::Index idx,
-                    Eigen::Index col, const Vector& fallback) -> Eigen::Ref<const Vector> {
-      if (ev.constantF)
-        return useInt ? Eigen::Ref<const Vector>(v[idx]) : Eigen::Ref<const Vector>(m.col(col));
-      return ok ? Eigen::Ref<const Vector>(v[idx]) : Eigen::Ref<const Vector>(fallback);
+    auto makeSide = [&](bool useInt, Eigen::Index adj, Eigen::Index col, value_type dGrid,
+                        value_type sGrid) -> Side {
+      const bool ok = ev.constantF ? (dGrid > 0)
+                                   : (adj >= 0 && adj < nInterior &&
+                                      std::abs(sp - m_interiorCache->s[adj]) > minStep);
+      const value_type d =
+          ev.constantF ? dGrid : (ok ? std::abs(sp - m_interiorCache->s[adj]) : 0.0);
+      value_type sc = kP;
+      if (ev.constantF) {
+        sc = k0 + ((sGrid - g[k]) / D) * (k1 - k0);
+      } else if (ok) {
+        const Eigen::Index ki = m_interiorInterval[adj];
+        const value_type li = (m_interiorCache->s[adj] - g[ki]) / m_deltas[ki];
+        sc = limitScale(prm.cid, ki) + li * (limitScale(prm.cid, ki + 1) - limitScale(prm.cid, ki));
+      }
+      auto pick = [&](const Vectors& v, const Matrix& m, const Vector& fb) -> Ref {
+        return ev.constantF ? (useInt ? Ref(v[adj]) : Ref(m.col(col)))
+                            : (ok ? Ref(v[adj]) : Ref(fb));
+      };
+      const Ref fc = ev.constantF
+                         ? (useInt ? Ref(ev.Fc[adj])
+                                   : (prm.hasStaticFc() ? Ref(prm.Fc.col(col)) : Ref(kEmptyVec)))
+                         : (ok ? Ref(ev.Fc[adj]) : Ref(FcP));
+      return {ok,
+              d,
+              sc,
+              pick(ev.Fa, prm.Fa, FaP),
+              pick(ev.Fb, prm.Fb, FbP),
+              fc,
+              sameLimits ? Ref(GP) : pick(ev.G, prm.G, GP)};
     };
-    const Eigen::Ref<const Vector> FaL =
-        pick(ev.Fa, prm.Fa, leftInt, leftOk, interiorIdx - 1, k, FaP);
-    const Eigen::Ref<const Vector> FbL =
-        pick(ev.Fb, prm.Fb, leftInt, leftOk, interiorIdx - 1, k, FbP);
-    const Eigen::Ref<const Vector> FcL =
-        ev.constantF ? (leftInt ? Eigen::Ref<const Vector>(ev.Fc[interiorIdx - 1])
-                                : (prm.hasStaticFc() ? Eigen::Ref<const Vector>(prm.Fc.col(k))
-                                                     : Eigen::Ref<const Vector>(kEmptyVec)))
-                     : (leftOk ? Eigen::Ref<const Vector>(ev.Fc[interiorIdx - 1])
-                               : Eigen::Ref<const Vector>(FcP));
-    const Eigen::Ref<const Vector> GL =
-        sameLimits ? Eigen::Ref<const Vector>(GP)
-                   : pick(ev.G, prm.G, leftInt, leftOk, interiorIdx - 1, k, GP);
-    const Eigen::Ref<const Vector> FaR =
-        pick(ev.Fa, prm.Fa, rightInt, rightOk, interiorIdx + 1, k + 1, FaP);
-    const Eigen::Ref<const Vector> FbR =
-        pick(ev.Fb, prm.Fb, rightInt, rightOk, interiorIdx + 1, k + 1, FbP);
-    const Eigen::Ref<const Vector> FcR =
-        ev.constantF ? (rightInt ? Eigen::Ref<const Vector>(ev.Fc[interiorIdx + 1])
-                                 : (prm.hasStaticFc() ? Eigen::Ref<const Vector>(prm.Fc.col(k + 1))
-                                                      : Eigen::Ref<const Vector>(kEmptyVec)))
-                     : (rightOk ? Eigen::Ref<const Vector>(ev.Fc[interiorIdx + 1])
-                                : Eigen::Ref<const Vector>(FcP));
-    const Eigen::Ref<const Vector> GR =
-        sameLimits ? Eigen::Ref<const Vector>(GP)
-                   : pick(ev.G, prm.G, rightInt, rightOk, interiorIdx + 1, k + 1, GP);
-    emitRows(
-        GP.size(), kP, GP, GL, GR, leftOk, dL, kL, rightOk, dR, kR,
-        [&](Eigen::Index r, value_type& Fa, value_type& Fb, value_type& fcP) {
-          Fa = FaP[r];
-          Fb = FbP[r];
-          fcP = FcP[r];
-        },
-        [&](Eigen::Index r, value_type sK, value_type gL) {
-          return FaL[r] * sdd + FbL[r] * sd2 -
-                 tightenedHeadroom(sK, tight, gL, FcL.size() > 0 ? FcL[r] : value_type(0));
-        },
-        [&](Eigen::Index r, value_type sK, value_type gR) {
-          return FaR[r] * sdd + FbR[r] * sd2 -
-                 tightenedHeadroom(sK, tight, gR, FcR.size() > 0 ? FcR[r] : value_type(0));
-        });
+    const Side L = makeSide(leftInt, interiorIdx - 1, k, dLGrid, sLGrid);
+    const Side R = makeSide(rightInt, interiorIdx + 1, k + 1, dRGrid, sRGrid);
+    for (Eigen::Index r = 0; r < GP.size(); ++r) {
+      const value_type Gv = GP[r];
+      if (std::isinf(Gv) && Gv > 0) continue;
+      const value_type hP = FaP[r] * sdd + FbP[r] * sd2 - tightenedHeadroom(kP, tight, Gv, FcP[r]);
+      const bool hasL = L.ok && !(std::isinf(L.G[r]) && L.G[r] > 0);
+      const bool hasR = R.ok && !(std::isinf(R.G[r]) && R.G[r] > 0);
+      const value_type hL =
+          hasL ? L.Fa[r] * sdd + L.Fb[r] * sd2 -
+                     tightenedHeadroom(L.scale, tight, L.G[r], L.Fc.size() > 0 ? L.Fc[r] : 0.0)
+               : 0.0;
+      const value_type hR =
+          hasR ? R.Fa[r] * sdd + R.Fb[r] * sd2 -
+                     tightenedHeadroom(R.scale, tight, R.G[r], R.Fc.size() > 0 ? R.Fc[r] : 0.0)
+               : 0.0;
+      f(hP, FaP[r], 2 * FbP[r] * sd, slope3pt(hP, hasL, hL, L.d, hasR, hR, R.d), std::abs(kP * Gv));
+    }
   }
 }
 
@@ -562,6 +555,7 @@ value_type Toppra3Core::velocityHullViolation(Eigen::Index k, value_type v0, val
 value_type Toppra3Core::velocityHullViolation(const Vector& x, const Vector& a) const {
   value_type violation = 0;
   for (Eigen::Index k = 0; k < m_N; ++k) {
+    if (m_localResolve && !intervalFree(k)) continue;
     const value_type v0 = std::sqrt(std::max(x[k], 0.0));
     const value_type v1 = std::sqrt(std::max(x[k + 1], 0.0));
     const value_type T = vegam::detail::intervalDuration(m_deltas[k], v0, v1, a[k], a[k + 1]);
@@ -628,6 +622,7 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
     add(k, v);
   };
   for (Eigen::Index k = 0; k < m_N; ++k) {
+    if (m_localResolve && !perInterval && !intervalFree(k)) continue;
     const value_type D = m_deltas[k];
     const value_type v0 = std::sqrt(std::max(x[k], 0.0));
     const value_type v1 = std::sqrt(std::max(x[k + 1], 0.0));
@@ -652,7 +647,7 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
         pos = T * (c.sv0 * v0 + c.sv1 * v1) + T * T * (c.sa0 * a[k] + c.sa1 * a[k + 1]);
         const Eigen::Index idx = m_interiorOfPoint[p];
         if (interior && idx >= 0) {
-          forEachInteriorRow(
+          forEachInteriorRow<false>(
               k, idx, sd, sdd,
               [&](value_type h, value_type, value_type, value_type, value_type scale) {
                 add(k, h / std::max(scale, std::numeric_limits<value_type>::min()));
@@ -753,7 +748,6 @@ void Toppra3Core::setSubproblemBounds(Subproblem& sp) {
 void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
                                    const std::array<value_type, 4>& c, value_type rhs,
                                    value_type rowScale) {
-  if (sp.tryAddFastRow(c, rhs, m_localResolve)) return;
   std::array<value_type, 4> coef{};
   value_type maxabs = 0, maxlhs = 0, minlhs = 0;
   value_type magnitude = std::abs(rhs);
@@ -848,10 +842,14 @@ Toppra3Core::IntervalModel Toppra3Core::linearizeInterval(const Subproblem& sp, 
     const Eigen::Index col = m_colOf[2 * k + w];
     if (col < 0) {
       g[w] = 0;
+      m.dzMid[w] = sp.value(2 * k + w) - m.zbar[w];
+      m.dzHalf[w] = 0;
       continue;
     }
     c0 -= g[w] * m.zbar[w];
     m_f[col] += g[w];
+    m.dzMid[w] = 0.5 * (m_lb[col] + m_ub[col]) - m.zbar[w];
+    m.dzHalf[w] = 0.5 * (m_ub[col] - m_lb[col]);
   }
   m.c0 = c0;
   // dv is the mean path acceleration (v1 - v0) / T. Express it in the
@@ -918,17 +916,12 @@ void Toppra3Core::addVelocityHullRows(Subproblem& sp, Eigen::Index k, const Inte
   dP[2][3] -= T / 3;
   forEachVelocityHullRow(
       k, v0, v1, T, [&](const std::array<value_type, 4>& c, value_type rhs, value_type scale) {
+        const value_type h = c[0] * P[0] + c[1] * P[1] + c[2] * P[2] + c[3] * P[3] - rhs;
         std::array<value_type, 4> d;
-        value_type cst = -rhs;
-        for (int i = 0; i < 4; ++i) cst += c[i] * P[i];
-        const value_type h = cst;
-        for (int w = 0; w < 4; ++w) {
+        for (int w = 0; w < 4; ++w)
           d[w] = c[0] * dP[0][w] + c[1] * dP[1][w] + c[2] * dP[2][w] + c[3] * dP[3][w];
-          cst -= d[w] * m.zbar[w];
-        }
         // Relax by 0.75 of current violation in continuation so each step reduces it.
-        const value_type slack = sp.relaxOthers ? 0.75 * std::max(0.0, h) : 0.0;
-        addSubproblemRow(sp, 2 * k, d, slack - cst, scale);
+        emitScreenedRow(sp, k, m, d, h, sp.relaxOthers ? 0.75 * std::max(0.0, h) : 0.0, scale);
       });
 }
 
@@ -979,21 +972,16 @@ Toppra3Core::SampleModel Toppra3Core::sampleModel(Eigen::Index k, Eigen::Index p
 
 void Toppra3Core::addInteriorRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                                   const IntervalModel& m) {
-  forEachInteriorRow(
+  forEachInteriorRow<true>(
       k, s.interiorIdx, s.sd, s.sdd,
       [&](value_type h, value_type dhdsdd, value_type dhdsd, value_type dhds, value_type scale) {
-        std::array<value_type, 4> d;
-        value_type cst = h;
-        for (int w = 0; w < 4; ++w) {
-          d[w] = dhdsdd * s.dsdd[w] + dhdsd * s.dsd[w] + dhds * s.ds[w];
-          cst -= d[w] * m.zbar[w];
-        }
         const value_type slack =
             sp.relaxOthers
                 ? std::max({0.0, sp.params.interiorKeep * h, (sp.params.relax - 1) * scale})
                 : 0.0;
-        if (!sp.tryAddFastRow(d, slack - cst, m_localResolve))
-          addSubproblemRow(sp, 2 * k, d, slack - cst, scale);
+        std::array<value_type, 4> d;
+        for (int w = 0; w < 4; ++w) d[w] = dhdsdd * s.dsdd[w] + dhdsd * s.dsd[w] + dhds * s.ds[w];
+        emitScreenedRow(sp, k, m, d, h, slack, scale);
       });
 }
 
@@ -1011,31 +999,26 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
   for (Eigen::Index j = 0; j < dof; ++j) {
     const value_type dqj = dq[j], ddqj = ddq[j], dddqj = dddq[j];
     const value_type P = dddqj * sd3 + ddqj * sdsdd3;
-    // Variation of q' N + T P with the sample position.
     const value_type dJds = s.Nbar * ddqj + T3 * dddqj * sd * sdd;
     const value_type cDdd = T3sd2 * dddqj, cDd = T3 * ddqj;
+    const value_type JT = dqj * s.Nbar + T * P;
     std::array<value_type, 4> d;
-    value_type cst = dqj * s.Nbar + T * P;
-    for (int w = 0; w < 4; ++w) {
+    for (int w = 0; w < 4; ++w)
       d[w] = dqj * s.dN[w] + cDdd * s.dsd[w] + cDd * dsdSdd[w] + P * g[w] + dJds * s.ds[w];
-      cst -= d[w] * m.zbar[w];
-    }
     const value_type rawHi = m_jhi(k, j), rawLo = m_jlo(k, j);
     if (std::isfinite(rawHi)) {
       const value_type scaleHi = rawHi > 0 ? rawHi : std::max<value_type>(std::abs(rawHi), 1.0);
       const value_type jhi = rawHi + relaxM1 * scaleHi;
-      const std::array<value_type, 4> row{d[0] - jhi * g[0], d[1] - jhi * g[1], d[2] - jhi * g[2],
-                                          d[3] - jhi * g[3]};
-      if (!sp.tryAddFastRow(row, jhi * m.c0 - cst, m_localResolve))
-        addSubproblemRow(sp, 2 * k, row, jhi * m.c0 - cst, std::max(std::abs(jhi), scaleHi) * T);
+      emitScreenedRow(sp, k, m,
+                      {d[0] - jhi * g[0], d[1] - jhi * g[1], d[2] - jhi * g[2], d[3] - jhi * g[3]},
+                      JT - jhi * T, 0.0, std::max(std::abs(jhi), scaleHi) * T);
     }
     if (std::isfinite(rawLo)) {
       const value_type scaleLo = rawLo < 0 ? -rawLo : std::max<value_type>(std::abs(rawLo), 1.0);
       const value_type jlo = rawLo - relaxM1 * scaleLo;
-      const std::array<value_type, 4> row{-d[0] + jlo * g[0], -d[1] + jlo * g[1],
-                                          -d[2] + jlo * g[2], -d[3] + jlo * g[3]};
-      if (!sp.tryAddFastRow(row, -jlo * m.c0 + cst, m_localResolve))
-        addSubproblemRow(sp, 2 * k, row, -jlo * m.c0 + cst, std::max(std::abs(jlo), scaleLo) * T);
+      emitScreenedRow(sp, k, m,
+                      {jlo * g[0] - d[0], jlo * g[1] - d[1], jlo * g[2] - d[2], jlo * g[3] - d[3]},
+                      jlo * T - JT, 0.0, std::max(std::abs(jlo), scaleLo) * T);
     }
   }
 }
@@ -1060,13 +1043,10 @@ void Toppra3Core::addThirdOrderRows(Subproblem& sp, Eigen::Index k, const Sample
             ? (row.dFa * Nbar + T * (row.dFb * sdsdd + row.dFc * sd3 + row.dFe * sd - row.dR)) / D
             : 0.0;
     std::array<value_type, 4> d;
-    value_type cst = H;
-    for (int w = 0; w < 4; ++w) {
+    for (int w = 0; w < 4; ++w)
       d[w] = row.Fa * s.dN[w] + (P - row.R) * g[w] + T * (dPdsd * s.dsd[w] + dPdsdd * s.dsdd[w]) +
              dHds * s.ds[w];
-      cst -= d[w] * m.zbar[w];
-    }
-    addSubproblemRow(sp, 2 * k, d, -cst, T * row.scale);
+    emitScreenedRow(sp, k, m, d, H, 0.0, T * row.scale);
   });
   if (!ok) sp.infeasible = true;
 }
@@ -1183,11 +1163,7 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
           m_colOf[2 * k + 3] == c0 + 3) {
         sp.fastActive = true;
         sp.fastStart = c0;
-        for (int w = 0; w < 4; ++w) {
-          sp.fastScale[w] = m_scale[c0 + w];
-          sp.fastMid[w] = 0.5 * (m_lb[c0 + w] + m_ub[c0 + w]);
-          sp.fastHalf[w] = 0.5 * (m_ub[c0 + w] - m_lb[c0 + w]);
-        }
+        for (int w = 0; w < 4; ++w) sp.fastScale[w] = m_scale[c0 + w];
       }
     }
     addVelocityHullRows(sp, k, m);
@@ -1223,8 +1199,9 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
     const Eigen::Index col = m_colOf[g];
     if (col >= 0) m_z[col] = std::min(std::max(sp.value(g), m_lb[col]), m_ub[col]) / m_scale[col];
   }
+  const bool fastHard = fastSolve() && !params.elastic;
   m_lp->options().tolerance = params.lpTolerance;
-  m_lp->options().abort_on_divergence = m_localResolve;
+  m_lp->options().abort_on_divergence = m_localResolve || fastHard;
   auto runLP = [&](int maxCorrectors) {
     ++m_lpSolves;
     if (m_localResolve) ++m_localLpSolves;

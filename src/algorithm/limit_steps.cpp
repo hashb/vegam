@@ -102,7 +102,6 @@ LimitSteps::LimitSteps(const LinearConstraintPtrs& constraints, const GeometricP
 
 LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
   Limits out;
-  const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
   if (const auto* box = asComponentwise(constraint)) {
     const Eigen::Index n = box->count();
     if (box->hasScalePoints()) {
@@ -122,44 +121,46 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
         if (i < at.size() && factor[i] != factor[last] && at[i] > m_start && at[last] < m_end)
           out.kind = Kind::kContinuous;
       }
+      if (out.kind == Kind::kConstant && !out.steps.empty()) out.kind = Kind::kSteps;
+      return out;
+    }
+    const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
+    bool searchScales = false;
+    if (box->isScaled()) {
+      Vector lo(n), hi(n);
+      box->writeScaledBounds(1, lo, hi);
+      searchScales = !(lo.array() > 0).any() && !(hi.array() < 0).any();
+    }
+    if (searchScales) {
+      Vector scales, pos(1), scale(1);
+      box->evalScales(s, scales);
+      out = search(s, scales.transpose(), [&](value_type at) -> const Vector& {
+        pos[0] = at;
+        box->evalScales(pos, scale);
+        return scale;
+      });
     } else {
-      bool searchScales = false;
-      if (box->isScaled()) {
-        Vector lo(n), hi(n);
-        box->writeScaledBounds(1, lo, hi);
-        searchScales = !(lo.array() > 0).any() && !(hi.array() < 0).any();
-      }
-      if (searchScales) {
-        Vector scales, pos(1), scale(1);
-        box->evalScales(s, scales);
-        out = search(scales.transpose(), [&](value_type at) -> const Vector& {
-          pos[0] = at;
-          box->evalScales(pos, scale);
-          return scale;
-        });
-      } else {
-        Vector limits(2 * n);
-        auto limitsAt = [&](value_type at) -> const Vector& {
-          box->limitsInto(at, limits.head(n), limits.tail(n));
-          return limits;
-        };
-        Matrix samples(2 * n, kSamples);
-        for (Eigen::Index i = 0; i < kSamples; ++i) samples.col(i) = limitsAt(s[i]);
-        out = search(samples, limitsAt, /*boxLimits=*/true);
-      }
+      Vector limits(2 * n);
+      auto limitsAt = [&](value_type at) -> const Vector& {
+        box->limitsInto(at, limits.head(n), limits.tail(n));
+        return limits;
+      };
+      Matrix samples(2 * n, kSamples);
+      for (Eigen::Index i = 0; i < kSamples; ++i) samples.col(i) = limitsAt(s[i]);
+      out = search(s, samples, limitsAt, /*boxLimits=*/true);
     }
   } else {
     out.kind = Kind::kContinuous;
     auto searchNorm = [&](const auto* norm) {
       if (!norm) return;
-      Vector limit(1);
-      auto limitAt = [&](value_type at) -> const Vector& {
-        limit[0] = norm->limitAt(at);
-        return limit;
-      };
+      const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
+      Eigen::Matrix<value_type, 1, 1> limit;
       Matrix samples(1, kSamples);
-      for (Eigen::Index i = 0; i < kSamples; ++i) samples.col(i) = limitAt(s[i]);
-      out = search(samples, limitAt);
+      for (Eigen::Index i = 0; i < kSamples; ++i) samples(0, i) = norm->limitAt(s[i]);
+      out = search(s, samples, [&](value_type at) -> const Eigen::Matrix<value_type, 1, 1>& {
+        limit(0, 0) = norm->limitAt(at);
+        return limit;
+      });
     };
     searchNorm(exactly<constraint::ToolVelocityNorm>(constraint));
     searchNorm(exactly<constraint::ToolAccelerationNorm>(constraint));
@@ -170,11 +171,9 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
 }
 
 template <class LimitAt>
-LimitSteps::Limits LimitSteps::search(const Matrix& samples, const LimitAt& limitAt,
-                                      bool boxLimits) const {
+LimitSteps::Limits LimitSteps::search(const Vector& s, const Matrix& samples,
+                                      const LimitAt& limitAt, bool boxLimits) const {
   Limits out;
-  const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
-  Vector limit;
   for (Eigen::Index i = 0; i + 1 < kSamples; ++i) {
     const auto before = samples.col(i), after = samples.col(i + 1);
     if (sameLimits(before, after)) continue;
@@ -191,7 +190,7 @@ LimitSteps::Limits LimitSteps::search(const Matrix& samples, const LimitAt& limi
     while (true) {
       const value_type middle = lo + 0.5 * (hi - lo);
       if (!(middle > lo && middle < hi)) break;
-      limit = limitAt(middle);
+      const auto& limit = limitAt(middle);
       if (sameLimits(limit, before))
         lo = middle;
       else if (sameLimits(limit, after))
@@ -261,7 +260,7 @@ std::vector<LimitSteps::GridStep> LimitSteps::gridSteps(std::size_t constraint) 
   Eigen::Index i = 1;
   for (const Step& step : m_limits[constraint].steps) {
     while (i + 2 < m_grid.size() && 0.5 * (m_grid[i] + m_grid[i + 1]) < step.position) ++i;
-    if (stepsAt(i) && isAt(i, step.position))
+    if (i + 1 < m_grid.size() && stepsAt(i) && isAt(i, step.position))
       out.push_back({i, step.tighterBefore, step.bothSides});
   }
   return out;

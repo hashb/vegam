@@ -27,6 +27,8 @@
 namespace vegam {
 namespace detail {
 
+class LimitSteps;
+
 // Faces {y : normals * y <= radius} of a polytope approximating the unit ball.
 struct NormFaces {
   Eigen::Matrix<value_type, Eigen::Dynamic, 3> normals;
@@ -68,6 +70,21 @@ class ToolCurve {
   std::size_t boxConstraintId(Quantity q) const { return m_boxId[q]; }
   Eigen::Index components() const { return m_components; }
   value_type normLimitAt(Quantity q, value_type s) const;
+
+  struct BoxLimit {
+    V3 lo, hi, invLo, invHi;
+  };
+  bool hasCachedNorm(Quantity q) const { return !m_normCache[q].empty(); }
+  value_type cachedNormLimit(Quantity q, Eigen::Index k) const {
+    const auto& v = m_normCache[q];
+    return v[v.size() == 1 ? 0 : static_cast<std::size_t>(k)];
+  }
+  bool hasCachedBox(Quantity q) const { return !m_boxCache[q].empty(); }
+  bool hasFastBoxRecip(Quantity q) const { return m_boxFastRecip[q]; }
+  const BoxLimit& cachedBoxLimit(Quantity q, Eigen::Index k) const {
+    const auto& v = m_boxCache[q];
+    return v[v.size() == 1 ? 0 : static_cast<std::size_t>(k)];
+  }
 
   const V3& planeNormal(Eigen::Index k) const { return m_normal[static_cast<std::size_t>(k)]; }
   static NormFaces inscribedPolygon(int sides);
@@ -112,7 +129,8 @@ class ToolCurve {
 
   bool add(const LinearConstraint& constraint, std::size_t id, const Probe& probe);
   bool usable() const { return hasAcceleration() || (hasVelocity() && !hasJerk()); }
-  bool setGrid(const PiecewisePolyPath& path, const Vector& grid);
+  bool setGrid(const PiecewisePolyPath& path, const Vector& grid, const LimitSteps* steps);
+  void updateIntervalLimits(const Vector& grid, const LimitSteps* steps);
   bool addPieces(const PiecewisePolyPath& path, value_type s0, value_type s1, const Node& n0,
                  const Node& n1, int splits);
   bool evaluateNode(const PiecewisePolyPath& path, value_type s, value_type hBefore,
@@ -121,17 +139,19 @@ class ToolCurve {
                value_type h);
   void findPlane(std::size_t k, value_type h);
   bool restsWithoutMotion(const PiecewisePolyPath& path);
+  Vector evalRaw(Quantity q, bool isBox, const Vector& pos, const Vector& dq, const Vector& ddq,
+                 const Vector& dddq) const;
   bool callVelocity(const Vector& q, const Vector& dq, V3& out);
   bool callAcceleration(const Vector& q, const Vector& dq, const Vector& ddq, V3& out);
   bool callJerk(const Vector& q, const Vector& dq, const Vector& ddq, const Vector& dddq, V3& out);
   bool read(const Vector& v, V3& out);
   value_type limitScaleAt(Quantity quantity, value_type s) const;
 
-  static void evalPiece(const V3* c, value_type u, Point& p) {
+  static void evalPiece(const V3* c, value_type u, Point& p, bool needD4 = true) {
     p.d1 = c[0] + u * (c[1] + u * (c[2] + u * (c[3] + u * (c[4] + u * c[5]))));
     p.d2 = c[1] + u * (2 * c[2] + u * (3 * c[3] + u * (4 * c[4] + (5 * u) * c[5])));
     p.d3 = 2 * c[2] + u * (6 * c[3] + u * (12 * c[4] + (20 * u) * c[5]));
-    p.d4 = 6 * c[3] + u * (24 * c[4] + (60 * u) * c[5]);
+    if (needD4) p.d4 = 6 * c[3] + u * (24 * c[4] + (60 * u) * c[5]);
   }
 
   const V3* locate(Eigen::Index k, value_type& u) const {
@@ -153,6 +173,9 @@ class ToolCurve {
   std::vector<Piece> m_pieces;
   std::vector<std::size_t> m_firstPiece;
   std::vector<V3> m_normal;
+  std::vector<value_type> m_normCache[3];
+  std::vector<BoxLimit> m_boxCache[3];
+  bool m_boxFastRecip[3] = {};
   Vector m_q, m_dq, m_ddq, m_dddq, m_side;
 };
 
@@ -161,7 +184,8 @@ class ToolCurve {
 class ToolCurves {
  public:
   static std::unique_ptr<ToolCurves> create(const LinearConstraintPtrs& constraints,
-                                            const GeometricPath& path);
+                                            const GeometricPath& path,
+                                            const LimitSteps* steps = nullptr);
   void setGrid(const Vector& grid);
   bool onGrid(const Vector& grid) const { return grid.size() == m_grid.size() && grid == m_grid; }
 
@@ -179,6 +203,7 @@ class ToolCurves {
     bool isBox = false;
   };
   const PiecewisePolyPath* m_path = nullptr;
+  const LimitSteps* m_steps = nullptr;
   Vector m_grid;
   std::vector<ToolCurve> m_curves;
   std::vector<const ToolCurve*> m_ready;

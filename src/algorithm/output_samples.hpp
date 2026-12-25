@@ -100,8 +100,8 @@ class OutputSamples {
                             std::size_t count, unsigned mask, value_type c1, bool useCurves);
   // Tool values of the samples in m_posScratch, starting at sample `first`, from the tool curves.
   void evaluateToolCurves(const Vector& gridpoints, std::size_t first, std::size_t count);
-  void evaluateToolConstraint(std::size_t c, const ToolCurve& curve, std::size_t count,
-                              Matrix& ratios) const;
+  void evaluateToolConstraint(std::size_t c, const ToolCurve& curve, std::size_t first,
+                              std::size_t count, Matrix& ratios) const;
   void evalConstraintRatios(std::size_t c, const LinearConstraint& lc, const Vector& gridpoints,
                             std::size_t first, std::size_t count, unsigned mask, bool useCurves,
                             Matrix& ratios) const;

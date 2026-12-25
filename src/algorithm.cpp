@@ -300,7 +300,7 @@ void detail::AlgorithmCore::prepareCurves() {
     m_torqueCurve.reset();
     return;
   }
-  if (!m_toolCurves) m_toolCurves = ToolCurves::create(m_constraints, *m_path);
+  if (!m_toolCurves) m_toolCurves = ToolCurves::create(m_constraints, *m_path, m_limitSteps.get());
   if (m_toolCurves) m_toolCurves->setGrid(m_data.gridpoints);
   if (!m_torqueCurve)
     m_torqueCurve = TorqueCurve::create(m_constraints, *m_path, m_limitSteps.get());
@@ -789,13 +789,30 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
       if (rc != ReturnCode::OK) return rc;
     }
   }
+  Vector secondOrderX = m_data.path_velocities_squared;
+  Vector secondOrderA = m_data.path_accelerations;
   std::optional<ParameterizationData> best;
   std::vector<char> best_violated(m_N, 0), significant_violated(m_N, 0);
   value_type best_ratio = infty;
   m_violatedIntervals.assign(m_N, 0);
   for (int it = 0; it < iterations; ++it) {
     m_solveIndex = it;
-    if (it > 0) rc = solveSecondOrder();
+    if (it > 0) {
+      const bool anyDirty =
+          !m_stagesCompiled ||
+          std::any_of(m_stageDirty.begin(), m_stageDirty.end(), [](char d) { return d != 0; });
+      if (anyDirty) {
+        rc = solveSecondOrder();
+        if (rc == ReturnCode::OK) {
+          secondOrderX = m_data.path_velocities_squared;
+          secondOrderA = m_data.path_accelerations;
+        }
+      } else {
+        m_data.path_velocities_squared = secondOrderX;
+        m_data.path_accelerations = secondOrderA;
+        rc = ReturnCode::OK;
+      }
+    }
     if (rc == ReturnCode::OK) rc = refine();
     if (rc != ReturnCode::OK) {
       if (!best) return rc;
@@ -818,11 +835,7 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
       if (m_violatedIntervals[k] >= detail::kViolatedSignificantly) significant_violated[k] = 1;
     if (!best || ratio < best_ratio) {
       best_ratio = ratio;
-      if (m_worstConstraint >= 0)
-        m_data.max_limit_ratio = ratio;
-      else
-        m_data.max_limit_ratio.reset();
-      recordLimitingSample();
+      recordLimitingSample(ratio);
       best_violated = m_violatedIntervals;
       // Only save a copy if another solve can overwrite this result.
       if (ratio <= 1 + m_enforcement.tolerance || it + 1 == iterations) {
@@ -1037,12 +1050,8 @@ bool detail::AlgorithmCore::slowDownAndRecord(value_type largest) {
   const value_type excess = m_data.max_limit_ratio.value_or(infty);
   const value_type ratio = slowDownToLimits(largest);
   if (!(ratio <= 1 + m_enforcement.tolerance)) return false;
-  if (m_worstConstraint >= 0)
-    m_data.max_limit_ratio = ratio;
-  else
-    m_data.max_limit_ratio.reset();
   m_data.limits_satisfied = true;
-  recordLimitingSample();
+  recordLimitingSample(ratio);
   m_messages << "Limit enforcement: the output exceeded its limits by "
                 "a factor "
              << excess << " after " << m_enforcementSolves
@@ -1348,12 +1357,8 @@ ReturnCode detail::AlgorithmCore::applyTargetDuration() {
                   "number for the output trajectory.\n";
     return ReturnCode::ERR_UNKNOWN;
   }
-  if (m_worstConstraint >= 0)
-    m_data.max_limit_ratio = ratio;
-  else
-    m_data.max_limit_ratio.reset();
   m_data.limits_satisfied = ratio <= 1 + m_enforcement.tolerance;
-  recordLimitingSample();
+  recordLimitingSample(ratio);
   if (!m_data.limits_satisfied) {
     m_messages << "Slowed down to the target duration, the trajectory "
                   "exceeds its limits by a factor "
@@ -1454,12 +1459,8 @@ ReturnCode detail::AlgorithmCore::computeStationary() {
       if (r < 0) continue;
       noteLimitRatio(c, g[i], r, worst);
     }
-  if (m_worstConstraint >= 0)
-    m_data.max_limit_ratio = worst;
-  else
-    m_data.max_limit_ratio.reset();
   m_data.limits_satisfied = worst <= 1 + m_enforcement.tolerance;
-  recordLimitingSample();
+  recordLimitingSample(worst);
   if (!m_data.limits_satisfied) {
     m_messages << "The path does not move, and rest exceeds a limit by a "
                   "factor "

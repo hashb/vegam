@@ -54,25 +54,30 @@ value_type detail::AlgorithmCore::slowDownToLimits(value_type largest) {
   return reached;
 }
 
-ParameterizerPtr detail::AlgorithmCore::sampleOutput(bool incremental) {
-  auto trajectory = makeParameterizer();
+void detail::AlgorithmCore::sampleTrajectory(const Parameterizer& trajectory, bool incremental) {
   const bool anyStatic =
       std::any_of(m_hasStaticPart.begin(), m_hasStaticPart.end(), [](char s) { return s != 0; });
-  m_samples->sample(*trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement,
+  m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement,
                     m_toolCurves.get(), m_torqueCurve.get(), !m_limitSteps->constantInIntervals(),
                     incremental, !(anyStatic || m_anyStageExcludesRest));
+}
+
+ParameterizerPtr detail::AlgorithmCore::sampleOutput(bool incremental) {
+  auto trajectory = makeParameterizer();
+  sampleTrajectory(*trajectory, incremental);
   return trajectory;
+}
+
+bool detail::AlgorithmCore::isPureXBound(std::size_t cid) const {
+  for (const ConstraintParams& p : m_params)
+    if (p.cid == cid) return !p.hasLinear() && p.hasXbounds && !p.hasUbounds;
+  const LinearConstraint& lc = *m_constraints[cid];
+  return !lc.hasLinearInequalities() && lc.hasXbounds() && !lc.hasUbounds();
 }
 
 value_type detail::AlgorithmCore::requiredStretch(const Parameterizer& trajectory,
                                                   value_type largest, value_type* reached) {
-  if (m_samples->isPartial()) {
-    const bool anyStatic =
-        std::any_of(m_hasStaticPart.begin(), m_hasStaticPart.end(), [](char s) { return s != 0; });
-    m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement,
-                      m_toolCurves.get(), m_torqueCurve.get(), !m_limitSteps->constantInIntervals(),
-                      false, !(anyStatic || m_anyStageExcludesRest));
-  }
+  if (m_samples->isPartial()) sampleTrajectory(trajectory, false);
   const detail::OutputSamples& samples = *m_samples;
   const std::size_t nsamples = static_cast<std::size_t>(samples.count());
   std::vector<std::pair<std::size_t, std::size_t>> violations;
@@ -242,19 +247,9 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
   if (factor.size() != N + 1) factor.resize(N + 1);
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
     const LinearConstraint& lc = *m_constraints[c];
-    int window = m_tuning.acceleration_window;
-    if (lc.order() == 3) {
-      window = m_tuning.jerk_window;
-    } else {
-      bool pureXBound = !lc.hasLinearInequalities() && lc.hasXbounds();
-      for (const ConstraintParams& p : m_params) {
-        if (p.cid == c) {
-          pureXBound = !p.hasLinear() && p.hasXbounds && !p.hasUbounds;
-          break;
-        }
-      }
-      if (pureXBound) window = m_tuning.velocity_window;
-    }
+    const int window = lc.order() == 3   ? m_tuning.jerk_window
+                       : isPureXBound(c) ? m_tuning.velocity_window
+                                         : m_tuning.acceleration_window;
     factor.setOnes();
     bool checkable = true;
     // Worst sample of each interval among those that tighten the limit.

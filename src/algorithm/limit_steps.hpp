@@ -71,7 +71,8 @@ class LimitSteps {
   bool isAt(Eigen::Index i, value_type s) const;
   Limits find(const LinearConstraint& constraint) const;
   template <class LimitAt>
-  Limits search(const Matrix& samples, const LimitAt& limitAt, bool boxLimits = false) const;
+  Limits search(const Vector& s, const Matrix& samples, const LimitAt& limitAt,
+                bool boxLimits = false) const;
 
   std::vector<Limits> m_limits;         // of each constraint
   std::vector<value_type> m_positions;  // of all steps, in order

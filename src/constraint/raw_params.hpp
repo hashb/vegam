@@ -2,6 +2,7 @@
 #define VEGAM_SRC_CONSTRAINT_RAW_PARAMS_HPP
 
 #include <vegam/constraint.hpp>
+#include <vegam/constraint/componentwise.hpp>
 
 namespace vegam {
 namespace detail {
@@ -23,6 +24,11 @@ struct ConstraintAccess {
   }
   static bool limitsExcludeZero(const Vector& lower, const Vector& upper) {
     return LinearConstraint::limitsExcludeZero(lower, upper);
+  }
+  static void ratiosOf(const constraint::ComponentwiseConstraint& box,
+                       const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& values,
+                       Matrix& ratios) {
+    box.ratiosOf(s, values, ratios);
   }
 };
 

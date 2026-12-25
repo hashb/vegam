@@ -31,11 +31,6 @@ namespace algorithm {
 namespace {
 constexpr value_type kUBoundInactive = 1e11;
 constexpr value_type kSampleSpacing = 0.02;
-// Looser SLP tolerance for intermediate enforcement solves (not the final one).
-constexpr value_type kIntermediateTolerance = 3e-4;
-constexpr value_type kIntermediateTorqueTolerance = 1e-2;
-// Largest violation of the model that an intermediate solve accepts with a torque rate limit.
-constexpr value_type kIntermediateRateTolerance = 1e-2;
 constexpr value_type kVelocityDrop = 0.81;  // > 10% drop in path velocity sd
 
 // Exact JointAcceleration (not subclasses) can reuse cached path derivatives directly.
@@ -404,33 +399,27 @@ ReturnCode Toppra3Core::refine() {
     return ReturnCode::OK;
   };
   ReturnCode rc = refineChecked(true);
-  if (rc != ReturnCode::OK && m_localResolve) {
-    // A failed local re-solve does not mean that the whole problem has no
-    // solution: try it over the whole path.
-    VEGAM_LOG_DEBUG("local re-solve failed, solving the whole path");
+  auto restore = [&] {
     m_messages = messages;
     m_data.path_velocities_squared = x;
     m_data.path_accelerations = a;
+  };
+  if (rc != ReturnCode::OK && m_localResolve) {
+    VEGAM_LOG_DEBUG("local re-solve failed, solving the whole path");
+    restore();
     rc = refineChecked(false);
   }
   if (rc != ReturnCode::OK && fastMode() && !m_customRegularization) {
-    // Fast-mode tuning (aggressive continuation / looser LP tolerances)
-    // failed to find a jerk-feasible profile: retry with strict SLP settings.
     VEGAM_LOG_DEBUG("fast-mode refinement failed, retrying with strict SLP settings");
-    m_messages = messages;
-    m_data.path_velocities_squared = x;
-    m_data.path_accelerations = a;
+    restore();
     struct StrictGuard {
       Toppra3Core* self;
-      value_type savedJerk;
       ~StrictGuard() {
         self->m_strictFallback = false;
-        self->m_jerkRegularization = savedJerk;
         self->m_samplesDirty = true;
       }
-    } guard{this, m_jerkRegularization};
+    } guard{this};
     m_strictFallback = true;
-    m_jerkRegularization = kJerkRegularization;
     m_samplesDirty = true;
     rc = refineChecked(false);
   }
@@ -455,7 +444,8 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
     if (!fixed) m_colOf[g] = ncols++;
   }
 
-  if (m_solveIndex == 0 || m_pointBegin.size() != static_cast<std::size_t>(N + 1)) {
+  const bool sameGrid = m_solveIndex > 0 && m_pointBegin.size() == static_cast<std::size_t>(N + 1);
+  if (!sameGrid) {
     m_extraSamples.assign(N, {});
     m_pendingSamples.clear();
     m_samplesDirty = true;
@@ -476,7 +466,20 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
     }
     m_pendingSamples.clear();
   }
+  const bool rebuiltSamples = m_samplesDirty;
   if (m_samplesDirty) buildSamplePoints();
+  bool scalesUnchanged = sameGrid && m_previousLimitScale.size() == m_constraints.size();
+  for (std::size_t c = 0; scalesUnchanged && c < m_constraints.size(); ++c)
+    scalesUnchanged =
+        m_previousLimitScale[c].size() == N + 1 && m_limitScale[c] == m_previousLimitScale[c];
+  if (scalesUnchanged) {
+    if (rebuiltSamples) {
+      m_interiorCache->valid = false;
+      m_interiorCache->constraintsValid = false;
+    }
+    return ReturnCode::OK;
+  }
+
   m_interiorCache->valid = false;
   m_interiorCache->constraintsValid = false;
   m_interiorCache->evals.clear();
@@ -497,34 +500,35 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
     m_jlo.setConstant(N, dof, -infty);
     m_jhi.setConstant(N, dof, infty);
     Vector lo0(dof), hi0(dof), lom(dof), him(dof), lo1(dof), hi1(dof);
-    for (Eigen::Index k = 0; k < N; ++k) {
-      for (std::size_t c : m_jointJerkConstraints) {
-        const auto& jc = static_cast<const constraint::JointJerk&>(*m_constraints[c]);
+    for (std::size_t c : m_jointJerkConstraints) {
+      const auto& jc = static_cast<const constraint::JointJerk&>(*m_constraints[c]);
+      const bool fixed = !jc.isPositionDependent();
+      const bool constInIntervals = fixed || m_limitSteps->constantInIntervals(c);
+      if (fixed) jc.limitsInto(m_data.gridpoints[0], lo0, hi0);
+      for (Eigen::Index k = 0; k < N; ++k) {
         const value_type kappa =
             (1 - kFeasibilityTolerance) * std::min(limitScale(c, k), limitScale(c, k + 1));
-        auto tightenBound = [&](const Vector& lo, const Vector& hi) {
-          for (Eigen::Index j = 0; j < dof; ++j) {
-            const value_type tHi = hi[j] > 0 ? kappa * hi[j] : hi[j];
-            const value_type tLo = lo[j] < 0 ? kappa * lo[j] : lo[j];
-            m_jlo(k, j) = std::max(m_jlo(k, j), tLo);
-            m_jhi(k, j) = std::min(m_jhi(k, j), tHi);
+        if (!fixed) {
+          if (constInIntervals) {
+            jc.limitsInto(m_data.gridpoints[k] + 0.5 * m_deltas[k], lo0, hi0);
+          } else {
+            const value_type s0 = m_data.gridpoints[k], s1 = m_data.gridpoints[k + 1];
+            jc.limitsInto(s0, lo0, hi0);
+            jc.limitsInto(0.5 * (s0 + s1), lom, him);
+            jc.limitsInto(s1, lo1, hi1);
+            lo0 = lo0.cwiseMax(lom).cwiseMax(lo1);
+            hi0 = hi0.cwiseMin(him).cwiseMin(hi1);
           }
-        };
-        if (m_limitSteps->constantInIntervals(c)) {
-          jc.limitsInto(m_data.gridpoints[k] + 0.5 * m_deltas[k], lo0, hi0);
-          tightenBound(lo0, hi0);
-        } else {
-          const value_type s0 = m_data.gridpoints[k];
-          const value_type s1 = m_data.gridpoints[k + 1];
-          const value_type sm = 0.5 * (s0 + s1);
-          jc.limitsInto(s0, lo0, hi0);
-          jc.limitsInto(sm, lom, him);
-          jc.limitsInto(s1, lo1, hi1);
-          lo0 = lo0.cwiseMax(lom).cwiseMax(lo1);
-          hi0 = hi0.cwiseMin(him).cwiseMin(hi1);
-          tightenBound(lo0, hi0);
+        }
+        for (Eigen::Index j = 0; j < dof; ++j) {
+          const value_type tHi = hi0[j] > 0 ? kappa * hi0[j] : hi0[j];
+          const value_type tLo = lo0[j] < 0 ? kappa * lo0[j] : lo0[j];
+          m_jlo(k, j) = std::max(m_jlo(k, j), tLo);
+          m_jhi(k, j) = std::min(m_jhi(k, j), tHi);
         }
       }
+    }
+    for (Eigen::Index k = 0; k < N; ++k) {
       if ((m_jlo.row(k).array() > m_jhi.row(k).array()).any()) {
         m_messages << "TOPPRA3: infeasible joint jerk limits.\n";
         return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
@@ -866,21 +870,22 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   constexpr value_type kMu = 1;
   auto merit = [&](value_type C, value_type V) { return C * (1 + kMu * std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
-  const bool fast = fastSolve(), curves = curveSolve(), onlyTorque = curves && toolCurves().empty();
+  const bool fast = fastSolve(), curves = curveSolve();
   st.rho = std::min(std::max(st.rho, kTrustRegion), kMaxTrustRegion);
-  const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
+  const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const value_type fallbackCap = fast ? value_type(1e-5) : value_type(1e-7);
-  bool first = st.Cbest == infty, firstStep = true;
+  bool first = st.Cbest == infty;
   value_type prevC = st.Cbest;
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
     const bool nearConv =
         !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
-    const value_type looseTol = !curves ? 1e-4 : onlyTorque && firstStep ? 2e-2 : 5e-3;
-    firstStep = false;
+    const value_type fastTol = canTightenMore ? (curves ? value_type(4e-3) : value_type(1e-4))
+                                              : (nearConv ? value_type(1e-8) : value_type(1e-7));
     const value_type lpTol =
         (fast && st.rho >= kTrustRegion)
-            ? (intermediate ? looseTol : (nearConv ? value_type(1e-8) : value_type(1e-7)))
-            : (intermediate ? value_type(1e-6) : (nearConv ? value_type(1e-8) : value_type(1e-7)));
+            ? fastTol
+            : (canTightenMore ? value_type(1e-6)
+                              : (nearConv ? value_type(1e-8) : value_type(1e-7)));
     const SubproblemParams params{st.rho,
                                   /*relax=*/1.0,
                                   /*aFloor=*/0.5,
@@ -1001,14 +1006,12 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
     return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
   }
 
-  const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
-  const bool looseRate = intermediate && curveSolve() && torqueCurve() && torqueCurve()->hasRate();
-  const value_type tolV = looseRate ? kIntermediateRateTolerance : kFeasibilityTolerance;
-  const value_type tolT = intermediate
-                              ? std::max(m_options.tolerance, curveSolve() && toolCurves().empty()
-                                                                  ? kIntermediateTorqueTolerance
-                                                                  : kIntermediateTolerance)
-                              : m_options.tolerance;
+  const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
+  const value_type interTol =
+      curveSolve() && toolCurves().empty() ? value_type(6e-3) : value_type(3e-4);
+  const value_type tolV = kFeasibilityTolerance;
+  const value_type tolT =
+      canTightenMore ? std::max(m_options.tolerance, interTol) : m_options.tolerance;
 
   ReturnCode rc = runContinuationPhase(st, tolV, tolT);
   if (rc != ReturnCode::OK) return rc;
@@ -1034,11 +1037,7 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   m_data.path_accelerations = st.abest;
   m_previousX = st.xbest;
   m_previousA = st.abest;
-  m_previousLimitScale.resize(m_constraints.size());
-  for (std::size_t c = 0; c < m_constraints.size(); ++c) {
-    m_previousLimitScale[c].resize(N + 1);
-    for (Eigen::Index k = 0; k <= N; ++k) m_previousLimitScale[c][k] = limitScale(c, k);
-  }
+  m_previousLimitScale = m_limitScale;
   return ReturnCode::OK;
 }
 
@@ -1062,37 +1061,29 @@ bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a,
   // Also free any interval with nonzero model violation (even within tolV) so
   // frozen regions do not trap later solves.
   std::vector<value_type> violationsStorage;
-  const std::vector<value_type>* violations = precomputedViolations;
-  if (!violations) {
+  if (!precomputedViolations) {
     if (!std::isfinite(modelViolation(x, a, true, &violationsStorage, thirdOrderViolation)))
       return false;
-    violations = &violationsStorage;
+    precomputedViolations = &violationsStorage;
   }
   for (Eigen::Index k = 0; k < N; ++k)
-    if ((*violations)[k] > 0) changed[k] = changed[k + 1] = 1;
+    if ((*precomputedViolations)[k] > 0) changed[k] = changed[k + 1] = 1;
   const Eigen::Index W =
       fastMode() ? std::max<Eigen::Index>(m_tuning.local_resolve_window, kFastLocalResolveWindow)
                  : m_tuning.local_resolve_window;
   std::vector<char> keep(N + 1, 0);
-  Eigen::Index next = 0;
+  Eigen::Index next = 0, nfree = 0;
   for (Eigen::Index k = 0; k <= N; ++k) {
     if (!changed[k]) continue;
     for (Eigen::Index j = std::max(next, k - W); j <= std::min(N, k + W); ++j) keep[j] = 1;
     next = std::max(next, std::min(N, k + W) + 1);
   }
-  Eigen::Index ncols = 0, nfixed = 0, nfree = 0;
-  for (Eigen::Index g = 0; g < 2 * (N + 1); ++g) {
-    if (m_colOf[g] < 0) continue;
-    if (keep[g / 2])
-      ++ncols;
-    else
-      ++nfixed;
-  }
-  if (nfixed == 0 || ncols == 0) return false;
-  ncols = 0;
+  for (char f : keep) nfree += f;
+  if (nfree == 0 || nfree == N + 1) return false;
+  Eigen::Index ncols = 0;
   for (Eigen::Index g = 0; g < 2 * (N + 1); ++g)
     if (m_colOf[g] >= 0) m_colOf[g] = keep[g / 2] ? ncols++ : -1;
-  for (char f : keep) nfree += f;
+  if (ncols == 0) return false;
   VEGAM_LOG_DEBUG("local re-solve: " << nfree << " of " << N + 1 << " gridpoints free (" << ncols
                                      << " variables)");
   return true;

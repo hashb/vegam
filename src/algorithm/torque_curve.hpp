@@ -65,10 +65,17 @@ class TorqueCurve {
   const Joints& a(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].a; }
   const Joints& b(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].b[kAfter]; }
   const Joints& c(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].c; }
-  void eval(Eigen::Index k, value_type u, Coefficients& value, Coefficients& slope) const;
+  void eval(Eigen::Index k, value_type u, Coefficients& value, Coefficients* slope = nullptr) const;
+  void eval(Eigen::Index k, value_type u, Coefficients& value, Coefficients& slope) const {
+    eval(k, u, value, &slope);
+  }
   void ratios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type* out) const;
   void evalRate(Eigen::Index k, value_type u, RateCoefficients& value,
-                RateCoefficients& slope) const;
+                RateCoefficients* slope = nullptr) const;
+  void evalRate(Eigen::Index k, value_type u, RateCoefficients& value,
+                RateCoefficients& slope) const {
+    evalRate(k, u, value, &slope);
+  }
   void rateRatios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd,
                   value_type* out) const;
 

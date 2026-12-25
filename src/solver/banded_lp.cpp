@@ -992,8 +992,9 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
       status = Status::NumericalFailure;
       break;
     }
-    if (m_options.abort_on_divergence && m_iterations >= 6 && rp > 10 * tol * (1 + bnorm) &&
-        rp >= 0.9 * rp_best && gap > 2 * bestGap) {
+    if (m_options.abort_on_divergence && m_iterations >= 6 &&
+        ((rp > 10 * tol * (1 + bnorm) && rp >= 0.9 * rp_best && gap > 2 * bestGap) ||
+         (m_iterations >= 12 && gap > 1e2 * bestGap && gap > 10 * tol * (1 + std::abs(fx))))) {
       status = Status::NumericalFailure;
       break;
     }

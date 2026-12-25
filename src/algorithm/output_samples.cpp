@@ -52,11 +52,20 @@ int intervalSubdivisions(int M, value_type dt, value_type mean_dt, value_type ds
   return Mk;
 }
 
-// Stream built-in componentwise constraints (constant or C++ scale points) in L2-resident chunks;
-// give custom or callback-backed constraints large batches to avoid repeated Python round-trips.
-std::size_t chunkSizeFor(const LinearConstraintPtrs& constraints) {
-  for (const LinearConstraintPtr& c : constraints) {
-    const auto* cc = dynamic_cast<const constraint::ComponentwiseConstraint*>(c.get());
+// Stream native C++ constraints (constant/stepped curves or C++ scale points) in L2-resident
+// chunks; give custom or callback-backed constraints large batches to avoid Python round-trips.
+std::size_t chunkSizeFor(const LinearConstraintPtrs& constraints, const ToolCurves* toolCurves,
+                         const TorqueCurve* torqueCurve) {
+  for (std::size_t i = 0; i < constraints.size(); ++i) {
+    if (torqueCurve && (torqueCurve->constraintId() == i || torqueCurve->rateId() == i)) continue;
+    if (const ToolCurve* tc = toolCurves ? toolCurves->find(i) : nullptr) {
+      const auto qty = toolCurves->quantity(i);
+      const bool fastTool = toolCurves->isBox(i)
+                                ? (tc->hasCachedBox(qty) || tc->box(qty)->hasScalePoints())
+                                : tc->hasCachedNorm(qty);
+      if (fastTool) continue;
+    }
+    const auto* cc = dynamic_cast<const constraint::ComponentwiseConstraint*>(constraints[i].get());
     if (cc == nullptr || (cc->isPositionDependent() && !cc->hasScalePoints()))
       return kLargeChunkSize;
   }
@@ -384,54 +393,56 @@ void OutputSamples::evaluateToolCurves(const Vector& gridpoints, std::size_t fir
   const bool third = m_posScratch.sddd.size() == eCount;
   for (std::size_t ci = 0; ci < curves.size(); ++ci) {
     const ToolCurve* curve = curves[ci];
-    for (int q = 0; q < 3; ++q) m_toolValues[q][ci].resize(3, eCount);
+    const bool needVel = curve->hasVelocity(), needAcc = curve->hasAcceleration(),
+               needJrk = curve->hasJerk();
+    if (needVel) m_toolValues[ToolCurve::kVelocity][ci].resize(3, eCount);
+    if (needAcc) m_toolValues[ToolCurve::kAcceleration][ci].resize(3, eCount);
+    if (needJrk) m_toolValues[ToolCurve::kJerk][ci].resize(3, eCount);
     for (std::size_t i = 0; i < count; ++i) {
       const Eigen::Index col = static_cast<Eigen::Index>(i), k = m_seg[first + i];
       ToolCurve::V3 v, a, j;
       curve->values(k, m_posScratch.s[col] - gridpoints[k], m_posScratch.sd[col],
                     m_posScratch.sdd[col], third ? m_posScratch.sddd[col] : 0, v, a, j);
-      m_toolValues[ToolCurve::kVelocity][ci].col(col) = v;
-      m_toolValues[ToolCurve::kAcceleration][ci].col(col) = a;
-      m_toolValues[ToolCurve::kJerk][ci].col(col) = j;
+      if (needVel) m_toolValues[ToolCurve::kVelocity][ci].col(col) = v;
+      if (needAcc) m_toolValues[ToolCurve::kAcceleration][ci].col(col) = a;
+      if (needJrk) m_toolValues[ToolCurve::kJerk][ci].col(col) = j;
     }
   }
 }
 
-void OutputSamples::evaluateToolConstraint(std::size_t c, const ToolCurve& curve, std::size_t count,
-                                           Matrix& ratios) const {
+void OutputSamples::evaluateToolConstraint(std::size_t c, const ToolCurve& curve, std::size_t first,
+                                           std::size_t count, Matrix& ratios) const {
   const ToolCurve::Quantity quantity = m_toolCurves->quantity(c);
   const auto& vals = m_toolValues[quantity][m_toolCurves->curveIndex(c)];
   const Eigen::Index eCount = static_cast<Eigen::Index>(count);
   if (!m_toolCurves->isBox(c)) {
     ratios.resize(1, eCount);
+    const bool cached = curve.hasCachedNorm(quantity);
     for (Eigen::Index col = 0; col < eCount; ++col) {
       const value_type norm = vals.col(col).norm();
-      const value_type limit = curve.normLimitAt(quantity, m_posScratch.s[col]);
+      const value_type limit =
+          cached ? curve.cachedNormLimit(quantity, m_seg[first + static_cast<std::size_t>(col)])
+                 : curve.normLimitAt(quantity, m_posScratch.s[col]);
       ratios(0, col) = norm == 0 ? 0 : (limit > 0 ? norm / limit : infty);
     }
     return;
   }
   const constraint::ComponentwiseConstraint& box = *curve.box(quantity);
   const Eigen::Index m = box.count();
+  if (!curve.hasFastBoxRecip(quantity)) {
+    ConstraintAccess::ratiosOf(box, m_posScratch.s.head(eCount), vals.topRows(m), ratios);
+    return;
+  }
   ratios.resize(m, eCount);
-  ToolCurve::V3 lo, hi;
-  Vector scales;
-  const bool varies = box.isPositionDependent(), scaled = varies && box.isScaled();
-  if (!varies)
-    box.limitsInto(m_posScratch.s[0], lo.head(m), hi.head(m));
-  else if (scaled)
-    box.evalScales(m_posScratch.s.head(eCount), scales);
-  bool excl = !varies && ConstraintAccess::limitsExcludeZero(lo.head(m), hi.head(m));
   for (Eigen::Index col = 0; col < eCount; ++col) {
-    if (varies) {
-      if (scaled)
-        box.writeScaledBounds(scales[col], lo.head(m), hi.head(m));
-      else
-        box.limitsInto(m_posScratch.s[col], lo.head(m), hi.head(m));
-      excl = ConstraintAccess::limitsExcludeZero(lo.head(m), hi.head(m));
+    const ToolCurve::BoxLimit& e =
+        curve.cachedBoxLimit(quantity, m_seg[first + static_cast<std::size_t>(col)]);
+    const value_type* vcol = vals.col(col).data();
+    value_type* rcol = ratios.col(col).data();
+    for (Eigen::Index j = 0; j < m; ++j) {
+      const value_type v = vcol[j];
+      rcol[j] = v > 0 ? v * e.invHi[j] : (v < 0 ? v * e.invLo[j] : v);
     }
-    ConstraintAccess::boxRatios(vals.col(col).head(m), lo.head(m), hi.head(m), excl,
-                                ratios.col(col));
   }
 }
 
@@ -471,7 +482,7 @@ void OutputSamples::evalConstraintRatios(std::size_t c, const LinearConstraint& 
   const Eigen::Index eCount = static_cast<Eigen::Index>(count);
   if (useCurves) {
     if (const ToolCurve* curve = m_toolCurves ? m_toolCurves->find(c) : nullptr) {
-      evaluateToolConstraint(c, *curve, count, ratios);
+      evaluateToolConstraint(c, *curve, first, count, ratios);
       return;
     }
     if (m_torqueCurve && (m_torqueCurve->constraintId() == c || m_torqueCurve->rateId() == c)) {
@@ -624,18 +635,14 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
                        : nullptr;
   const bool cubicPolyPath = pp != nullptr && pp->degree() <= 3;
   m_limitsVary = limitsVary;
-  const bool allJointKinematics =
-      std::all_of(constraints.begin(), constraints.end(), [](const LinearConstraintPtr& c) {
-        return dynamic_cast<const constraint::JointVelocity*>(c.get()) ||
-               dynamic_cast<const constraint::JointAcceleration*>(c.get());
-      });
-  const bool allJointLimits =
-      allJointKinematics ||
-      std::all_of(constraints.begin(), constraints.end(), [](const LinearConstraintPtr& c) {
-        return dynamic_cast<const constraint::JointVelocity*>(c.get()) ||
-               dynamic_cast<const constraint::JointAcceleration*>(c.get()) ||
-               dynamic_cast<const constraint::JointJerk*>(c.get());
-      });
+  bool allJointKinematics = true, allJointLimits = true;
+  for (const LinearConstraintPtr& c : constraints) {
+    const bool velOrAcc = dynamic_cast<const constraint::JointVelocity*>(c.get()) ||
+                          dynamic_cast<const constraint::JointAcceleration*>(c.get());
+    allJointKinematics = allJointKinematics && velOrAcc;
+    allJointLimits =
+        allJointLimits && (velOrAcc || dynamic_cast<const constraint::JointJerk*>(c.get()));
+  }
 
   const int M = (!cubicPolyPath || options.tolerance < 5e-4 ||
                  (kind == ParamKind::QuinticSpline && limitsVary))
@@ -689,12 +696,15 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
 
   buildBaseSamples(traj, gridpoints, path, M, anySkipped, coarseDivisions);
   const std::size_t n0 = m_timesScratch.size();
-  m_count = static_cast<Eigen::Index>(n0);
-  m_s.resize(n0);
-  m_ratio.resize(nc);
-  for (auto& r : m_ratio) r.assign(n0, -1.0);
+  m_ratio.assign(nc, {});
+  auto resizeSamples = [&](std::size_t total) {
+    m_count = static_cast<Eigen::Index>(total);
+    m_s.resize(total);
+    for (auto& r : m_ratio) r.resize(total, -1.0);
+  };
+  resizeSamples(n0);
 
-  const std::size_t chunkSize = chunkSizeFor(constraints);
+  const std::size_t chunkSize = chunkSizeFor(constraints, m_toolCurves, m_torqueCurve);
   auto evalAligned = [&](std::size_t rangeStart, std::size_t rangeEnd, PeakSearch& peaks,
                          bool checkCoarse) {
     for (std::size_t chunkStart = rangeStart; chunkStart < rangeEnd;) {
@@ -710,9 +720,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
     m_timesScratch.insert(m_timesScratch.end(), peaks.times.begin(), peaks.times.end());
     m_frac.insert(m_frac.end(), peaks.fractions.begin(), peaks.fractions.end());
     m_seg.insert(m_seg.end(), peaks.intervals.begin(), peaks.intervals.end());
-    m_count = static_cast<Eigen::Index>(total);
-    m_s.resize(total);
-    for (auto& r : m_ratio) r.resize(total, -1.0);
+    resizeSamples(total);
     for (std::size_t s = peakStart; s < total; s += chunkSize)
       evaluateChunk(traj, gridpoints, constraints, s, std::min(total, s + chunkSize) - s, nullptr,
                     false, options.tolerance);
@@ -726,9 +734,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
       const std::size_t refStart = m_timesScratch.size();
       buildRefinedSamples(traj, N);
       const std::size_t refEnd = m_timesScratch.size();
-      m_count = static_cast<Eigen::Index>(refEnd);
-      m_s.resize(refEnd);
-      for (auto& r : m_ratio) r.resize(refEnd, -1.0);
+      resizeSamples(refEnd);
       PeakSearch refPeaks(m_seg, m_frac, traj.times(), options.tolerance, refStart, refEnd,
                           m_peakShare, m_peakMiddle, m_peakTimes, m_peakFractions, m_peakIntervals,
                           nullptr, m_limitsVary);
@@ -799,7 +805,7 @@ const std::vector<std::vector<value_type>>& OutputSamples::evaluateStretched(
   for (std::size_t c = 0; c < nc; ++c) m_stretchedRatio[c].assign(total, -1.0);
   if (total == 0) return m_stretchedRatio;
 
-  const std::size_t chunkSize = chunkSizeFor(constraints);
+  const std::size_t chunkSize = chunkSizeFor(constraints, m_toolCurves, m_torqueCurve);
   const Vector& gridpoints = traj.gridpoints();
   const bool useCurves = (m_toolCurves || m_torqueCurve) && gridpoints.size() >= 2;
   const unsigned mask = useCurves ? m_chunkMask : m_derivMask;

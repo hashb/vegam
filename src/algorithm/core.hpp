@@ -221,7 +221,9 @@ class AlgorithmCore {
   virtual int requiredPathContinuity() const { return 1; }
 
   void stretchTime(value_type c);
+  void sampleTrajectory(const Parameterizer& trajectory, bool incremental = false);
   ParameterizerPtr sampleOutput(bool incremental = false);
+  bool isPureXBound(std::size_t cid) const;
   ReturnCode applyTargetDuration();
   value_type requestedDuration(value_type optimal) const;
   bool pathIsStationary() const;
@@ -240,11 +242,13 @@ class AlgorithmCore {
       m_worstPosition = s;
     }
   }
-  void recordLimitingSample() {
+  void recordLimitingSample(value_type ratio) {
     if (m_worstConstraint >= 0) {
+      m_data.max_limit_ratio = ratio;
       m_data.limiting_constraint = m_worstConstraint;
       m_data.limiting_position = m_worstPosition;
     } else {
+      m_data.max_limit_ratio.reset();
       m_data.limiting_constraint.reset();
       m_data.limiting_position.reset();
     }

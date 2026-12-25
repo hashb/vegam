@@ -31,7 +31,7 @@ inline value_type evalScalePointsCursor(const value_type* kp, const value_type* 
     idx = static_cast<Eigen::Index>(std::upper_bound(kp, kp + nk, x) - kp);
   }
   const value_type s0 = kp[idx - 1], s1 = kp[idx];
-  if (s1 <= s0) return kv[idx];
+  if (s1 <= s0 || kv[idx - 1] == kv[idx]) return kv[idx];
   const value_type ds = s1 - s0;
   const value_type w =
       std::isfinite(ds) ? (x - s0) / ds : (0.5 * x - 0.5 * s0) / (0.5 * s1 - 0.5 * s0);
@@ -183,9 +183,14 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
     const value_type* invL = fastRecip ? m_invLower.data() : nullptr;
     const value_type* invU = fastRecip ? m_invUpper.data() : nullptr;
     Vector loBuf, hiBuf;
+    value_type prevScale = -1, cachedInvScale = 0;
     auto evalSample = [&](Eigen::Index i, value_type scale) {
       if (fastRecip && scale > 0) {
-        const value_type invScale = 1.0 / scale;
+        if (scale != prevScale) {
+          prevScale = scale;
+          cachedInvScale = 1.0 / scale;
+        }
+        const value_type invScale = cachedInvScale;
         if (std::isfinite(invScale)) {
           const value_type* vcol = values.col(i).data();
           value_type* rcol = ratios.col(i).data();
