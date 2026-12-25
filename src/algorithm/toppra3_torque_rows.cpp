@@ -33,31 +33,6 @@ bool Toppra3Core::onTorqueRate(std::size_t cid) const {
   return curve && curve->hasRate() && curve->rateId() == cid;
 }
 
-namespace {
-template <class Emit>
-void screenJointSide(Eigen::Index dof, const Joints& excess, const std::array<Joints, 4>& e,
-                     const std::array<value_type, 4>& mid, const std::array<value_type, 4>& half,
-                     const std::array<value_type, 4>& zbar, Emit&& emit) {
-  Joints midVal = excess, halfVal = Joints::Zero();
-  for (int w = 0; w < 4; ++w) {
-    midVal += e[w] * mid[w];
-    halfVal += e[w].abs() * half[w];
-  }
-  const Joints largest = midVal + halfVal;
-  if (!(largest > 0).any()) return;
-  for (Eigen::Index j = 0; j < dof; ++j) {
-    if (!(largest[j] > 0)) continue;
-    std::array<value_type, 4> row;
-    value_type dot = 0;
-    for (int w = 0; w < 4; ++w) {
-      row[w] = e[w][j];
-      dot += row[w] * zbar[w];
-    }
-    emit(j, row, dot, midVal[j], largest[j]);
-  }
-}
-}  // namespace
-
 void Toppra3Core::addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                                 const IntervalModel& m) {
   const TorqueCurve& curve = *torqueCurve();
@@ -66,33 +41,51 @@ void Toppra3Core::addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleMode
   curve.eval(k, u, f, df);
   const value_type k0 = limitScale(curve.constraintId(), k),
                    k1 = limitScale(curve.constraintId(), k + 1), slope = (k1 - k0) / m.D,
-                   scale = k0 + u * slope, tight = 1 - kFeasibilityTolerance;
+                   scale = k0 + u * slope, tight = 1 - modelMargin();
 
   const Joints moving = f.a * sdd + f.b * (sd * sd), along = df.a * sdd + df.b * (sd * sd);
   std::array<Joints, 4> d;
   for (int w = 0; w < 4; ++w) d[w] = f.a * s.dsdd[w] + f.b * (2 * sd * s.dsd[w]) + along * s.ds[w];
-  for (const value_type sign : {1.0, -1.0}) {
-    const Joints limit = sign > 0 ? curve.upper(k) : Joints(-curve.lower(k));
-    const Joints headroom = limit - sign * f.c, dHeadroom = -sign * df.c;
-    const Joints room = (headroom > 0).select(tight * scale * headroom, headroom);
-    const Joints dRoom =
-        (headroom > 0).select(tight * (scale * dHeadroom + slope * headroom), dHeadroom);
-    const Joints excess = sign * moving - room;
-    std::array<Joints, 4> e;
-    for (int w = 0; w < 4; ++w) e[w] = sign * d[w] - dRoom * s.ds[w];
-    screenJointSide(
-        curve.dof(), excess, e, m.dzMid, m.dzHalf, m.zbar,
-        [&](Eigen::Index j, const std::array<value_type, 4>& row, value_type dot, value_type midVal,
-            value_type largest) {
-          const value_type rowScale = scale * limit[j];
-          const value_type slack = sp.relaxOthers
-                                       ? std::max({0.0, sp.params.interiorKeep * excess[j],
-                                                   (sp.params.relax - 1) * rowScale})
-                                       : 0.0;
-          if (largest <= slack) return;
-          emitPreScreenedRow(sp, k, row, slack - excess[j] + dot, slack - midVal, rowScale);
-        });
+  const Joints upper = curve.upper(k), negLower = -curve.lower(k);
+  const Joints headUp = upper - f.c, headLo = negLower + f.c;
+  const Joints roomUp = (headUp > 0).select(tight * scale * headUp, headUp);
+  const Joints roomLo = (headLo > 0).select(tight * scale * headLo, headLo);
+  const Joints dRoomUp = (headUp > 0).select(tight * (scale * (-df.c) + slope * headUp), -df.c);
+  const Joints dRoomLo = (headLo > 0).select(tight * (scale * df.c + slope * headLo), df.c);
+  Joints midH = moving;
+  std::array<Joints, 4> rUp, rLo;
+  for (int w = 0; w < 4; ++w) {
+    midH += d[w] * m.dzMid[w];
+    rUp[w] = dRoomUp * s.ds[w];
+    rLo[w] = dRoomLo * s.ds[w];
   }
+  const Joints limMidUp = roomUp + rUp[0] * m.dzMid[0] + rUp[1] * m.dzMid[1] + rUp[2] * m.dzMid[2] +
+                          rUp[3] * m.dzMid[3];
+  const Joints limMidLo = roomLo + rLo[0] * m.dzMid[0] + rLo[1] * m.dzMid[1] + rLo[2] * m.dzMid[2] +
+                          rLo[3] * m.dzMid[3];
+  const Eigen::Index dof = curve.dof();
+  const unsigned allMask = (1u << dof) - 1u;
+  screenTwoSidedBlock(
+      dof, midH, d, limMidUp, limMidLo, rUp, rLo, m.dzHalf, allMask, allMask,
+      [&](Eigen::Index j, value_type sign, value_type midVal, value_type largest) {
+        const value_type limit = sign > 0 ? upper[j] : negLower[j];
+        const value_type room = sign > 0 ? roomUp[j] : roomLo[j];
+        const value_type dRoom = sign > 0 ? dRoomUp[j] : dRoomLo[j];
+        const value_type excess = sign * moving[j] - room, rowScale = scale * limit;
+        const value_type slack =
+            sp.relaxOthers
+                ? std::max({0.0, sp.params.interiorKeep * excess, (sp.params.relax - 1) * rowScale})
+                : 0.0;
+        if (largest <= slack) return;
+        std::array<value_type, 4> row;
+        value_type dot = 0;
+        for (int w = 0; w < 4; ++w) {
+          const value_type rw = sign * d[w][j] - dRoom * s.ds[w];
+          row[w] = rw;
+          dot += rw * m.zbar[w];
+        }
+        emitPreScreenedRow(sp, k, row, slack - excess + dot, slack - midVal, rowScale);
+      });
 }
 
 value_type Toppra3Core::torqueViolation(Eigen::Index k, value_type pos, value_type sd,
@@ -103,7 +96,7 @@ value_type Toppra3Core::torqueViolation(Eigen::Index k, value_type pos, value_ty
   curve.eval(k, u, f);
   const value_type k0 = limitScale(curve.constraintId(), k),
                    k1 = limitScale(curve.constraintId(), k + 1), scale = k0 + u / D * (k1 - k0),
-                   tight = 1 - kFeasibilityTolerance;
+                   tight = 1 - modelMargin();
   const Joints moving = f.a * sdd + f.b * (sd * sd);
   constexpr value_type least = std::numeric_limits<value_type>::min();
   value_type worst = -infty;
@@ -123,8 +116,7 @@ void Toppra3Core::torqueRateParams(ThirdOrderConstraintParams& p) const {
   for (Vectors* v : {&p.Fa, &p.Fb, &p.Fc, &p.Fd, &p.Fe, &p.G}) v->assign(n2, Vector::Zero(2 * dof));
   for (std::size_t i = 0; i < n2; ++i) {
     const Eigen::Index k = static_cast<Eigen::Index>(i / 2);
-    TorqueCurve::RateCoefficients f;
-    curve.evalRate(k, i % 2 ? m_deltas[k] : 0, f);
+    const TorqueCurve::RateCoefficients& f = (i % 2) ? curve.rateEnd(k) : curve.rateStart(k);
     auto put = [&](Vector& v, const Joints& x) {
       v << x.head(dof).matrix(), -x.head(dof).matrix();
     };
@@ -141,49 +133,93 @@ void Toppra3Core::addTorqueRateRows(Subproblem& sp, Eigen::Index k, const Sample
   const TorqueCurve& curve = *torqueCurve();
   const value_type D = m.D, T = m.T, sd = s.sd, sdd = s.sdd, sd2 = sd * sd;
   const value_type theta = s.point.theta;
-  const value_type u = theta <= 0 ? 0 : theta >= 1 ? D : vegam::detail::insideInterval(s.pos, D);
-  TorqueCurve::RateCoefficients f, df;
-  curve.evalRate(k, u, f, s.interior ? &df : nullptr);
+  TorqueCurve::RateCoefficients fBuf, df;
+  const TorqueCurve::RateCoefficients* fp;
+  value_type u;
+  if (theta <= 0) {
+    u = 0;
+    fp = &curve.rateStart(k);
+  } else if (theta >= 1) {
+    u = D;
+    fp = &curve.rateEnd(k);
+  } else {
+    u = vegam::detail::insideInterval(s.pos, D);
+    curve.evalRate(k, u, fBuf, &df);
+    fp = &fBuf;
+  }
+  const TorqueCurve::RateCoefficients& f = *fp;
   const value_type k0 = limitScale(curve.rateId(), k), k1 = limitScale(curve.rateId(), k + 1),
                    slope = (k1 - k0) / D, scale = k0 + u * slope,
-                   tight = sp.params.relax * (1 - kFeasibilityTolerance);
+                   tight = sp.params.relax * (1 - modelMargin());
   const Joints P = f.p * (sd * sdd) + f.q * (sd2 * sd) + f.r * sd;
   const Joints dPdsd = f.p * sdd + f.q * (3 * sd2) + f.r, dPdsdd = f.p * sd;
   const Joints H = f.a * s.Nbar + T * P;
-  const Joints along =
-      s.interior ? Joints(df.a * s.Nbar + T * (df.p * (sd * sdd) + df.q * (sd2 * sd) + df.r * sd))
-                 : Joints::Zero();
   std::array<Joints, 4> d;
+  value_type rScalar[4], limMid;
+  const value_type Tts = T * tight * scale;
+  if (s.interior) {
+    const Joints along = df.a * s.Nbar + T * (df.p * (sd * sdd) + df.q * (sd2 * sd) + df.r * sd);
+    value_type rMid = 0;
+    for (int w = 0; w < 4; ++w) {
+      d[w] = f.a * s.dN[w] + P * m.g[w] + dPdsd * (T * s.dsd[w]) + dPdsdd * (T * s.dsdd[w]) +
+             along * s.ds[w];
+      const value_type rw = tight * (scale * m.g[w] + T * slope * s.ds[w]);
+      rScalar[w] = rw;
+      rMid += rw * m.dzMid[w];
+    }
+    limMid = Tts + rMid;
+  } else {
+    const value_type ts = tight * scale;
+    for (int w = 0; w < 4; ++w) {
+      d[w] = f.a * s.dN[w] + P * m.g[w];
+      rScalar[w] = ts * m.g[w];
+    }
+    const int iw = theta <= 0 ? 0 : 2;
+    d[iw] += dPdsd * (T * s.dsd[iw]);
+    d[iw + 1] += dPdsdd * T;
+    limMid = ts * m.Tmid;
+  }
+  Joints midH = H;
+  for (int w = 0; w < 4; ++w) midH += d[w] * m.dzMid[w];
+  const Joints& upper = curve.rateUpper(k);
+  const Joints negLower = -curve.rateLower(k);
+  std::array<Joints, 4> rHi, rLo;
   for (int w = 0; w < 4; ++w) {
-    d[w] = f.a * s.dN[w] + P * m.g[w] + dPdsd * (T * s.dsd[w]) + dPdsdd * (T * s.dsdd[w]);
-    if (s.interior) d[w] += along * s.ds[w];
+    rHi[w] = rScalar[w] * upper;
+    rLo[w] = rScalar[w] * negLower;
   }
-  for (const value_type sign : {1.0, -1.0}) {
-    const Joints limit = sign > 0 ? curve.rateUpper(k) : Joints(-curve.rateLower(k));
-    const Joints excess = sign * H - (T * tight * scale) * limit;
-    std::array<Joints, 4> e;
-    for (int w = 0; w < 4; ++w)
-      e[w] =
-          sign * d[w] - (tight * (scale * m.g[w] + (s.interior ? T * slope * s.ds[w] : 0))) * limit;
-    screenJointSide(curve.dof(), excess, e, m.dzMid, m.dzHalf, m.zbar,
-                    [&](Eigen::Index j, const std::array<value_type, 4>& row, value_type dot,
-                        value_type midVal, value_type) {
-                      emitPreScreenedRow(sp, k, row, dot - excess[j], -midVal,
-                                         T * scale * limit[j]);
-                    });
-  }
+  const Eigen::Index dof = curve.dof();
+  const unsigned allMask = (1u << dof) - 1u;
+  screenTwoSidedBlock(dof, midH, d, limMid * upper, limMid * negLower, rHi, rLo, m.dzHalf, allMask,
+                      allMask, [&](Eigen::Index j, value_type sign, value_type midVal, value_type) {
+                        const value_type limit = sign > 0 ? upper[j] : negLower[j];
+                        std::array<value_type, 4> row;
+                        value_type dot = 0;
+                        for (int w = 0; w < 4; ++w) {
+                          const value_type rw = sign * d[w][j] - rScalar[w] * limit;
+                          row[w] = rw;
+                          dot += rw * m.zbar[w];
+                        }
+                        emitPreScreenedRow(sp, k, row, dot - (sign * H[j] - Tts * limit), -midVal,
+                                           T * scale * limit);
+                      });
 }
 
 value_type Toppra3Core::torqueRateViolation(Eigen::Index k, value_type theta, value_type pos,
                                             value_type sd, value_type sdd, value_type sddd) const {
   const TorqueCurve& curve = *torqueCurve();
   const value_type D = m_deltas[k];
-  const value_type u = theta <= 0 ? 0 : theta >= 1 ? D : vegam::detail::insideInterval(pos, D);
+  const value_type k0 = limitScale(curve.rateId(), k), k1 = limitScale(curve.rateId(), k + 1);
+  if (theta <= 0 || theta >= 1) {
+    const TorqueCurve::RateCoefficients& f = theta <= 0 ? curve.rateStart(k) : curve.rateEnd(k);
+    const Joints rate = f.at(sd, sdd, sddd);
+    const Joints ratio = (rate / curve.rateUpper(k)).max(rate / curve.rateLower(k));
+    return ratio.head(curve.dof()).maxCoeff() / (theta <= 0 ? k0 : k1) - (1 - modelMargin());
+  }
+  const value_type u = vegam::detail::insideInterval(pos, D);
   Eigen::Array<value_type, TorqueCurve::kMaxDof, 1> ratios;
   curve.rateRatios(k, u, sd, sdd, sddd, ratios.data());
-  const value_type k0 = limitScale(curve.rateId(), k), k1 = limitScale(curve.rateId(), k + 1);
-  return ratios.head(curve.dof()).maxCoeff() / (k0 + u / D * (k1 - k0)) -
-         (1 - kFeasibilityTolerance);
+  return ratios.head(curve.dof()).maxCoeff() / (k0 + u / D * (k1 - k0)) - (1 - modelMargin());
 }
 
 }  // namespace algorithm

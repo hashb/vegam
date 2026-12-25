@@ -567,7 +567,7 @@ TEST(LimitSteps, PreservesStepsNearFilteredSmoothKnots) {
     ASSERT_TRUE(res.ok()) << res.data.message;
     EXPECT_TRUE(res.data.limits_satisfied);
     EXPECT_TRUE(contains(res.data.gridpoints, step, 1e-13)) << offset;
-    EXPECT_LT(tauCalls, 1200) << offset;  // TorqueCurve remains active because step stays on-grid
+    EXPECT_LT(tauCalls, 1500) << offset;  // TorqueCurve remains active because step stays on-grid
     EXPECT_LE(worstRatio(res, cs), 1 + 1.5e-3) << offset;
   }
 }

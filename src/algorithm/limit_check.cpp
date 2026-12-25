@@ -7,6 +7,8 @@
 #include "algorithm/core.hpp"
 
 #include "algorithm/limit_steps.hpp"
+#include "algorithm/tool_curve.hpp"
+#include "algorithm/torque_curve.hpp"
 #include "constraint/limit_ratios.hpp"
 #include "output_samples.hpp"
 #include "tolerances.hpp"
@@ -55,15 +57,13 @@ value_type detail::AlgorithmCore::slowDownToLimits(value_type largest) {
 }
 
 void detail::AlgorithmCore::sampleTrajectory(const Parameterizer& trajectory, bool incremental) {
-  const bool anyStatic =
-      std::any_of(m_hasStaticPart.begin(), m_hasStaticPart.end(), [](char s) { return s != 0; });
   m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement,
                     m_toolCurves.get(), m_torqueCurve.get(), !m_limitSteps->constantInIntervals(),
-                    incremental, !(anyStatic || m_anyStageExcludesRest));
+                    incremental);
 }
 
 ParameterizerPtr detail::AlgorithmCore::sampleOutput(bool incremental) {
-  auto trajectory = makeParameterizer();
+  auto trajectory = m_validatedTrajectory ? std::move(m_validatedTrajectory) : makeParameterizer();
   sampleTrajectory(*trajectory, incremental);
   return trajectory;
 }
@@ -247,6 +247,16 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
   if (factor.size() != N + 1) factor.resize(N + 1);
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
     const LinearConstraint& lc = *m_constraints[c];
+    const bool onTorqueGrid = m_torqueCurve && m_torqueCurve->onGrid(m_data.gridpoints);
+    const bool onTorque = onTorqueGrid && m_torqueCurve->constraintId() == c;
+    const bool onTorqueRate = onTorqueGrid && m_torqueCurve->rateId() == c;
+    const bool onTool =
+        m_toolCurves && m_toolCurves->onGrid(m_data.gridpoints) && m_toolCurves->find(c);
+    // Interpolated curves carry small approximation error (<= 2e-4 torque, <= 5e-4 rate, <= 1e-4
+    // tool); verify exact ratios only in the narrow band around `1 + tol`.
+    const value_type curveErr =
+        (tol >= 5e-4) ? (onTorqueRate ? 5e-4 : (onTorque ? 2.5e-4 : (onTool ? 2e-4 : 0.0))) : 0.0;
+    const value_type cTol = curveErr > 0 ? std::max<value_type>(0, tol - curveErr) : tol;
     const int window = lc.order() == 3   ? m_tuning.jerk_window
                        : isPureXBound(c) ? m_tuning.velocity_window
                                          : m_tuning.acceleration_window;
@@ -254,17 +264,25 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
     bool checkable = true;
     // Worst sample of each interval among those that tighten the limit.
     worst.assign(static_cast<std::size_t>(N), -1);
+    std::vector<value_type> worstRatio(static_cast<std::size_t>(N), 0.0);
     if (!samples.hasPhysical(c)) {
       checkModelRows(trajectory, c, max_ratio);
       checkable = false;
     } else {
       for (Eigen::Index t = 0; t < nsamples; ++t) {
-        const value_type r = samples.ratio(c, t);
+        value_type r = samples.ratio(c, t);
         if (std::isnan(r)) return r;
         if (r < 0) {
           checkModelRows(trajectory, c, max_ratio);
           checkable = false;
           break;
+        }
+        if (curveErr > 0 && r > 1 + cTol && r <= 1 + tol + curveErr) {
+          const detail::OutputSamples::Derivatives d = samples.load(trajectory, t);
+          const value_type exact = detail::maxLimitRatioAt(lc, samples.position(t), d.q, d.qd,
+                                                           d.qdd, d.qddd, m_ratioScratch);
+          if (std::isnan(exact)) return exact;
+          if (exact >= 0) r = exact;
         }
         noteLimitRatio(c, samples.position(t), r, max_ratio);
         if (r > 1 + tol) {
@@ -279,7 +297,10 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
             m_violatedIntervals[k + 1] = std::max(m_violatedIntervals[k + 1], level);
           if (tighten) {
             if (handleViolation(c, k, frac, r)) continue;
-            if (worst[k] < 0 || r > samples.ratio(c, worst[k])) worst[k] = t;
+            if (worst[k] < 0 || r > worstRatio[static_cast<std::size_t>(k)]) {
+              worst[k] = t;
+              worstRatio[static_cast<std::size_t>(k)] = r;
+            }
           }
         }
       }
@@ -295,7 +316,7 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
     for (Eigen::Index k = 0; k < N; ++k) {
       const Eigen::Index t = worst[k];
       if (t < 0) continue;
-      value_type f = samples.ratio(c, t);
+      value_type f = worstRatio[static_cast<std::size_t>(k)];
       if (m_hasStaticPart[c]) {
         const detail::OutputSamples::Derivatives d = samples.load(trajectory, t);
         f = headroomRatio(c, samples.position(t), d.q, d.qd, d.qdd, d.qddd, f);
@@ -307,7 +328,7 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
     for (Eigen::Index i = 0; i <= N; ++i) {
       if (factor[i] > 1) {
         m_limitScale[c][i] /= factor[i] * (1 + m_tuning.margin);
-        if (m_stagesCompiled) {
+        if (m_stagesCompiled && lc.order() == 2) {
           // Stage j uses limitScale at j, j + 1 (rows & terminal u-bound), and j +/- 1 (x tangent cap).
           if (i > 0) m_stageDirty[static_cast<std::size_t>(i - 1)] = 1;
           m_stageDirty[static_cast<std::size_t>(i)] = 1;

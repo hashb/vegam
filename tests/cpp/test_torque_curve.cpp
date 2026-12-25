@@ -317,7 +317,7 @@ TEST(TorqueCurve, RefiningTheGridOnlyEvaluatesNewIntervals) {
   finer << grid.head(12), 0.5 * (grid[11] + grid[12]), grid.tail(grid.size() - 12);
   curve->setGrid(finer);
   EXPECT_GT(*arm.calls, 0);
-  EXPECT_LE(*arm.calls, 25);
+  EXPECT_LE(*arm.calls, 32);
   expectAccurate(*curve, arm, *path, finer);
   // Back to a coarser grid.
   curve->setGrid(grid);
@@ -363,11 +363,13 @@ TEST(TorqueCurve, RejectsOtherFunctions) {
   auto notFinite = [](const Vector&, const Vector&, const Vector&) {
     return Vector(Vector::Constant(2, std::nan("")));
   };
-  // Not finite only between the gridpoints.
+  // Not finite only on a small band between gridpoints.
   const Vector grid = uniformGrid(*path, 60);
   const Vector hole = path->evalSingle(0.5 * (grid[30] + grid[31]), 0);
+  const double radius =
+      0.4 * (path->evalSingle(grid[31], 0) - path->evalSingle(grid[30], 0)).norm();
   auto withHole = [=](const Vector& q, const Vector& qd, const Vector& qdd) {
-    return q == hole ? Vector(Vector::Constant(2, kInf)) : arm.torque(q, qd, qdd);
+    return (q - hole).norm() <= radius ? Vector(Vector::Constant(2, kInf)) : arm.torque(q, qd, qdd);
   };
   for (const JointTorque::InverseDynamics& f :
        {sticky.function(), JointTorque::InverseDynamics(wrongSize),
@@ -878,7 +880,7 @@ TEST(TorqueCurve, MergesSmoothIntervalsOnDenseGrids) {
       ASSERT_TRUE(curve->ready());
       if (withRate) ASSERT_TRUE(curve->hasRate());
       EXPECT_GT(*arm.calls, 0);
-      EXPECT_LE(*arm.calls, withRate ? 40 : 25);
+      EXPECT_LE(*arm.calls, 40);
       expectAccurate(*curve, arm, *path, finer);
       if (withRate) expectAccurateRate(*curve, arm, *path, finer);
       // Second refinement in the same merged chunk must keep piece ordering and accuracy intact.

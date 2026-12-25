@@ -88,12 +88,9 @@ bool ToolCurve::add(const LinearConstraint& c, std::size_t id, const Probe& prob
     if ((isBox ? static_cast<const void*>(m_box[q]) : m_norm[q]) ||
         (m_hasAxes && m_axes != x.axes()))
       return false;
-    if (isBox) {
-      const auto& box = static_cast<const constraint::ComponentwiseConstraint&>(c);
-      if (box.count() < 1 || box.count() > 3) return false;
-    }
-    // Explicit axes group directly and verify consistency in setGrid(); empty axes disambiguate
-    // distinct frames via Jacobian probes at up to 3 moving points.
+    if (isBox && (static_cast<const constraint::ComponentwiseConstraint&>(c).count() < 1 ||
+                  static_cast<const constraint::ComponentwiseConstraint&>(c).count() > 3))
+      return false;
     bool gotProbe = false;
     Eigen::Index pSize = 0;
     V3 pVel[Probe::kMax] = {V3::Zero(), V3::Zero(), V3::Zero()};
@@ -130,22 +127,20 @@ bool ToolCurve::add(const LinearConstraint& c, std::size_t id, const Probe& prob
     }
     return true;
   };
-  auto evalProbe = [&](Quantity q, const auto& x, int i) {
-    if constexpr (std::is_same_v<std::decay_t<decltype(x)>, constraint::ToolVelocity> ||
-                  std::is_same_v<std::decay_t<decltype(x)>, constraint::ToolVelocityNorm>)
-      return x.toolVelocity(probe.q[i], probe.dq[i]);
-    else if constexpr (std::is_same_v<std::decay_t<decltype(x)>, constraint::ToolAcceleration> ||
-                       std::is_same_v<std::decay_t<decltype(x)>, constraint::ToolAccelerationNorm>)
-      return x.toolAcceleration(probe.q[i], probe.zero, probe.dq[i]);
-    else
-      return x.toolJerk(probe.q[i], probe.zero, probe.zero, probe.dq[i]);
-    static_cast<void>(q);
-  };
   auto match = [&](auto* tag, Quantity q, bool isBox) {
     using T = std::remove_pointer_t<decltype(tag)>;
     if (typeid(c) != typeid(T)) return false;
     const auto& x = static_cast<const T&>(c);
-    return take(q, isBox, x, [&](int i) { return evalProbe(q, x, i); });
+    return take(q, isBox, x, [&](int i) {
+      if constexpr (std::is_same_v<T, constraint::ToolVelocity> ||
+                    std::is_same_v<T, constraint::ToolVelocityNorm>)
+        return x.toolVelocity(probe.q[i], probe.dq[i]);
+      else if constexpr (std::is_same_v<T, constraint::ToolAcceleration> ||
+                         std::is_same_v<T, constraint::ToolAccelerationNorm>)
+        return x.toolAcceleration(probe.q[i], probe.zero, probe.dq[i]);
+      else
+        return x.toolJerk(probe.q[i], probe.zero, probe.zero, probe.dq[i]);
+    });
   };
   using namespace constraint;
   return match(static_cast<ToolVelocityNorm*>(nullptr), kVelocity, false) ||
@@ -293,6 +288,7 @@ bool ToolCurve::setGrid(const PiecewisePolyPath& path, const Vector& grid,
     }
   }
   m_grid = grid;
+  m_singlePiece = m_pieces.size() == N;
   if (jerk())
     for (std::size_t k = 0; k < N; ++k) findPlane(k, h[static_cast<Eigen::Index>(k)]);
   m_ready = true;
@@ -464,48 +460,45 @@ bool ToolCurve::restsWithoutMotion(const PiecewisePolyPath& path) {
   const Vector zero = Vector::Zero(path.dof());
   Vector q = path.evalSingle(I[0], 0), dq = path.evalSingle(I[0], 1);
   V3 tmp = V3::Zero();
+  auto has = [&](Quantity qty, bool isBox) {
+    return isBox ? static_cast<const void*>(m_box[qty]) != nullptr : m_norm[qty] != nullptr;
+  };
   for (Quantity qty : {kAcceleration, kJerk})
     for (bool isBox : {false, true})
-      if ((isBox ? static_cast<const void*>(m_box[qty]) : m_norm[qty]) &&
+      if (has(qty, isBox) &&
           !(read(evalRaw(qty, isBox, q, zero, zero, zero), tmp) && tmp.isZero(0)))
         return false;
 
-  auto pairMatches = [&](Quantity qty, const Vector& qs, const Vector& dqs, const Vector& ddqs,
-                         const Vector& dddqs) {
-    if (!m_norm[qty] || !m_box[qty]) return true;
-    V3 u, v;
-    return read(evalRaw(qty, false, qs, dqs, ddqs, dddqs), u) &&
-           read(evalRaw(qty, true, qs, dqs, ddqs, dddqs), v) && sameVec(u, v);
-  };
   auto checkPairAt = [&](value_type s) {
     const Vector qs = path.evalSingle(s, 0), dqs = path.evalSingle(s, 1);
     if (dqs.squaredNorm() > dq.squaredNorm()) {
       q = qs;
       dq = dqs;
     }
-    const Vector ddqs =
-        (m_norm[kAcceleration] && m_box[kAcceleration]) || (m_norm[kJerk] && m_box[kJerk])
-            ? path.evalSingle(s, 2)
-            : zero;
-    const Vector dddqs = (m_norm[kJerk] && m_box[kJerk]) ? path.evalSingle(s, 3) : zero;
-    return pairMatches(kVelocity, qs, dqs, zero, zero) &&
-           pairMatches(kAcceleration, qs, dqs, ddqs, zero) &&
-           pairMatches(kJerk, qs, dqs, ddqs, dddqs);
+    const bool pairA = has(kAcceleration, false) && has(kAcceleration, true);
+    const bool pairJ = has(kJerk, false) && has(kJerk, true);
+    const Vector ddqs = (pairA || pairJ) ? path.evalSingle(s, 2) : zero;
+    const Vector dddqs = pairJ ? path.evalSingle(s, 3) : zero;
+    for (Quantity qty : {kVelocity, kAcceleration, kJerk}) {
+      if (!has(qty, false) || !has(qty, true)) continue;
+      V3 u, v;
+      if (!read(evalRaw(qty, false, qs, dqs, ddqs, dddqs), u) ||
+          !read(evalRaw(qty, true, qs, dqs, ddqs, dddqs), v) || !sameVec(u, v))
+        return false;
+    }
+    return true;
   };
   for (const value_type frac : {0.17, 0.5, 0.83})
     if (!checkPairAt(I[0] + frac * (I[1] - I[0]))) return false;
-  if (dq.isZero(0)) {
-    const auto& breaks = path.breakpoints();
-    for (std::size_t i = 0; i + 1 < breaks.size() && dq.isZero(0); ++i)
-      if (!checkPairAt(0.5 * (breaks[i] + breaks[i + 1]))) return false;
-  }
+  if (dq.isZero(0))
+    for (std::size_t i = 0; i + 1 < path.breakpoints().size() && dq.isZero(0); ++i)
+      if (!checkPairAt(0.5 * (path.breakpoints()[i] + path.breakpoints()[i + 1]))) return false;
   if (!hasAcceleration() || dq.isZero(0)) return true;
   V3 va, v;
   if (!callAcceleration(q, zero, dq, va)) return false;
   for (Quantity qty : {kVelocity, kAcceleration, kJerk})
     for (bool isBox : {false, true}) {
-      if (!(isBox ? static_cast<const void*>(m_box[qty]) : m_norm[qty])) continue;
-      if (qty == kAcceleration && (!isBox || !acceleration())) continue;
+      if (!has(qty, isBox) || (qty == kAcceleration && (!isBox || !acceleration()))) continue;
       const Vector res = evalRaw(qty, isBox, q, qty == kVelocity ? dq : zero,
                                  qty == kAcceleration ? dq : zero, qty == kJerk ? dq : zero);
       if (!read(res, v) || !sameVec(v, va)) return false;

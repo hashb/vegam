@@ -199,6 +199,7 @@ class AlgorithmCore {
     m_data = {};
     m_messages.clear();
     m_stagesCompiled = false;
+    m_validatedTrajectory.reset();
   }
   void invalidateGrid() {
     m_adaptedGrid.resize(0);
@@ -341,7 +342,7 @@ class AlgorithmCore {
     std::size_t cid;
     Matrix Fa, Fb, Fc, G;
     Bounds ubound, xbound;
-    bool hasUbounds, hasXbounds;
+    bool hasUbounds = false, hasXbounds = false;
     bool constantF = true;
     bool hasLinear() const { return G.rows() > 0; }
     bool hasStaticFc() const { return Fc.rows() > 0; }
@@ -407,6 +408,7 @@ class AlgorithmCore {
 
   std::unique_ptr<solver::LP2D> m_lp2d;
   std::unique_ptr<solver::LP2D> m_lp2dMin;
+  ParameterizerPtr m_validatedTrajectory;
 
   struct CoarseSolution;
   bool targetMissed(value_type targetGain) const;

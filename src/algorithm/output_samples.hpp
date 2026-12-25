@@ -28,7 +28,7 @@ class OutputSamples {
   void sample(const Parameterizer& traj, const Vector& gridpoints, const GeometricPath& path,
               const LinearConstraintPtrs& constraints, const LimitEnforcementOptions& options,
               const ToolCurves* toolCurves, const TorqueCurve* torqueCurve, bool limitsVary,
-              bool incremental = false, bool allowAdaptive = true);
+              bool incremental = false);
 
   void pathChanged() {
     m_segmentTurn.clear();
@@ -84,9 +84,7 @@ class OutputSamples {
     m_isPartial = false;
   }
   void buildBaseSamples(const Parameterizer& traj, const Vector& gridpoints,
-                        const GeometricPath& path, int samplesPerSegment, bool useSkipMask,
-                        int coarseDivisions);
-  void buildRefinedSamples(const Parameterizer& traj, Eigen::Index N);
+                        const GeometricPath& path, int samplesPerSegment, bool useSkipMask);
   void findBreakpointKinks(const Parameterizer& traj, const Vector& gridpoints,
                            const GeometricPath& path, bool useSkipMask);
   void addPieceFractions(const value_type* kinks, std::size_t numKinks, Eigen::Index firstPiece,
@@ -94,17 +92,18 @@ class OutputSamples {
   class PeakSearch;
   void evaluateChunk(const Parameterizer& traj, const Vector& gridpoints,
                      const LinearConstraintPtrs& constraints, std::size_t first, std::size_t count,
-                     PeakSearch* peaks, bool checkCoarseRefine, value_type tol);
+                     PeakSearch* peaks);
   void reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof, unsigned mask);
   void evalChunkDerivatives(const Parameterizer& traj, const Vector& gridpoints, std::size_t first,
                             std::size_t count, unsigned mask, value_type c1, bool useCurves);
-  // Tool values of the samples in m_posScratch, starting at sample `first`, from the tool curves.
+  // Tool and torque values of the samples in m_posScratch, starting at sample `first`.
   void evaluateToolCurves(const Vector& gridpoints, std::size_t first, std::size_t count);
+  void evaluateTorqueCurve(const Vector& gridpoints, std::size_t first, std::size_t count);
   void evaluateToolConstraint(std::size_t c, const ToolCurve& curve, std::size_t first,
                               std::size_t count, Matrix& ratios) const;
-  void evalConstraintRatios(std::size_t c, const LinearConstraint& lc, const Vector& gridpoints,
-                            std::size_t first, std::size_t count, unsigned mask, bool useCurves,
-                            Matrix& ratios) const;
+  const Matrix& evalConstraintRatios(std::size_t c, const LinearConstraint& lc, std::size_t first,
+                                     std::size_t count, unsigned mask, bool useCurves,
+                                     Matrix& ratios) const;
 
   Matrix m_chunkQ, m_chunkQd, m_chunkQdd, m_chunkQddd;
   Eigen::Index m_count = 0;
@@ -130,12 +129,12 @@ class OutputSamples {
   // constraints without a curve need, and per-curve cached tool (v, a, j) values for one chunk.
   const ToolCurves* m_toolCurves = nullptr;
   const TorqueCurve* m_torqueCurve = nullptr;
+  Matrix m_torqueRatios, m_torqueRateRatios;
   unsigned m_chunkMask = LinearConstraint::kNeedAllDerivatives;
   bool m_needSddd = false;
   std::vector<Eigen::Matrix<value_type, 3, Eigen::Dynamic>> m_toolValues[3];
 
-  std::vector<char> m_intervalCoarse, m_needsRefine;
-  bool m_anyNeedsRefine = false, m_limitsVary = false;
+  bool m_limitsVary = false;
 
   // Per-interval incremental check cache.
   bool m_intervalCacheValid = false;
@@ -143,7 +142,7 @@ class OutputSamples {
   ParamKind m_cachedKind = ParamKind::Other;
   Eigen::Index m_cachedN = 0;
   std::size_t m_cachedNc = 0;
-  int m_cachedSamplesPerSeg = 0, m_cachedCoarseDivisions = 0;
+  int m_cachedSamplesPerSeg = 0;
   bool m_cachedLimitsVary = false;
   value_type m_cachedTol = 0;
   Vector m_cachedVs, m_cachedAs;

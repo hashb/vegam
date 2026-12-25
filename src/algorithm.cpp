@@ -38,7 +38,6 @@
 #include "algorithm/toppra3_core.hpp"
 #include "constraint/bounds_helpers.hpp"
 #include <vegam/constraint/joint_acceleration.hpp>
-#include <vegam/constraint/joint_velocity.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer.hpp>
 #include <vegam/parameterizer/stationary.hpp>
@@ -89,10 +88,11 @@ void checkVectors(const Vectors& v, std::size_t n, Eigen::Index size, const std:
   }
 }
 
-void fillBoxLimits(const constraint::ComponentwiseConstraint& box, std::size_t cid,
-                   const Vector& positions, const detail::LimitSteps& steps, Matrix& G) {
+template <class Write, class Merge>
+void evalBoxGrid(const constraint::ComponentwiseConstraint& box, std::size_t cid,
+                 const Vector& positions, const detail::LimitSteps& steps, Write&& write,
+                 Merge&& merge) {
   const Eigen::Index m = box.count(), N1 = positions.size();
-  G.resize(2 * m, N1);
   Vector lo(m), hi(m), scales;
   const bool varies = box.isPositionDependent(), scaled = varies && box.isScaled();
   if (!varies)
@@ -104,43 +104,26 @@ void fillBoxLimits(const constraint::ComponentwiseConstraint& box, std::size_t c
       box.writeScaledBounds(scales[i], lo, hi);
     else if (varies)
       box.limitsInto(positions[i], lo, hi);
-    G.col(i) << hi, -lo;
+    write(i, lo, hi);
   }
   if (!varies) return;
   for (const Eigen::Index i : steps.mixedGridSteps(cid)) {
     box.limitsInto(steps.after(i), lo, hi);
-    G.col(i).head(m) = G.col(i).head(m).cwiseMin(hi);
-    G.col(i).tail(m) = G.col(i).tail(m).cwiseMin(-lo);
+    merge(i, lo, hi);
   }
 }
 
-template <class TangentAt>
-void fillVelocityBounds(const constraint::ComponentwiseConstraint& vel, std::size_t cid,
-                        const Vector& positions, const detail::LimitSteps& steps,
-                        TangentAt&& tangentAt, Bounds& xbound) {
-  const Eigen::Index m = vel.count(), N1 = positions.size();
-  xbound.resize(static_cast<std::size_t>(N1));
-  Vector lo(m), hi(m), scales;
-  const bool varies = vel.isPositionDependent(), scaled = varies && vel.isScaled();
-  if (!varies)
-    vel.limitsInto(positions[0], lo, hi);
-  else if (scaled)
-    vel.evalScales(positions, scales);
-  for (Eigen::Index i = 0; i < N1; ++i) {
-    if (scaled)
-      vel.writeScaledBounds(scales[i], lo, hi);
-    else if (varies)
-      vel.limitsInto(positions[i], lo, hi);
-    xbound[static_cast<std::size_t>(i)] =
-        detail::ConstraintAccess::velocityBound(tangentAt(i), lo, hi);
-  }
-  if (!varies) return;
-  for (const Eigen::Index i : steps.mixedGridSteps(cid)) {
-    vel.limitsInto(steps.after(i), lo, hi);
-    const Bound b = detail::ConstraintAccess::velocityBound(tangentAt(i), lo, hi);
-    Bound& dst = xbound[static_cast<std::size_t>(i)];
-    dst << std::max(dst[0], b[0]), std::min(dst[1], b[1]);
-  }
+void fillBoxLimits(const constraint::ComponentwiseConstraint& box, std::size_t cid,
+                   const Vector& positions, const detail::LimitSteps& steps, Matrix& G) {
+  const Eigen::Index m = box.count();
+  G.resize(2 * m, positions.size());
+  evalBoxGrid(
+      box, cid, positions, steps,
+      [&](Eigen::Index i, const Vector& lo, const Vector& hi) { G.col(i) << hi, -lo; },
+      [&](Eigen::Index i, const Vector& lo, const Vector& hi) {
+        G.col(i).head(m) = G.col(i).head(m).cwiseMin(hi);
+        G.col(i).tail(m) = G.col(i).tail(m).cwiseMin(-lo);
+      });
 }
 
 }  // namespace
@@ -339,8 +322,17 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
     }
     const auto& vel = *curve.velocityBox();
     const Eigen::Index m = vel.count();
-    fillVelocityBounds(
-        vel, c, at, *m_limitSteps, [&](Eigen::Index i) { return curve.d1(i).head(m); }, p.xbound);
+    evalBoxGrid(
+        vel, c, at, *m_limitSteps,
+        [&](Eigen::Index i, const Vector& lo, const Vector& hi) {
+          p.xbound[static_cast<std::size_t>(i)] =
+              detail::ConstraintAccess::velocityBound(curve.d1(i).head(m), lo, hi);
+        },
+        [&](Eigen::Index i, const Vector& lo, const Vector& hi) {
+          const Bound b = detail::ConstraintAccess::velocityBound(curve.d1(i).head(m), lo, hi);
+          Bound& dst = p.xbound[static_cast<std::size_t>(i)];
+          dst << std::max(dst[0], b[0]), std::min(dst[1], b[1]);
+        });
     return p;
   }
   if (box) {
@@ -433,28 +425,12 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
       m_hasStaticPart[c] = m_params.back().hasStaticFc();
       continue;
     }
-    if (typeid(lc) == typeid(constraint::JointVelocity)) {
-      const auto& vel = static_cast<const constraint::JointVelocity&>(lc);
-      constraint::checkDof(vel.dof(), m_path->dof(), "JointVelocity");
-      ConstraintParams p;
-      p.cid = c;
-      p.hasUbounds = false;
-      p.hasXbounds = true;
-      fillVelocityBounds(
-          vel, c, positions, *m_limitSteps,
-          [&](Eigen::Index i) -> const Vector& { return m_dq[static_cast<std::size_t>(i)]; },
-          p.xbound);
-      m_params.push_back(std::move(p));
-      continue;
-    }
     if (typeid(lc) == typeid(constraint::JointAcceleration)) {
       const auto& acc = static_cast<const constraint::JointAcceleration&>(lc);
       const Eigen::Index ndofs = acc.dof();
       constraint::checkDof(ndofs, m_path->dof(), "JointAcceleration");
       ConstraintParams p;
       p.cid = c;
-      p.hasUbounds = false;
-      p.hasXbounds = false;
       p.constantF = acc.constantF();
       p.Fa.resize(2 * ndofs, N1);
       p.Fb.resize(2 * ndofs, N1);
@@ -671,6 +647,7 @@ void detail::AlgorithmCore::initialize() {
 }
 
 ReturnCode detail::AlgorithmCore::solveSecondOrder() {
+  m_validatedTrajectory.reset();
   compileStages();
   m_failedStage = -1;
   m_startVelocityInfeasible = false;
@@ -774,7 +751,10 @@ Vector detail::AlgorithmCore::defaultGridpoints() const {
              : proposeGridpoints(*m_path);
 }
 
-void detail::AlgorithmCore::restoreSolution(ParameterizationData data) { m_data = std::move(data); }
+void detail::AlgorithmCore::restoreSolution(ParameterizationData data) {
+  m_validatedTrajectory.reset();
+  m_data = std::move(data);
+}
 
 ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
   for (std::size_t c = 0; c < m_limitScale.size(); ++c) initLimitScale(c, m_limitScale[c]);
@@ -846,7 +826,10 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
       recordLimitingSample(ratio);
       best_violated = m_violatedIntervals;
       // Only save a copy if another solve can overwrite this result.
-      if (ratio <= 1 + m_enforcement.tolerance || it + 1 == iterations) {
+      const bool satisfied = ratio <= 1 + m_enforcement.tolerance &&
+                             std::all_of(m_violatedIntervals.begin(), m_violatedIntervals.end(),
+                                         [](char v) { return v == 0; });
+      if (satisfied || it + 1 == iterations) {
         best.reset();
         break;
       }
@@ -861,7 +844,9 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
       break;
   }
   if (best) restoreSolution(std::move(*best));
-  m_data.limits_satisfied = best_ratio <= 1 + m_enforcement.tolerance;
+  m_data.limits_satisfied =
+      best_ratio <= 1 + m_enforcement.tolerance &&
+      std::all_of(best_violated.begin(), best_violated.end(), [](char v) { return v == 0; });
   m_violatedIntervals.assign(m_N, 0);
   for (Eigen::Index k = 0; k < m_N; ++k)
     if (best_violated[k] || significant_violated[k]) m_violatedIntervals[k] = detail::kViolated;
@@ -1489,6 +1474,7 @@ ParameterizerPtr detail::AlgorithmCore::makeStationaryParameterizer() const {
 }
 
 void detail::AlgorithmCore::stretchTime(value_type c) {
+  m_validatedTrajectory.reset();
   const value_type f = 1 / (c * c);
   m_data.path_velocities_squared *= f;
   m_data.path_accelerations *= f;

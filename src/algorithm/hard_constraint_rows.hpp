@@ -38,6 +38,7 @@ class HardConstraintRows {
     }
     lp_->setVariableBounds(lower_, upper_);
     for (auto& bucket : buckets_) bucket.clear();
+    dirtyMask_ = 0;
     start_ = -1;
   }
 
@@ -58,15 +59,17 @@ class HardConstraintRows {
   void addNormalized(Eigen::Index start, const Coefficients& a, value_type rhs, value_type slack,
                      int key) {
     if (start != start_) openGroup(start);
-    auto& bucket = buckets_[static_cast<std::size_t>(key)];
+    const std::size_t ukey = static_cast<std::size_t>(key);
+    auto& bucket = buckets_[ukey];
     if (bucket.empty()) {
-      bestIdx_[static_cast<std::size_t>(key)] = 0;
+      dirtyMask_ |= static_cast<unsigned>(1u << key);
+      bestIdx_[ukey] = 0;
       bucket.push_back({a, rhs, slack});
       return;
     }
-    const Row& best = bucket[bestIdx_[static_cast<std::size_t>(key)]];
+    const Row& best = bucket[bestIdx_[ukey]];
     if (slack < best.slack) {
-      bestIdx_[static_cast<std::size_t>(key)] = bucket.size();
+      bestIdx_[ukey] = bucket.size();
       bucket.push_back({a, rhs, slack});
       return;
     }
@@ -79,9 +82,17 @@ class HardConstraintRows {
     if (start_ < 0) return;
     constexpr std::size_t kMaxRefs = 8;
     Row refs[kMaxRefs];
-    for (int key = 0; key < 2 * solver::BandedLP::kWidth; ++key) {
+    unsigned mask = dirtyMask_;
+    dirtyMask_ = 0;
+    while (mask) {
+#if defined(__GNUC__) || defined(__clang__)
+      const int key = __builtin_ctz(mask);
+#else
+      int key = 0;
+      while (((mask >> key) & 1u) == 0) ++key;
+#endif
+      mask &= mask - 1;
       auto& bucket = buckets_[static_cast<std::size_t>(key)];
-      if (bucket.empty()) continue;
       const std::size_t b = bestIdx_[static_cast<std::size_t>(key)];
       const Row bestRow = bucket[b];
       lp_->addRow(start_, bestRow.a.data(), bestRow.rhs);
@@ -159,17 +170,21 @@ class HardConstraintRows {
   };
 
   bool implies(const Row& kept, const Coefficients& a, value_type rhs, value_type slack) const {
+    const value_type diff = slack - kept.slack;
+    if (!(diff > 0)) return false;
     const value_type s =
         std::abs(a[0] - kept.a[0]) * half_[0] + std::abs(a[1] - kept.a[1]) * half_[1] +
         std::abs(a[2] - kept.a[2]) * half_[2] + std::abs(a[3] - kept.a[3]) * half_[3];
+    if (diff <= s) return false;
     const value_type mag =
         std::abs(kept.rhs) + std::abs(rhs) + std::abs(kept.slack) + std::abs(slack) + s;
-    return (slack - kept.slack) - s > 1e-8 * (1 + mag);
+    return diff - s > 1e-8 * (1 + mag);
   }
 
   solver::BandedLP* lp_ = nullptr;
   Vector lower_, upper_;
   Eigen::Index start_ = -1;
+  unsigned dirtyMask_ = 0;
   Coefficients mid_{}, half_{};
   std::array<std::size_t, 2 * solver::BandedLP::kWidth> bestIdx_{};
   std::array<std::vector<Row>, 2 * solver::BandedLP::kWidth> buckets_;

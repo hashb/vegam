@@ -99,8 +99,37 @@ class ToolCurve {
   }
 
   void eval(Eigen::Index k, value_type u, Point& p) const { evalPiece(locate(k, u), u, p); }
+  void evalStart(Eigen::Index k, Point& p) const {
+    const Node& n = m_nodes[static_cast<std::size_t>(k)];
+    p.d1 = n.d1;
+    p.d2 = n.d2[kAfter];
+    p.d3 = n.d3[kAfter];
+    p.d4.setZero();
+  }
+  void evalEnd(Eigen::Index k, Point& p) const {
+    const Node& n = m_nodes[static_cast<std::size_t>(k) + 1];
+    p.d1 = n.d1;
+    p.d2 = n.d2[kBefore];
+    p.d3 = n.d3[kBefore];
+    p.d4.setZero();
+  }
+  void evalAt(Eigen::Index k, value_type theta, value_type u, Point& p) const {
+    if (theta <= 0)
+      evalStart(k, p);
+    else if (theta >= 1)
+      evalEnd(k, p);
+    else
+      eval(k, u, p);
+  }
   void values(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd, V3& vel,
               V3& acc, V3& jrk) const;
+  void valuesAt(const Point& p, value_type sd, value_type sdd, value_type sddd, V3& vel, V3& acc,
+                V3& jrk) const {
+    const value_type sd2 = sd * sd;
+    vel = p.d1 * sd;
+    acc = p.d1 * sdd + p.d2 * sd2;
+    jrk = p.d1 * sddd + p.d2 * (3 * sd * sdd) + p.d3 * (sd2 * sd);
+  }
   void norms(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd,
              value_type* out) const {
     V3 v, a, j;
@@ -155,6 +184,7 @@ class ToolCurve {
   }
 
   const V3* locate(Eigen::Index k, value_type& u) const {
+    if (m_singlePiece) return m_pieces[static_cast<std::size_t>(k)].c;
     return m_pieces[locateCurvePiece(
                         m_grid, m_firstPiece, m_pieces.size(),
                         [&](std::size_t idx) { return m_pieces[idx].start; }, k, u)]
@@ -165,7 +195,7 @@ class ToolCurve {
   const constraint::ComponentwiseConstraint* m_box[3] = {};
   std::size_t m_id[3] = {}, m_boxId[3] = {};
   std::vector<Eigen::Index> m_axes;
-  bool m_hasAxes = false, m_hasProbe = false, m_ready = false;
+  bool m_hasAxes = false, m_hasProbe = false, m_ready = false, m_singlePiece = false;
   Eigen::Index m_probeSize = 0, m_components = 0;
   V3 m_probeVel[Probe::kMax] = {V3::Zero(), V3::Zero(), V3::Zero()};
   Vector m_grid;

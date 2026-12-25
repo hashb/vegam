@@ -44,13 +44,14 @@ struct Toppra3Core::SubproblemParams {
   value_type interiorKeep = 1.0;
   bool elastic = false;
   value_type lpTolerance = 1e-9;
-  bool coarse = false;  // see kCoarseViolation
 };
 
 struct Toppra3Core::InteriorConstraintEval {
   std::size_t paramIdx = 0;
   bool directJointAccel = false;
   bool constantF = true;
+  bool constantInIntervals = false;
+  Matrix intervalG;
   Vectors Fa, Fb, Fc, G;
 };
 

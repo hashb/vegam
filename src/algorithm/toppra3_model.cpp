@@ -58,10 +58,12 @@ value_type Toppra3Core::duration(const Vector& x, const Vector& a) const {
 value_type Toppra3Core::objective(const Vector& x, const Vector& a) const {
   const value_type wj = m_jerkRegularization, wa = m_accelerationRegularization;
   if (wj <= 0 && wa <= 0) return duration(x, a);
-  // Add two L1 penalties to duration: changes in path jerk within intervals
+  // Add two L2 penalties to duration: changes in path jerk within intervals
   // and across gridpoints, and peak deviation of path acceleration from linear
   // interpolation between endpoints (T * |end - start| / 8 at the midpoint for
   // linear jerk).
+  const bool l2 = fastMode();
+  auto term = [&](value_type w, value_type v) { return l2 ? 0.5 * w * v * v : w * std::abs(v); };
   value_type Ttotal = 0, penalty = 0, previous = 0;
   for (Eigen::Index k = 0; k < m_N; ++k) {
     const value_type v0 = std::sqrt(std::max(x[k], 0.0));
@@ -72,10 +74,11 @@ value_type Toppra3Core::objective(const Vector& x, const Vector& a) const {
     const value_type dv = (v1 - v0) / T;
     const value_type start = (6 * dv - 4 * a[k] - 2 * a[k + 1]) / T;
     const value_type end = (-6 * dv + 2 * a[k] + 4 * a[k + 1]) / T;
-    if (k > 0) penalty += wj * m_jerkWeight[k] * std::abs(start - previous);
-    penalty += (wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]) +
-                wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) * T / 8) *
-               std::abs(end - start);
+    if (k > 0) penalty += term(wj, m_jerkWeight[k] * (start - previous));
+    const value_type jRamp = 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]) * (end - start);
+    const value_type aRip =
+        0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) * (T / 8) * (end - start);
+    penalty += term(wj * kJerkRampWeight, jRamp) + term(wa, aRip);
     previous = end;
   }
   return Ttotal + m_regularizationTime * penalty;
@@ -178,7 +181,7 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
         const ConstraintParams& prm = m_params[ev.paramIdx];
         const LinearConstraint& lc = *m_constraints[prm.cid];
         if (ev.directJointAccel) {
-          if (ev.constantF) continue;
+          if (ev.constantF || ev.constantInIntervals) continue;
           const auto& acc = static_cast<const constraint::JointAcceleration&>(lc);
           const Eigen::Index dof = m_path->dof();
           if (!partial) ev.G.resize(static_cast<std::size_t>(nInterior));
@@ -234,7 +237,7 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
                                      value_type sdd, F&& f) const {
   const Vector& g = m_data.gridpoints;
   const value_type D = m_deltas[k], sp = m_interiorCache->s[interiorIdx], lam = (sp - g[k]) / D;
-  const value_type tight = 1 - kFeasibilityTolerance, sd2 = sd * sd;
+  const value_type tight = 1 - modelMargin(), sd2 = sd * sd;
   auto slope3pt = [](value_type hP, bool hasL, value_type hL, value_type dL, bool hasR,
                      value_type hR, value_type dR) {
     if (hasL && hasR) return (((hR - hP) / dR) * dL + ((hP - hL) / dL) * dR) / (dL + dR);
@@ -260,7 +263,10 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
     const value_type kP = k0 + lam * (k1 - k0);
     if (ev.directJointAccel) {
       const Eigen::Index dof = m_path->dof();
-      const Ref GP = ev.constantF ? Ref(prm.G.col(0)) : Ref(ev.G[interiorIdx]);
+      const bool constInt = ev.constantF || ev.constantInIntervals;
+      const Ref GP = ev.constantF ? Ref(prm.G.col(0))
+                                  : (ev.constantInIntervals ? Ref(ev.intervalG.col(k))
+                                                            : Ref(ev.G[interiorIdx]));
       const Vector &dqP = m_interiorCache->dq[interiorIdx],
                    &ddqP = m_interiorCache->ddq[interiorIdx];
       if constexpr (!NeedDerivs) {
@@ -271,13 +277,9 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
               0.0, 0.0, 0.0, std::abs(kP * GP[r]));
         continue;
       }
-      const bool sameLimits = m_limitSteps->constantInIntervals(prm.cid);
-      const Ref GL = ev.constantF || sameLimits
-                         ? GP
-                         : (leftInt ? Ref(ev.G[interiorIdx - 1]) : Ref(prm.G.col(k)));
-      const Ref GR = ev.constantF || sameLimits
-                         ? GP
-                         : (rightInt ? Ref(ev.G[interiorIdx + 1]) : Ref(prm.G.col(k + 1)));
+      const Ref GL = constInt ? GP : (leftInt ? Ref(ev.G[interiorIdx - 1]) : Ref(prm.G.col(k)));
+      const Ref GR =
+          constInt ? GP : (rightInt ? Ref(ev.G[interiorIdx + 1]) : Ref(prm.G.col(k + 1)));
       const Vector &dqL = leftInt ? m_interiorCache->dq[interiorIdx - 1] : m_dq[k],
                    &ddqL = leftInt ? m_interiorCache->ddq[interiorIdx - 1] : m_ddq[k];
       const Vector &dqR = rightInt ? m_interiorCache->dq[interiorIdx + 1] : m_dq[k + 1],
@@ -303,7 +305,6 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
       }
       continue;
     }
-
     const Vector &FaP = ev.Fa[interiorIdx], &FbP = ev.Fb[interiorIdx], &FcP = ev.Fc[interiorIdx],
                  &GP = ev.G[interiorIdx];
     if constexpr (!NeedDerivs) {
@@ -395,42 +396,20 @@ void Toppra3Core::buildVelocityHulls() {
     vc.after = vc.before;
     const std::vector<vegam::detail::LimitSteps::GridStep> steps = m_limitSteps->gridSteps(prm.cid);
     if (!steps.empty()) {
-      const vegam::detail::ToolCurve* tc = m_toolCurves ? m_toolCurves->find(prm.cid) : nullptr;
       const LinearConstraint& lc = *m_constraints[prm.cid];
-      if (tc || typeid(lc) == typeid(constraint::JointVelocity)) {
-        const auto* box = tc ? (m_toolCurves->isBox(prm.cid) ? tc->velocityBox() : nullptr)
-                             : static_cast<const constraint::ComponentwiseConstraint*>(&lc);
-        Vector lo(box ? box->count() : 0), hi(box ? box->count() : 0);
-        for (const auto& step : steps) {
-          const Eigen::Index i = step.gridpoint;
-          auto evalSide = [&](value_type s) {
-            if (!box) {
-              const value_type lim = tc->normLimitAt(vegam::detail::ToolCurve::kVelocity, s),
-                               w = tc->d1(i).norm(), sdmax = w > 0 ? lim / w : infty;
-              return weight(Bound(0, sdmax * sdmax));
-            }
-            box->limitsInto(s, lo, hi);
-            const Vector t = tc ? Vector(tc->d1(i).head(box->count())) : m_dq[i];
-            return weight(vegam::detail::ConstraintAccess::velocityBound(t, lo, hi));
-          };
-          vc.before[static_cast<std::size_t>(i)] = evalSide(m_limitSteps->before(i));
-          vc.after[static_cast<std::size_t>(i)] = evalSide(m_limitSteps->after(i));
-        }
-      } else {
-        Vector sides(2 * static_cast<Eigen::Index>(steps.size()));
-        Eigen::Index n = 0;
-        for (const auto& step : steps) {
-          sides[n++] = m_limitSteps->before(step.gridpoint);
-          sides[n++] = m_limitSteps->after(step.gridpoint);
-        }
-        Vectors a, b, c, g;
-        Matrices F;
-        Bounds ubound, xbound;
-        vegam::detail::computeRawParams(lc, *m_path, sides, a, b, c, F, g, ubound, xbound);
-        for (std::size_t j = 0; j < steps.size(); ++j) {
-          vc.before[static_cast<std::size_t>(steps[j].gridpoint)] = weight(xbound[2 * j]);
-          vc.after[static_cast<std::size_t>(steps[j].gridpoint)] = weight(xbound[2 * j + 1]);
-        }
+      Vector sides(2 * static_cast<Eigen::Index>(steps.size()));
+      Eigen::Index n = 0;
+      for (const auto& step : steps) {
+        sides[n++] = m_limitSteps->before(step.gridpoint);
+        sides[n++] = m_limitSteps->after(step.gridpoint);
+      }
+      Vectors a, b, c, g;
+      Matrices F;
+      Bounds ubound, xbound;
+      vegam::detail::computeRawParams(lc, *m_path, sides, a, b, c, F, g, ubound, xbound);
+      for (std::size_t j = 0; j < steps.size(); ++j) {
+        vc.before[static_cast<std::size_t>(steps[j].gridpoint)] = weight(xbound[2 * j]);
+        vc.after[static_cast<std::size_t>(steps[j].gridpoint)] = weight(xbound[2 * j + 1]);
       }
     }
     for (Eigen::Index i = 1; i < N; ++i) {
@@ -491,7 +470,7 @@ void Toppra3Core::forEachVelocityHullRow(Eigen::Index k, value_type v0, value_ty
 template <typename F>
 bool Toppra3Core::forEachThirdOrderRow(Eigen::Index k, value_type lam, value_type relax, F&& f,
                                        std::optional<std::size_t> originalConstraint) const {
-  const value_type tight = originalConstraint ? 1 : 1 - kFeasibilityTolerance;
+  const value_type tight = originalConstraint ? 1 : 1 - modelMargin();
   const std::size_t i0 = static_cast<std::size_t>(2 * k), i1 = i0 + 1;
   bool feasible = true;
   for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
@@ -816,19 +795,28 @@ void Toppra3Core::addSubproblemRow(Subproblem& sp, Eigen::Index g0,
                            minlhs >= rhs});
 }
 
-void Toppra3Core::addKnotRows(Subproblem& sp) {
-  for (const KnotRow& row : m_knotRows) {
-    if (m_localResolve && m_colOf[2 * row.k] < 0 && m_colOf[2 * row.k + 1] < 0) continue;
-    if (!sp.params.elastic) {
-      // Skip most rows early: they are redundant within the bounds.
-      const Eigen::Index cx = m_colOf[2 * row.k], ca = m_colOf[2 * row.k + 1];
-      if (cx >= 0 && ca >= 0 &&
-          std::max(row.cx * m_lb[cx], row.cx * m_ub[cx]) +
-                  std::max(row.ca * m_lb[ca], row.ca * m_ub[ca]) <=
-              row.rhs)
+void Toppra3Core::addKnotRows(Subproblem& sp, Eigen::Index k) {
+  const std::size_t begin = m_knotRowBegin[static_cast<std::size_t>(k)];
+  const std::size_t end = m_knotRowBegin[static_cast<std::size_t>(k) + 1];
+  if (begin == end) return;
+  const Eigen::Index cx = m_colOf[2 * k], ca = m_colOf[2 * k + 1];
+  if (m_localResolve && cx < 0 && ca < 0) return;
+  const bool fast = !sp.params.elastic && cx >= 0 && ca >= 0;
+  const value_type lbX = fast ? m_lb[cx] : 0, ubX = fast ? m_ub[cx] : 0;
+  const value_type lbA = fast ? m_lb[ca] : 0, ubA = fast ? m_ub[ca] : 0;
+  for (std::size_t i = begin; i < end; ++i) {
+    const KnotRow& row = m_knotRows[i];
+    if (fast) {
+      if (std::max(row.cx * lbX, row.cx * ubX) + std::max(row.ca * lbA, row.ca * ubA) <= row.rhs)
         continue;
+      if (sp.fastActive) {
+        const value_type midX = 0.5 * (lbX + ubX), midA = 0.5 * (lbA + ubA);
+        sp.emitFastNormalized({row.cx, row.ca, 0, 0}, row.rhs,
+                              row.rhs - row.cx * midX - row.ca * midA, m_localResolve);
+        continue;
+      }
     }
-    addSubproblemRow(sp, 2 * row.k, {row.cx, row.ca, 0, 0}, row.rhs, row.scale);
+    addSubproblemRow(sp, 2 * k, {row.cx, row.ca, 0, 0}, row.rhs, row.scale);
   }
 }
 
@@ -860,7 +848,7 @@ Toppra3Core::IntervalModel Toppra3Core::linearizeInterval(const Subproblem& sp, 
   std::array<value_type, 4>& g = m.g;
   g = {dT_dbeta / (4 * v0), dT_dalpha / 12, dT_dbeta / (4 * v1), -dT_dalpha / 12};
   m.zbar = {x0, abar[k], x1, abar[k + 1]};
-  value_type c0 = T;
+  value_type c0 = T, gMid = 0, gHalf = 0;
   for (int w = 0; w < 4; ++w) {
     const Eigen::Index col = m_colOf[2 * k + w];
     if (col < 0) {
@@ -873,8 +861,12 @@ Toppra3Core::IntervalModel Toppra3Core::linearizeInterval(const Subproblem& sp, 
     m_f[col] += g[w];
     m.dzMid[w] = 0.5 * (m_lb[col] + m_ub[col]) - m.zbar[w];
     m.dzHalf[w] = 0.5 * (m_ub[col] - m_lb[col]);
+    gMid += g[w] * m.dzMid[w];
+    gHalf += std::abs(g[w]) * m.dzHalf[w];
   }
   m.c0 = c0;
+  m.Tmid = T + gMid;
+  m.Tmin = m.Tmid - gHalf;
   // dv is the mean path acceleration (v1 - v0) / T. Express it in the
   // squared-speed variables using beta T = D - alpha T^2. Bound the
   // denominator away from zero to keep the linearization well conditioned.
@@ -1020,26 +1012,66 @@ void Toppra3Core::addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleM
   std::array<value_type, 4> aDd{}, aDdd{};
   for (int w = 0; w < 4; ++w) {
     const value_type dsdSdd = s.dsd[w] * sdd + sd * s.dsdd[w];
-    aDd[w] = T3 * dsdSdd + sdsdd3 * g[w] + s.Nbar * s.ds[w];
-    aDdd[w] = T3sd2 * s.dsd[w] + sd3 * g[w] + Tsdsdd3 * s.ds[w];
+    aDd[w] = T3 * dsdSdd + sdsdd3 * g[w] + (s.interior ? s.Nbar * s.ds[w] : 0);
+    aDdd[w] = T3sd2 * s.dsd[w] + sd3 * g[w] + (s.interior ? Tsdsdd3 * s.ds[w] : 0);
   }
+  const value_type Tmid = m.Tmid;
   const Eigen::Index dof = m_path->dof();
-  for (Eigen::Index j = 0; j < dof; ++j) {
-    const value_type dqj = dq[j], ddqj = ddq[j], dddqj = dddq[j];
-    const value_type JT = dqj * s.Nbar + ddqj * Tsdsdd3 + dddqj * Tsd3;
-    std::array<value_type, 4> d;
-    for (int w = 0; w < 4; ++w) d[w] = dqj * s.dN[w] + ddqj * aDd[w] + dddqj * aDdd[w];
-    auto emitSide = [&](value_type sign, value_type raw) {
-      if (!std::isfinite(raw)) return;
-      const value_type scale = raw > 0 ? raw : std::max<value_type>(std::abs(raw), 1.0);
-      const value_type lim = raw + relaxM1 * scale;
-      emitScreenedRow(sp, k, m,
-                      {sign * d[0] - lim * g[0], sign * d[1] - lim * g[1], sign * d[2] - lim * g[2],
-                       sign * d[3] - lim * g[3]},
-                      sign * JT - lim * T, 0.0, std::max(std::abs(lim), scale) * T);
-    };
-    emitSide(1.0, m_jhi(k, j));
-    emitSide(-1.0, -m_jlo(k, j));
+  const value_type* jhiRow = m_jhi.row(k).data();
+  const value_type* jloRow = m_jlo.row(k).data();
+
+  // Vectorized 8-wide screening rejects ~90% of samples in straight-line SIMD before any scalar work.
+  constexpr Eigen::Index kBlock = 8;
+  using JArr = Eigen::Array<value_type, kBlock, 1>;
+  for (Eigen::Index j0 = 0; j0 < dof; j0 += kBlock) {
+    const Eigen::Index nb = std::min(kBlock, dof - j0);
+    JArr vdq = JArr::Zero(), vddq = JArr::Zero(), vdddq = JArr::Zero();
+    JArr vLimHi = JArr::Zero(), vLimLo = JArr::Zero();
+    JArr vScaleHi = JArr::Ones(), vScaleLo = JArr::Ones();
+    unsigned hiFinMask = 0, loFinMask = 0;
+    for (Eigen::Index i = 0; i < nb; ++i) {
+      const Eigen::Index j = j0 + i;
+      vdq[i] = dq[j];
+      vddq[i] = ddq[j];
+      vdddq[i] = dddq[j];
+      const value_type hi = jhiRow[j], lo = -jloRow[j];
+      if (std::isfinite(hi)) {
+        const value_type sc = hi > 0 ? hi : std::max<value_type>(std::abs(hi), 1.0);
+        vLimHi[i] = hi + relaxM1 * sc;
+        vScaleHi[i] = sc;
+        hiFinMask |= (1u << i);
+      }
+      if (std::isfinite(lo)) {
+        const value_type sc = lo > 0 ? lo : std::max<value_type>(std::abs(lo), 1.0);
+        vLimLo[i] = lo + relaxM1 * sc;
+        vScaleLo[i] = sc;
+        loFinMask |= (1u << i);
+      }
+    }
+    const JArr vJT = vdq * s.Nbar + vddq * Tsdsdd3 + vdddq * Tsd3;
+    std::array<JArr, 4> vd, rHi, rLo;
+    JArr vMidJ = vJT;
+    for (int w = 0; w < 4; ++w) {
+      vd[w] = vdq * s.dN[w] + vddq * aDd[w] + vdddq * aDdd[w];
+      vMidJ += vd[w] * m.dzMid[w];
+      rHi[w] = vLimHi * g[w];
+      rLo[w] = vLimLo * g[w];
+    }
+    screenTwoSidedBlock(nb, vMidJ, vd, vLimHi * Tmid, vLimLo * Tmid, rHi, rLo, m.dzHalf, hiFinMask,
+                        loFinMask,
+                        [&](Eigen::Index i, value_type sign, value_type midVal, value_type) {
+                          const value_type lim = sign > 0 ? vLimHi[i] : vLimLo[i];
+                          const value_type scale = sign > 0 ? vScaleHi[i] : vScaleLo[i];
+                          std::array<value_type, 4> row;
+                          value_type dot = 0;
+                          for (int w = 0; w < 4; ++w) {
+                            const value_type rw = sign * vd[w][i] - lim * g[w];
+                            row[w] = rw;
+                            dot += rw * m.zbar[w];
+                          }
+                          emitPreScreenedRow(sp, k, row, lim * T - sign * vJT[i] + dot, -midVal,
+                                             std::max(std::abs(lim), scale) * T);
+                        });
   }
 }
 
@@ -1073,8 +1105,9 @@ void Toppra3Core::addThirdOrderRows(Subproblem& sp, Eigen::Index k, const Sample
 
 void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight) {
   const Eigen::Index N = sp.N;
+  const bool l2 = fastMode();
   auto addVariation = [&](Eigen::Index g0, const std::array<value_type, 6>& c, value_type c0,
-                          value_type w, int width) {
+                          value_type w, value_type unitScale, int width) {
     std::array<value_type, 6> coef{};
     Eigen::Index start = -1;
     value_type maxabs = 0;
@@ -1085,9 +1118,14 @@ void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight)
       coef[col - start] = c[i] * m_scale[col];
       maxabs = std::max(maxabs, std::abs(coef[col - start]));
     }
-    if (start < 0 || maxabs == 0 || w <= 0) return;
-    for (int i = 0; i < width; ++i) coef[i] /= maxabs;
-    m_lp->addAbsoluteCost(start, coef.data(), -c0 / maxabs, weight * w * maxabs, width);
+    if (start < 0 || maxabs == 0 || w <= 0 || unitScale <= 0) return;
+    const value_type inv = 1.0 / maxabs;
+    for (int i = 0; i < width; ++i) coef[i] *= inv;
+    if (l2)
+      m_lp->addQuadraticCost(start, coef.data(), -c0 * inv,
+                             weight * w * unitScale * unitScale * maxabs * maxabs, width);
+    else
+      m_lp->addAbsoluteCost(start, coef.data(), -c0 * inv, weight * w * unitScale * maxabs, width);
   };
   for (Eigen::Index k = 0; k < N; ++k) {
     const bool freeK = !m_localResolve || intervalFree(k);
@@ -1099,19 +1137,19 @@ void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight)
       if (k > 0) {
         const auto& pe = m_pathJerkEnd[ku - 1];
         addVariation(2 * (k - 1), {-pe[0], -pe[1], ms[0] - pe[2], ms[1] - pe[3], ms[2], ms[3]},
-                     ms[4] - pe[4], sp.wj * m_jerkWeight[k], 6);
+                     ms[4] - pe[4], sp.wj, m_jerkWeight[k], 6);
       }
       if (!freeK) continue;
       const auto& me = m_pathJerkEnd[ku];
       addVariation(2 * k, {me[0] - ms[0], me[1] - ms[1], me[2] - ms[2], me[3] - ms[3], 0, 0},
-                   me[4] - ms[4],
-                   sp.wj * kJerkRampWeight * 0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]), 4);
+                   me[4] - ms[4], sp.wj * kJerkRampWeight,
+                   0.5 * (m_jerkWeight[k] + m_jerkWeight[k + 1]), 4);
     } else if (!freeK) {
       continue;
     }
     const auto& mr = m_ripple[ku];
-    addVariation(2 * k, {mr[0], mr[1], mr[2], mr[3], 0, 0}, mr[4],
-                 sp.wa * 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8, 4);
+    addVariation(2 * k, {mr[0], mr[1], mr[2], mr[3], 0, 0}, mr[4], sp.wa,
+                 0.5 * (m_accelWeight[k] + m_accelWeight[k + 1]) / 8, 4);
   }
 }
 
@@ -1135,7 +1173,7 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
                                   const SubproblemParams& params, Vector& xnew, Vector& anew) {
   const Eigen::Index N = m_N;
   const value_type wj = m_jerkRegularization, wa = m_accelerationRegularization;
-  const bool regularize = wj > 0 || wa > 0;
+  const bool regularize = (wj > 0 || wa > 0) && (!fastMode() || !(params.relax > 1));
   Subproblem sp{xbar, abar, params};
   sp.relaxOthers = params.relax > 1;
   sp.N = N;
@@ -1157,7 +1195,6 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   hardRows.reset(*m_lp, m_lb, m_ub, m_scale);
   sp.hardRows = &hardRows;
   m_elasticRows.clear();
-  addKnotRows(sp);
   m_f.setZero(sp.ncols);
   const bool hasJointJerk = !m_jointJerkConstraints.empty();
   const bool hasGeneral = hasNonCurveThirdOrder();
@@ -1166,11 +1203,10 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
       std::any_of(tcs.begin(), tcs.end(), [](const auto* t) { return t->hasAcceleration(); });
   const vegam::detail::TorqueCurve* curve = torqueCurve();
   const bool hasTorque = curve && curve->hasTorque(), hasTorqueRate = curve && curve->hasRate();
-  // Tool jerk rows are expensive enough that leaving out samples pays for the extra steps.
-  const bool coarseSamples = params.coarse && hasToolJerkCurve();
   for (Eigen::Index k = 0; k < N; ++k) {
     sp.fastActive = false;
     if (m_localResolve && !intervalFree(k)) {
+      addKnotRows(sp, k);
       if (regularize && ((k > 0 && intervalFree(k - 1)) || (k + 1 < N && intervalFree(k + 1)))) {
         const IntervalModel m = linearizeInterval(sp, k);
         setPathJerkModels(k, m);
@@ -1188,9 +1224,9 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
         for (int w = 0; w < 4; ++w) sp.fastScale[w] = m_scale[c0 + w];
       }
     }
+    addKnotRows(sp, k);
     addVelocityHullRows(sp, k, m);
-    const bool skipInterior =
-        coarseSamples && std::min(k, N - 1 - k) >= static_cast<Eigen::Index>(m_endpointRefinement);
+    const bool skipInterior = fastSolve() && sp.params.relax > 1.1 && k > 0 && k + 1 < N;
     for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p) {
       if (skipInterior && m_interiorOfPoint[p] >= 0) continue;
       const SampleModel s = sampleModel(k, p, m);
@@ -1203,6 +1239,7 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
     }
   }
   sp.fastActive = false;
+  addKnotRows(sp, N);
   hardRows.flush();
   if (sp.infeasible) {
     VEGAM_LOG_DEBUG("TOPPRA3: trivially infeasible row");

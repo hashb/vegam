@@ -27,6 +27,7 @@ class LimitSteps;
 class TorqueCurve {
  public:
   static constexpr int kMaxDof = 8;
+  static constexpr std::size_t kTerms = 5;
   static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
   // One value per joint, padded with zeros to a fixed size that the compiler vectorizes.
   using Joints = Eigen::Array<value_type, kMaxDof, 1>;
@@ -65,11 +66,21 @@ class TorqueCurve {
   const Joints& a(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].a; }
   const Joints& b(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].b[kAfter]; }
   const Joints& c(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].c; }
+  const RateCoefficients& rateStart(Eigen::Index k) const {
+    return m_rateStart[static_cast<std::size_t>(k)];
+  }
+  const RateCoefficients& rateEnd(Eigen::Index k) const {
+    return m_rateEnd[static_cast<std::size_t>(k)];
+  }
   void eval(Eigen::Index k, value_type u, Coefficients& value, Coefficients* slope = nullptr) const;
   void eval(Eigen::Index k, value_type u, Coefficients& value, Coefficients& slope) const {
     eval(k, u, value, &slope);
   }
-  void ratios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type* out) const;
+  void evalRatios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd,
+                  value_type* torqueOut, value_type* rateOut) const;
+  void ratios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type* out) const {
+    evalRatios(k, u, sd, sdd, 0, out, nullptr);
+  }
   void evalRate(Eigen::Index k, value_type u, RateCoefficients& value,
                 RateCoefficients* slope = nullptr) const;
   void evalRate(Eigen::Index k, value_type u, RateCoefficients& value,
@@ -77,15 +88,15 @@ class TorqueCurve {
     evalRate(k, u, value, &slope);
   }
   void rateRatios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd,
-                  value_type* out) const;
+                  value_type* out) const {
+    evalRatios(k, u, sd, sdd, sddd, nullptr, out);
+  }
 
  private:
   enum Side { kBefore = 0, kAfter = 1 };
   struct Node {
     Joints a, b[2], c;
   };
-  static constexpr std::size_t kQuadraticTerms = 3, kQuarticTerms = 5;
-  std::size_t termCount() const { return m_rate ? kQuarticTerms : kQuadraticTerms; }
 
   struct Limits {
     Joints lower, upper, invLower, invUpper, range, span;
@@ -130,13 +141,14 @@ class TorqueCurve {
   const LimitSteps* m_steps = nullptr;
   IntervalLimits m_limits, m_rateLimits;
   Joints m_range, m_span, m_rateRange;
-  bool m_ready = false, m_rejected = false;
+  bool m_ready = false, m_rejected = false, m_noSplits = false;
   Vector m_grid;
   std::vector<Node> m_nodes;
   std::vector<char> m_nodeExact;
   std::vector<value_type> m_pieceStarts;
   std::vector<Coefficients> m_terms;
   std::vector<std::size_t> m_firstPiece;
+  std::vector<RateCoefficients> m_rateStart, m_rateEnd;
   Vector m_q, m_dq, m_ddq, m_dddq, m_side, m_zero, m_qd, m_qdd, m_qddd;
   Vector m_tau, m_tauDot, m_limitLower, m_limitUpper;
 };
