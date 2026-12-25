@@ -426,14 +426,16 @@ bool TorqueCurve::call(const Vector& q, const Vector& qd, const Vector& qdd, Joi
 
 void TorqueCurve::eval(Eigen::Index k, value_type u, Coefficients& value,
                        Coefficients* slope) const {
-  const Coefficients* terms = m_curve.locate(k, u).c;
+  const auto loc = m_curve.locate(k, u);
   for (Joints Coefficients::*x : {&Coefficients::a, &Coefficients::b, &Coefficients::c})
-    evalField(terms, u, x, &(value.*x), slope ? &(slope->*x) : nullptr);
+    evalField(loc.piece->c, loc.u, x, &(value.*x), slope ? &(slope->*x) : nullptr);
 }
 
 void TorqueCurve::evalRatios(Eigen::Index k, value_type u, value_type sd, value_type sdd,
                              value_type sddd, value_type* torqueOut, value_type* rateOut) const {
-  const Coefficients* terms = m_curve.locate(k, u).c;
+  const auto loc = m_curve.locate(k, u);
+  const Coefficients* terms = loc.piece->c;
+  u = loc.u;
   const value_type x = sd * sd;
   auto tAt = [&](int i) -> Joints { return terms[i].a * sdd + terms[i].b * x + terms[i].c; };
   const Joints t1 = tAt(1), t2 = tAt(2), t3 = tAt(3), t4 = tAt(4);
@@ -475,7 +477,8 @@ void TorqueCurve::rateCoefficients(const Coefficients* terms, value_type u, Rate
 
 void TorqueCurve::evalRate(Eigen::Index k, value_type u, RateCoefficients& value,
                            RateCoefficients* slope) const {
-  rateCoefficients(m_curve.locate(k, u).c, u, value, slope);
+  const auto loc = m_curve.locate(k, u);
+  rateCoefficients(loc.piece->c, loc.u, value, slope);
 }
 
 }  // namespace detail

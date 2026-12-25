@@ -37,17 +37,20 @@ struct PiecewiseCurve {
 
   bool onGrid(const Vector& g) const { return g.size() == grid.size() && g == grid; }
 
-  const Piece& locate(Eigen::Index k, value_type& u) const {
+  struct Located {
+    const Piece* piece;
+    value_type u;
+  };
+
+  Located locate(Eigen::Index k, value_type u) const {
     if (singlePiece) {
       const std::size_t p = firstPiece[static_cast<std::size_t>(k)];
-      u += grid[k] - pieces[p].start;
-      return pieces[p];
+      return {&pieces[p], u + (grid[k] - pieces[p].start)};
     }
     const value_type s = grid[k] + u, end = grid[k + 1];
     std::size_t p = firstPiece[static_cast<std::size_t>(k)];
     while (p + 1 < pieces.size() && pieces[p + 1].start <= s && pieces[p + 1].start < end) ++p;
-    u = s - pieces[p].start;
-    return pieces[p];
+    return {&pieces[p], s - pieces[p].start};
   }
 
   template <class ShiftPiece>

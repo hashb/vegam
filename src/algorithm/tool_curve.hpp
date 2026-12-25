@@ -79,7 +79,8 @@ class ToolCurve {
   }
 
   void eval(Eigen::Index k, value_type u, Point& p) const {
-    evalPiece(m_curve.locate(k, u).c, u, p);
+    const auto loc = m_curve.locate(k, u);
+    evalPiece(loc.piece->c, loc.u, p);
   }
   void evalAt(Eigen::Index k, value_type theta, value_type u, Point& p) const {
     if (theta <= 0 || theta >= 1) {
@@ -93,7 +94,8 @@ class ToolCurve {
   void values(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd, V3& vel,
               V3& acc, V3& jrk) const {
     Point p;
-    evalPiece(m_curve.locate(k, u).c, u, p, false);
+    const auto loc = m_curve.locate(k, u);
+    evalPiece(loc.piece->c, loc.u, p, false);
     valuesAt(p, sd, sdd, sddd, vel, acc, jrk);
   }
   static void valuesAt(const Point& p, value_type sd, value_type sdd, value_type sddd, V3& vel,
