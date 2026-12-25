@@ -108,8 +108,7 @@ void Toppra3Core::setTOPPRA3Options(const TOPPRA3Options& options) {
     throw std::invalid_argument("TOPPRA3: tolerance must be finite and nonnegative.");
   const bool oldFast = fastMode();
   const bool fast = options.tolerance >= 5e-4;
-  const value_type targetJerk =
-      m_customRegularization ? m_jerkRegularization : (fast ? value_type(0) : kJerkRegularization);
+  const value_type targetJerk = m_customRegularization ? m_jerkRegularization : kJerkRegularization;
   const value_type targetAccel =
       m_customRegularization ? m_accelerationRegularization : kAccelerationRegularization;
   const int targetEndpoint = m_customEndpointRefinement
@@ -400,7 +399,7 @@ ReturnCode Toppra3Core::refine() {
     rc = refineChecked(false);
   }
   if (rc != ReturnCode::OK && fastMode() && !m_customRegularization) {
-    // Fast-mode tuning (dropped jerk smoothing / aggressive continuation)
+    // Fast-mode tuning (aggressive continuation / looser LP tolerances)
     // failed to find a jerk-feasible profile: retry with strict SLP settings.
     VEGAM_LOG_DEBUG("fast-mode refinement failed, retrying with strict SLP settings");
     m_messages = messages;

@@ -68,9 +68,9 @@ constraint rows, `kCostWidth = 6` for L1 cost terms):
 - **Adaptive LP tolerances.** Strict mode (`tolerance < 5e-4`) runs
   continuation at `1e-5` and tightens to `1e-8` near convergence; fast mode
   (`tolerance >= 5e-4`, used by `plan()`) starts continuation at `1e-2`/`1e-3`,
-  drops jerk-jump regularization so `BandedLP` stays in width-4 mode, scales
-  initial enforced second- and third-order limits to `0.99` (leaving velocity
-  limits at `1.0`), and widens the local re-solve window to `6` gridpoints.
+  scales initial enforced second- and third-order limits to `0.99` (leaving
+  velocity limits at `1.0`), and widens the local re-solve window to `6`
+  gridpoints.
 - **Incremental interior caching.** `prepareInteriorCache()` caches pointwise
   `constantF || directJointAccel` constraints incrementally while keeping
   variable-frame constraints (such as `ToolAccelerationNorm`) consistent and

@@ -372,13 +372,21 @@ TEST(LimitGuarantees, IncrementalEnforcementSkipsUnchangedIntervals) {
   ASSERT_EQ(algo2.computePathParameterization(), ReturnCode::OK);
   const int solves2 = algo2.enforcementSolves();
   const Eigen::Index acc2Samples = acc2->totalSamples;
-  if (solves2 > 1) {
-    const Eigen::Index N2 = algo2.parameterizationData().gridpoints.size() - 1;
-    const int effM2 = std::max(16, opt2.enforcement.samples_per_segment);
-    const Eigen::Index fullPassMin2 = N2 * (effM2 + 1);
-    EXPECT_LT(acc2Samples, fullPassMin2 * solves2);
-  }
   const auto traj2 = algo2.makeParameterizer();
+  if (solves2 > 1) {
+    const Vector& times2 = traj2->times();
+    const Eigen::Index N2 = times2.size() - 1;
+    const int effM2 = std::max(16, opt2.enforcement.samples_per_segment);
+    const value_type mean_dt2 = times2[N2] / (N2 * effM2);
+    Eigen::Index fullPass2 = 0;
+    for (Eigen::Index k = 0; k < N2; ++k) {
+      const int Mk = std::max<int>(
+          effM2, static_cast<int>(std::min<value_type>(
+                     64.0 * effM2, std::ceil((times2[k + 1] - times2[k]) / mean_dt2))));
+      fullPass2 += Mk + 1;
+    }
+    EXPECT_LT(acc2Samples, fullPass2 * solves2);
+  }
   EXPECT_LE(denseLimitRatio(*traj2, {std::make_shared<constraint::JointVelocity>(vmax), acc2,
                                      std::make_shared<constraint::JointJerk>(jmax)}),
             1.0 + 2e-3);
