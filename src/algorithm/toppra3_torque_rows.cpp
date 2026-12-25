@@ -28,6 +28,11 @@ bool Toppra3Core::onTorqueCurve(std::size_t cid) const {
   return curve && curve->hasTorque() && curve->constraintId() == cid;
 }
 
+bool Toppra3Core::onTorqueRate(std::size_t cid) const {
+  const TorqueCurve* curve = torqueCurve();
+  return curve && curve->hasRate() && curve->rateId() == cid;
+}
+
 void Toppra3Core::addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                                 const IntervalModel& m) {
   const TorqueCurve& curve = *torqueCurve();
@@ -38,15 +43,12 @@ void Toppra3Core::addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleMode
                    k1 = limitScale(curve.constraintId(), k + 1), slope = (k1 - k0) / m.D,
                    scale = k0 + u * slope, tight = 1 - kFeasibilityTolerance;
 
-  // tau = moving + c, and its derivatives with respect to the interval variables without those
-  // of c and of the limits.
   const Joints moving = f.a * sdd + f.b * (sd * sd), along = df.a * sdd + df.b * (sd * sd);
   std::array<Joints, 4> d;
-  std::array<value_type, 4> mid, half;  // center and half width of the trust region around zbar
+  std::array<value_type, 4> mid, half;
   sp.trustBox(m_colOf, m_lb, m_ub, k, m.zbar, mid, half);
   for (int w = 0; w < 4; ++w) d[w] = f.a * s.dsdd[w] + f.b * (2 * sd * s.dsd[w]) + along * s.ds[w];
   for (const value_type sign : {1.0, -1.0}) {
-    // sign * moving <= room, where only a positive headroom is scaled (see tightenedHeadroom).
     const Joints limit = sign > 0 ? curve.upper(k) : Joints(-curve.lower(k));
     const Joints headroom = limit - sign * f.c, dHeadroom = -sign * df.c;
     const Joints room = (headroom > 0).select(tight * scale * headroom, headroom);
@@ -98,11 +100,6 @@ value_type Toppra3Core::torqueViolation(Eigen::Index k, value_type pos, value_ty
   return worst;
 }
 
-bool Toppra3Core::onTorqueRate(std::size_t cid) const {
-  const TorqueCurve* curve = torqueCurve();
-  return curve && curve->hasRate() && curve->rateId() == cid;
-}
-
 void Toppra3Core::torqueRateParams(ThirdOrderConstraintParams& p) const {
   const TorqueCurve& curve = *torqueCurve();
   const Eigen::Index dof = curve.dof();
@@ -123,7 +120,6 @@ void Toppra3Core::torqueRateParams(ThirdOrderConstraintParams& p) const {
   }
 }
 
-// The rows are a N + T (p sd sdd + q sd^3 + r sd - limit) <= 0 with the path jerk N / T.
 void Toppra3Core::addTorqueRateRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                                     const IntervalModel& m) {
   const TorqueCurve& curve = *torqueCurve();
@@ -140,7 +136,7 @@ void Toppra3Core::addTorqueRateRows(Subproblem& sp, Eigen::Index k, const Sample
   const Joints H = f.a * s.Nbar + T * P;
   const Joints along = df.a * s.Nbar + T * (df.p * (sd * sdd) + df.q * (sd2 * sd) + df.r * sd);
   std::array<Joints, 4> d;
-  std::array<value_type, 4> mid, half;  // as in addTorqueRows
+  std::array<value_type, 4> mid, half;
   sp.trustBox(m_colOf, m_lb, m_ub, k, m.zbar, mid, half);
   for (int w = 0; w < 4; ++w) {
     d[w] = f.a * s.dN[w] + P * m.g[w] + dPdsd * (T * s.dsd[w]) + dPdsdd * (T * s.dsdd[w]);

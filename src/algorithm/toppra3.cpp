@@ -33,7 +33,7 @@ constexpr value_type kUBoundInactive = 1e11;
 constexpr value_type kSampleSpacing = 0.02;
 // Looser SLP tolerance for intermediate enforcement solves (not the final one).
 constexpr value_type kIntermediateTolerance = 3e-4;
-constexpr value_type kFastIntermediateTolerance = 4e-3;
+constexpr value_type kIntermediateTorqueTolerance = 1e-2;
 // Largest violation of the model that an intermediate solve accepts with a torque rate limit.
 constexpr value_type kIntermediateRateTolerance = 1e-2;
 constexpr value_type kVelocityDrop = 0.81;  // > 10% drop in path velocity sd
@@ -255,7 +255,9 @@ void Toppra3Core::buildSamplePoints() {
   m_interiorInterval.clear();
   std::vector<value_type> thetas;
   Eigen::Index nInterior = 0;
-  const int endpointSamples = fastSolve() ? kFastEndpointJerkSamples : kEndpointJerkSamples;
+  const int endpointSamples = curveSolve()  ? kCurveEndpointJerkSamples
+                              : fastSolve() ? kFastEndpointJerkSamples
+                                            : kEndpointJerkSamples;
   for (Eigen::Index k = 0; k < N; ++k) {
     // The number of samples decays geometrically from the ends of the path.
     const Eigen::Index fromEnd = std::min(k, N - 1 - k);
@@ -363,9 +365,10 @@ void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
         const std::size_t c = curve->boxConstraintId(vegam::detail::ToolCurve::kJerk);
         const value_type kappa =
             std::min(limitScale(c, k), limitScale(c, k + 1)) * (1 - kFeasibilityTolerance);
-        Vector lo(box.count()), hi(box.count());
-        box.limitsInto(g[e], lo, hi);
-        for (Eigen::Index j = 0; j < box.count(); ++j) {
+        Eigen::Vector3d lo, hi;
+        const Eigen::Index m = box.count();
+        box.limitsInto(g[e], lo.head(m), hi.head(m));
+        for (Eigen::Index j = 0; j < m; ++j) {
           const value_type fb = (end == 0 ? 3 : -3) * curve->d2(e)[j];
           tighten(fb, kappa * hi[j]);
           tighten(-fb, kappa * (-lo[j]));
@@ -602,10 +605,11 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
         if (curve->jerkBox()) {
           const auto& box = *curve->jerkBox();
           const std::size_t c = curve->boxConstraintId(vegam::detail::ToolCurve::kJerk);
-          Vector lo(box.count()), hi(box.count());
-          box.limitsInto(m_data.gridpoints[k], lo, hi);
+          Eigen::Vector3d lo, hi;
+          const Eigen::Index m = box.count();
+          box.limitsInto(m_data.gridpoints[k], lo.head(m), hi.head(m));
           const value_type kappa = limitScale(c, k) * (1 - kFeasibilityTolerance);
-          for (Eigen::Index j = 0; j < box.count(); ++j) {
+          for (Eigen::Index j = 0; j < m; ++j) {
             const value_type fa = std::abs(curve->d1(k)[j]);
             for (const value_type bound : {hi[j], -lo[j]})
               if (std::isfinite(bound) && kappa * bound > 0)
@@ -680,64 +684,55 @@ void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest,
   if (initThirdOrderViolation) *initThirdOrderViolation = -1;
   xbest = m_data.path_velocities_squared;
   if (m_solveIndex > 0 && m_previousX.size() == xbest.size()) {
-    // Compare clamping the previous solution to the recomputed second-order
-    // profile against clamping only to updated velocity upper bounds; pick
-    // whichever starts closer to feasibility so tightening does not inject
-    // artificial jerk spikes at conservative second-order drops.
-    Vector xClamp = xbest.cwiseMin(m_previousX);
-    Vector aClamp = m_previousA;
     std::vector<char> dropped(N + 1, 0);
-    bool anyDropped = false;
-    for (Eigen::Index k = 0; k <= N; ++k) {
-      dropped[k] = xClamp[k] < kVelocityDrop * m_previousX[k];
-      anyDropped = anyDropped || dropped[k];
-    }
-    vegam::detail::limitPathAccelerations(m_data.gridpoints, xClamp, aClamp, dropped);
-    if (m_colOf[1] < 0) aClamp[0] = 0;
-    if (m_colOf[2 * N + 1] < 0) aClamp[N] = 0;
-
+    auto prep = [&](const Vector& x, Vector& a) {
+      bool any = false;
+      for (Eigen::Index k = 0; k <= N; ++k) {
+        dropped[k] = x[k] < kVelocityDrop * m_previousX[k];
+        any = any || dropped[k];
+      }
+      vegam::detail::limitPathAccelerations(m_data.gridpoints, x, a, dropped);
+      if (m_colOf[1] < 0) a[0] = 0;
+      if (m_colOf[2 * N + 1] < 0) a[N] = 0;
+      return any;
+    };
+    Vector xClamp = xbest.cwiseMin(m_previousX), aClamp = m_previousA;
+    const bool anyDropped = prep(xClamp, aClamp);
     Vector xVel = m_previousX.cwiseMin(m_xUpperAtGridpoints);
     if ((xVel - xClamp).cwiseAbs().maxCoeff() == 0) {
       xbest = std::move(xClamp);
       abest = std::move(aClamp);
+      return;
+    }
+    Vector aVel = m_previousA;
+    prep(xVel, aVel);
+    std::vector<value_type> velViol;
+    value_type velV3 = -1;
+    const value_type vVel = modelViolation(xVel, aVel, true, &velViol, &velV3);
+    bool useVel = std::isfinite(vVel);
+    if (useVel && (anyDropped || !(vVel <= 0.25))) {
+      std::vector<value_type> clampViol;
+      value_type clampV3 = -1;
+      if (modelViolation(xClamp, aClamp, true, &clampViol, &clampV3) < vVel) {
+        useVel = false;
+        if (initViolations) *initViolations = std::move(clampViol);
+        if (initThirdOrderViolation) *initThirdOrderViolation = clampV3;
+      }
+    }
+    if (useVel) {
+      if (anyDropped) {
+        const value_type stop = ToppraCore::velocityDipThreshold();
+        for (Eigen::Index k = 1; k < N; ++k)
+          if (xClamp[k] <= stop * std::min(xClamp[k - 1], xClamp[k + 1]) && xVel[k] > xClamp[k])
+            m_liftedStops.push_back(k);
+      }
+      xbest = std::move(xVel);
+      abest = std::move(aVel);
+      if (initViolations) *initViolations = std::move(velViol);
+      if (initThirdOrderViolation) *initThirdOrderViolation = velV3;
     } else {
-      Vector aVel = m_previousA;
-      for (Eigen::Index k = 0; k <= N; ++k) dropped[k] = xVel[k] < kVelocityDrop * m_previousX[k];
-      vegam::detail::limitPathAccelerations(m_data.gridpoints, xVel, aVel, dropped);
-      if (m_colOf[1] < 0) aVel[0] = 0;
-      if (m_colOf[2 * N + 1] < 0) aVel[N] = 0;
-      std::vector<value_type> velViol;
-      value_type velV3 = -1;
-      const value_type vVel = modelViolation(xVel, aVel, true, &velViol, &velV3);
-      bool useVel = std::isfinite(vVel);
-      if (useVel && (anyDropped || !(vVel <= 0.25))) {
-        std::vector<value_type> clampViol;
-        value_type clampV3 = -1;
-        const value_type vClamp = modelViolation(xClamp, aClamp, true, &clampViol, &clampV3);
-        if (vClamp < vVel) {
-          useVel = false;
-          if (initViolations) *initViolations = std::move(clampViol);
-          if (initThirdOrderViolation) *initThirdOrderViolation = clampV3;
-        }
-      }
-      if (useVel) {
-        // The velocity-only start can hide a stop in the forward profile.
-        // Keep its location for a possible local split after verification.
-        if (anyDropped) {
-          const value_type stop = ToppraCore::velocityDipThreshold();
-          for (Eigen::Index k = 1; k < N; ++k) {
-            const value_type around = std::min(xClamp[k - 1], xClamp[k + 1]);
-            if (xClamp[k] <= stop * around && xVel[k] > xClamp[k]) m_liftedStops.push_back(k);
-          }
-        }
-        xbest = std::move(xVel);
-        abest = std::move(aVel);
-        if (initViolations) *initViolations = std::move(velViol);
-        if (initThirdOrderViolation) *initThirdOrderViolation = velV3;
-      } else {
-        xbest = std::move(xClamp);
-        abest = std::move(aClamp);
-      }
+      xbest = std::move(xClamp);
+      abest = std::move(aClamp);
     }
   } else {
     initialPoint(xbest, abest);
@@ -871,16 +866,17 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   constexpr value_type kMu = 1;
   auto merit = [&](value_type C, value_type V) { return C * (1 + kMu * std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
-  const bool fast = fastSolve(), curves = curveSolve();
+  const bool fast = fastSolve(), curves = curveSolve(), onlyTorque = curves && toolCurves().empty();
   st.rho = std::min(std::max(st.rho, kTrustRegion), kMaxTrustRegion);
   const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const value_type fallbackCap = fast ? value_type(1e-5) : value_type(1e-7);
-  bool first = st.Cbest == infty;
+  bool first = st.Cbest == infty, firstStep = true;
   value_type prevC = st.Cbest;
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
     const bool nearConv =
         !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
-    const value_type looseTol = curves ? 5e-3 : 1e-4;
+    const value_type looseTol = !curves ? 1e-4 : onlyTorque && firstStep ? 2e-2 : 5e-3;
+    firstStep = false;
     const value_type lpTol =
         (fast && st.rho >= 0.5 * kTrustRegion)
             ? (intermediate ? looseTol : (nearConv ? value_type(1e-8) : value_type(1e-7)))
@@ -1008,10 +1004,11 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   const bool intermediate = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const bool looseRate = intermediate && curveSolve() && torqueCurve() && torqueCurve()->hasRate();
   const value_type tolV = looseRate ? kIntermediateRateTolerance : kFeasibilityTolerance;
-  const value_type tolT =
-      intermediate ? std::max(m_options.tolerance,
-                              fastSolve() ? kFastIntermediateTolerance : kIntermediateTolerance)
-                   : m_options.tolerance;
+  const value_type tolT = intermediate
+                              ? std::max(m_options.tolerance, curveSolve() && toolCurves().empty()
+                                                                  ? kIntermediateTorqueTolerance
+                                                                  : kIntermediateTolerance)
+                              : m_options.tolerance;
 
   ReturnCode rc = runContinuationPhase(st, tolV, tolT);
   if (rc != ReturnCode::OK) return rc;

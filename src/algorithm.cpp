@@ -311,14 +311,13 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
     std::size_t c, const ToolCurve& curve) const {
   const Vector at = m_limitSteps->tighterSides(c);
   const Eigen::Index N1 = at.size();
-  const std::size_t n1 = static_cast<std::size_t>(N1);
   const bool box = m_toolCurves->isBox(c);
   ConstraintParams p;
   p.cid = c;
   p.hasUbounds = false;
   p.hasXbounds = m_toolCurves->quantity(c) == ToolCurve::kVelocity;
   if (p.hasXbounds) {
-    p.xbound.resize(n1);
+    p.xbound.resize(static_cast<std::size_t>(N1));
     if (!box) {
       for (Eigen::Index i = 0; i < N1; ++i) {
         const value_type limit = curve.velocity()->limitAt(at[i]), w = curve.d1(i).norm();
@@ -329,21 +328,21 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
     }
     const auto& vel = *curve.velocityBox();
     const Eigen::Index m = vel.count();
-    Vector lo(m), hi(m);
+    ToolCurve::V3 lo, hi;
     const bool varies = vel.isPositionDependent();
-    if (!varies) vel.limitsInto(at[0], lo, hi);
+    if (!varies) vel.limitsInto(at[0], lo.head(m), hi.head(m));
     for (Eigen::Index i = 0; i < N1; ++i) {
-      if (varies) vel.limitsInto(at[i], lo, hi);
+      if (varies) vel.limitsInto(at[i], lo.head(m), hi.head(m));
       p.xbound[static_cast<std::size_t>(i)] =
-          ConstraintAccess::velocityBound(curve.d1(i).head(m), lo, hi);
+          ConstraintAccess::velocityBound(curve.d1(i).head(m), lo.head(m), hi.head(m));
     }
     if (varies) {
       for (const Eigen::Index i : m_limitSteps->mixedGridSteps(c)) {
-        vel.limitsInto(m_limitSteps->after(i), lo, hi);
-        const Bound b = ConstraintAccess::velocityBound(curve.d1(i).head(m), lo, hi);
-        const std::size_t iu = static_cast<std::size_t>(i);
-        p.xbound[iu][0] = std::max(p.xbound[iu][0], b[0]);
-        p.xbound[iu][1] = std::min(p.xbound[iu][1], b[1]);
+        vel.limitsInto(m_limitSteps->after(i), lo.head(m), hi.head(m));
+        const Bound b =
+            ConstraintAccess::velocityBound(curve.d1(i).head(m), lo.head(m), hi.head(m));
+        Bound& dst = p.xbound[static_cast<std::size_t>(i)];
+        dst << std::max(dst[0], b[0]), std::min(dst[1], b[1]);
       }
     }
     return p;
@@ -361,8 +360,6 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
     fillBoxLimits(acc, c, at, *m_limitSteps, p.G);
     return p;
   }
-  // As in ToolAccelerationNorm: the faces of a polygon in the plane of p' and p'', in a frame
-  // (e1, e2) that turns continuously along the path.
   using V3 = ToolCurve::V3;
   const NormFaces faces = ToolCurve::inscribedPolygon(curve.acceleration()->directions());
   const auto nx = faces.normals.col(0), ny = faces.normals.col(1);

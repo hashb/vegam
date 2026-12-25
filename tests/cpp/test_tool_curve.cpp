@@ -825,3 +825,89 @@ TEST(ToolCurve, PlanarXZToolJerkNormStaysConstrained) {
   for (const Vector& j : qddd) maxJerk = std::max(maxJerk, j.norm());
   EXPECT_LE(maxJerk, 15.0 * 1.05);
 }
+
+TEST(ToolCurve, SeparatesLinearNormAndAngularBoxWithEmptyAxes) {
+  const Arm arm, directArm;
+  const auto path = spline(4);
+  auto linVel = [fn = arm.velocity()](const Vector& q, const Vector& qd) -> Vector {
+    return fn(q, qd).head<3>();
+  };
+  auto linAcc = [fn = arm.acceleration()](const Vector& q, const Vector& qd,
+                                          const Vector& qdd) -> Vector {
+    return fn(q, qd, qdd).head<3>();
+  };
+  auto linJrk = [fn = arm.jerk()](const Vector& q, const Vector& qd, const Vector& qdd,
+                                  const Vector& qddd) -> Vector {
+    return fn(q, qd, qdd, qddd).head<3>();
+  };
+  auto angVel = [fn = arm.velocity()](const Vector& q, const Vector& qd) -> Vector {
+    return fn(q, qd).tail<3>();
+  };
+  auto angAcc = [fn = arm.acceleration()](const Vector& q, const Vector& qd,
+                                          const Vector& qdd) -> Vector {
+    return fn(q, qd, qdd).tail<3>();
+  };
+  auto angJrk = [fn = arm.jerk()](const Vector& q, const Vector& qd, const Vector& qdd,
+                                  const Vector& qddd) -> Vector {
+    return fn(q, qd, qdd, qddd).tail<3>();
+  };
+  const LinearConstraintPtrs combined{
+      std::make_shared<constraint::ToolVelocityNorm>(linVel, 0.9),
+      std::make_shared<constraint::ToolAccelerationNorm>(linAcc, 4.0),
+      std::make_shared<constraint::ToolJerkNorm>(linJrk, 50.0),
+      std::make_shared<constraint::ToolVelocity>(angVel, Vector::Constant(3, 1.5)),
+      std::make_shared<constraint::ToolAcceleration>(angAcc, Vector::Constant(3, 6.0)),
+      std::make_shared<constraint::ToolJerk>(angJrk, Vector::Constant(3, 60.0))};
+  const auto curves = ToolCurves::create(combined, *path);
+  ASSERT_TRUE(curves);
+  curves->setGrid(uniformGrid(*path, 40));
+  ASSERT_EQ(curves->ready().size(), 2u);
+  EXPECT_NE(curves->find(0), nullptr);
+  EXPECT_NE(curves->find(3), nullptr);
+  EXPECT_NE(curves->find(0), curves->find(3));
+  for (std::size_t c = 0; c < 3; ++c) EXPECT_EQ(curves->find(c), curves->find(0));
+  for (std::size_t c = 3; c < 6; ++c) EXPECT_EQ(curves->find(c), curves->find(3));
+
+  const LinearConstraintPtrs fastLimits = jointLimits() + combined;
+  const LinearConstraintPtrs directLimits =
+      jointLimits() +
+      LinearConstraintPtrs{
+          std::make_shared<DirectVelocityNorm>(
+              [fn = directArm.velocity()](const Vector& q, const Vector& qd) -> Vector {
+                return fn(q, qd).head<3>();
+              },
+              0.9),
+          std::make_shared<DirectAccelerationNorm>(
+              [fn = directArm.acceleration()](const Vector& q, const Vector& qd, const Vector& qdd)
+                  -> Vector { return fn(q, qd, qdd).head<3>(); },
+              4.0),
+          std::make_shared<DirectJerkNorm>(
+              [fn = directArm.jerk()](const Vector& q, const Vector& qd, const Vector& qdd,
+                                      const Vector& qddd) -> Vector {
+                return fn(q, qd, qdd, qddd).head<3>();
+              },
+              50.0),
+          std::make_shared<DirectToolVelocity>(
+              [fn = directArm.velocity()](const Vector& q, const Vector& qd) -> Vector {
+                return fn(q, qd).tail<3>();
+              },
+              Vector::Constant(3, 1.5)),
+          std::make_shared<DirectToolAcceleration>(
+              [fn = directArm.acceleration()](const Vector& q, const Vector& qd, const Vector& qdd)
+                  -> Vector { return fn(q, qd, qdd).tail<3>(); },
+              Vector::Constant(3, 6.0)),
+          std::make_shared<DirectToolJerk>(
+              [fn = directArm.jerk()](const Vector& q, const Vector& qd, const Vector& qdd,
+                                      const Vector& qddd) -> Vector {
+                return fn(q, qd, qdd, qddd).tail<3>();
+              },
+              Vector::Constant(3, 60.0))};
+  const PlanResult fast = plan(path, fastLimits, fastPlanOptions());
+  const PlanResult direct = plan(path, directLimits, fastPlanOptions());
+  ASSERT_TRUE(fast.ok()) << fast.data.message;
+  ASSERT_TRUE(direct.ok()) << direct.data.message;
+  expectValid(fast, directLimits);
+  expectValid(direct, directLimits);
+  EXPECT_NEAR(fast.trajectory->duration(), direct.trajectory->duration(),
+              0.015 * direct.trajectory->duration());
+}

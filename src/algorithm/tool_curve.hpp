@@ -42,54 +42,63 @@ class ToolCurve {
   };
   enum Quantity { kVelocity = 0, kAcceleration = 1, kJerk = 2 };
 
-  const constraint::ToolVelocityNorm* velocity() const { return m_velocity; }
-  const constraint::ToolAccelerationNorm* acceleration() const { return m_acceleration; }
-  const constraint::ToolJerkNorm* jerk() const { return m_jerk; }
-  const constraint::ToolVelocity* velocityBox() const { return m_velocityBox; }
-  const constraint::ToolAcceleration* accelerationBox() const { return m_accelerationBox; }
-  const constraint::ToolJerk* jerkBox() const { return m_jerkBox; }
-  bool hasVelocity() const { return m_velocity || m_velocityBox; }
-  bool hasAcceleration() const { return m_acceleration || m_accelerationBox; }
-  bool hasJerk() const { return m_jerk || m_jerkBox; }
-  // Index of the norm / box constraint on `quantity` in the constraint list (only valid if
-  // present).
-  std::size_t constraintId(Quantity quantity) const { return m_id[quantity]; }
-  std::size_t boxConstraintId(Quantity quantity) const { return m_boxId[quantity]; }
+  const constraint::ToolVelocityNorm* velocity() const {
+    return static_cast<const constraint::ToolVelocityNorm*>(m_norm[kVelocity]);
+  }
+  const constraint::ToolAccelerationNorm* acceleration() const {
+    return static_cast<const constraint::ToolAccelerationNorm*>(m_norm[kAcceleration]);
+  }
+  const constraint::ToolJerkNorm* jerk() const {
+    return static_cast<const constraint::ToolJerkNorm*>(m_norm[kJerk]);
+  }
+  const constraint::ToolVelocity* velocityBox() const {
+    return static_cast<const constraint::ToolVelocity*>(m_box[kVelocity]);
+  }
+  const constraint::ToolAcceleration* accelerationBox() const {
+    return static_cast<const constraint::ToolAcceleration*>(m_box[kAcceleration]);
+  }
+  const constraint::ToolJerk* jerkBox() const {
+    return static_cast<const constraint::ToolJerk*>(m_box[kJerk]);
+  }
+  const constraint::ComponentwiseConstraint* box(Quantity q) const { return m_box[q]; }
+  bool hasVelocity() const { return m_norm[kVelocity] || m_box[kVelocity]; }
+  bool hasAcceleration() const { return m_norm[kAcceleration] || m_box[kAcceleration]; }
+  bool hasJerk() const { return m_norm[kJerk] || m_box[kJerk]; }
+  std::size_t constraintId(Quantity q) const { return m_id[q]; }
+  std::size_t boxConstraintId(Quantity q) const { return m_boxId[q]; }
   Eigen::Index components() const { return m_components; }
+  value_type normLimitAt(Quantity q, value_type s) const;
 
-  // Unit normal of the plane that contains the curve in interval k, or zero if there is none.
   const V3& planeNormal(Eigen::Index k) const { return m_normal[static_cast<std::size_t>(k)]; }
-  // Inscribed regular 2D polygon (for single-pass 2nd-order TOPPRA) and unit-sphere inscribed
-  // polytopes with a vertex at +e1 (rotated onto W in TOPPRA3 SLP).
   static NormFaces inscribedPolygon(int sides);
   static const NormFaces& unitPolygon2D();
   static const NormFaces& unitPolyhedron3D();
 
-  // p' and p'' at gridpoint i (p'' of the interval that starts there).
   const V3& d1(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].d1; }
   const V3& d2(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].d2[kAfter]; }
-  // Whether p'' jumps at gridpoint i.
   bool jumpsAt(Eigen::Index i) const {
     const Node& node = m_nodes[static_cast<std::size_t>(i)];
     return node.d2[kBefore] != node.d2[kAfter];
   }
 
-  // Derivatives at distance u from the start of interval k.
-  void eval(Eigen::Index k, value_type u, Point& p) const {
-    const V3* c = locate(k, u);
-    evalPiece(c, u, p);
-  }
-
-  // Tool velocity, acceleration and jerk vectors at distance u from the start of interval k.
-  // Without an acceleration constraint only velocity is accurate.
+  void eval(Eigen::Index k, value_type u, Point& p) const { evalPiece(locate(k, u), u, p); }
   void values(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd, V3& vel,
               V3& acc, V3& jrk) const;
-  // Norms of the tool velocity, acceleration and jerk, indexed by Quantity.
   void norms(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd,
-             value_type* out) const;
+             value_type* out) const {
+    V3 v, a, j;
+    values(k, u, sd, sdd, sddd, v, a, j);
+    out[kVelocity] = v.norm();
+    out[kAcceleration] = a.norm();
+    out[kJerk] = j.norm();
+  }
 
  private:
   friend class ToolCurves;
+  struct Probe {
+    Vector q, dq, zero;
+    bool moving = false;
+  };
   static constexpr std::size_t kCoefs = 6;
   enum Side { kBefore = 0, kAfter = 1 };
   struct Node {
@@ -100,8 +109,8 @@ class ToolCurve {
     V3 c[kCoefs];
   };
 
-  bool add(const LinearConstraint& constraint, std::size_t id);
-  bool usable() const;
+  bool add(const LinearConstraint& constraint, std::size_t id, const Probe& probe);
+  bool usable() const { return hasAcceleration() || (hasVelocity() && !hasJerk()); }
   bool setGrid(const PiecewisePolyPath& path, const Vector& grid);
   bool addPieces(const PiecewisePolyPath& path, value_type s0, value_type s1, const Node& n0,
                  const Node& n1, int splits);
@@ -125,30 +134,25 @@ class ToolCurve {
   }
 
   const V3* locate(Eigen::Index k, value_type& u) const {
-    const std::size_t p = locateCurvePiece(
-        m_grid, m_firstPiece, m_pieces.size(), [&](std::size_t idx) { return m_pieces[idx].start; },
-        k, u);
-    return m_pieces[p].c;
+    return m_pieces[locateCurvePiece(
+                        m_grid, m_firstPiece, m_pieces.size(),
+                        [&](std::size_t idx) { return m_pieces[idx].start; }, k, u)]
+        .c;
   }
 
-  const constraint::ToolVelocityNorm* m_velocity = nullptr;
-  const constraint::ToolAccelerationNorm* m_acceleration = nullptr;
-  const constraint::ToolJerkNorm* m_jerk = nullptr;
-  const constraint::ToolVelocity* m_velocityBox = nullptr;
-  const constraint::ToolAcceleration* m_accelerationBox = nullptr;
-  const constraint::ToolJerk* m_jerkBox = nullptr;
-  std::size_t m_id[3] = {0, 0, 0};
-  std::size_t m_boxId[3] = {0, 0, 0};
+  const LinearConstraint* m_norm[3] = {};
+  const constraint::ComponentwiseConstraint* m_box[3] = {};
+  std::size_t m_id[3] = {}, m_boxId[3] = {};
   std::vector<Eigen::Index> m_axes;
-  bool m_hasAxes = false;
-  bool m_ready = false;
-  Eigen::Index m_components = 0;  // returned by the functions, 0 before the first call
+  bool m_hasAxes = false, m_hasProbe = false, m_ready = false;
+  Eigen::Index m_probeSize = 0, m_components = 0;
+  V3 m_probeVel = V3::Zero();
   Vector m_grid;
   std::vector<Node> m_nodes;
   std::vector<Piece> m_pieces;
   std::vector<std::size_t> m_firstPiece;
-  std::vector<V3> m_normal;                 // per interval (with a jerk norm constraint)
-  Vector m_q, m_dq, m_ddq, m_dddq, m_side;  // scratch
+  std::vector<V3> m_normal;
+  Vector m_q, m_dq, m_ddq, m_dddq, m_side;
 };
 
 // The tool curves of a constraint list. Constraints that no ready curve covers have to be
@@ -161,19 +165,23 @@ class ToolCurves {
   bool onGrid(const Vector& grid) const { return grid.size() == m_grid.size() && grid == m_grid; }
 
   const std::vector<const ToolCurve*>& ready() const { return m_ready; }
-  const ToolCurve* find(std::size_t id) const { return m_curveOf[id]; }
-  std::size_t curveIndex(std::size_t id) const { return m_curveIdxOf[id]; }
-  ToolCurve::Quantity quantity(std::size_t id) const { return m_quantityOf[id]; }
-  bool isBox(std::size_t id) const { return m_isBox[id] != 0; }
+  const ToolCurve* find(std::size_t id) const { return m_bindings[id].curve; }
+  std::size_t curveIndex(std::size_t id) const { return m_bindings[id].index; }
+  ToolCurve::Quantity quantity(std::size_t id) const { return m_bindings[id].quantity; }
+  bool isBox(std::size_t id) const { return m_bindings[id].isBox; }
 
  private:
+  struct Binding {
+    const ToolCurve* curve = nullptr;
+    std::size_t index = 0;
+    ToolCurve::Quantity quantity = ToolCurve::kVelocity;
+    bool isBox = false;
+  };
   const PiecewisePolyPath* m_path = nullptr;
   Vector m_grid;
   std::vector<ToolCurve> m_curves;
-  std::vector<const ToolCurve*> m_ready, m_curveOf;
-  std::vector<std::size_t> m_curveIdxOf;
-  std::vector<ToolCurve::Quantity> m_quantityOf;
-  std::vector<char> m_isBox;
+  std::vector<const ToolCurve*> m_ready;
+  std::vector<Binding> m_bindings;
 };
 
 }  // namespace detail

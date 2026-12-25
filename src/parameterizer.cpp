@@ -65,33 +65,37 @@ inline void evalPolyJointDerivs(const value_type* col, Eigen::Index rows, value_
   p3 = 6 * d3;
 }
 
+inline void evalPolyOutOfBounds(const PiecewisePolyPath& pp, std::size_t seg, value_type pos,
+                                value_type* qOut, value_type* qdOut, value_type* qddOut,
+                                value_type* qdddOut) {
+  const auto& breaks = pp.breakpoints();
+  const Eigen::Index rows = static_cast<Eigen::Index>(pp.degree()) + 1, dof = pp.dof();
+  if (qOut) {
+    const value_type* segData = pp.segmentCoefficients(seg).data();
+    const value_type tau = std::clamp(pos, breaks.front(), breaks.back()) - breaks[seg];
+    for (Eigen::Index j = 0; j < dof; ++j) {
+      const value_type* col = segData + j * rows;
+      value_type v = col[0];
+      for (Eigen::Index k = 1; k < rows; ++k) v = v * tau + col[k];
+      qOut[j] = v;
+    }
+  }
+  if (qdOut) std::fill_n(qdOut, dof, value_type(0));
+  if (qddOut) std::fill_n(qddOut, dof, value_type(0));
+  if (qdddOut) std::fill_n(qdddOut, dof, value_type(0));
+}
+
 inline void evalPolyDerivsAt(const PiecewisePolyPath& pp, std::size_t seg, value_type pos,
                              value_type sd, value_type sdd, value_type sddd, value_type* qOut,
                              value_type* qdOut, value_type* qddOut, value_type* qdddOut) {
   const auto& breaks = pp.breakpoints();
-  const value_type lo = breaks.front(), hi = breaks.back();
-  const value_type* segData = pp.segmentCoefficients(seg).data();
-  const Eigen::Index rows = static_cast<Eigen::Index>(pp.degree()) + 1;
-  const Eigen::Index dof = pp.dof();
-  if (pos < lo || pos > hi) {
-    if (qOut) {
-      const value_type tau = std::clamp(pos, lo, hi) - breaks[seg];
-      for (Eigen::Index j = 0; j < dof; ++j) {
-        const value_type* col = segData + j * rows;
-        value_type v = col[0];
-        for (Eigen::Index k = 1; k < rows; ++k) v = v * tau + col[k];
-        qOut[j] = v;
-      }
-    }
-    if (qdOut) std::fill_n(qdOut, dof, value_type(0));
-    if (qddOut) std::fill_n(qddOut, dof, value_type(0));
-    if (qdddOut) std::fill_n(qdddOut, dof, value_type(0));
+  if (pos < breaks.front() || pos > breaks.back()) {
+    evalPolyOutOfBounds(pp, seg, pos, qOut, qdOut, qddOut, qdddOut);
     return;
   }
-  const value_type tau = pos - breaks[seg];
-  const value_type sd2 = sd * sd;
-  const value_type sd3 = sd2 * sd;
-  const value_type c32 = 3 * sd * sdd;
+  const value_type* segData = pp.segmentCoefficients(seg).data();
+  const Eigen::Index rows = static_cast<Eigen::Index>(pp.degree()) + 1, dof = pp.dof();
+  const value_type tau = pos - breaks[seg], sd2 = sd * sd, sd3 = sd2 * sd, c32 = 3 * sd * sdd;
   for (Eigen::Index j = 0; j < dof; ++j) {
     value_type p0, p1, p2, p3;
     evalPolyJointDerivs(segData + j * rows, rows, tau, p0, p1, p2, p3);
@@ -312,18 +316,7 @@ void evalPolyBatchMasked(const PiecewisePolyPath& pp, const Vector& s, const Vec
     value_type* const qdddOut = Qddd ? qdddBase + i * sqddd : nullptr;
 
     if (pos < lo || pos > hi) {
-      if constexpr (Q) {
-        const value_type tau = std::clamp(pos, lo, hi) - breaks[seg];
-        for (Eigen::Index j = 0; j < dof; ++j) {
-          const value_type* col = segData + j * rows;
-          value_type v = col[0];
-          for (Eigen::Index k = 1; k < rows; ++k) v = v * tau + col[k];
-          qOut[j] = v;
-        }
-      }
-      if constexpr (Qd) std::fill_n(qdOut, dof, value_type(0));
-      if constexpr (Qdd) std::fill_n(qddOut, dof, value_type(0));
-      if constexpr (Qddd) std::fill_n(qdddOut, dof, value_type(0));
+      evalPolyOutOfBounds(pp, seg, pos, qOut, qdOut, qddOut, qdddOut);
       return;
     }
 
@@ -419,74 +412,47 @@ void detail::evalDerivativesMasked(const Parameterizer& traj, const Eigen::Ref<c
                                    PathPositionScratch& scratch) {
   const Eigen::Index n = times.size();
   const unsigned m = mask & LinearConstraint::kNeedAllDerivatives;
-  const bool needQ = (m & LinearConstraint::kNeedQ) != 0;
-  const bool needQd = (m & LinearConstraint::kNeedQd) != 0;
-  const bool needQdd = (m & LinearConstraint::kNeedQdd) != 0;
-  const bool needQddd = (m & LinearConstraint::kNeedQddd) != 0;
-  const Eigen::Index wantQ = needQ ? traj.configSize() : 0;
-  const Eigen::Index wantQd = needQd ? traj.dof() : 0;
-  const Eigen::Index wantQdd = needQdd ? traj.dof() : 0;
-  const Eigen::Index wantQddd = needQddd ? traj.dof() : 0;
-  if (q.rows() != wantQ || q.cols() != n || qd.rows() != wantQd || qd.cols() != n ||
-      qdd.rows() != wantQdd || qdd.cols() != n || qddd.rows() != wantQddd || qddd.cols() != n)
+  const bool needQ = m & LinearConstraint::kNeedQ, needQd = m & LinearConstraint::kNeedQd,
+             needQdd = m & LinearConstraint::kNeedQdd, needQddd = m & LinearConstraint::kNeedQddd;
+  if (q.rows() != (needQ ? traj.configSize() : 0) || q.cols() != n ||
+      qd.rows() != (needQd ? traj.dof() : 0) || qd.cols() != n ||
+      qdd.rows() != (needQdd ? traj.dof() : 0) || qdd.cols() != n ||
+      qddd.rows() != (needQddd ? traj.dof() : 0) || qddd.cols() != n)
     throw std::invalid_argument(
         "Parameterizer::evalDerivatives: output matrix dimensions must match dof and times.");
 
   ParameterizerAccess::evalPathPosition(traj, times, intervals, needQddd, scratch);
-  const Vector& s = scratch.s;
-  const Vector& sd = scratch.sd;
-  const Vector& sdd = scratch.sdd;
-  const Vector& sddd = scratch.sddd;
-  if (m != 0) {
-    const GeometricPath& path = *traj.geometricPath();
-    if (const auto* pp = exactPiecewisePoly(path)) {
-      dispatchPolyBatchMasked(m, *pp, s, sd, sdd, sddd, q, qd, qdd, qddd);
-    } else {
-      const Eigen::Index dof = traj.dof();
-      if (needQ) path.evalColumns(s, 0, q);
-      const bool needP1 = needQd || needQdd || needQddd;
-      const bool needP2 = needQdd || needQddd;
-      if (needP1) {
-        if (needQd) {
-          path.evalColumns(s, 1, qd);
-        } else {
-          scratch.p1.resize(dof, n);
-          path.evalColumns(s, 1, scratch.p1);
-        }
-      }
-      if (needP2) {
-        if (needQdd) {
-          path.evalColumns(s, 2, qdd);
-        } else {
-          scratch.p2.resize(dof, n);
-          path.evalColumns(s, 2, scratch.p2);
-        }
-      }
-      if (needQddd) path.evalColumns(s, 3, qddd);
-
-      // Apply chain rule highest order first so lower-order buffers still hold q' and q''.
-      if (needP1) {
-        for (Eigen::Index i = 0; i < n; ++i) {
-          const value_type sdI = sd[i];
-          if (needQddd) {
-            const Eigen::Ref<const Vector> p1 = needQd
-                                                    ? Eigen::Ref<const Vector>(qd.col(i))
-                                                    : Eigen::Ref<const Vector>(scratch.p1.col(i));
-            const Eigen::Ref<const Vector> p2 = needQdd
-                                                    ? Eigen::Ref<const Vector>(qdd.col(i))
-                                                    : Eigen::Ref<const Vector>(scratch.p2.col(i));
-            qddd.col(i) = qddd.col(i) * (sdI * sdI * sdI) + p2 * (3 * sdI * sdd[i]) + p1 * sddd[i];
-          }
-          if (needQdd) {
-            const Eigen::Ref<const Vector> p1 = needQd
-                                                    ? Eigen::Ref<const Vector>(qd.col(i))
-                                                    : Eigen::Ref<const Vector>(scratch.p1.col(i));
-            qdd.col(i) = qdd.col(i) * (sdI * sdI) + p1 * sdd[i];
-          }
-          if (needQd) qd.col(i) *= sdI;
-        }
-      }
-    }
+  if (m == 0) return;
+  const Vector &s = scratch.s, &sd = scratch.sd, &sdd = scratch.sdd, &sddd = scratch.sddd;
+  const GeometricPath& path = *traj.geometricPath();
+  if (const auto* pp = exactPiecewisePoly(path)) {
+    dispatchPolyBatchMasked(m, *pp, s, sd, sdd, sddd, q, qd, qdd, qddd);
+    return;
+  }
+  const Eigen::Index dof = traj.dof();
+  if (needQ) path.evalColumns(s, 0, q);
+  const bool needP1 = needQd || needQdd || needQddd, needP2 = needQdd || needQddd;
+  if (needP1) {
+    if (!needQd) scratch.p1.resize(dof, n);
+    path.evalColumns(s, 1, needQd ? qd : Eigen::Ref<Matrix>(scratch.p1));
+  }
+  if (needP2) {
+    if (!needQdd) scratch.p2.resize(dof, n);
+    path.evalColumns(s, 2, needQdd ? qdd : Eigen::Ref<Matrix>(scratch.p2));
+  }
+  if (needQddd) path.evalColumns(s, 3, qddd);
+  if (!needP1) return;
+  const Eigen::Ref<const Matrix> p1Mat =
+      needQd ? Eigen::Ref<const Matrix>(qd) : Eigen::Ref<const Matrix>(scratch.p1);
+  const Eigen::Ref<const Matrix> p2Mat =
+      needQdd ? Eigen::Ref<const Matrix>(qdd) : Eigen::Ref<const Matrix>(scratch.p2);
+  for (Eigen::Index i = 0; i < n; ++i) {
+    const value_type sdI = sd[i];
+    if (needQddd)
+      qddd.col(i) = qddd.col(i) * (sdI * sdI * sdI) + p2Mat.col(i) * (3 * sdI * sdd[i]) +
+                    p1Mat.col(i) * sddd[i];
+    if (needQdd) qdd.col(i) = qdd.col(i) * (sdI * sdI) + p1Mat.col(i) * sdd[i];
+    if (needQd) qd.col(i) *= sdI;
   }
 }
 
@@ -522,15 +488,10 @@ void detail::evalDerivativesSingleInInterval(const Parameterizer& traj, value_ty
                                              Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
                                              Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd) {
   const unsigned m = mask & LinearConstraint::kNeedAllDerivatives;
-  const bool needQ = (m & LinearConstraint::kNeedQ) != 0;
-  const bool needQd = (m & LinearConstraint::kNeedQd) != 0;
-  const bool needQdd = (m & LinearConstraint::kNeedQdd) != 0;
-  const bool needQddd = (m & LinearConstraint::kNeedQddd) != 0;
-  const Eigen::Index wantQ = needQ ? traj.configSize() : 0;
-  const Eigen::Index wantQd = needQd ? traj.dof() : 0;
-  const Eigen::Index wantQdd = needQdd ? traj.dof() : 0;
-  const Eigen::Index wantQddd = needQddd ? traj.dof() : 0;
-  if (q.size() != wantQ || qd.size() != wantQd || qdd.size() != wantQdd || qddd.size() != wantQddd)
+  const bool needQ = m & LinearConstraint::kNeedQ, needQd = m & LinearConstraint::kNeedQd,
+             needQdd = m & LinearConstraint::kNeedQdd, needQddd = m & LinearConstraint::kNeedQddd;
+  if (q.size() != (needQ ? traj.configSize() : 0) || qd.size() != (needQd ? traj.dof() : 0) ||
+      qdd.size() != (needQdd ? traj.dof() : 0) || qddd.size() != (needQddd ? traj.dof() : 0))
     throw std::invalid_argument(
         "Parameterizer::evalDerivativesSingle: output buffer size mismatch.");
   if (m == 0) return;
@@ -539,46 +500,32 @@ void detail::evalDerivativesSingleInInterval(const Parameterizer& traj, value_ty
   ParameterizerAccess::evalPathPositionSingleInInterval(traj, time, interval, s, sd, sdd, sddd);
   const GeometricPath& path = *traj.geometricPath();
   if (const auto* pp = exactPiecewisePoly(path)) {
-    const std::size_t seg = findPolySegment(pp->breakpoints(), s);
-    evalPolyDerivsAt(*pp, seg, s, sd, sdd, sddd, needQ ? q.data() : nullptr,
-                     needQd ? qd.data() : nullptr, needQdd ? qdd.data() : nullptr,
-                     needQddd ? qddd.data() : nullptr);
+    evalPolyDerivsAt(*pp, findPolySegment(pp->breakpoints(), s), s, sd, sdd, sddd,
+                     needQ ? q.data() : nullptr, needQd ? qd.data() : nullptr,
+                     needQdd ? qdd.data() : nullptr, needQddd ? qddd.data() : nullptr);
     return;
   }
   const Eigen::Index dof = traj.dof();
   if (needQ) path.evalInto(s, 0, q);
-  const bool needP1 = needQd || needQdd || needQddd;
-  const bool needP2 = needQdd || needQddd;
+  const bool needP1 = needQd || needQdd || needQddd, needP2 = needQdd || needQddd;
   Vector p1Buf, p2Buf;
   if (needP1) {
-    if (needQd) {
-      path.evalInto(s, 1, qd);
-    } else {
-      p1Buf.resize(dof);
-      path.evalInto(s, 1, p1Buf);
-    }
+    if (!needQd) p1Buf.resize(dof);
+    path.evalInto(s, 1, needQd ? qd : Eigen::Ref<Vector>(p1Buf));
   }
   if (needP2) {
-    if (needQdd) {
-      path.evalInto(s, 2, qdd);
-    } else {
-      p2Buf.resize(dof);
-      path.evalInto(s, 2, p2Buf);
-    }
+    if (!needQdd) p2Buf.resize(dof);
+    path.evalInto(s, 2, needQdd ? qdd : Eigen::Ref<Vector>(p2Buf));
   }
   if (needQddd) path.evalInto(s, 3, qddd);
-  if (needP1) {
-    const value_type sd2 = (needQdd || needQddd) ? sd * sd : value_type(0);
-    const value_type sd3 = needQddd ? sd2 * sd : value_type(0);
-    const value_type c32 = needQddd ? 3 * sd * sdd : value_type(0);
-    for (Eigen::Index j = 0; j < dof; ++j) {
-      const value_type q1 = needQd ? qd[j] : p1Buf[j];
-      const value_type q2 = needP2 ? (needQdd ? qdd[j] : p2Buf[j]) : value_type(0);
-      if (needQddd) qddd[j] = qddd[j] * sd3 + q2 * c32 + q1 * sddd;
-      if (needQdd) qdd[j] = q2 * sd2 + q1 * sdd;
-      if (needQd) qd[j] = q1 * sd;
-    }
-  }
+  if (!needP1) return;
+  const Eigen::Ref<const Vector> p1 =
+      needQd ? Eigen::Ref<const Vector>(qd) : Eigen::Ref<const Vector>(p1Buf);
+  const Eigen::Ref<const Vector> p2 =
+      needQdd ? Eigen::Ref<const Vector>(qdd) : Eigen::Ref<const Vector>(p2Buf);
+  if (needQddd) qddd = qddd * (sd * sd * sd) + p2 * (3 * sd * sdd) + p1 * sddd;
+  if (needQdd) qdd = qdd * (sd * sd) + p1 * sdd;
+  if (needQd) qd *= sd;
 }
 
 void Parameterizer::evalDerivativesSingle(value_type t, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,

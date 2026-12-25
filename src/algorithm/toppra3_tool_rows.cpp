@@ -25,29 +25,16 @@ using V3 = Eigen::Vector3d;
 using vegam::detail::NormFaces;
 using vegam::detail::ToolCurve;
 
-template <typename Constraint>
-void limitAndSlope(const Constraint& constraint, bool constant, value_type s, value_type s0,
-                   value_type s1, value_type& limit, value_type& slope) {
-  limit = constraint.limitAt(constant ? 0.5 * (s0 + s1) : s);
-  slope = 0;
+void boxLimitsAndSlopes(const constraint::ComponentwiseConstraint& box, bool constant, value_type s,
+                        value_type s0, value_type s1, V3& lo, V3& hi, V3& dLo, V3& dHi) {
+  const Eigen::Index m = box.count();
+  dLo.setZero();
+  dHi.setZero();
+  box.limitsInto(constant ? 0.5 * (s0 + s1) : s, lo.head(m), hi.head(m));
   if (constant) return;
-  const value_type change = constraint.limitAt(s1) - constraint.limitAt(s0);
-  if (std::isfinite(change)) slope = change / (s1 - s0);
-}
-
-void boxLimitsAndSlopes(const constraint::ComponentwiseConstraint& constraint, bool constant,
-                        value_type s, value_type s0, value_type s1, Vector& lo, Vector& hi,
-                        Vector& dLo, Vector& dHi) {
-  const Eigen::Index m = constraint.count();
-  lo.resize(m);
-  hi.resize(m);
-  dLo.setZero(m);
-  dHi.setZero(m);
-  constraint.limitsInto(constant ? 0.5 * (s0 + s1) : s, lo, hi);
-  if (constant) return;
-  Vector lo0(m), hi0(m), lo1(m), hi1(m);
-  constraint.limitsInto(s0, lo0, hi0);
-  constraint.limitsInto(s1, lo1, hi1);
+  V3 lo0, hi0, lo1, hi1;
+  box.limitsInto(s0, lo0.head(m), hi0.head(m));
+  box.limitsInto(s1, lo1.head(m), hi1.head(m));
   const value_type invH = 1.0 / (s1 - s0);
   for (Eigen::Index j = 0; j < m; ++j) {
     if (const value_type ch = lo1[j] - lo0[j]; std::isfinite(ch)) dLo[j] = ch * invH;
@@ -76,8 +63,7 @@ bool Toppra3Core::hasToolJerkCurve() const {
 }
 
 // Adds the faces of |W + M dz| <= R + g . dz, with dz = z - zbar, that the trust region reaches.
-// Rotates the inscribed polytope so a vertex (+e1) points along W whenever W is nonzero, giving
-// zero inradius loss at the current iterate while staying strictly inside the Euclidean ball.
+// Rotates the inscribed polytope so a vertex (+e1) points along W whenever W is nonzero.
 void Toppra3Core::addNormRows(Subproblem& sp, Eigen::Index k, const IntervalModel& m,
                               const NormRow& row, const NormFaces& faces) {
   if (!std::isfinite(row.R)) return;
@@ -93,13 +79,10 @@ void Toppra3Core::addNormRows(Subproblem& sp, Eigen::Index k, const IntervalMode
   const value_type largest = center.norm() + reach;
   if (largest <= least) return;
 
-  // Align +e1 with W (projected into the 2D plane when row.frame is planar) so a polytope vertex
-  // sits on W at exact radius R.
   Eigen::Matrix3d frame = row.frame;
   const value_type wNorm = row.W.norm();
   if (wNorm > 1e-12 * largest) {
-    const bool is3D = !frame.row(2).isZero(0);
-    if (is3D) {
+    if (!frame.row(2).isZero(0)) {
       const V3 u1 = row.W / wNorm;
       V3 u2 = frame.row(1).transpose() - frame.row(1).dot(u1) * u1;
       if (u2.squaredNorm() <= 1e-12) u2 = u1.unitOrthogonal();
@@ -125,7 +108,6 @@ void Toppra3Core::addNormRows(Subproblem& sp, Eigen::Index k, const IntervalMode
   const V3 lw = frame * row.W;
   std::array<V3, 4> lm;
   for (int w = 0; w < 4; ++w) lm[w] = frame * row.M[w];
-  const Eigen::Index count = faces.normals.rows();
   const auto x = faces.normals.col(0).array(), y = faces.normals.col(1).array(),
              z = faces.normals.col(2).array();
   const Block h = x * lw[0] + y * lw[1] + z * lw[2] - row.R * faces.radius;
@@ -135,7 +117,7 @@ void Toppra3Core::addNormRows(Subproblem& sp, Eigen::Index k, const IntervalMode
     d[w] = x * lm[w][0] + y * lm[w][1] + z * lm[w][2] - row.g[w] * faces.radius;
     over += d[w] * mid[w] + d[w].abs() * half[w];
   }
-  for (Eigen::Index r = 0; r < count; ++r) {
+  for (Eigen::Index r = 0; r < faces.normals.rows(); ++r) {
     const value_type slack = row.keep > 0 ? std::max<value_type>(0, row.keep * h[r]) : 0;
     if (over[r] <= slack) continue;
     std::array<value_type, 4> c;
@@ -162,14 +144,39 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
   };
   std::array<value_type, 4> mid, half;
   sp.trustBox(m_colOf, m_lb, m_ub, k, m.zbar, mid, half);
-  Vector lo, hi, dLo, dHi;
 
-  auto emitBoxRows = [&](const constraint::ComponentwiseConstraint& box, std::size_t cid,
-                         const V3& W, const std::array<V3, 4>& M, bool thirdOrder) {
+  auto emitNorm = [&](const ToolCurve& curve, ToolCurve::Quantity qty, const V3& W,
+                      const std::array<V3, 4>& M, const Eigen::Matrix3d& frame,
+                      const NormFaces& faces, bool thirdOrder) {
+    const std::size_t cid = curve.constraintId(qty);
+    const bool constant = m_limitSteps->constantInIntervals(cid);
+    const value_type rawR = curve.normLimitAt(qty, constant ? 0.5 * (s0 + s1) : s0 + u);
+    const value_type slope = constant ? 0.0 : [&] {
+      const value_type ch = curve.normLimitAt(qty, s1) - curve.normLimitAt(qty, s0);
+      return std::isfinite(ch) ? ch / D : 0.0;
+    }();
+    value_type scaleSlope;
+    const value_type scale = scaleOf(cid, scaleSlope);
+    const value_type factor = thirdOrder ? kTight * sp.params.relax : kTight;
+    const value_type R = factor * scale * rawR;
+    const value_type dR =
+        s.interior && std::isfinite(rawR)
+            ? (thirdOrder ? T : 1.0) * factor * (scale * slope + scaleSlope * rawR)
+            : 0.0;
+    NormRow row{W,  M,     thirdOrder ? R * T : R,
+                {}, frame, (!thirdOrder && sp.relaxOthers) ? sp.params.interiorKeep : 0.0};
+    for (int w = 0; w < 4; ++w) row.g[w] = (thirdOrder ? R * m.g[w] : 0.0) + dR * s.ds[w];
+    addNormRows(sp, k, m, row, faces);
+  };
+
+  auto emitBox = [&](const constraint::ComponentwiseConstraint& box, std::size_t cid, const V3& W,
+                     const std::array<V3, 4>& M, bool thirdOrder) {
+    V3 lo, hi, dLo, dHi;
     boxLimitsAndSlopes(box, m_limitSteps->constantInIntervals(cid), s0 + u, s0, s1, lo, hi, dLo,
                        dHi);
     value_type scaleSlope;
     const value_type scale = scaleOf(cid, scaleSlope);
+    const value_type tight = (!thirdOrder && !s.interior) ? 1.0 : kTight;
     for (Eigen::Index j = 0; j < box.count(); ++j) {
       for (const value_type sign : {1.0, -1.0}) {
         const value_type G = sign > 0 ? hi[j] : -lo[j];
@@ -178,17 +185,15 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
           continue;
         }
         const value_type dG = sign > 0 ? dHi[j] : -dLo[j];
-        value_type room = 0, rowScale = 0;
+        value_type room = G > 0 ? tight * scale * G : G;
+        value_type rowScale = G > 0 ? scale * G : std::max<value_type>(std::abs(scale * G), 1.0);
         if (thirdOrder) {
           thirdOrderRowEnd(scale, kTight, G, 0, room, rowScale);
           room += (sp.params.relax - 1) * rowScale;
           rowScale *= T;
-        } else {
-          room = G > 0 ? kTight * scale * G : G;
-          rowScale = G > 0 ? scale * G : std::max<value_type>(std::abs(scale * G), 1.0);
         }
         const value_type relaxMul = thirdOrder ? sp.params.relax : 1.0;
-        const value_type dRoom = G > 0 ? relaxMul * kTight * (scale * dG + scaleSlope * G) : dG;
+        const value_type dRoom = G > 0 ? relaxMul * tight * (scale * dG + scaleSlope * G) : dG;
         const value_type excess = sign * W[j] - (thirdOrder ? T * room : room);
         const value_type slack =
             (!thirdOrder && sp.relaxOthers)
@@ -208,55 +213,34 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
   };
 
   for (const ToolCurve* curve : toolCurves()) {
-    if (!curve->hasAcceleration()) continue;  // speed limits bound x at the gridpoints
+    if (!curve->hasAcceleration()) continue;
     ToolCurve::Point p;
     curve->eval(k, u, p);
     const value_type n1 = p.d1.norm(), n2 = p.d2.norm();
-    V3 e1;
-    if (n1 > 1e-12 * n2 * D)
-      e1 = p.d1 / n1;
-    else if (n2 > 0)
-      e1 = p.d2 / n2;
-    else if (const value_type n3 = p.d3.norm(); n3 > 0)
-      e1 = p.d3 / n3;
-    else
-      e1 = V3::UnitX();
+    const V3 e1 = n1 > 1e-12 * n2 * D      ? V3(p.d1 / n1)
+                  : n2 > 0                 ? V3(p.d2 / n2)
+                  : p.d3.squaredNorm() > 0 ? V3(p.d3.normalized())
+                                           : V3::UnitX();
 
-    // Acceleration constraints (norm and/or componentwise), sharing W and M.
     if (theta < 1 || k == m_N - 1 || curve->jumpsAt(k + 1) || m_limitSteps->stepsAt(k + 1)) {
-      const V3 W = p.d1 * sdd + p.d2 * sd2;
-      const V3 along = p.d2 * sdd + p.d3 * sd2;
+      const V3 W = p.d1 * sdd + p.d2 * sd2, along = p.d2 * sdd + p.d3 * sd2;
       std::array<V3, 4> M;
       for (int w = 0; w < 4; ++w) {
         M[w] = p.d1 * s.dsdd[w] + p.d2 * (2 * sd * s.dsd[w]);
         if (s.interior) M[w] += along * s.ds[w];
       }
       if (curve->acceleration()) {
-        NormRow row;
-        value_type rawR, slope, scaleSlope;
-        const std::size_t cid = curve->constraintId(ToolCurve::kAcceleration);
-        limitAndSlope(*curve->acceleration(), m_limitSteps->constantInIntervals(cid), s0 + u, s0,
-                      s1, rawR, slope);
-        const value_type scale = scaleOf(cid, scaleSlope);
-        row.R = kTight * scale * rawR;
-        row.keep = sp.relaxOthers ? sp.params.interiorKeep : 0;
-        row.W = W;
-        row.M = M;
-        const value_type dR =
-            s.interior && std::isfinite(rawR) ? kTight * (scale * slope + scaleSlope * rawR) : 0;
-        for (int w = 0; w < 4; ++w) row.g[w] = dR * s.ds[w];
-        row.frame.setZero();
-        row.frame.row(0) = e1;
+        Eigen::Matrix3d frame = Eigen::Matrix3d::Zero();
+        frame.row(0) = e1;
         const V3 e2 = p.d2 - p.d2.dot(e1) * e1;
-        if (e2.norm() > 1e-9 * p.d2.norm()) row.frame.row(1) = e2.normalized();
-        addNormRows(sp, k, m, row, ToolCurve::unitPolygon2D());
+        if (e2.norm() > 1e-9 * n2) frame.row(1) = e2.normalized();
+        emitNorm(*curve, ToolCurve::kAcceleration, W, M, frame, ToolCurve::unitPolygon2D(), false);
       }
       if (curve->accelerationBox())
-        emitBoxRows(*curve->accelerationBox(), curve->boxConstraintId(ToolCurve::kAcceleration), W,
-                    M, false);
+        emitBox(*curve->accelerationBox(), curve->boxConstraintId(ToolCurve::kAcceleration), W, M,
+                false);
     }
 
-    // Jerk constraints (norm and/or componentwise), sharing W and M.
     if (curve->hasJerk()) {
       const value_type b3 = 3 * sd * sdd, sd3 = sd2 * sd;
       const V3 rest = p.d2 * b3 + p.d3 * sd3;
@@ -269,21 +253,6 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
         if (s.interior) M[w] += along * s.ds[w];
       }
       if (curve->jerk()) {
-        NormRow row;
-        value_type rawR, slope, scaleSlope;
-        const std::size_t cid = curve->constraintId(ToolCurve::kJerk);
-        limitAndSlope(*curve->jerk(), m_limitSteps->constantInIntervals(cid), s0 + u, s0, s1, rawR,
-                      slope);
-        const value_type scale = scaleOf(cid, scaleSlope), factor = kTight * sp.params.relax;
-        const value_type R = factor * scale * rawR;
-        row.R = R * T;
-        row.keep = 0;
-        row.W = W;
-        row.M = M;
-        const value_type dR = s.interior && std::isfinite(rawR)
-                                  ? T * factor * (scale * slope + scaleSlope * rawR)
-                                  : 0;
-        for (int w = 0; w < 4; ++w) row.g[w] = R * m.g[w] + dR * s.ds[w];
         const V3& normal = curve->planeNormal(k);
         const bool planar = !normal.isZero(0);
         V3 e1j = e1, e2;
@@ -300,15 +269,15 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
           e2 = V3::Unit(axis) - e1j[axis] * e1j;
         }
         e2.normalize();
-        row.frame.row(0) = e1j;
-        row.frame.row(1) = e2;
-        // Leave row(2) zero when planar so addNormRows rotates strictly inside the plane.
-        row.frame.row(2) = planar ? V3::Zero() : V3(e1j.cross(e2));
-        addNormRows(sp, k, m, row,
-                    planar ? ToolCurve::unitPolygon2D() : ToolCurve::unitPolyhedron3D());
+        Eigen::Matrix3d frame;
+        frame.row(0) = e1j;
+        frame.row(1) = e2;
+        frame.row(2) = planar ? V3::Zero() : V3(e1j.cross(e2));
+        emitNorm(*curve, ToolCurve::kJerk, W, M, frame,
+                 planar ? ToolCurve::unitPolygon2D() : ToolCurve::unitPolyhedron3D(), true);
       }
       if (curve->jerkBox())
-        emitBoxRows(*curve->jerkBox(), curve->boxConstraintId(ToolCurve::kJerk), W, M, true);
+        emitBox(*curve->jerkBox(), curve->boxConstraintId(ToolCurve::kJerk), W, M, true);
     }
   }
 }
@@ -319,23 +288,23 @@ void Toppra3Core::toolViolation(Eigen::Index k, value_type theta, value_type pos
   acceleration = jerk = -infty;
   const value_type D = m_deltas[k], u = sampleOffset(theta, pos, D), lam = u / D;
   constexpr value_type kTight = 1 - kFeasibilityTolerance;
-  auto overNorm = [&](std::size_t cid, value_type norm, const auto& constraint) {
-    const value_type a = limitScale(cid, k), b = limitScale(cid, k + 1);
+  auto overNorm = [&](const ToolCurve& curve, ToolCurve::Quantity qty, value_type norm) {
+    const std::size_t cid = curve.constraintId(qty);
+    const value_type scale =
+        limitScale(cid, k) + lam * (limitScale(cid, k + 1) - limitScale(cid, k));
     const value_type at = m_limitSteps->constantInIntervals(cid) ? 0.5 * D : u;
-    const value_type R = (a + lam * (b - a)) * constraint.limitAt(m_data.gridpoints[k] + at);
-    if (std::isinf(R)) return -infty;
-    return R > 0 ? norm / R - kTight : norm;
+    const value_type R = scale * curve.normLimitAt(qty, m_data.gridpoints[k] + at);
+    return std::isinf(R) ? -infty : (R > 0 ? norm / R - kTight : norm);
   };
-  Vector lo, hi;
   auto overBox = [&](std::size_t cid, const V3& val, const constraint::ComponentwiseConstraint& box,
                      bool thirdOrder) {
+    V3 lo, hi;
     const Eigen::Index m = box.count();
-    lo.resize(m);
-    hi.resize(m);
     const value_type scale =
         limitScale(cid, k) + lam * (limitScale(cid, k + 1) - limitScale(cid, k));
     box.limitsInto(m_data.gridpoints[k] + (m_limitSteps->constantInIntervals(cid) ? 0.5 * D : u),
-                   lo, hi);
+                   lo.head(m), hi.head(m));
+    const value_type tight = (!thirdOrder && (theta <= 0 || theta >= 1)) ? 1.0 : kTight;
     value_type worst = -infty;
     for (Eigen::Index j = 0; j < m; ++j)
       for (const value_type sign : {1.0, -1.0}) {
@@ -344,7 +313,7 @@ void Toppra3Core::toolViolation(Eigen::Index k, value_type theta, value_type pos
           if (G < 0) return infty;
           continue;
         }
-        value_type room = G > 0 ? kTight * scale * G : G;
+        value_type room = G > 0 ? tight * scale * G : G;
         value_type rScale = G > 0 ? scale * G : std::max<value_type>(std::abs(scale * G), 1.0);
         if (thirdOrder) thirdOrderRowEnd(scale, kTight, G, 0, room, rScale);
         worst = std::max(worst, (sign * val[j] - room) / rScale);
@@ -356,15 +325,12 @@ void Toppra3Core::toolViolation(Eigen::Index k, value_type theta, value_type pos
     V3 v, a, j;
     curve->values(k, u, sd, sdd, sddd, v, a, j);
     if (curve->acceleration())
-      acceleration = std::max(acceleration, overNorm(curve->constraintId(ToolCurve::kAcceleration),
-                                                     a.norm(), *curve->acceleration()));
+      acceleration = std::max(acceleration, overNorm(*curve, ToolCurve::kAcceleration, a.norm()));
     if (curve->accelerationBox())
       acceleration =
           std::max(acceleration, overBox(curve->boxConstraintId(ToolCurve::kAcceleration), a,
                                          *curve->accelerationBox(), false));
-    if (curve->jerk())
-      jerk =
-          std::max(jerk, overNorm(curve->constraintId(ToolCurve::kJerk), j.norm(), *curve->jerk()));
+    if (curve->jerk()) jerk = std::max(jerk, overNorm(*curve, ToolCurve::kJerk, j.norm()));
     if (curve->jerkBox())
       jerk = std::max(
           jerk, overBox(curve->boxConstraintId(ToolCurve::kJerk), j, *curve->jerkBox(), true));

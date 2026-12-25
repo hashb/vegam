@@ -133,11 +133,8 @@ class OutputSamples {
   unsigned m_chunkMask = LinearConstraint::kNeedAllDerivatives;
   std::vector<Eigen::Matrix<value_type, 3, Eigen::Dynamic>> m_toolValues[3];
 
-  // Two-stage adaptive coarse-to-fine state.
-  std::vector<char> m_intervalCoarse;
-  std::vector<char> m_needsRefine;
-  bool m_anyNeedsRefine = false;
-  bool m_limitsVary = false;
+  std::vector<char> m_intervalCoarse, m_needsRefine;
+  bool m_anyNeedsRefine = false, m_limitsVary = false;
 
   // Per-interval incremental check cache.
   bool m_intervalCacheValid = false;
@@ -145,8 +142,7 @@ class OutputSamples {
   ParamKind m_cachedKind = ParamKind::Other;
   Eigen::Index m_cachedN = 0;
   std::size_t m_cachedNc = 0;
-  int m_cachedSamplesPerSeg = 0;
-  int m_cachedCoarseDivisions = 0;
+  int m_cachedSamplesPerSeg = 0, m_cachedCoarseDivisions = 0;
   bool m_cachedLimitsVary = false;
   value_type m_cachedTol = 0;
   Vector m_cachedVs, m_cachedAs;

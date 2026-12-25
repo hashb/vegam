@@ -53,12 +53,13 @@ class Toppra3Core : public ToppraCore {
   static constexpr value_type kLimitMargin = 1e-2;
   static constexpr int kFastIntervalsPerSegment = 10;  // sparser grid in fast mode
   static constexpr int kFastLocalResolveWindow = 6;    // wider local re-solve in fast mode
-  static constexpr int kFastEndpointJerkSamples = 5;   // samples on end intervals in fast mode
+  static constexpr int kFastEndpointJerkSamples = 3;   // flat interior/end samples in fast mode
   static constexpr int kFastEndpointRefinement = 6;    // fewer endpoint levels in fast mode
   static constexpr int kJerkSamples = 3;               // collocation points per interior interval
   static constexpr int kEndpointJerkSamples = 17;      // collocation points on end intervals
   // Tuning of fast mode with tool or torque curves, whose rows are a large part of the programs.
   static constexpr value_type kCurveContinuationFactor = 14.0;  // per-step divisor
+  static constexpr int kCurveEndpointJerkSamples = 5;           // samples on end intervals
   // Above this third-order violation with tool jerk limits, continuation steps solve loosely and
   // skip interior samples away from the path ends.
   static constexpr value_type kCoarseViolation = 1.1;
@@ -243,6 +244,10 @@ class Toppra3Core : public ToppraCore {
   void toolViolation(Eigen::Index k, value_type theta, value_type pos, value_type sd,
                      value_type sdd, value_type sddd, value_type& acceleration,
                      value_type& jerk) const;
+  bool intervalFree(Eigen::Index k) const {
+    return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
+           m_colOf[2 * k + 3] >= 0;
+  }
   void addRegularizationCost(const Subproblem& sp, value_type weight);
   void addElasticPenalties(value_type regWeight);
 
