@@ -187,14 +187,16 @@ void bindOptions(nb::module_& m) {
         .def(
             "__init__",
             [](algorithm::TOPPRA3Options* self, int max_iterations, value_type tolerance,
-               bool zero_end_acceleration) {
+               bool zero_end_acceleration, bool stop_at_first_valid) {
               new (self) algorithm::TOPPRA3Options();
               self->max_iterations = max_iterations;
               self->tolerance = tolerance;
               self->zero_end_acceleration = zero_end_acceleration;
+              self->stop_at_first_valid = stop_at_first_valid;
             },
             nb::arg("max_iterations") = d.max_iterations, nb::arg("tolerance") = d.tolerance,
-            nb::arg("zero_end_acceleration") = d.zero_end_acceleration)
+            nb::arg("zero_end_acceleration") = d.zero_end_acceleration,
+            nb::arg("stop_at_first_valid") = d.stop_at_first_valid)
         .def(nb::init<const algorithm::TOPPRA3Options&>(), nb::arg("other"))
         .def_rw("max_iterations", &algorithm::TOPPRA3Options::max_iterations,
                 "Maximum number of sequential linear programs.")
@@ -203,13 +205,17 @@ void bindOptions(nb::module_& m) {
         .def_rw("zero_end_acceleration", &algorithm::TOPPRA3Options::zero_end_acceleration,
                 "Set path acceleration to zero at rest. Jerk refinement leaves it free where "
                 "the endpoint path tangent is effectively zero.")
+        .def_rw("stop_at_first_valid", &algorithm::TOPPRA3Options::stop_at_first_valid,
+                "Stop at the first motion that meets all limits instead of shortening it "
+                "further. Faster to compute, but the motion can take longer.")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const algorithm::TOPPRA3Options& o) {
           std::ostringstream os;
           os << "TOPPRA3Options(max_iterations=" << o.max_iterations
              << ", tolerance=" << o.tolerance
-             << ", zero_end_acceleration=" << boolStr(o.zero_end_acceleration) << ")";
+             << ", zero_end_acceleration=" << boolStr(o.zero_end_acceleration)
+             << ", stop_at_first_valid=" << boolStr(o.stop_at_first_valid) << ")";
           return os.str();
         });
   }

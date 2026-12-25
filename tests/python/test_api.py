@@ -744,6 +744,13 @@ def test_options_keyword_constructors_equality_and_repr():
     t2 = ta.TOPPRA3Options(max_iterations=30, tolerance=5e-4, zero_end_acceleration=False)
     assert t1 == t2 and t1 != ta.TOPPRA3Options()
     assert "max_iterations=30" in repr(t1) and "zero_end_acceleration=False" in repr(t1)
+    assert t1.stop_at_first_valid is False
+    t3 = ta.TOPPRA3Options(t1)
+    t3.stop_at_first_valid = True
+    assert t3 != t1 and t3 == ta.TOPPRA3Options(
+        max_iterations=30, tolerance=5e-4, zero_end_acceleration=False, stop_at_first_valid=True
+    )
+    assert "stop_at_first_valid=True" in repr(t3)
 
     s1 = ta.PathSmoothingOptions(samples=80, lower_bound=[-1.0, -1.0], upper_bound=[1.0, 1.0])
     s2 = ta.PathSmoothingOptions(samples=80, lower_bound=[-1.0, -1.0], upper_bound=[1.0, 1.0])

@@ -79,10 +79,12 @@ add_library(vegam
   src/algorithm/reachability.cpp
   src/algorithm/limit_check.cpp
   src/algorithm/output_samples.cpp
+  src/algorithm/tool_curve.cpp
   src/algorithm/toppra.cpp
   src/algorithm/toppra3.cpp
   src/algorithm/toppra3_grid.cpp
   src/algorithm/toppra3_model.cpp
+  src/algorithm/toppra3_tool_rows.cpp
   src/algorithm/waypoint_solver.cpp
   src/planner.cpp
   src/log.cpp

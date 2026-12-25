@@ -91,6 +91,43 @@ boundary updates exceed a linear scan budget (`4 * nrows`), the remaining
 suffix is shuffled deterministically with `std::minstd_rand(0x5eed)` to
 prevent worst-case quadratic behavior across platforms.
 
+(interpolated-tool-motion)=
+
+### Interpolated tool motion (`src/algorithm/tool_curve.cpp`)
+
+Along a path, the tool velocity, acceleration and jerk only depend on the
+derivatives $p', p'', p'''$ of the tool position. For the tool norm
+constraints, `ToolCurve` calls the tool functions once per gridpoint, fits a
+quintic to $p'$ in each interval and evaluates all model and verification
+samples from it. The rows are then linearized at the exact sample position, and
+one test on the norm skips samples whose trust region stays inside the limit.
+
+- **Accuracy.** Every new interval is compared with one more call of the
+  highest-order function inside it, with a tolerance of `1e-4`. Intervals are
+  split at path breakpoints, and in halves where the comparison fails.
+- **Scope.** Constraints with the same `axes` share a curve. Limits may vary
+  along the path. It is used in fast mode and by the output verification of
+  `TOPPRA`, for `enforcement.tolerance >= 5e-4` and `PiecewisePolyPath`.
+- **Fallback.** Constraints call their functions at every sample, as in strict
+  mode, when the functions do not describe one point in a fixed frame (such as
+  an acceleration that includes gravity, or a velocity in the tool frame), when
+  the comparison keeps failing, for subclasses of the constraints, and for a
+  tool jerk limit without a tool acceleration limit on the same `axes`.
+
+With such a curve, the tool rows are the largest part of the linear programs,
+and `TOPPRA3` in fast mode saves on them. Without tool norm limits, none of
+this applies:
+
+- **Coarse first steps.** The first continuation steps, far from the limits,
+  use an LP tolerance of `1e-1`, norm polytopes with `8` (acceleration) and
+  `12` (jerk) faces and, with a tool jerk limit, no samples inside intervals
+  away from the ends. A step that fails is repeated with the full model.
+  Later steps divide the violation by `14`, with LP tolerances of `5e-2` and
+  `5e-3` until the last steps.
+- **Local trust radii.** Each gridpoint moves at most twice as far as the last
+  step around it. Most of the profile settles early, and smaller boxes let the
+  row screening drop more rows.
+
 ## Gridpoint selection
 
 When neither explicit `gridpoints` nor `intervals` is specified, `TOPPRA3`

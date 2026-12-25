@@ -20,6 +20,7 @@
 #include "solver/lp2d.hpp"
 
 #include "algorithm/output_samples.hpp"
+#include "algorithm/tool_curve.hpp"
 #include "constraint/path_derivative_cache.hpp"
 #include "constraint/limit_ratios.hpp"
 #include "constraint/raw_params.hpp"
@@ -263,16 +264,85 @@ void detail::AlgorithmCore::preparePathAndGrid() {
   checkVectors(m_ddq, n1, m_path->dof(), "The second derivative of the path");
 }
 
+void detail::AlgorithmCore::prepareToolCurves() {
+  if (!interpolatesToolMotion()) {
+    m_toolCurves.reset();
+    return;
+  }
+  if (!m_toolCurves) m_toolCurves = ToolCurves::create(m_constraints, *m_path);
+  if (m_toolCurves) m_toolCurves->setGrid(m_data.gridpoints);
+}
+
+detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
+    std::size_t c, const ToolCurve& curve) const {
+  const Vector& grid = m_data.gridpoints;
+  const Eigen::Index N1 = grid.size();
+  const std::size_t n1 = static_cast<std::size_t>(N1);
+  ConstraintParams p;
+  p.cid = c;
+  p.hasUbounds = false;
+  p.hasXbounds = m_toolCurves->quantity(c) == ToolCurve::kVelocity;
+  if (p.hasXbounds) {
+    p.xbound.resize(n1);
+    for (Eigen::Index i = 0; i < N1; ++i) {
+      const value_type limit = curve.velocity()->limitAt(grid[i]), w = curve.d1(i).norm();
+      const value_type sdmax = w > 0 ? limit / w : infty;
+      p.xbound[static_cast<std::size_t>(i)] << 0, sdmax * sdmax;
+    }
+    return p;
+  }
+  // As in ToolAccelerationNorm: the faces of a polygon in the plane of p' and p'', in a frame
+  // (e1, e2) that turns continuously along the path.
+  using V3 = ToolCurve::V3;
+  const NormFaces& faces = curve.accelerationFaces(/*coarse=*/false);
+  const auto nx = faces.normals.col(0), ny = faces.normals.col(1);
+  p.constantF = false;
+  p.Fa.setZero(faces.normals.rows(), N1);
+  p.Fb.setZero(faces.normals.rows(), N1);
+  p.G.resize(faces.normals.rows(), N1);
+  V3 e1 = V3::UnitX(), e2 = V3::Zero();
+  for (Eigen::Index i = 0; i < N1; ++i) {
+    const value_type limit = curve.acceleration()->limitAt(grid[i]);
+    p.G.col(i).setConstant(limit * faces.radius);
+    if (!std::isfinite(limit)) continue;
+    const V3 &A = curve.d1(i), &B = curve.d2(i);
+    const value_type eps = 1e-9 * std::max(A.norm(), B.norm());
+    const V3 previous = e1;
+    if (A.norm() > eps)
+      e1 = A.normalized();
+    else if (B.norm() > eps)
+      e1 = B.normalized();
+    if (i > 0 && e1.dot(previous) < 0) e1 = -e1;
+    const value_type b1 = e1.dot(B);
+    const V3 normal = B - b1 * e1;
+    value_type b2 = normal.norm();
+    if (b2 > eps) {
+      if (normal.dot(e2) < 0) b2 = -b2;
+      e2 = normal / b2;
+    } else {
+      b2 = 0;
+    }
+    p.Fa.col(i) = e1.dot(A) * nx;
+    p.Fb.col(i) = b1 * nx + b2 * ny;
+  }
+  return p;
+}
+
 void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
   const Vector& grid = m_data.gridpoints;
   const Eigen::Index N1 = grid.size();
   const std::size_t n1 = static_cast<std::size_t>(N1);
 
+  prepareToolCurves();
   m_params.clear();
   m_hasStaticPart.assign(m_constraints.size(), 0);
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
     const LinearConstraint& lc = *m_constraints[c];
     if (lc.order() != 2) continue;
+    if (const ToolCurve* curve = m_toolCurves ? m_toolCurves->find(c) : nullptr) {
+      m_params.push_back(toolCurveParams(c, *curve));
+      continue;
+    }
     if (typeid(lc) == typeid(constraint::JointAcceleration)) {
       const auto& acc = static_cast<const constraint::JointAcceleration&>(lc);
       const Eigen::Index ndofs = acc.dof();
@@ -794,6 +864,7 @@ ReturnCode detail::AlgorithmCore::computeUnchecked() {
   m_gridRefinement = 0;
   resetDiagnostics();
   m_samples->beginSolve(m_constraints.size());
+  if (!m_initialized) m_toolCurves.reset();
   initialize();
   const ReturnCode rc = m_stationary ? computeStationary() : computeImpl();
   const bool hadDiagnosticMessage = !m_messages.str().empty();

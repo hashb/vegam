@@ -27,6 +27,8 @@ using RowsX3 = Eigen::Matrix<value_type, Eigen::Dynamic, 3, Eigen::RowMajor>;
 
 namespace detail {
 class OutputSamples;
+class ToolCurve;
+class ToolCurves;
 
 /// Fixed tuning of the limit enforcement. Not part of LimitEnforcementOptions: the
 /// defaults are the only supported values, and tests override them through the core.
@@ -188,6 +190,15 @@ class AlgorithmCore {
   void resetDiagnostics();
   void preparePathAndGrid();
   void evaluateSecondOrderConstraints();
+  // Whether to evaluate the tool norm constraints from an interpolant (see ToolCurves). Its error
+  // is too large for tighter tolerances, and only the limit check makes up for its setup here.
+  virtual bool interpolatesToolMotion() const {
+    return limitsEnforced() && m_enforcement.tolerance >= 5e-4;
+  }
+  void prepareToolCurves();
+  struct ConstraintParams;
+  // Parameters of tool norm constraint `c` at the gridpoints, from its curve.
+  ConstraintParams toolCurveParams(std::size_t c, const ToolCurve& curve) const;
   void estimateVelocityScale();
 
   void initialize();
@@ -356,6 +367,7 @@ class AlgorithmCore {
 
   OutputType m_outputType = OutputType::Default;
   std::unique_ptr<detail::OutputSamples> m_samples;
+  std::unique_ptr<detail::ToolCurves> m_toolCurves;  // null: every constraint calls its functions
 
   std::unique_ptr<solver::LP2D> m_lp2d;
   std::unique_ptr<solver::LP2D> m_lp2dMin;

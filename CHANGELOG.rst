@@ -14,6 +14,13 @@ Forthcoming
   ``plan()`` / ``fastPlanOptions()``) by ~2.5--3x on UR5e via sparser grids,
   looser continuation tolerances, 0.99 initial accel/jerk scaling (velocity
   stays 1.0), width-4 ``BandedLP``, SoA jerk screening, and strict fallback.
+* Speed up ``plan()`` with tool norm limits by ~3.5x on UR5e with joint limits
+  and tool speed, acceleration and jerk limits: the tool motion is interpolated
+  between a few calls of the tool functions per grid interval, and the first
+  steps of ``TOPPRA3`` in fast mode use a coarser model. Strict options and
+  motions without tool norm limits are unchanged.
+* Add ``TOPPRA3Options::stop_at_first_valid`` (off by default) to return the
+  first motion that meets all limits instead of shortening it further.
 
 0.0.5 (2026-12-23)
 ------------------
