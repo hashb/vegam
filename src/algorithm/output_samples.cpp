@@ -43,10 +43,10 @@ constexpr value_type kAdaptiveLargeSwing = 0.35;
 constexpr value_type kPositionLimitResolution = 0.0025;
 
 int intervalSubdivisions(int M, value_type dt, value_type mean_dt, value_type ds,
-                         value_type pathSpan, bool anyPositionDependent) {
+                         value_type pathSpan, bool limitsVary) {
   int Mk =
       std::max<int>(M, static_cast<int>(std::min<value_type>(64.0 * M, std::ceil(dt / mean_dt))));
-  if (anyPositionDependent && pathSpan > 0 && ds > 0) {
+  if (limitsVary && pathSpan > 0 && ds > 0) {
     // On ConstAccel and QuinticSpline, max ds/dt <= 2 * mean ds/dt on an interval,
     // so Mk >= ceil(ds / delta) keeps every consecutive sample gap < 2 * delta.
     const int minForDelta = static_cast<int>(std::ceil(ds / (kPositionLimitResolution * pathSpan)));
@@ -196,7 +196,7 @@ void OutputSamples::buildBaseSamples(const Parameterizer& traj, const Vector& gr
     if (useSkipMask && m_intervalSkipped[uk]) continue;
     const value_type dt = times[k + 1] - times[k];
     const int Mk = intervalSubdivisions(M, dt, mean_dt, gridpoints[k + 1] - gridpoints[k], pathSpan,
-                                        m_anyPositionDependent);
+                                        m_limitsVary);
     m_cachedMk[uk] = Mk;
     const bool hasKink = kinkPos < nKinks && m_kinkOwner[kinkPos] == k;
     const std::size_t first = frac.size();
@@ -258,7 +258,7 @@ class OutputSamples::PeakSearch {
              std::vector<value_type>& share, std::vector<char>& middle,
              std::vector<value_type>& timesOut, std::vector<value_type>& fractionsOut,
              std::vector<Eigen::Index>& intervalsOut, const std::vector<char>* skipCoarse,
-             bool positionDependent)
+             bool limitsVary)
       : times(timesOut),
         fractions(fractionsOut),
         intervals(intervalsOut),
@@ -270,7 +270,7 @@ class OutputSamples::PeakSearch {
         m_end(end),
         m_share(share),
         m_middle(middle),
-        m_positionDependent(positionDependent) {
+        m_limitsVary(limitsVary) {
     // Upper bound on a parabola's overshoot above max(a, b, c) as a fraction of
     // (max - min): 1/8 for uniform spacing (padded to 1/7 for safety), 1/3 when
     // adjacent step ratio h1/h0 is in [0.5, 2]. Position-dependent scale functions
@@ -286,8 +286,8 @@ class OutputSamples::PeakSearch {
                  ? frac[t] - frac[t - 1]
                  : 0.0;
     };
-    const value_type equalShare = positionDependent ? 0.5 : 1.0 / 7;
-    const value_type unevenShare = positionDependent ? 0.5 : 1.0 / 3;
+    const value_type equalShare = limitsVary ? 0.5 : 1.0 / 7;
+    const value_type unevenShare = limitsVary ? 0.5 : 1.0 / 3;
     for (std::size_t t = begin + 1; t + 1 < end; ++t) {
       if (skipCoarse && (*skipCoarse)[static_cast<std::size_t>(seg[t])]) continue;
       const value_type h0 = spacing(t), h1 = spacing(t + 1);
@@ -318,7 +318,7 @@ class OutputSamples::PeakSearch {
     const value_type hiX = last ? h1 : 0.5 * h1;
     const value_type peakFloor = 1 + 0.5 * tol;
     const value_type riseFloor = 0.1 * tol;
-    const value_type peakGain = m_positionDependent ? 1.5 : 0.5;
+    const value_type peakGain = m_limitsVary ? 1.5 : 0.5;
     const Eigen::Index interval = m_seg[t];
     const value_type t0 = m_times[interval];
     const value_type dt = m_times[interval + 1] - t0;
@@ -340,7 +340,7 @@ class OutputSamples::PeakSearch {
       times.push_back(t0 + dt * (fracT + x));
       fractions.push_back(fracT + x);
       intervals.push_back(interval);
-      if (m_positionDependent) {
+      if (m_limitsVary) {
         const value_type step = x <= 0 ? h1 : -h0;
         for (value_type alpha : {0.25, 0.5}) {
           const value_type opp = alpha * step;
@@ -365,7 +365,7 @@ class OutputSamples::PeakSearch {
   std::size_t m_end;
   std::vector<value_type>& m_share;
   std::vector<char>& m_middle;
-  bool m_positionDependent;
+  bool m_limitsVary;
 };
 
 void OutputSamples::checkAvailability(std::size_t constraint, bool physical) {
@@ -556,7 +556,8 @@ void OutputSamples::evaluateChunk(const Parameterizer& traj, const Vector& gridp
 void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
                            const GeometricPath& path, const LinearConstraintPtrs& constraints,
                            const LimitEnforcementOptions& options, const ToolCurves* toolCurves,
-                           const TorqueCurve* torqueCurve, bool incremental, bool allowAdaptive) {
+                           const TorqueCurve* torqueCurve, bool limitsVary, bool incremental,
+                           bool allowAdaptive) {
   unsigned mask = 0;
   for (const LinearConstraintPtr& c : constraints)
     mask |= c->requiredDerivatives() & LinearConstraint::kNeedAllDerivatives;
@@ -601,10 +602,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
                        ? static_cast<const PiecewisePolyPath*>(&path)
                        : nullptr;
   const bool cubicPolyPath = pp != nullptr && pp->degree() <= 3;
-  const bool anyPositionDependent =
-      std::any_of(constraints.begin(), constraints.end(),
-                  [](const LinearConstraintPtr& c) { return c->isPositionDependent(); });
-  m_anyPositionDependent = anyPositionDependent;
+  m_limitsVary = limitsVary;
   const bool allJointKinematics =
       std::all_of(constraints.begin(), constraints.end(), [](const LinearConstraintPtr& c) {
         return dynamic_cast<const constraint::JointVelocity*>(c.get()) != nullptr ||
@@ -625,7 +623,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   // segment (with parabolic peak search and per-interval delta = 0.25% path-position spacing
   // when limits vary with s).
   const int M = (!cubicPolyPath || options.tolerance < 5e-4 ||
-                 (kind == ParamKind::QuinticSpline && anyPositionDependent))
+                 (kind == ParamKind::QuinticSpline && limitsVary))
                     ? std::max(16, options.samples_per_segment)
                     : (kind == ParamKind::QuinticSpline
                            ? std::max(allJointLimits ? 8 : 10, options.samples_per_segment)
@@ -635,20 +633,18 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   // PiecewisePolyPath with constant joint velocity/acceleration limits, default density, and no
   // static/rest-excluding terms.
   const bool strictMode = options.samples_per_segment > 4 || options.tolerance < 5e-4;
-  const int coarseDivisions =
-      (allowAdaptive && !strictMode && !anyPositionDependent && cubicPolyPath &&
-       allJointKinematics && kind == ParamKind::ConstAccel && N >= 40)
-          ? 2
-          : 0;
+  const int coarseDivisions = (allowAdaptive && !strictMode && !limitsVary && cubicPolyPath &&
+                               allJointKinematics && kind == ParamKind::ConstAccel && N >= 40)
+                                  ? 2
+                                  : 0;
 
   const Vector& vs = traj.pathVelocities();
   const Vector* as = spline ? &spline->pathAccelerations() : nullptr;
   const bool canReuse = incremental && m_intervalCacheValid && kind != ParamKind::Other &&
                         kind == m_cachedKind && N == m_cachedN && nc == m_cachedNc &&
                         M == m_cachedSamplesPerSeg && coarseDivisions == m_cachedCoarseDivisions &&
-                        anyPositionDependent == m_cachedPositionDependent &&
-                        options.tolerance == m_cachedTol && vs.size() == N + 1 &&
-                        m_cachedVs.size() == N + 1 &&
+                        limitsVary == m_cachedLimitsVary && options.tolerance == m_cachedTol &&
+                        vs.size() == N + 1 && m_cachedVs.size() == N + 1 &&
                         (!as || (as->size() == N + 1 && m_cachedAs.size() == N + 1));
 
   m_intervalSkipped.assign(uN, 0);
@@ -662,9 +658,8 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
       if (!m_intervalClean[uk]) continue;
       if (vs[k] != m_cachedVs[k] || vs[k + 1] != m_cachedVs[k + 1]) continue;
       if (as && ((*as)[k] != m_cachedAs[k] || (*as)[k + 1] != m_cachedAs[k + 1])) continue;
-      const int Mk =
-          intervalSubdivisions(M, times[k + 1] - times[k], mean_dt,
-                               gridpoints[k + 1] - gridpoints[k], pathSpan, anyPositionDependent);
+      const int Mk = intervalSubdivisions(M, times[k + 1] - times[k], mean_dt,
+                                          gridpoints[k + 1] - gridpoints[k], pathSpan, limitsVary);
       if (Mk != m_cachedMk[uk]) continue;
       m_intervalSkipped[uk] = 1;
       anySkipped = true;
@@ -711,7 +706,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   if (n0 > 0) {
     PeakSearch peaks(m_seg, m_frac, traj.times(), options.tolerance, 0, n0, m_peakShare,
                      m_peakMiddle, m_peakTimes, m_peakFractions, m_peakIntervals,
-                     coarseDivisions > 0 ? &m_intervalCoarse : nullptr, m_anyPositionDependent);
+                     coarseDivisions > 0 ? &m_intervalCoarse : nullptr, m_limitsVary);
 
     // Stage 1: evaluate coarse and non-coarse intervals in interval-aligned chunks.
     for (std::size_t chunkStart = 0; chunkStart < n0;) {
@@ -735,7 +730,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
 
       PeakSearch refPeaks(m_seg, m_frac, traj.times(), options.tolerance, refStart, refEnd,
                           m_peakShare, m_peakMiddle, m_peakTimes, m_peakFractions, m_peakIntervals,
-                          nullptr, m_anyPositionDependent);
+                          nullptr, m_limitsVary);
       for (std::size_t chunkStart = refStart; chunkStart < refEnd;) {
         std::size_t chunkEnd = std::min(refEnd, chunkStart + chunkSize);
         while (chunkEnd < refEnd && m_seg[chunkEnd] == m_seg[chunkEnd - 1]) ++chunkEnd;
@@ -784,7 +779,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
     m_cachedNc = nc;
     m_cachedSamplesPerSeg = M;
     m_cachedCoarseDivisions = coarseDivisions;
-    m_cachedPositionDependent = anyPositionDependent;
+    m_cachedLimitsVary = limitsVary;
     m_cachedTol = options.tolerance;
     m_intervalCacheValid = true;
   } else {

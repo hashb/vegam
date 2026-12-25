@@ -116,6 +116,20 @@ At an interior gridpoint, evaluation returns the outgoing (right-hand)
 derivatives. To check both sides of an acceleration or jerk discontinuity,
 also evaluate at a time slightly before the gridpoint.
 
+### Speed: steps and ramps
+
+Limits that only change in steps, such as slow zones with sharp edges, plan
+about as fast as constant limits. The automatic grid has a gridpoint at each
+step, so every interval has one limit and needs no extra samples. The steps are
+found from the scale points (a repeated position is a step) and by sampling limit
+functions of the built-in constraints. Limit functions are therefore called about
+1000 times before the first solve, and about 50 more times for each step.
+
+Limits that ramp up or down are slower: the grid gets at least 100 intervals and
+the verification takes more samples. The same holds for custom constraints that
+are position-dependent, and for steps on a grid that you pass in without a
+gridpoint at each step.
+
 ## Configuration and custom constraints
 
 Limit enforcement is configured via {py:class}`~vegam.LimitEnforcementOptions`

@@ -6,6 +6,7 @@
 #include <memory>
 #include <vector>
 
+#include "algorithm/limit_steps.hpp"
 #include "algorithm/toppra_core.hpp"
 
 namespace vegam {
@@ -110,7 +111,8 @@ class Toppra3Core : public ToppraCore {
     return 1 - kLimitMargin;
   }
   Vector defaultGridpoints() const override {
-    return proposeGridpoints(*m_path, fastMode() ? kFastIntervalsPerSegment : 15);
+    return proposeGridpoints(*m_path, fastMode() ? kFastIntervalsPerSegment : 15,
+                             m_limitSteps->anyContinuous() ? kContinuousLimitIntervals : 40);
   }
   Vector refineGridpoints(const Vector& gridpoints) const override;
   Vector refineForwardGrid() const override;

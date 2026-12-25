@@ -20,12 +20,13 @@ class TorqueCurve;
 // intervals whose endpoint velocities (and accelerations for QuinticSpline) did
 // not change and were previously clean reuse their cached per-interval summary.
 // Tool norm constraints covered by a curve in `toolCurves`, and the joint torque constraint of
-// `torqueCurve`, are evaluated from the curves.
+// `torqueCurve`, are evaluated from the curves. `limitsVary` tells whether limits can change inside
+// the intervals, which takes more samples.
 class OutputSamples {
  public:
   void sample(const Parameterizer& traj, const Vector& gridpoints, const GeometricPath& path,
               const LinearConstraintPtrs& constraints, const LimitEnforcementOptions& options,
-              const ToolCurves* toolCurves = nullptr, const TorqueCurve* torqueCurve = nullptr,
+              const ToolCurves* toolCurves, const TorqueCurve* torqueCurve, bool limitsVary,
               bool incremental = false, bool allowAdaptive = true);
 
   void pathChanged() {
@@ -133,7 +134,7 @@ class OutputSamples {
   std::vector<char> m_intervalCoarse;
   std::vector<char> m_needsRefine;
   bool m_anyNeedsRefine = false;
-  bool m_anyPositionDependent = false;
+  bool m_limitsVary = false;
 
   // Per-interval incremental check cache.
   bool m_intervalCacheValid = false;
@@ -143,7 +144,7 @@ class OutputSamples {
   std::size_t m_cachedNc = 0;
   int m_cachedSamplesPerSeg = 0;
   int m_cachedCoarseDivisions = 0;
-  bool m_cachedPositionDependent = false;
+  bool m_cachedLimitsVary = false;
   value_type m_cachedTol = 0;
   Vector m_cachedVs, m_cachedAs;
   std::vector<int> m_cachedMk;

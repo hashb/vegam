@@ -7,7 +7,7 @@
 #include <vector>
 #include "solver/banded_lp.hpp"
 
-namespace vegam::algorithm::detail {
+namespace vegam::detail {
 
 // Screen rows on the same four columns against a small set of retained rows.
 // All coefficients are normalized to max |a_i| = 1. For a given dominant
@@ -207,6 +207,6 @@ class HardConstraintRows {
   std::array<std::vector<Row>, 2 * solver::BandedLP::kWidth> buckets_;
 };
 
-}  // namespace vegam::algorithm::detail
+}  // namespace vegam::detail
 
 #endif  // VEGAM_ALGORITHM_HARD_CONSTRAINT_ROWS_HPP

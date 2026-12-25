@@ -26,6 +26,7 @@ using RowsX3 = Eigen::Matrix<value_type, Eigen::Dynamic, 3, Eigen::RowMajor>;
 }  // namespace solver
 
 namespace detail {
+class LimitSteps;
 class OutputSamples;
 class ToolCurve;
 class ToolCurves;
@@ -210,6 +211,8 @@ class AlgorithmCore {
   virtual void configureAlgorithm(const PlanOptions&) {}
   virtual void evaluateThirdOrderConstraints(const PathDerivativeCache&) {}
   virtual Vector defaultGridpoints() const;
+  // Fewest intervals of the default grid if the limits change continuously along the path.
+  static constexpr int kContinuousLimitIntervals = 100;
   virtual value_type initialLimitScale(std::size_t /*cid*/) const { return 1; }
   virtual Vector refineGridpoints(const Vector& gridpoints) const { return gridpoints; }
   virtual bool constantAccelerationOutput() const {
@@ -371,6 +374,7 @@ class AlgorithmCore {
 
   OutputType m_outputType = OutputType::Default;
   std::unique_ptr<detail::OutputSamples> m_samples;
+  std::unique_ptr<detail::LimitSteps> m_limitSteps;  // of m_constraints along m_path
   // Null: every constraint calls its functions.
   std::unique_ptr<detail::ToolCurves> m_toolCurves;
   std::unique_ptr<detail::TorqueCurve> m_torqueCurve;

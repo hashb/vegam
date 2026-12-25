@@ -11,7 +11,7 @@ TEST(HardConstraintRows, DropsOnlyRowsImpliedThroughoutScaledBox) {
   lower << 4, -4, 6;
   upper << 8, 8, 12;
   scale << 2, 4, 3;
-  algorithm::detail::HardConstraintRows rows(lp, lower, upper, scale);
+  detail::HardConstraintRows rows(lp, lower, upper, scale);
   // In LP units, -1 <= y <= 2. The first row follows from x <= 3.
   // The last row has slack at the midpoint but cuts off (3, -1).
   rows.add(0, {1, 0.1, 0, 0}, 3.3);

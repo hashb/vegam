@@ -78,6 +78,7 @@ add_library(vegam
   src/algorithm/public_api.cpp
   src/algorithm/reachability.cpp
   src/algorithm/limit_check.cpp
+  src/algorithm/limit_steps.cpp
   src/algorithm/output_samples.cpp
   src/algorithm/tool_curve.cpp
   src/algorithm/torque_curve.cpp

@@ -108,8 +108,7 @@ void Toppra3Core::setTOPPRA3Options(const TOPPRA3Options& options) {
     throw std::invalid_argument("TOPPRA3: tolerance must be finite and nonnegative.");
   const bool oldFast = fastMode();
   const bool fast = options.tolerance >= 5e-4;
-  const value_type targetJerk =
-      m_customRegularization ? m_jerkRegularization : (fast ? value_type(0) : kJerkRegularization);
+  const value_type targetJerk = m_customRegularization ? m_jerkRegularization : kJerkRegularization;
   const value_type targetAccel =
       m_customRegularization ? m_accelerationRegularization : kAccelerationRegularization;
   const int targetEndpoint = m_customEndpointRefinement
@@ -165,11 +164,30 @@ void Toppra3Core::evaluateThirdOrderConstraints(
         if (onToolCurve(c)) continue;
         ThirdOrderConstraintParams p;
         p.cid = c;
-        if (onTorqueRate(c))
+        if (onTorqueRate(c)) {
           torqueRateParams(p);
-        else
-          lc.computeThirdOrderIntervalParams(*m_path, g, q, m_dq, m_ddq, m_dddqStart, m_dddqEnd,
-                                             p.Fa, p.Fb, p.Fc, p.Fe, p.Fd, p.G);
+        } else {
+          lc.computeThirdOrderIntervalParams(*m_path, m_limitSteps->tighterSides(c), q, m_dq, m_ddq,
+                                             m_dddqStart, m_dddqEnd, p.Fa, p.Fb, p.Fc, p.Fe, p.Fd,
+                                             p.G);
+          const std::vector<Eigen::Index> mixed = m_limitSteps->mixedGridSteps(c);
+          if (!mixed.empty()) {
+            if (const auto* box = dynamic_cast<const constraint::ComponentwiseConstraint*>(&lc)) {
+              const Eigen::Index m = box->count();
+              Vector lo(m), hi(m), gAfter(2 * m);
+              for (const Eigen::Index i : mixed) {
+                box->limitsInto(m_limitSteps->after(i), lo, hi);
+                gAfter << hi, -lo;
+                const std::size_t beforeEnd = static_cast<std::size_t>(2 * i - 1);
+                const std::size_t afterStart = static_cast<std::size_t>(2 * i);
+                if (beforeEnd < p.G.size() && p.G[beforeEnd].size() == gAfter.size())
+                  p.G[beforeEnd] = p.G[beforeEnd].cwiseMin(gAfter);
+                if (afterStart < p.G.size() && p.G[afterStart].size() == gAfter.size())
+                  p.G[afterStart] = p.G[afterStart].cwiseMin(gAfter);
+              }
+            }
+          }
+        }
         const std::string name = "Constraint " + std::to_string(c);
         if (p.Fa.size() != n2 || p.Fb.size() != n2 || p.Fc.size() != n2 || p.Fe.size() != n2 ||
             p.Fd.size() != n2 || p.G.size() != n2)
@@ -381,7 +399,7 @@ ReturnCode Toppra3Core::refine() {
     rc = refineChecked(false);
   }
   if (rc != ReturnCode::OK && fastMode() && !m_customRegularization) {
-    // Fast-mode tuning (dropped jerk smoothing / aggressive continuation)
+    // Fast-mode tuning (aggressive continuation / looser LP tolerances)
     // failed to find a jerk-feasible profile: retry with strict SLP settings.
     VEGAM_LOG_DEBUG("fast-mode refinement failed, retrying with strict SLP settings");
     m_messages = messages;
@@ -477,8 +495,8 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
             m_jhi(k, j) = std::min(m_jhi(k, j), tHi);
           }
         };
-        if (!jc.isPositionDependent()) {
-          jc.limitsInto(m_data.gridpoints[k], lo0, hi0);
+        if (m_limitSteps->constantInIntervals(c)) {
+          jc.limitsInto(m_data.gridpoints[k] + 0.5 * m_deltas[k], lo0, hi0);
           tightenBound(lo0, hi0);
         } else {
           const value_type s0 = m_data.gridpoints[k];

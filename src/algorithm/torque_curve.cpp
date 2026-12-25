@@ -4,6 +4,7 @@
 #include <cmath>
 #include <typeinfo>
 
+#include "algorithm/limit_steps.hpp"
 #include "tolerances.hpp"
 
 namespace vegam {
@@ -28,27 +29,47 @@ constexpr std::size_t kMinNodes = 64;
 constexpr value_type kMinPiece = 1e-6;  // between breakpoints, relative to the interval
 constexpr value_type kNoLimit = 1e30;   // stands for an infinite limit
 
-// Moves the limits to `lower` and `upper`, and the size that errors are compared with to `range`:
-// the tighter of the two limits of a joint (or infinity if unlimited). False unless they are on
-// both sides of zero.
+}  // namespace
+
+// The limits at a path position. False unless they are on both sides of zero.
 template <class Constraint>
-bool setLimits(const Constraint& constraint, value_type s, TorqueCurve::Joints& lower,
-               TorqueCurve::Joints& upper, TorqueCurve::Joints& range) {
+bool TorqueCurve::limitsAt(const Constraint& constraint, value_type s, Limits& out) {
   Vector lo(constraint.dof()), hi(constraint.dof());
   constraint.limitsInto(s, lo, hi);
   if (!(lo.maxCoeff() < 0) || !(hi.minCoeff() > 0)) return false;
+  out.lower.setConstant(-kNoLimit);
+  out.upper.setConstant(kNoLimit);
+  out.range.setConstant(infty);
+  out.span.setConstant(infty);
   for (Eigen::Index j = 0; j < lo.size(); ++j) {
-    lower[j] = std::max(lo[j], -kNoLimit);
-    upper[j] = std::min(hi[j], kNoLimit);
-    range[j] = std::min(hi[j], -lo[j]);
+    out.lower[j] = std::max(lo[j], -kNoLimit);
+    out.upper[j] = std::min(hi[j], kNoLimit);
+    out.range[j] = std::min(hi[j], -lo[j]);
+    const bool both = out.lower[j] > -kNoLimit && out.upper[j] < kNoLimit;
+    out.span[j] = both ? 0.5 * (out.upper[j] - out.lower[j]) : out.range[j];
   }
+  out.invLower = out.lower.inverse();
+  out.invUpper = out.upper.inverse();
   return true;
 }
 
-}  // namespace
+// Whether the curve can cover a constraint. Moves its limits to `limits` if they are constant.
+template <class Constraint>
+bool TorqueCurve::usable(const Constraint* constraint, std::size_t id,
+                         IntervalLimits& limits) const {
+  if (constraint->dof() != m_path->dof()) return false;
+  limits.each.resize(1);
+  if (!constraint->isPositionDependent())
+    return limitsAt(*constraint, m_path->pathInterval()[0], limits.each[0]);
+  if (!m_steps || !m_steps->onlySteps(id)) return false;
+  for (const value_type s : m_steps->zones(id))
+    if (!limitsAt(*constraint, s, limits.each[0])) return false;
+  return true;
+}
 
 std::unique_ptr<TorqueCurve> TorqueCurve::create(const LinearConstraintPtrs& constraints,
-                                                 const GeometricPath& path) {
+                                                 const GeometricPath& path,
+                                                 const LimitSteps* steps) {
   const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path);
   const Eigen::Index dof = path.dof();
   if (!pp || path.configSize() != dof || dof < 1 || dof > kMaxDof) return nullptr;
@@ -76,24 +97,15 @@ std::unique_ptr<TorqueCurve> TorqueCurve::create(const LinearConstraintPtrs& con
       if (jerk.dof() == dof) out->m_jerks.push_back(&jerk);
     }
   }
-  for (Joints* lower : {&out->m_lower, &out->m_rateLower}) lower->setConstant(-kNoLimit);
-  for (Joints* upper : {&out->m_upper, &out->m_rateUpper}) upper->setConstant(kNoLimit);
-  for (Joints* range : {&out->m_range, &out->m_rateRange}) range->setConstant(infty);
-  const value_type start = path.pathInterval()[0];
-  if (torques != 1 || out->m_torque->isPositionDependent() || out->m_torque->dof() != dof ||
-      !setLimits(*out->m_torque, start, out->m_lower, out->m_upper, out->m_range))
-    out->dropTorque();
-  if (rates != 1 || out->m_rate->isPositionDependent() || out->m_rate->dof() != dof ||
-      !setLimits(*out->m_rate, start, out->m_rateLower, out->m_rateUpper, out->m_rateRange) ||
+  out->m_path = pp;
+  out->m_steps = steps;
+  for (Joints* v : {&out->m_range, &out->m_span, &out->m_rateRange}) v->setConstant(infty);
+  if (torques != 1 || !out->usable(out->m_torque, out->m_id, out->m_limits)) out->dropTorque();
+  if (rates != 1 || !out->usable(out->m_rate, out->m_rateId, out->m_rateLimits) ||
       (!out->m_torque && !out->m_rate->inverseDynamics()))
     out->dropRate();
   if (!out->m_torque && !out->m_rate) return nullptr;
-  out->m_invLower = out->m_lower.inverse();
-  out->m_invUpper = out->m_upper.inverse();
-  out->m_invRateLower = out->m_rateLower.inverse();
-  out->m_invRateUpper = out->m_rateUpper.inverse();
 
-  out->m_path = pp;
   out->m_dof = dof;
   out->m_zero.setZero(dof);
   for (Vector* v : {&out->m_q, &out->m_dq, &out->m_ddq, &out->m_dddq, &out->m_side, &out->m_qd,
@@ -104,6 +116,7 @@ std::unique_ptr<TorqueCurve> TorqueCurve::create(const LinearConstraintPtrs& con
 
 void TorqueCurve::dropTorque() {
   m_range.setConstant(infty);
+  m_span.setConstant(infty);
   m_torque = nullptr;
   m_id = kNone;
 }
@@ -116,6 +129,22 @@ void TorqueCurve::dropRate() {
 
 void TorqueCurve::setGrid(const Vector& grid) {
   if (m_rejected || onGrid(grid)) return;
+  const bool torqueVaries = m_torque && m_torque->isPositionDependent(),
+             rateVaries = m_rate && m_rate->isPositionDependent();
+  if ((torqueVaries && !m_steps->constantInIntervals(m_id)) ||
+      (rateVaries && !m_steps->constantInIntervals(m_rateId))) {
+    m_ready = false;
+    return;
+  }
+  auto update = [&](const auto* constraint, IntervalLimits& limits) {
+    limits.each.resize(static_cast<std::size_t>(grid.size()) - 1);
+    for (std::size_t k = 0; k < limits.each.size(); ++k) {
+      const Eigen::Index i = static_cast<Eigen::Index>(k);
+      limitsAt(*constraint, 0.5 * (grid[i] + grid[i + 1]), limits.each[k]);
+    }
+  };
+  if (torqueVaries) update(m_torque, m_limits);
+  if (rateVaries) update(m_rate, m_rateLimits);
   m_ready = rebuild(grid);
   if (!m_ready && m_torque && m_rate) {
     // The rate can fail alone, e.g. if its function does not belong to these torques.
@@ -166,6 +195,11 @@ bool TorqueCurve::rebuild(const Vector& grid) {
     } else {
       // Pieces between the breakpoints inside the interval, where q'' has kinks.
       const Eigen::Index i = static_cast<Eigen::Index>(k);
+      if (m_torque) {
+        m_range = m_limits.at(i).range;
+        m_span = m_limits.at(i).span;
+      }
+      if (m_rate) m_rateRange = m_rateLimits.at(i).range;
       const value_type end = grid[i + 1], gap = kMinPiece * (end - grid[i]);
       value_type start = grid[i];
       Node node = m_nodes[k];
@@ -232,13 +266,8 @@ bool TorqueCurve::addPieces(value_type origin, value_type s0, value_type s1, con
   const Joints cSize = n0.c.abs().max(nm.c.abs()).max(n1.c.abs());
   auto largest = [&](const Joints& size) {
     value_type out = infty;
-    for (Eigen::Index j = 0; j < m_dof; ++j) {
-      if (!(size[j] > 0) || !std::isfinite(m_range[j])) continue;
-      const value_type span = m_lower[j] > -kNoLimit && m_upper[j] < kNoLimit
-                                  ? 0.5 * (m_upper[j] - m_lower[j])
-                                  : m_range[j];
-      out = std::min(out, span / size[j]);
-    }
+    for (Eigen::Index j = 0; j < m_dof; ++j)
+      if (size[j] > 0 && std::isfinite(m_span[j])) out = std::min(out, m_span[j] / size[j]);
     return out;
   };
   const value_type sdd = largest(aSize);
@@ -436,7 +465,7 @@ void TorqueCurve::ratios(Eigen::Index k, value_type u, value_type sd, value_type
                          value_type* out) const {
   const Coefficients* terms = locate(k, u);
   const Joints tau = torques(terms, u, sdd, sd * sd);
-  const Joints ratio = (tau * m_invUpper).max(tau * m_invLower);
+  const Joints ratio = (tau * m_limits.at(k).invUpper).max(tau * m_limits.at(k).invLower);
   for (Eigen::Index j = 0; j < m_dof; ++j) out[j] = ratio[j];
 }
 
@@ -477,7 +506,7 @@ void TorqueCurve::rateRatios(Eigen::Index k, value_type u, value_type sd, value_
   RateCoefficients f;
   rateCoefficients(terms, u, f, nullptr);
   const Joints rate = f.at(sd, sdd, sddd);
-  const Joints ratio = (rate * m_invRateUpper).max(rate * m_invRateLower);
+  const Joints ratio = (rate * m_rateLimits.at(k).invUpper).max(rate * m_rateLimits.at(k).invLower);
   for (Eigen::Index j = 0; j < m_dof; ++j) out[j] = ratio[j];
 }
 

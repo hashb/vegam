@@ -56,7 +56,7 @@ void Toppra3Core::addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleMode
   }
   for (const value_type sign : {1.0, -1.0}) {
     // sign * moving <= room, where only a positive headroom is scaled (see tightenedHeadroom).
-    const Joints limit = sign > 0 ? curve.upper() : Joints(-curve.lower());
+    const Joints limit = sign > 0 ? curve.upper(k) : Joints(-curve.lower(k));
     const Joints headroom = limit - sign * f.c, dHeadroom = -sign * df.c;
     const Joints room = (headroom > 0).select(tight * scale * headroom, headroom);
     const Joints dRoom =
@@ -99,7 +99,7 @@ value_type Toppra3Core::torqueViolation(Eigen::Index k, value_type pos, value_ty
   constexpr value_type least = std::numeric_limits<value_type>::min();
   value_type worst = -infty;
   for (const value_type sign : {1.0, -1.0}) {
-    const Joints limit = sign > 0 ? curve.upper() : Joints(-curve.lower());
+    const Joints limit = sign > 0 ? curve.upper(k) : Joints(-curve.lower(k));
     const Joints headroom = limit - sign * f.c;
     const Joints room = (headroom > 0).select(tight * scale * headroom, headroom);
     worst = std::max(worst, ((sign * moving - room) / (scale * limit).max(least)).maxCoeff());
@@ -128,7 +128,7 @@ void Toppra3Core::torqueRateParams(ThirdOrderConstraintParams& p) const {
     put(p.Fb[i], f.p);
     put(p.Fc[i], f.q);
     put(p.Fe[i], f.r);
-    p.G[i] << curve.rateUpper().head(dof).matrix(), -curve.rateLower().head(dof).matrix();
+    p.G[i] << curve.rateUpper(k).head(dof).matrix(), -curve.rateLower(k).head(dof).matrix();
   }
 }
 
@@ -163,7 +163,7 @@ void Toppra3Core::addTorqueRateRows(Subproblem& sp, Eigen::Index k, const Sample
     if (s.interior) d[w] += along * s.ds[w];
   }
   for (const value_type sign : {1.0, -1.0}) {
-    const Joints limit = sign > 0 ? curve.rateUpper() : Joints(-curve.rateLower());
+    const Joints limit = sign > 0 ? curve.rateUpper(k) : Joints(-curve.rateLower(k));
     const Joints excess = sign * H - (T * tight * scale) * limit;
     std::array<Joints, 4> e;
     Joints largest = excess;

@@ -23,12 +23,13 @@ using vegam::detail::NormFaces;
 using vegam::detail::ToolCurve;
 
 // The limit of `constraint` at path position s, and its slope over the grid interval [s0, s1].
+// `constant` tells that the limit does not change inside the interval. It can step at the ends.
 template <typename Constraint>
-void limitAndSlope(const Constraint& constraint, value_type s, value_type s0, value_type s1,
-                   value_type& limit, value_type& slope) {
-  limit = constraint.limitAt(s);
+void limitAndSlope(const Constraint& constraint, bool constant, value_type s, value_type s0,
+                   value_type s1, value_type& limit, value_type& slope) {
+  limit = constraint.limitAt(constant ? 0.5 * (s0 + s1) : s);
   slope = 0;
-  if (!constraint.isPositionDependent()) return;
+  if (constant) return;
   const value_type change = constraint.limitAt(s1) - constraint.limitAt(s0);
   if (std::isfinite(change)) slope = change / (s1 - s0);
 }
@@ -130,11 +131,13 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
       e1 = V3::UnitX();
     NormRow row;
 
-    // The end of an interval is the start of the next one, unless p'' jumps there.
-    if (theta < 1 || k == m_N - 1 || curve->jumpsAt(k + 1)) {
+    // The end of an interval is the start of the next one, unless p'' or a limit jumps there.
+    if (theta < 1 || k == m_N - 1 || curve->jumpsAt(k + 1) || m_limitSteps->stepsAt(k + 1)) {
       value_type slope;
-      limitAndSlope(*curve->acceleration(), s0 + u, s0, s1, row.R, slope);
-      const value_type scale = scaleOf(curve->constraintId(ToolCurve::kAcceleration));
+      const std::size_t cid = curve->constraintId(ToolCurve::kAcceleration);
+      limitAndSlope(*curve->acceleration(), m_limitSteps->constantInIntervals(cid), s0 + u, s0, s1,
+                    row.R, slope);
+      const value_type scale = scaleOf(cid);
       row.R *= scale;
       row.keep = sp.relaxOthers ? sp.params.interiorKeep : 0;
       row.W = p.d1 * sdd + p.d2 * sd2;
@@ -155,8 +158,10 @@ void Toppra3Core::addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel&
     if (curve->jerk()) {
       // Multiplied by the interval duration T, as the path jerk is linear in 1 / T.
       value_type R, slope;
-      limitAndSlope(*curve->jerk(), s0 + u, s0, s1, R, slope);
-      const value_type scale = scaleOf(curve->constraintId(ToolCurve::kJerk)) * sp.params.relax;
+      const std::size_t cid = curve->constraintId(ToolCurve::kJerk);
+      limitAndSlope(*curve->jerk(), m_limitSteps->constantInIntervals(cid), s0 + u, s0, s1, R,
+                    slope);
+      const value_type scale = scaleOf(cid) * sp.params.relax;
       R *= scale;
       row.R = R * T;
       row.keep = 0;
@@ -208,10 +213,10 @@ void Toppra3Core::toolViolation(Eigen::Index k, value_type theta, value_type pos
                        : theta >= 1 ? D
                                     : vegam::detail::insideInterval(pos, D),
                    lam = u / D;
-  const value_type s = m_data.gridpoints[k] + u;
-  auto over = [&](std::size_t cid, value_type norm, value_type limit) {
+  auto over = [&](std::size_t cid, value_type norm, const auto& constraint) {
     const value_type a = limitScale(cid, k), b = limitScale(cid, k + 1);
-    const value_type R = (a + lam * (b - a)) * limit;
+    const value_type at = m_limitSteps->constantInIntervals(cid) ? 0.5 * D : u;
+    const value_type R = (a + lam * (b - a)) * constraint.limitAt(m_data.gridpoints[k] + at);
     if (std::isinf(R)) return -infty;
     return R > 0 ? norm / R - (1 - kFeasibilityTolerance) : norm;
   };
@@ -219,12 +224,12 @@ void Toppra3Core::toolViolation(Eigen::Index k, value_type theta, value_type pos
     if (!curve->acceleration()) continue;
     value_type norms[3];
     curve->norms(k, u, sd, sdd, sddd, norms);
-    acceleration = std::max(
-        acceleration, over(curve->constraintId(ToolCurve::kAcceleration),
-                           norms[ToolCurve::kAcceleration], curve->acceleration()->limitAt(s)));
+    acceleration =
+        std::max(acceleration, over(curve->constraintId(ToolCurve::kAcceleration),
+                                    norms[ToolCurve::kAcceleration], *curve->acceleration()));
     if (curve->jerk())
       jerk = std::max(jerk, over(curve->constraintId(ToolCurve::kJerk), norms[ToolCurve::kJerk],
-                                 curve->jerk()->limitAt(s)));
+                                 *curve->jerk()));
   }
 }
 

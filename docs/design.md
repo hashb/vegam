@@ -68,9 +68,9 @@ constraint rows, `kCostWidth = 6` for L1 cost terms):
 - **Adaptive LP tolerances.** Strict mode (`tolerance < 5e-4`) runs
   continuation at `1e-5` and tightens to `1e-8` near convergence; fast mode
   (`tolerance >= 5e-4`, used by `plan()`) starts continuation at `1e-2`/`1e-3`,
-  drops jerk-jump regularization so `BandedLP` stays in width-4 mode, scales
-  initial enforced second- and third-order limits to `0.99` (leaving velocity
-  limits at `1.0`), and widens the local re-solve window to `6` gridpoints.
+  scales initial enforced second- and third-order limits to `0.99` (leaving
+  velocity limits at `1.0`), and widens the local re-solve window to `6`
+  gridpoints.
 - **Incremental interior caching.** `prepareInteriorCache()` caches pointwise
   `constantF || directJointAccel` constraints incrementally while keeping
   variable-frame constraints (such as `ToolAccelerationNorm`) consistent and
@@ -127,8 +127,8 @@ output verification take their samples from it.
   reach the torque limits or the joint speed limits, with a tolerance of `2e-4`
   of the torque limits. Intervals are split at path breakpoints, where $b$ can
   jump with $q''$, and in halves where the comparison fails.
-- **Scope.** One `JointTorque` with constant limits on both sides of zero, on
-  at most `8` joints. Like tool curves, it is used in fast mode and by the
+- **Scope.** One `JointTorque` with limits on both sides of zero that are
+  constant between gridpoints, on at most `8` joints. Like tool curves, it is used in fast mode and by the
   output verification of `TOPPRA`, for `enforcement.tolerance >= 5e-4` and
   `PiecewisePolyPath`.
 - **Fallback.** The inverse dynamics are called at every sample, as in strict
@@ -142,7 +142,7 @@ $\dot\tau = a\,\dddot s + (a' + 2b)\,\dot s\,\ddot s + b'\,\dot s^3 + c'\,\dot s
   $c$ are quartics with a rate limit, from nine calls of the inverse dynamics
   inside each interval. Each piece is compared with one call for the torques and
   two of the torque rate, with a tolerance of `5e-4` of the rate limits.
-- **Scope.** One `JointTorqueRate` with constant limits on both sides of zero.
+- **Scope.** One `JointTorqueRate` with such limits on both sides of zero.
   The inverse dynamics are those of the `JointTorque`, or of the
   `JointTorqueRate` itself if it is made from them. A rate limit with an
   analytic derivative therefore needs a `JointTorque` limit too.
@@ -185,6 +185,12 @@ constructs a unit-invariant grid from path geometry:
   keeping tight blends resolved without oversampling dense splines.
 - Adjacent intervals satisfy 2:1 grading, growing geometrically away from short
   blends.
+- Path-varying limits that change in steps get a gridpoint at each step
+  (`src/algorithm/limit_steps.cpp`): a gridpoint within `0.3` of an interval
+  moves there, otherwise one is added. A step within `0.02` of an interval from a
+  path breakpoint, another step or an end of the path is skipped. Each interval
+  then has one limit, and the gridpoint takes the tighter side. Limits that change
+  continuously raise the floor to `100` intervals instead.
 - Generic `GeometricPath` subclasses estimate segments from turns of $q'$.
 
 `TOPPRA` seeds toppra's interpolation-error bisection
