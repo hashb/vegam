@@ -194,8 +194,9 @@ void expectAccurate(const ToolCurves& curves, const PiecewisePolyPath& path, con
                    sdd = 3 * (unit(rng) - 0.5), sddd = 30 * (unit(rng) - 0.5);
       const Vector qd = dq * sd, qdd = dq * sdd + ddq * sd * sd,
                    qddd = dq * sddd + 3 * ddq * sd * sdd + dddq * sd * sd * sd;
-      double norms[3];
-      curve->norms(k, u, sd, sdd, sddd, norms);
+      ToolCurve::V3 tv, ta, tj;
+      curve->values(k, u, sd, sdd, sddd, tv, ta, tj);
+      const double norms[3] = {tv.norm(), ta.norm(), tj.norm()};
       const double v = curve->velocity()->toolVelocity(q, qd).norm();
       EXPECT_NEAR(norms[ToolCurve::kVelocity], v, 1e-3 * v);
       if (curve->acceleration()) {

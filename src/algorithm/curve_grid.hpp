@@ -1,5 +1,5 @@
-// Shared grid-matching, breakpoint splitting, jump detection, and piece lookup for
-// path-interpolated constraint curves (ToolCurve, TorqueCurve).
+// Shared piecewise-polynomial curve storage, grid matching, breakpoint splitting, and jump
+// detection for path-interpolated constraint curves (ToolCurve, TorqueCurve).
 #ifndef VEGAM_SRC_ALGORITHM_CURVE_GRID_HPP
 #define VEGAM_SRC_ALGORITHM_CURVE_GRID_HPP
 
@@ -14,11 +14,9 @@
 namespace vegam {
 namespace detail {
 
-constexpr value_type kCurveMinPiece =
-    1e-6;                                   // minimum gap between breakpoints, relative to interval
-constexpr value_type kCurveJumpTol = 1e-8;  // relative threshold for one-sided derivative jumps
+constexpr value_type kCurveMinPiece = 1e-6;
+constexpr value_type kCurveJumpTol = 1e-8;
 
-// Maps each index of `newGrid` to its matching index in `oldGrid`, or -1 if absent.
 inline std::vector<Eigen::Index> matchGridNodes(const Vector& oldGrid, const Vector& newGrid) {
   const Eigen::Index nOld = oldGrid.size(), nNew = newGrid.size();
   std::vector<Eigen::Index> matched(static_cast<std::size_t>(nNew), -1);
@@ -29,23 +27,67 @@ inline std::vector<Eigen::Index> matchGridNodes(const Vector& oldGrid, const Vec
   return matched;
 }
 
-// Finds the piece covering s = grid[k] + u (never stepping past grid[k + 1]) and updates `u` to
-// the distance from the start of that piece.
-template <class StartAt>
-inline std::size_t locateCurvePiece(const Vector& grid, const std::vector<std::size_t>& firstPiece,
-                                    std::size_t pieceCount, const StartAt& startAt, Eigen::Index k,
-                                    value_type& u) {
-  const value_type s = grid[k] + u;
-  const value_type end = grid[k + 1];
-  std::size_t p = firstPiece[static_cast<std::size_t>(k)];
-  while (p + 1 < pieceCount && startAt(p + 1) <= s && startAt(p + 1) < end) ++p;
-  u = s - startAt(p);
-  return p;
-}
+template <class Piece>
+struct PiecewiseCurve {
+  static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
+  Vector grid;
+  std::vector<Piece> pieces;
+  std::vector<std::size_t> firstPiece;
+  bool singlePiece = false;
 
-// Largest kEnd > k such that [grid[k], grid[kEnd]] contains no path breakpoints, no stops
-// flagged by `stopAt`, and spans at most `segFraction` of its enclosing path segment. Only merges
-// intervals on grids above 50 intervals when `allowMerge` is true.
+  bool onGrid(const Vector& g) const { return g.size() == grid.size() && g == grid; }
+
+  const Piece& locate(Eigen::Index k, value_type& u) const {
+    if (singlePiece) {
+      const std::size_t p = firstPiece[static_cast<std::size_t>(k)];
+      u += grid[k] - pieces[p].start;
+      return pieces[p];
+    }
+    const value_type s = grid[k] + u, end = grid[k + 1];
+    std::size_t p = firstPiece[static_cast<std::size_t>(k)];
+    while (p + 1 < pieces.size() && pieces[p + 1].start <= s && pieces[p + 1].start < end) ++p;
+    u = s - pieces[p].start;
+    return pieces[p];
+  }
+
+  template <class ShiftPiece>
+  std::size_t reuseOldInterval(const std::vector<Piece>& oldPieces,
+                               const std::vector<std::size_t>& oldFirst, const Vector& oldGrid,
+                               std::size_t o, std::size_t k, value_type sk,
+                               std::size_t lastOldPiece, ShiftPiece&& shiftPiece) {
+    std::size_t pBegin = oldFirst[o], pEnd = pBegin + 1;
+    const value_type oEnd = oldGrid[static_cast<Eigen::Index>(o) + 1];
+    while (pEnd < oldPieces.size() && oldPieces[pEnd].start < oEnd) ++pEnd;
+    if (pBegin == lastOldPiece) {
+      firstPiece[k] = pieces.size() - 1;
+      ++pBegin;
+    } else {
+      firstPiece[k] = pieces.size();
+      if (oldPieces[pBegin].start < sk) {
+        pieces.push_back(shiftPiece(oldPieces[pBegin], sk));
+        ++pBegin;
+      }
+    }
+    if (pBegin < pEnd)
+      pieces.insert(pieces.end(), oldPieces.begin() + static_cast<std::ptrdiff_t>(pBegin),
+                    oldPieces.begin() + static_cast<std::ptrdiff_t>(pEnd));
+    return pEnd - 1;
+  }
+
+  void finalize(const Vector& newGrid) {
+    grid = newGrid;
+    const std::size_t N = static_cast<std::size_t>(grid.size()) - 1;
+    singlePiece = true;
+    for (std::size_t k = 0; k < N; ++k) {
+      const std::size_t next = firstPiece[k] + 1;
+      if (next < pieces.size() && pieces[next].start < grid[static_cast<Eigen::Index>(k) + 1]) {
+        singlePiece = false;
+        break;
+      }
+    }
+  }
+};
+
 template <class StopAt>
 inline std::size_t smoothChunkEnd(const Vector& grid, const std::vector<value_type>& breaks,
                                   std::size_t& breakIdx, std::size_t k, bool allowMerge,
@@ -62,16 +104,15 @@ inline std::size_t smoothChunkEnd(const Vector& grid, const std::vector<value_ty
   std::size_t kEnd = k + 1;
   while (kEnd < N) {
     const Eigen::Index iNext = static_cast<Eigen::Index>(kEnd) + 1;
-    if (grid[iNext] - grid[ik] > maxSpan) break;
-    if (breakIdx < breaks.size() && breaks[breakIdx] < grid[iNext]) break;
-    if (stopAt(static_cast<Eigen::Index>(kEnd))) break;
+    if (grid[iNext] - grid[ik] > maxSpan ||
+        (breakIdx < breaks.size() && breaks[breakIdx] < grid[iNext]) ||
+        stopAt(static_cast<Eigen::Index>(kEnd)))
+      break;
     ++kEnd;
   }
   return kEnd;
 }
 
-// Whether the `order`-th path derivative jumps across `s` (writes the left-sided derivative into
-// `leftOut`).
 inline bool pathDerivativeJumps(const PiecewisePolyPath& path, int order, value_type s,
                                 value_type hBefore, value_type hAfter, const Vector& rightVal,
                                 value_type change, Vector& leftOut) {
@@ -81,14 +122,11 @@ inline bool pathDerivativeJumps(const PiecewisePolyPath& path, int order, value_
          kCurveJumpTol * (rightVal.cwiseAbs().maxCoeff() + change);
 }
 
-// Splits grid interval [s0, s1] at any interior path breakpoints separated by more than
-// kCurveMinPiece * (s1 - s0), calling `evalNode(s, hBefore, hAfter, out)` at each interior
-// breakpoint and `addSpan(start, end, n0, n1)` on each smooth sub-span.
 template <class Node, class EvalNode, class AddSpan>
 inline bool forEachBreakpointSpan(const PiecewisePolyPath& path, value_type s0, value_type s1,
                                   std::size_t& breakIdx, const Node& startNode, const Node& endNode,
                                   EvalNode&& evalNode, AddSpan&& addSpan) {
-  const std::vector<value_type>& breaks = path.breakpoints();
+  const auto& breaks = path.breakpoints();
   const value_type gap = kCurveMinPiece * (s1 - s0);
   value_type start = s0;
   Node node = startNode;

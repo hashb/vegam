@@ -92,6 +92,8 @@ class OutputSamples {
   class PeakSearch;
   void evaluateChunk(const Parameterizer& traj, const Vector& gridpoints,
                      const LinearConstraintPtrs& constraints, std::size_t first, std::size_t count,
+                     unsigned mask, value_type c1, bool useCurves,
+                     std::vector<std::vector<value_type>>& dst, bool skipNonPhysical,
                      PeakSearch* peaks);
   void reserveChunk(Eigen::Index count, Eigen::Index configSize, Eigen::Index dof, unsigned mask);
   void evalChunkDerivatives(const Parameterizer& traj, const Vector& gridpoints, std::size_t first,
@@ -120,10 +122,10 @@ class OutputSamples {
   std::vector<value_type> m_timesScratch;
   std::vector<Eigen::Index> m_kinkOwner, m_kinkFirstPiece;
   std::vector<value_type> m_kinkTarget, m_kinkFractions;
-  std::vector<value_type> m_peakShare, m_peakTimes, m_peakFractions;
+  std::vector<value_type> m_peakShare, m_peakThresh, m_peakTimes, m_peakFractions;
   std::vector<char> m_peakMiddle;
   std::vector<Eigen::Index> m_peakIntervals;
-  Matrix m_batch;  // limit ratios of one constraint for one chunk
+  Matrix m_batch, m_toolBatch;  // limit ratios of one constraint for one chunk
 
   // Tool curves of the current sample() call (null: none usable), the derivatives that the
   // constraints without a curve need, and per-curve cached tool (v, a, j) values for one chunk.

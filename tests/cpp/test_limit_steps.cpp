@@ -403,7 +403,7 @@ TEST(LimitSteps, TorqueCurveHasTheLimitsOfEachInterval) {
     EXPECT_TRUE(curve->rateUpper(k).head(2).matrix().isApprox(factor * kTorqueRate));
     double ratios[2];
     const double u = 0.3 * (grid[k + 1] - grid[k]), s = grid[k] + u;
-    curve->ratios(k, u, 0.8, 1.5, ratios);
+    curve->evalRatios(k, u, 0.8, 1.5, 0, ratios, nullptr);
     const Vector dq = path->evalSingle(s, 1), ddq = path->evalSingle(s, 2);
     const Vector tau = torque(path->evalSingle(s, 0), 0.8 * dq, 1.5 * dq + 0.64 * ddq);
     for (int j = 0; j < 2; ++j)

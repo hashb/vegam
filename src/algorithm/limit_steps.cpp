@@ -23,11 +23,8 @@ namespace vegam {
 namespace detail {
 
 namespace {
-
 constexpr Eigen::Index kSamples = 1001;
-constexpr value_type kMoveWithin = 0.3;
-constexpr value_type kSkipWithin = 0.02;
-constexpr value_type kSamePosition = 0.1 * kOneSidedOffset;
+constexpr value_type kMoveWithin = 0.3, kSkipWithin = 0.02, kSamePosition = 0.1 * kOneSidedOffset;
 
 template <class Constraint>
 const Constraint* exactly(const LinearConstraint& c) {
@@ -45,7 +42,6 @@ bool sameLimits(const A& a, const B& b) {
   return true;
 }
 
-// Compares box limits [lower; upper] on the two sides of a step.
 template <class A, class B>
 void compareBoxStep(const A& before, const B& after, bool& tighterBefore, bool& bothSides) {
   const Eigen::Index n = before.size() / 2;
@@ -72,7 +68,6 @@ const constraint::ComponentwiseConstraint* asComponentwise(const LinearConstrain
                            constraint::JointTorqueRate, constraint::ToolVelocity,
                            constraint::ToolAcceleration, constraint::ToolJerk>(c);
 }
-
 }  // namespace
 
 LimitSteps::LimitSteps(const LinearConstraintPtrs& constraints, const GeometricPath& path) {
@@ -102,6 +97,10 @@ LimitSteps::LimitSteps(const LinearConstraintPtrs& constraints, const GeometricP
 
 LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
   Limits out;
+  auto finish = [](Limits& l) {
+    if (l.kind == Kind::kConstant && !l.steps.empty()) l.kind = Kind::kSteps;
+    return l;
+  };
   if (const auto* box = asComponentwise(constraint)) {
     const Eigen::Index n = box->count();
     if (box->hasScalePoints()) {
@@ -121,8 +120,7 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
         if (i < at.size() && factor[i] != factor[last] && at[i] > m_start && at[last] < m_end)
           out.kind = Kind::kContinuous;
       }
-      if (out.kind == Kind::kConstant && !out.steps.empty()) out.kind = Kind::kSteps;
-      return out;
+      return finish(out);
     }
     const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
     bool searchScales = false;
@@ -147,27 +145,26 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
       };
       Matrix samples(2 * n, kSamples);
       for (Eigen::Index i = 0; i < kSamples; ++i) samples.col(i) = limitsAt(s[i]);
-      out = search(s, samples, limitsAt, /*boxLimits=*/true);
+      out = search(s, samples, limitsAt, true);
     }
-  } else {
-    out.kind = Kind::kContinuous;
-    auto searchNorm = [&](const auto* norm) {
-      if (!norm) return;
-      const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
-      Eigen::Matrix<value_type, 1, 1> limit;
-      Matrix samples(1, kSamples);
-      for (Eigen::Index i = 0; i < kSamples; ++i) samples(0, i) = norm->limitAt(s[i]);
-      out = search(s, samples, [&](value_type at) -> const Eigen::Matrix<value_type, 1, 1>& {
-        limit(0, 0) = norm->limitAt(at);
-        return limit;
-      });
-    };
-    searchNorm(exactly<constraint::ToolVelocityNorm>(constraint));
-    searchNorm(exactly<constraint::ToolAccelerationNorm>(constraint));
-    searchNorm(exactly<constraint::ToolJerkNorm>(constraint));
+    return finish(out);
   }
-  if (out.kind == Kind::kConstant && !out.steps.empty()) out.kind = Kind::kSteps;
-  return out;
+  out.kind = Kind::kContinuous;
+  auto searchNorm = [&](const auto* norm) {
+    if (!norm) return;
+    const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
+    Eigen::Matrix<value_type, 1, 1> limit;
+    Matrix samples(1, kSamples);
+    for (Eigen::Index i = 0; i < kSamples; ++i) samples(0, i) = norm->limitAt(s[i]);
+    out = search(s, samples, [&](value_type at) -> const Eigen::Matrix<value_type, 1, 1>& {
+      limit(0, 0) = norm->limitAt(at);
+      return limit;
+    });
+  };
+  searchNorm(exactly<constraint::ToolVelocityNorm>(constraint));
+  searchNorm(exactly<constraint::ToolAccelerationNorm>(constraint));
+  searchNorm(exactly<constraint::ToolJerkNorm>(constraint));
+  return finish(out);
 }
 
 template <class LimitAt>
@@ -255,28 +252,36 @@ value_type LimitSteps::after(Eigen::Index i) const {
   return m_grid[i] + kOneSidedOffset * (m_grid[i + 1] - m_grid[i]);
 }
 
-std::vector<LimitSteps::GridStep> LimitSteps::gridSteps(std::size_t constraint) const {
-  std::vector<GridStep> out;
+template <class F>
+void LimitSteps::forEachGridStep(std::size_t constraint, F&& f) const {
   Eigen::Index i = 1;
   for (const Step& step : m_limits[constraint].steps) {
     while (i + 2 < m_grid.size() && 0.5 * (m_grid[i] + m_grid[i + 1]) < step.position) ++i;
-    if (i + 1 < m_grid.size() && stepsAt(i) && isAt(i, step.position))
-      out.push_back({i, step.tighterBefore, step.bothSides});
+    if (i + 1 < m_grid.size() && stepsAt(i) && isAt(i, step.position)) f(i, step);
   }
+}
+
+std::vector<LimitSteps::GridStep> LimitSteps::gridSteps(std::size_t constraint) const {
+  std::vector<GridStep> out;
+  forEachGridStep(constraint, [&](Eigen::Index i, const Step& s) {
+    out.push_back({i, s.tighterBefore, s.bothSides});
+  });
   return out;
 }
 
 std::vector<Eigen::Index> LimitSteps::mixedGridSteps(std::size_t constraint) const {
   std::vector<Eigen::Index> out;
-  for (const GridStep& step : gridSteps(constraint))
-    if (step.bothSides) out.push_back(step.gridpoint);
+  forEachGridStep(constraint, [&](Eigen::Index i, const Step& s) {
+    if (s.bothSides) out.push_back(i);
+  });
   return out;
 }
 
 Vector LimitSteps::tighterSides(std::size_t constraint) const {
   Vector out = m_grid;
-  for (const GridStep& step : gridSteps(constraint))
-    out[step.gridpoint] = step.tighterBefore ? before(step.gridpoint) : after(step.gridpoint);
+  forEachGridStep(constraint, [&](Eigen::Index i, const Step& s) {
+    out[i] = s.tighterBefore ? before(i) : after(i);
+  });
   return out;
 }
 

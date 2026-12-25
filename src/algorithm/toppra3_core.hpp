@@ -20,6 +20,7 @@ class BandedLP;
 namespace algorithm {
 
 std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path);
+struct BoxBounds8;
 
 class Toppra3Core : public ToppraCore {
  public:
@@ -187,12 +188,6 @@ class Toppra3Core : public ToppraCore {
   void setSubproblemBounds(Subproblem& sp);
   void addSubproblemRow(Subproblem& sp, Eigen::Index g0, const std::array<value_type, 4>& c,
                         value_type rhs, value_type rowScale);
-  inline void emitPreScreenedRow(Subproblem& sp, Eigen::Index k,
-                                 const std::array<value_type, 4>& row, value_type rhs,
-                                 value_type midSlack, value_type rowScale);
-  inline void emitScreenedRow(Subproblem& sp, Eigen::Index k, const IntervalModel& m,
-                              const std::array<value_type, 4>& row, value_type excess,
-                              value_type slack, value_type rowScale);
   void addKnotRows(Subproblem& sp, Eigen::Index k);
   IntervalModel linearizeInterval(const Subproblem& sp, Eigen::Index k);
   void setPathJerkModels(Eigen::Index k, const IntervalModel& m);
@@ -200,34 +195,20 @@ class Toppra3Core : public ToppraCore {
   SampleModel sampleModel(Eigen::Index k, Eigen::Index p, const IntervalModel& m) const;
   void addInteriorRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                        const IntervalModel& m);
-  void addJointJerkRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
+  void addDirectBoxRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                         const IntervalModel& m);
   void addThirdOrderRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                          const IntervalModel& m);
-  // Tool norm limits, from the tool curves (src/algorithm/toppra3_tool_rows.cpp).
   const std::vector<const vegam::detail::ToolCurve*>& toolCurves() const;
   bool onToolCurve(std::size_t cid) const;
-  // Joint torque limits, from the torque curve (src/algorithm/toppra3_torque_rows.cpp).
-  const vegam::detail::TorqueCurve* torqueCurve() const;  // null if there is none
+  const vegam::detail::TorqueCurve* torqueCurve() const;
   bool onTorqueCurve(std::size_t cid) const;
-  void addTorqueRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
-  // Largest violation of the torque limits at a sample, relative to the limits.
-  value_type torqueViolation(Eigen::Index k, value_type pos, value_type sd, value_type sdd) const;
-  // The same for the torque rate limits. The samples include the ends of the interval (theta 0 and
-  // 1), where the coefficients can jump.
   bool onTorqueRate(std::size_t cid) const;
-  void addTorqueRateRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
-                         const IntervalModel& m);
-  value_type torqueRateViolation(Eigen::Index k, value_type theta, value_type pos, value_type sd,
-                                 value_type sdd, value_type sddd) const;
-  // The rows of JointTorqueRate at both ends of each interval.
-  void torqueRateParams(ThirdOrderConstraintParams& p) const;
   void addToolRows(Subproblem& sp, Eigen::Index k, const SampleModel& s, const IntervalModel& m);
-  // Largest relative violations at one sample (-infty if there is no such limit).
   void toolViolation(Eigen::Index k, value_type theta, value_type pos, value_type sd,
                      value_type sdd, value_type sddd, bool needAcceleration,
                      value_type& acceleration, value_type& jerk) const;
-  bool hasNonCurveThirdOrder() const;
+  bool hasNonCurveThirdOrder() const { return !m_thirdOrderParams.empty(); }
   bool intervalFree(Eigen::Index k) const {
     return m_colOf[2 * k] >= 0 || m_colOf[2 * k + 1] >= 0 || m_colOf[2 * k + 2] >= 0 ||
            m_colOf[2 * k + 3] >= 0;
@@ -265,6 +246,7 @@ class Toppra3Core : public ToppraCore {
   std::vector<Eigen::Index> m_interiorBegin;
   std::vector<Eigen::Index> m_interiorOfPoint;
   std::vector<Eigen::Index> m_interiorInterval;
+  struct DirectAccelEval;
   struct InteriorConstraintEval;
   struct InteriorCache;
   std::unique_ptr<InteriorCache> m_interiorCache;

@@ -46,21 +46,25 @@ struct Toppra3Core::SubproblemParams {
   value_type lpTolerance = 1e-9;
 };
 
+// Constant or interval-constant JointAcceleration evaluated analytically via emitBox2nd.
+struct Toppra3Core::DirectAccelEval {
+  std::size_t paramIdx = 0;
+  bool constant = true;
+  Matrix intervalG;
+};
+
 struct Toppra3Core::InteriorConstraintEval {
   std::size_t paramIdx = 0;
-  bool directJointAccel = false;
   bool constantF = true;
-  bool constantInIntervals = false;
-  Matrix intervalG;
   Vectors Fa, Fb, Fc, G;
 };
 
 struct Toppra3Core::InteriorCache {
   bool valid = false;
   bool constraintsValid = false;
-  bool hasNonDirect = false;
   Vector s;
   Vectors dq, ddq, dddq;
+  std::vector<DirectAccelEval> directAccels;
   std::vector<InteriorConstraintEval> evals;
   Vector sScratch;
   std::vector<Eigen::Index> changedIdx;

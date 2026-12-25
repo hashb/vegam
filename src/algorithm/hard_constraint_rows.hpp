@@ -9,18 +9,13 @@
 
 namespace vegam::detail {
 
-// Screen rows on the same four columns against a small set of retained rows.
-// All coefficients are normalized to max |a_i| = 1. For a given dominant
-// coefficient (index and sign), keep the tightest row at the box midpoint.
-// A retained row `h.z <= d` implies a candidate row `a.z <= b` throughout the
-// variable box whenever `d + max_box (a - h).z <= b`.
-// Only these proven redundancies are discarded.
+// Screens 4-column LP rows (normalized to max |a_i| = 1) per dominant signed axis, dropping only
+// candidates proven redundant throughout the scaled variable box: d + max_box (a - h).z <= b.
 class HardConstraintRows {
  public:
   using Coefficients = std::array<value_type, solver::BandedLP::kWidth>;
 
   HardConstraintRows() = default;
-
   HardConstraintRows(solver::BandedLP& lp, const Vector& lower, const Vector& upper,
                      const Vector& scale) {
     reset(lp, lower, upper, scale);
@@ -71,13 +66,11 @@ class HardConstraintRows {
     if (slack < best.slack) {
       bestIdx_[ukey] = bucket.size();
       bucket.push_back({a, rhs, slack});
-      return;
+    } else if (!implies(best, a, rhs, slack)) {
+      bucket.push_back({a, rhs, slack});
     }
-    if (implies(best, a, rhs, slack)) return;
-    bucket.push_back({a, rhs, slack});
   }
 
-  // Emit the last group too, before solving the LP.
   void flush() {
     if (start_ < 0) return;
     constexpr std::size_t kMaxRefs = 8;
@@ -96,28 +89,12 @@ class HardConstraintRows {
       const std::size_t b = bestIdx_[static_cast<std::size_t>(key)];
       const Row bestRow = bucket[b];
       lp_->addRow(start_, bestRow.a.data(), bestRow.rhs);
-      if (bucket.size() == 1) {
-        bucket.clear();
-        continue;
-      }
-      // Compact non-dominated candidates (excluding bestRow) in place.
-      std::size_t keepCount = 0;
-      for (std::size_t i = 0; i < bucket.size(); ++i) {
-        if (i == b || implies(bestRow, bucket[i].a, bucket[i].rhs, bucket[i].slack)) continue;
-        bucket[keepCount++] = bucket[i];
-      }
-      if (keepCount == 0) {
-        bucket.clear();
-        continue;
-      }
-      if (keepCount == 1) {
-        lp_->addRow(start_, bucket[0].a.data(), bucket[0].rhs);
-        bucket.clear();
-        continue;
-      }
-      if (keepCount <= 24) {
-        // Inline insertion sort avoids introsort setup for small per-key buckets.
-        for (std::size_t i = 1; i < keepCount; ++i) {
+      std::size_t keep = 0;
+      for (std::size_t i = 0; i < bucket.size(); ++i)
+        if (i != b && !implies(bestRow, bucket[i].a, bucket[i].rhs, bucket[i].slack))
+          bucket[keep++] = bucket[i];
+      if (keep <= 24) {
+        for (std::size_t i = 1; i < keep; ++i) {
           const Row v = bucket[i];
           std::size_t j = i;
           while (j > 0 && bucket[j - 1].slack > v.slack) {
@@ -127,19 +104,15 @@ class HardConstraintRows {
           bucket[j] = v;
         }
       } else {
-        std::sort(bucket.begin(), bucket.begin() + static_cast<std::ptrdiff_t>(keepCount),
+        std::sort(bucket.begin(), bucket.begin() + static_cast<std::ptrdiff_t>(keep),
                   [](const Row& r1, const Row& r2) { return r1.slack < r2.slack; });
       }
       std::size_t nRefs = 0;
-      for (std::size_t i = 0; i < keepCount; ++i) {
+      for (std::size_t i = 0; i < keep; ++i) {
         const Row& row = bucket[i];
         bool dominated = false;
-        for (std::size_t r = 0; r < nRefs; ++r) {
-          if (implies(refs[r], row.a, row.rhs, row.slack)) {
-            dominated = true;
-            break;
-          }
-        }
+        for (std::size_t r = 0; r < nRefs && !dominated; ++r)
+          dominated = implies(refs[r], row.a, row.rhs, row.slack);
         if (dominated) continue;
         lp_->addRow(start_, row.a.data(), row.rhs);
         if (nRefs < kMaxRefs) refs[nRefs++] = row;
@@ -156,8 +129,7 @@ class HardConstraintRows {
     const Eigen::Index n = lower_.size();
     for (int i = 0; i < solver::BandedLP::kWidth; ++i) {
       const Eigen::Index col = start + i;
-      const value_type lo = col < n ? lower_[col] : 0;
-      const value_type hi = col < n ? upper_[col] : 0;
+      const value_type lo = col < n ? lower_[col] : 0, hi = col < n ? upper_[col] : 0;
       mid_[i] = (lo + hi) * 0.5;
       half_[i] = (hi - lo) * 0.5;
     }

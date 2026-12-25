@@ -1,11 +1,6 @@
-// Interpolated joint torques along the path for the JointTorque and JointTorqueRate constraints.
-//
-// The torques of any motion s(t) along the path are
-//   tau = a(s) sdd + b(s) sd^2 + c(s)
-// with a = M(q) q', b = M(q) q'' + C(q, q') q' and c = g(q), and their time derivative is
+// Interpolated joint torques along the path for JointTorque and JointTorqueRate:
+//   tau       = a(s) sdd + b(s) sd^2 + c(s)
 //   d(tau)/dt = a sddd + (a' + 2 b) sd sdd + b' sd^3 + c' sd.
-// TorqueCurve fits quadratic (torque-only) or quartic (with torque rate) pieces to a, b, c along
-// the path, verifies each piece against inverse-dynamics calls, and splits where needed.
 #ifndef VEGAM_SRC_ALGORITHM_TORQUE_CURVE_HPP
 #define VEGAM_SRC_ALGORITHM_TORQUE_CURVE_HPP
 
@@ -19,6 +14,8 @@
 #include <vegam/constraint/joint_velocity.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 
+#include "algorithm/curve_grid.hpp"
+
 namespace vegam {
 namespace detail {
 
@@ -29,7 +26,6 @@ class TorqueCurve {
   static constexpr int kMaxDof = 8;
   static constexpr std::size_t kTerms = 5;
   static constexpr std::size_t kNone = static_cast<std::size_t>(-1);
-  // One value per joint, padded with zeros to a fixed size that the compiler vectorizes.
   using Joints = Eigen::Array<value_type, kMaxDof, 1>;
   struct Coefficients {
     Joints a, b, c;
@@ -48,9 +44,7 @@ class TorqueCurve {
 
   void setGrid(const Vector& grid);
   bool ready() const { return m_ready; }
-  bool onGrid(const Vector& grid) const {
-    return m_ready && grid.size() == m_grid.size() && grid == m_grid;
-  }
+  bool onGrid(const Vector& grid) const { return m_ready && m_curve.onGrid(grid); }
 
   bool hasTorque() const { return m_torque; }
   bool hasRate() const { return m_rate; }
@@ -73,20 +67,10 @@ class TorqueCurve {
     return m_rateEnd[static_cast<std::size_t>(k)];
   }
   void eval(Eigen::Index k, value_type u, Coefficients& value, Coefficients* slope = nullptr) const;
-  void eval(Eigen::Index k, value_type u, Coefficients& value, Coefficients& slope) const {
-    eval(k, u, value, &slope);
-  }
-  void evalRatios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd,
-                  value_type* torqueOut, value_type* rateOut) const;
-  void ratios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type* out) const {
-    evalRatios(k, u, sd, sdd, 0, out, nullptr);
-  }
   void evalRate(Eigen::Index k, value_type u, RateCoefficients& value,
                 RateCoefficients* slope = nullptr) const;
-  void evalRate(Eigen::Index k, value_type u, RateCoefficients& value,
-                RateCoefficients& slope) const {
-    evalRate(k, u, value, &slope);
-  }
+  void evalRatios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd,
+                  value_type* torqueOut, value_type* rateOut) const;
   void rateRatios(Eigen::Index k, value_type u, value_type sd, value_type sdd, value_type sddd,
                   value_type* out) const {
     evalRatios(k, u, sd, sdd, sddd, nullptr, out);
@@ -97,7 +81,10 @@ class TorqueCurve {
   struct Node {
     Joints a, b[2], c;
   };
-
+  struct Piece {
+    value_type start;
+    Coefficients c[kTerms];
+  };
   struct Limits {
     Joints lower, upper, invLower, invUpper, range, span;
   };
@@ -123,12 +110,10 @@ class TorqueCurve {
                    const Joints& cSize);
   template <class Constraints>
   value_type largestWithin(const Constraints& constraints, value_type s, const Vector& direction);
-  Joints torques(const Coefficients* terms, value_type u, value_type sdd, value_type x) const;
   static void rateCoefficients(const Coefficients* terms, value_type u, RateCoefficients& value,
                                RateCoefficients* slope);
   bool evaluateNode(value_type s, value_type hBefore, value_type hAfter, Node& out);
   bool call(const Vector& q, const Vector& qd, const Vector& qdd, Joints& out);
-  const Coefficients* locate(Eigen::Index k, value_type& u) const;
 
   const constraint::JointTorque* m_torque = nullptr;
   const constraint::JointTorqueRate* m_rate = nullptr;
@@ -141,13 +126,10 @@ class TorqueCurve {
   const LimitSteps* m_steps = nullptr;
   IntervalLimits m_limits, m_rateLimits;
   Joints m_range, m_span, m_rateRange;
-  bool m_ready = false, m_rejected = false, m_noSplits = false;
-  Vector m_grid;
+  bool m_ready = false, m_rejected = false;
+  PiecewiseCurve<Piece> m_curve;
   std::vector<Node> m_nodes;
   std::vector<char> m_nodeExact;
-  std::vector<value_type> m_pieceStarts;
-  std::vector<Coefficients> m_terms;
-  std::vector<std::size_t> m_firstPiece;
   std::vector<RateCoefficients> m_rateStart, m_rateEnd;
   Vector m_q, m_dq, m_ddq, m_dddq, m_side, m_zero, m_qd, m_qdd, m_qddd;
   Vector m_tau, m_tauDot, m_limitLower, m_limitUpper;

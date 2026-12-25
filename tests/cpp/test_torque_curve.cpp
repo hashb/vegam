@@ -171,9 +171,9 @@ void expectAccurate(const TorqueCurve& curve, const Arm& arm, const PiecewisePol
                  sdd = 5 * top * (unit(rng) - 0.5);
     const Vector tau = arm.torque(q, sd * dq, sdd * dq + sd * sd * ddq);
     double ratios[2];
-    curve.ratios(k, u, sd, sdd, ratios);
+    curve.evalRatios(k, u, sd, sdd, 0, ratios, nullptr);
     TorqueCurve::Coefficients f, df, before, after, unused;
-    curve.eval(k, u, f, df);
+    curve.eval(k, u, f, &df);
     for (int j = 0; j < 2; ++j) {
       const double exact = std::max(tau[j] / upper[j], tau[j] / lower[j]);
       EXPECT_NEAR(ratios[j], exact, 1e-3 * std::max(1.0, exact)) << "s = " << s;
@@ -183,8 +183,8 @@ void expectAccurate(const TorqueCurve& curve, const Arm& arm, const PiecewisePol
     // The slopes are those of the interpolant.
     const double e = 1e-5 * h;
     if (u < 2 * e || u > h - 2 * e) continue;
-    curve.eval(k, u - e, before, unused);
-    curve.eval(k, u + e, after, unused);
+    curve.eval(k, u - e, before, &unused);
+    curve.eval(k, u + e, after, &unused);
     for (const auto x : {&TorqueCurve::Coefficients::a, &TorqueCurve::Coefficients::b,
                          &TorqueCurve::Coefficients::c}) {
       const TorqueCurve::Joints numeric = (after.*x - before.*x) / (2 * e);
@@ -221,7 +221,7 @@ void expectAccurateRate(const TorqueCurve& curve, const Arm& arm, const Piecewis
     double ratios[2];
     curve.rateRatios(k, u, sd, sdd, sddd, ratios);
     TorqueCurve::RateCoefficients f, df, before, after, unused;
-    curve.evalRate(k, u, f, df);
+    curve.evalRate(k, u, f, &df);
     const TorqueCurve::Joints interpolated = f.at(sd, sdd, sddd);
     for (int j = 0; j < 2; ++j) {
       const double exact = std::max(rate[j] / upper[j], rate[j] / lower[j]);
@@ -231,8 +231,8 @@ void expectAccurateRate(const TorqueCurve& curve, const Arm& arm, const Piecewis
     // The slopes are those of the interpolant, except across the ends of its pieces.
     const double e = 1e-5 * h;
     if (u < 2 * e || u > h - 2 * e) continue;
-    curve.evalRate(k, u - e, before, unused);
-    curve.evalRate(k, u + e, after, unused);
+    curve.evalRate(k, u - e, before, &unused);
+    curve.evalRate(k, u + e, after, &unused);
     for (const auto x : {&TorqueCurve::RateCoefficients::a, &TorqueCurve::RateCoefficients::p,
                          &TorqueCurve::RateCoefficients::q, &TorqueCurve::RateCoefficients::r}) {
       const TorqueCurve::Joints numeric = (after.*x - before.*x) / (2 * e);
@@ -822,7 +822,7 @@ TEST(TorqueCurve, AccurateOnStronglyAsymmetricLimits) {
       const double sd = 0.5 / std::max(1e-3, dq.cwiseAbs().maxCoeff()), sdd = -1.0;
       const Vector tau = arm.torque(q, sd * dq, sdd * dq + sd * sd * ddq);
       double r[2];
-      curve->ratios(k, u, sd, sdd, r);
+      curve->evalRatios(k, u, sd, sdd, 0, r, nullptr);
       const double exact0 = std::max(tau[0] / 150.0, tau[0] / -10.0);
       const double exact1 = std::max(tau[1] / 150.0, tau[1] / -25.0);
       EXPECT_NEAR(r[0], exact0, 5e-4 * std::max(1.0, exact0));
@@ -951,7 +951,7 @@ TEST(TorqueCurve, DenseChunkSplitAndRefinementPreservesPieceOrder) {
       const Vector q = path->evalSingle(s, 0), dq = path->evalSingle(s, 1),
                    ddq = path->evalSingle(s, 2);
       TorqueCurve::Coefficients f, df;
-      curve->eval(k, u, f, df);
+      curve->eval(k, u, f, &df);
       const Vector exactC = bumpTorque(q, zero, zero);
       const Vector exactA = bumpTorque(q, zero, dq) - exactC;
       EXPECT_NEAR(f.c[0], exactC[0], 0.05) << "k=" << k << " frac=" << frac;
