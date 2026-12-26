@@ -222,13 +222,15 @@ TEST(RealtimeEval, PositiveControlsCatchBothEigenAndNew) {
     NoAllocScope scope;
     Vector eigenOnly(32);
     eigenOnly.setZero();
+    const value_type* volatile sink = eigenOnly.data();
+    (void)sink;
     EXPECT_GE(scope.eigenAllocs(), 1u);
   }
 #if !VEGAM_RT_TEST_HAS_ASAN
-  // Plain heap allocation via operator new.
+  // Plain heap allocation via operator new (volatile prevents C++14 allocation elision).
   {
     NoAllocScope scope;
-    int* p = new int(42);
+    int* volatile p = new int(42);
     const std::size_t news = scope.newAllocs();
     delete p;
     EXPECT_GE(news, 1u);
