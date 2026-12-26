@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=0.11.6,<1", "nanobind>=2.12,<4", "numpy>=1.23,<3"]
+requires = ["scikit-build-core>=0.11.6,<1", "nanobind>=3.0.1,<4", "nanobind-backend>=1.0", "numpy>=1.23,<3"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -11,7 +11,7 @@ license = "MIT OR Apache-2.0"
 license-files = ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"]
 authors = [{ name = "Chenna Kautilya", email = "chenna@outlook.com" }]
 requires-python = ">=3.10"
-dependencies = ["numpy"]
+dependencies = ["numpy", "nanobind-backend>=1.0"]
 keywords = ["robotics", "motion planning", "trajectory", "toppra", "time-optimal", "jerk"]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -37,6 +37,7 @@ test = ["pytest", "scipy", "toppra"]
 cmake.version = ">=3.18"
 build-dir = "build/{wheel_tag}"
 wheel.packages = ["python/vegam"]
+wheel.py-api = "cp310"
 # The version is in the VERSION file, read by CMakeLists.txt
 metadata.version.provider = "scikit_build_core.metadata.regex"
 metadata.version.input = "VERSION"

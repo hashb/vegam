@@ -2,6 +2,14 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* Build the Python bindings (``pyvegam``) in nanobind 3 split mode targeting
+  the Python 3.10 stable ABI (``cp310-abi3``), reducing wheel builds to one
+  wheel per platform and adding ``nanobind-backend>=1.0`` as a runtime
+  dependency.
+
 0.0.6 (2026-12-26)
 ------------------
 
