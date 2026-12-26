@@ -12,6 +12,7 @@
 #include <vegam/geometric_path.hpp>
 
 #include "bounds_helpers.hpp"
+#include "exact_type.hpp"
 #include "path_derivative_cache.hpp"
 
 namespace vegam {
@@ -26,6 +27,11 @@ JointTorque::JointTorque(InverseDynamics inverseDynamics, const Limits& limits)
   if (!inverseDynamics)
     throw std::invalid_argument("JointTorque: inverse dynamics callback must not be null.");
   m_inverseDynamics = std::move(inverseDynamics);
+}
+
+unsigned JointTorque::requiredDerivatives() const {
+  return detail::isExactType<JointTorque>(*this) ? (kNeedQ | kNeedQd | kNeedQdd)
+                                                 : kNeedAllDerivatives;
 }
 
 void JointTorque::computeInverseDynamics(const Vector& q, const Vector& qd, const Vector& qdd,

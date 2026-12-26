@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
-#include <typeinfo>
 #include <vegam/constraint/joint_acceleration.hpp>
 #include <vegam/constraint/joint_jerk.hpp>
 #include <vegam/constraint/joint_torque.hpp>
@@ -17,6 +16,7 @@
 #include <vegam/constraint/tool_velocity_norm.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 
+#include "exact_type.hpp"
 #include "tolerances.hpp"
 
 namespace vegam {
@@ -28,7 +28,7 @@ constexpr value_type kMoveWithin = 0.3, kSkipWithin = 0.02, kSamePosition = 0.1 
 
 template <class Constraint>
 const Constraint* exactly(const LinearConstraint& c) {
-  return typeid(c) == typeid(Constraint) ? static_cast<const Constraint*>(&c) : nullptr;
+  return exactCast<Constraint>(c);
 }
 
 bool sameScalar(value_type a, value_type b) {

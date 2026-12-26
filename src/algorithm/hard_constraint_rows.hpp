@@ -93,19 +93,23 @@ class HardConstraintRows {
       for (std::size_t i = 0; i < bucket.size(); ++i)
         if (i != b && !implies(bestRow, bucket[i].a, bucket[i].rhs, bucket[i].slack))
           bucket[keep++] = bucket[i];
+      auto rowLess = [](const Row& r1, const Row& r2) {
+        if (r1.slack != r2.slack) return r1.slack < r2.slack;
+        if (r1.rhs != r2.rhs) return r1.rhs < r2.rhs;
+        return r1.a < r2.a;
+      };
       if (keep <= 24) {
         for (std::size_t i = 1; i < keep; ++i) {
           const Row v = bucket[i];
           std::size_t j = i;
-          while (j > 0 && bucket[j - 1].slack > v.slack) {
+          while (j > 0 && rowLess(v, bucket[j - 1])) {
             bucket[j] = bucket[j - 1];
             --j;
           }
           bucket[j] = v;
         }
       } else {
-        std::sort(bucket.begin(), bucket.begin() + static_cast<std::ptrdiff_t>(keep),
-                  [](const Row& r1, const Row& r2) { return r1.slack < r2.slack; });
+        std::sort(bucket.begin(), bucket.begin() + static_cast<std::ptrdiff_t>(keep), rowLess);
       }
       std::size_t nRefs = 0;
       for (std::size_t i = 0; i < keep; ++i) {

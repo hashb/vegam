@@ -19,7 +19,6 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
-#include <typeinfo>
 #include <vegam/constraint/joint_acceleration.hpp>
 #include <vegam/constraint/joint_velocity.hpp>
 #include <vegam/parameterizer.hpp>

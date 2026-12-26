@@ -3,10 +3,10 @@
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
-#include <typeinfo>
 
 #include "algorithm/limit_steps.hpp"
 #include "constraint/norm_polytope.hpp"
+#include "exact_type.hpp"
 #include "tolerances.hpp"
 
 namespace vegam {
@@ -133,8 +133,9 @@ bool ToolCurve::add(const LinearConstraint& c, std::size_t id, const Probe& prob
   };
   auto match = [&](auto* tag, Quantity q, bool isBox) {
     using T = std::remove_pointer_t<decltype(tag)>;
-    if (typeid(c) != typeid(T)) return false;
-    const auto& x = static_cast<const T&>(c);
+    const auto* xp = exactCast<T>(c);
+    if (!xp) return false;
+    const auto& x = *xp;
     return take(q, isBox, x, [&](int i) {
       if constexpr (std::is_same_v<T, constraint::ToolVelocity> ||
                     std::is_same_v<T, constraint::ToolVelocityNorm>)

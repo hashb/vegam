@@ -5,6 +5,7 @@
 #include <vegam/parameterizer/stationary.hpp>
 
 #include "cycle_quantize.hpp"
+#include "exact_type.hpp"
 #include "parameterizer_internal.hpp"
 
 #include <algorithm>
@@ -12,7 +13,6 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
-#include <typeinfo>
 
 namespace vegam {
 
@@ -21,8 +21,7 @@ namespace {
 constexpr Eigen::Index kStackDof = 64;
 
 const PiecewisePolyPath* exactPiecewisePoly(const GeometricPath& path) {
-  if (typeid(path) != typeid(PiecewisePolyPath)) return nullptr;
-  return static_cast<const PiecewisePolyPath*>(&path);
+  return detail::exactCast<PiecewisePolyPath>(path);
 }
 
 std::size_t findPolySegment(const std::vector<value_type>& breaks, value_type pos) {
@@ -270,12 +269,10 @@ bool evalSingleNoThrow(const Parameterizer& traj, value_type t, bool isStationar
   if (m == 0) return true;
 
   value_type s = 0, sd = 0, sdd = 0, sddd = 0;
-  if (typeid(traj) == typeid(parameterizer::ConstAccel)) {
-    detail::ParameterizerAccess::evalConstAccelSingle(
-        static_cast<const parameterizer::ConstAccel&>(traj), t, interval, s, sd, sdd, sddd);
-  } else if (typeid(traj) == typeid(parameterizer::QuinticSpline)) {
-    detail::ParameterizerAccess::evalQuinticSingle(
-        static_cast<const parameterizer::QuinticSpline&>(traj), t, interval, s, sd, sdd, sddd);
+  if (const auto* ca = detail::exactCast<parameterizer::ConstAccel>(traj)) {
+    detail::ParameterizerAccess::evalConstAccelSingle(*ca, t, interval, s, sd, sdd, sddd);
+  } else if (const auto* qs = detail::exactCast<parameterizer::QuinticSpline>(traj)) {
+    detail::ParameterizerAccess::evalQuinticSingle(*qs, t, interval, s, sd, sdd, sddd);
   } else if (isStationary) {
     s = traj.gridpoints()[0];
   } else {
@@ -353,9 +350,9 @@ bool Parameterizer::tryEvalInto(value_type t, int order, Eigen::Ref<Vector> out,
                                 Eigen::Index* intervalHint) const noexcept {
   if (!std::isfinite(t) || order < 0 || order > 3) return false;
   if (out.size() != (order == 0 ? m_configSize : m_dof)) return false;
-  const bool isStationary = typeid(*this) == typeid(parameterizer::Stationary);
-  const bool isBuiltin = isStationary || typeid(*this) == typeid(parameterizer::ConstAccel) ||
-                         typeid(*this) == typeid(parameterizer::QuinticSpline);
+  const bool isStationary = detail::isExactType<parameterizer::Stationary>(*this);
+  const bool isBuiltin = isStationary || detail::isExactType<parameterizer::ConstAccel>(*this) ||
+                         detail::isExactType<parameterizer::QuinticSpline>(*this);
   Eigen::Index interval = -1;
   if (intervalHint != nullptr && m_ts.size() >= 2) {
     const Eigen::Index clamped = std::clamp<Eigen::Index>(*intervalHint, 0, m_ts.size() - 2);
@@ -380,9 +377,9 @@ bool Parameterizer::tryEvalDerivativesSingle(value_type t, Eigen::Ref<Vector> q,
   if (!std::isfinite(t)) return false;
   if (q.size() != m_configSize || qd.size() != m_dof || qdd.size() != m_dof || qddd.size() != m_dof)
     return false;
-  const bool isStationary = typeid(*this) == typeid(parameterizer::Stationary);
-  const bool isBuiltin = isStationary || typeid(*this) == typeid(parameterizer::ConstAccel) ||
-                         typeid(*this) == typeid(parameterizer::QuinticSpline);
+  const bool isStationary = detail::isExactType<parameterizer::Stationary>(*this);
+  const bool isBuiltin = isStationary || detail::isExactType<parameterizer::ConstAccel>(*this) ||
+                         detail::isExactType<parameterizer::QuinticSpline>(*this);
   Eigen::Index interval = -1;
   if (intervalHint != nullptr && m_ts.size() >= 2) {
     const Eigen::Index clamped = std::clamp<Eigen::Index>(*intervalHint, 0, m_ts.size() - 2);
@@ -533,14 +530,12 @@ void detail::ParameterizerAccess::evalPathPosition(const Parameterizer& traj,
                                                    const Eigen::Index* intervals, bool needSddd,
                                                    PathPositionScratch& scratch) {
   if (intervals != nullptr) {
-    if (typeid(traj) == typeid(parameterizer::ConstAccel)) {
-      evalConstAccel(static_cast<const parameterizer::ConstAccel&>(traj), times, intervals,
-                     needSddd, scratch);
+    if (const auto* ca = detail::exactCast<parameterizer::ConstAccel>(traj)) {
+      evalConstAccel(*ca, times, intervals, needSddd, scratch);
       return;
     }
-    if (typeid(traj) == typeid(parameterizer::QuinticSpline)) {
-      evalQuintic(static_cast<const parameterizer::QuinticSpline&>(traj), times, intervals,
-                  scratch);
+    if (const auto* qs = detail::exactCast<parameterizer::QuinticSpline>(traj)) {
+      evalQuintic(*qs, times, intervals, scratch);
       return;
     }
   }
@@ -620,14 +615,12 @@ void detail::ParameterizerAccess::evalPathPositionSingleInInterval(
     const Parameterizer& traj, value_type time, Eigen::Index interval, value_type& s,
     value_type& sd, value_type& sdd, value_type& sddd) {
   if (interval >= 0) {
-    if (typeid(traj) == typeid(parameterizer::ConstAccel)) {
-      evalConstAccelSingle(static_cast<const parameterizer::ConstAccel&>(traj), time, interval, s,
-                           sd, sdd, sddd);
+    if (const auto* ca = detail::exactCast<parameterizer::ConstAccel>(traj)) {
+      evalConstAccelSingle(*ca, time, interval, s, sd, sdd, sddd);
       return;
     }
-    if (typeid(traj) == typeid(parameterizer::QuinticSpline)) {
-      evalQuinticSingle(static_cast<const parameterizer::QuinticSpline&>(traj), time, interval, s,
-                        sd, sdd, sddd);
+    if (const auto* qs = detail::exactCast<parameterizer::QuinticSpline>(traj)) {
+      evalQuinticSingle(*qs, time, interval, s, sd, sdd, sddd);
       return;
     }
   }

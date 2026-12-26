@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <typeinfo>
 
 #include "algorithm/limit_steps.hpp"
+#include "exact_type.hpp"
 #include "tolerances.hpp"
 
 namespace vegam {
@@ -84,23 +84,20 @@ std::unique_ptr<TorqueCurve> TorqueCurve::create(const LinearConstraintPtrs& con
   int torques = 0, rates = 0;
   for (std::size_t i = 0; i < constraints.size(); ++i) {
     const LinearConstraint& c = *constraints[i];
-    if (typeid(c) == typeid(constraint::JointTorque)) {
-      out->m_torque = static_cast<const constraint::JointTorque*>(&c);
+    if (const auto* t = exactCast<constraint::JointTorque>(c)) {
+      out->m_torque = t;
       out->m_id = i;
       ++torques;
-    } else if (typeid(c) == typeid(constraint::JointTorqueRate)) {
-      out->m_rate = static_cast<const constraint::JointTorqueRate*>(&c);
+    } else if (const auto* r = exactCast<constraint::JointTorqueRate>(c)) {
+      out->m_rate = r;
       out->m_rateId = i;
       ++rates;
-    } else if (typeid(c) == typeid(constraint::JointVelocity)) {
-      if (const auto& v = static_cast<const constraint::JointVelocity&>(c); v.dof() == dof)
-        out->m_velocities.push_back(&v);
-    } else if (typeid(c) == typeid(constraint::JointAcceleration)) {
-      if (const auto& a = static_cast<const constraint::JointAcceleration&>(c); a.dof() == dof)
-        out->m_accelerations.push_back(&a);
-    } else if (typeid(c) == typeid(constraint::JointJerk)) {
-      if (const auto& j = static_cast<const constraint::JointJerk&>(c); j.dof() == dof)
-        out->m_jerks.push_back(&j);
+    } else if (const auto* v = exactCast<constraint::JointVelocity>(c)) {
+      if (v->dof() == dof) out->m_velocities.push_back(v);
+    } else if (const auto* a = exactCast<constraint::JointAcceleration>(c)) {
+      if (a->dof() == dof) out->m_accelerations.push_back(a);
+    } else if (const auto* j = exactCast<constraint::JointJerk>(c)) {
+      if (j->dof() == dof) out->m_jerks.push_back(j);
     }
   }
   out->m_path = pp;

@@ -4,6 +4,7 @@
 #include <cfenv>
 #include <cmath>
 #include <limits>
+#include <locale>
 #include <random>
 #include <sstream>
 #include <vegam/geometric_path.hpp>
@@ -12,6 +13,7 @@
 
 #include "geometric_path/path_columns.hpp"
 #include "is_near.hpp"
+#include "test_random.hpp"
 
 using namespace vegam;
 
@@ -41,10 +43,7 @@ double maxJump(const PiecewisePolyPath& p, int order) {
 }
 
 Vectors randomWaypoints(int n, int dof, unsigned seed) {
-  srand(seed);
-  Vectors w;
-  for (int i = 0; i < n; ++i) w.push_back(Vector::Random(dof));
-  return w;
+  return vegam_test::randomWaypoints(n, dof, seed);
 }
 }  // namespace
 
@@ -185,6 +184,37 @@ TEST(Path, HermiteSplineAndSerialization) {
   const PiecewisePolyPathPtr q = PiecewisePolyPath::deserialize(ss);
   EXPECT_EQ(q->dof(), 2);
   EXPECT_LT((q->evalSingle(0.7, 2) - p->evalSingle(0.7, 2)).cwiseAbs().maxCoeff(), 1e-12);
+}
+
+TEST(Path, SerializationIsLocaleIndependent) {
+  struct CommaNumpunct : std::numpunct<char> {
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+  };
+  const std::locale commaLocale(std::locale::classic(), new CommaNumpunct());
+
+  const Vectors w = {Vector::Constant(2, 1234.5), Vector::Constant(2, -6789.25),
+                     Vector::Constant(2, 2345.75)};
+  const Vector t = (Vector(3) << 0.0, 1.5, 3.25).finished();
+  const PiecewisePolyPathPtr p = PiecewisePolyPath::cubicSpline(w, t);
+
+  std::stringstream ss;
+  ss.imbue(commaLocale);
+  p->serialize(ss);
+  EXPECT_EQ(ss.str().find(','), std::string::npos);
+  EXPECT_EQ(std::use_facet<std::numpunct<char>>(ss.getloc()).decimal_point(), ',');
+
+  const PiecewisePolyPathPtr q = PiecewisePolyPath::deserialize(ss);
+  EXPECT_EQ(std::use_facet<std::numpunct<char>>(ss.getloc()).decimal_point(), ',');
+  EXPECT_EQ(q->dof(), p->dof());
+  EXPECT_LT((q->evalSingle(1.1, 0) - p->evalSingle(1.1, 0)).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_LT((q->evalSingle(1.1, 2) - p->evalSingle(1.1, 2)).cwiseAbs().maxCoeff(), 1e-12);
+
+  std::istringstream bad("bad header");
+  bad.imbue(commaLocale);
+  EXPECT_THROW(PiecewisePolyPath::deserialize(bad), std::runtime_error);
+  EXPECT_EQ(std::use_facet<std::numpunct<char>>(bad.getloc()).decimal_point(), ',');
 }
 
 TEST(Path, GridProposalChecksEachIntervalOnce) {
@@ -453,9 +483,9 @@ TEST(Path, SmoothingKeepsLongC2SplinesAdditive) {
   // cubicSpline makes the second derivative continuous only up to the error
   // of its tridiagonal solve, which grows with the number of segments.
   for (unsigned seed = 0; seed < 20; ++seed) {
-    srand(seed);
+    std::minstd_rand rng(seed + 1);
     Vectors w{Vector::Zero(3)};
-    for (int i = 0; i < 2000; ++i) w.push_back(w.back() + 0.01 * Vector::Random(3));
+    for (int i = 0; i < 2000; ++i) w.push_back(w.back() + 0.01 * vegam_test::randomVector(rng, 3));
     const auto path = PiecewisePolyPath::cubicSpline(w, Vector::LinSpaced(2001, 0, 1));
     // Without optimization the additive correction is zero, so the output is
     // the input itself (a resampled spline would differ between samples).

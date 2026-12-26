@@ -14,6 +14,7 @@
 #include "constraint/path_derivative_cache.hpp"
 #include "constraint/raw_params.hpp"
 #include "cycle_quantize.hpp"
+#include "exact_type.hpp"
 #include "log_internal.hpp"
 #include "solver/lp2d.hpp"
 #include "tolerances.hpp"
@@ -23,7 +24,6 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
-#include <typeinfo>
 #include <utility>
 #include <vegam/constraint/joint_acceleration.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
@@ -398,14 +398,13 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
       m_hasStaticPart[c] = m_params.back().hasStaticFc();
       continue;
     }
-    if (typeid(lc) == typeid(constraint::JointAcceleration)) {
-      const auto& acc = static_cast<const constraint::JointAcceleration&>(lc);
-      constraint::checkDof(acc.dof(), m_path->dof(), "JointAcceleration");
+    if (const auto* acc = detail::exactCast<constraint::JointAcceleration>(lc)) {
+      constraint::checkDof(acc->dof(), m_path->dof(), "JointAcceleration");
       ConstraintParams p;
       p.cid = c;
-      p.constantF = acc.constantF();
+      p.constantF = acc->constantF();
       fillSignedBoxParams(
-          acc, c, acc.dof(), positions, *m_limitSteps, p.Fa, p.Fb, p.G,
+          *acc, c, acc->dof(), positions, *m_limitSteps, p.Fa, p.Fb, p.G,
           [&](Eigen::Index i) -> const Vector& { return m_dq[static_cast<std::size_t>(i)]; },
           [&](Eigen::Index i) -> const Vector& { return m_ddq[static_cast<std::size_t>(i)]; });
       m_params.push_back(std::move(p));
@@ -535,7 +534,7 @@ void detail::AlgorithmCore::estimateVelocityScale() {
   }
   value_type uScale = infty, uCapScale = infty;
   if (!us.empty()) {
-    std::sort(us.begin(), us.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::sort(us.begin(), us.end());
     value_type totalU = 0;
     for (const auto& p : us) totalU += p.second;
     uScale = 2 * detail::weightedQuantileSorted(us, totalU, 0.5) * pathLength;

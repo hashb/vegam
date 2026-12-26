@@ -34,10 +34,7 @@ class JointTorque : public ComponentwiseConstraint {
   /// Number of joints.
   Eigen::Index dof() const { return m_count; }
 
-  unsigned requiredDerivatives() const override {
-    return typeid(*this) == typeid(JointTorque) ? (kNeedQ | kNeedQd | kNeedQdd)
-                                                : kNeedAllDerivatives;
-  }
+  unsigned requiredDerivatives() const override;
 
   std::ostream& print(std::ostream& os) const override;
 

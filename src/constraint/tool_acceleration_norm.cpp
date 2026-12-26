@@ -4,9 +4,10 @@
 #include <stdexcept>
 #include <vegam/geometric_path.hpp>
 
+#include "exact_type.hpp"
+#include "limit_ratios.hpp"
 #include "norm_polytope.hpp"
 #include "path_derivative_cache.hpp"
-#include "limit_ratios.hpp"
 #include "tool_axes.hpp"
 
 namespace vegam {
@@ -40,6 +41,11 @@ ToolAccelerationNorm::ToolAccelerationNorm(Kinematics toolAcceleration, ScalarLi
   if (directions < 4 || directions % 2 != 0)
     throw std::invalid_argument(
         "ToolAccelerationNorm: the number of directions must be even and at least 4.");
+}
+
+unsigned ToolAccelerationNorm::requiredDerivatives() const {
+  return detail::isExactType<ToolAccelerationNorm>(*this) ? (kNeedQ | kNeedQd | kNeedQdd)
+                                                          : kNeedAllDerivatives;
 }
 
 value_type ToolAccelerationNorm::limitAt(value_type s) const {

@@ -3,12 +3,17 @@
 #include <stdexcept>
 
 #include "bounds_helpers.hpp"
+#include "exact_type.hpp"
 
 namespace vegam {
 namespace constraint {
 
 JointJerk::JointJerk(const Limits& limits)
     : ComponentwiseConstraint(limits, "jerk", 0, 0, true, false, false) {}
+
+unsigned JointJerk::requiredDerivatives() const {
+  return detail::isExactType<JointJerk>(*this) ? kNeedQddd : kNeedAllDerivatives;
+}
 
 std::ostream& JointJerk::print(std::ostream& os) const {
   os << "JointJerk\n";
