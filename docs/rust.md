@@ -87,12 +87,14 @@ and remains usable after the input objects are dropped.
 
 `eval_derivatives(&times)` and `sample_at_cycle(dt)` return samples with time,
 path position, and joint position, velocity, acceleration, and jerk (`q`, `qd`,
-`qdd`, `qddd`). For a controller loop, `eval_into` writes a single state into
-four reusable slices of length `traj.dof()`.
+`qdd`, `qddd`). For a real-time controller loop, `eval_into` writes a single
+state into four reusable slices of length `traj.dof()` with zero heap
+allocations on valid inputs.
 
 `Path`, `Constraint`, `Trajectory`, `Plan`, and `PlanError` are `Send + Sync`,
 so you can share immutable paths and constraints across planning threads and
-move trajectories to a controller thread.
+move trajectories to a controller thread. Keep dropping retired `Trajectory`
+handles off the real-time thread so deallocation runs outside the control loop.
 
 ## Variable limits and robot models
 

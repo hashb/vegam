@@ -26,6 +26,8 @@ class GeometricPath {
   virtual Vectors eval(const Vector &positions, int order = 0) const;
 
   /// Non-allocating single-point evaluation into pre-sized `out`.
+  /// Subclasses used in real-time evaluation loops should override this without heap allocations;
+  /// the default forwards to evalSingle().
   virtual void evalInto(value_type pos, int order, Eigen::Ref<Vector> out) const {
     out = evalSingle(pos, order);
   }

@@ -266,17 +266,61 @@ class CorrectedPath : public GeometricPath {
     return out;
   }
   void evalInto(value_type s, int order, Eigen::Ref<Vector> out) const override {
+    if (order < 0) throw std::invalid_argument("order must be non-negative.");
+    if (!std::isfinite(s))
+      throw std::invalid_argument("GeometricPath: path position must be finite.");
+    const Eigen::Index expected = order == 0 ? m_configSize : m_dof;
+    if (out.size() != expected)
+      throw std::invalid_argument("GeometricPath::evalInto: output buffer size mismatch.");
     m_path->evalInto(s, order, out);
-    constexpr Eigen::Index kStackDof = 16;
-    if (out.size() <= kStackDof) {
-      value_type buf[kStackDof];
-      Eigen::Map<Vector> corr(buf, out.size());
-      m_correction->evalInto(s, order, corr);
-      out += corr;
-    } else {
-      Vector corr(out.size());
-      m_correction->evalInto(s, order, corr);
-      out += corr;
+    if (order > m_correction->degree()) return;
+    const auto& breaks = m_correction->breakpoints();
+    if (s < breaks.front() || s > breaks.back()) {
+      if (order > 0) return;
+      s = std::clamp(s, breaks.front(), breaks.back());
+    }
+    const auto it = std::upper_bound(breaks.begin() + 1, breaks.end() - 1, s);
+    const std::size_t seg = static_cast<std::size_t>(it - breaks.begin()) - 1;
+    const value_type tau = s - breaks[seg];
+    const value_type* segData = m_correction->segmentCoefficients(seg).data();
+    const int deg = m_correction->degree();
+    const Eigen::Index rows = static_cast<Eigen::Index>(deg) + 1;
+    value_type* dst = out.data();
+    if (rows == 4) {
+      switch (order) {
+        case 0:
+          for (Eigen::Index j = 0; j < m_dof; ++j) {
+            const value_type* col = segData + j * 4;
+            dst[j] += ((col[0] * tau + col[1]) * tau + col[2]) * tau + col[3];
+          }
+          return;
+        case 1:
+          for (Eigen::Index j = 0; j < m_dof; ++j) {
+            const value_type* col = segData + j * 4;
+            dst[j] += ((3 * col[0]) * tau + 2 * col[1]) * tau + col[2];
+          }
+          return;
+        case 2:
+          for (Eigen::Index j = 0; j < m_dof; ++j) {
+            const value_type* col = segData + j * 4;
+            dst[j] += (6 * col[0]) * tau + 2 * col[1];
+          }
+          return;
+        default:
+          for (Eigen::Index j = 0; j < m_dof; ++j) dst[j] += 6 * segData[j * 4];
+          return;
+      }
+    }
+    const int terms = deg + 1 - order;
+    for (Eigen::Index j = 0; j < m_dof; ++j) {
+      const value_type* col = segData + j * rows;
+      value_type v = 0;
+      for (int k = 0; k < terms; ++k) {
+        value_type scale = 1;
+        for (int r = 0; r < order; ++r) scale *= static_cast<value_type>(deg - k - r);
+        v = v * tau + scale * col[k];
+      }
+      dst[j] += v;
     }
   }
   Vectors eval(const Vector& s, int order) const override {

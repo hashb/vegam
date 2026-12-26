@@ -197,6 +197,10 @@ std::size_t PiecewisePolyPath::findSegmentIndex(value_type pos) const {
 void PiecewisePolyPath::evalSegment(std::size_t seg, value_type pos, int order,
                                     Eigen::Ref<Vector> out) const {
   if (order < 0) throw std::invalid_argument("order must be non-negative.");
+  if (!std::isfinite(pos))
+    throw std::invalid_argument("PiecewisePolyPath: path position must be finite.");
+  if (out.size() != m_dof)
+    throw std::invalid_argument("PiecewisePolyPath::evalInto: output buffer size mismatch.");
   if (pos < m_breakpoints.front() || pos > m_breakpoints.back()) {
     if (order > 0) {
       out.setZero();
@@ -286,6 +290,8 @@ void PiecewisePolyPath::evalColumns(const Vector &positions, int order,
                                     Eigen::Ref<Matrix> out) const {
   if (order < 0) throw std::invalid_argument("order must be non-negative.");
   checkColumns(positions, order, out);
+  if (!positions.allFinite())
+    throw std::invalid_argument("PiecewisePolyPath: path positions must be finite.");
   if (order > m_degree) {
     out.setZero();
     return;

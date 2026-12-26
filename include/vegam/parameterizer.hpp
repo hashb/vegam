@@ -13,6 +13,13 @@
 namespace vegam {
 
 /// Output time-parameterized trajectory mapping time `t` in `[0, duration()]` to `q(t)`.
+///
+/// Built-in parameterizers (ConstAccel, QuinticSpline, Stationary) are immutable after
+/// construction: concurrent read-only evaluation is lock-free and thread-safe. For real-time
+/// control loops, use tryEvalDerivativesSingle() or tryEvalInto() (or evalDerivativesSingle() /
+/// evalInto() when exceptions on programmer error are acceptable) with pre-sized buffers; keep
+/// dropping the final ParameterizerPtr reference off the real-time thread so deallocation runs
+/// outside the control loop.
 class Parameterizer {
  public:
   /// Construct from path velocities `vs` (sd = ds/dt) at `gridpoints`.
@@ -23,6 +30,12 @@ class Parameterizer {
   /// @{
   /// Derivative of the given order (0 = position) of q at time `t`.
   Vector evalSingle(value_type t, int order = 0) const;
+  /// Non-allocating single-time, single-order evaluation into pre-sized `out`
+  /// (configSize for order 0, dof for orders 1 to 3). Zero heap allocations for
+  /// PiecewisePolyPath (any dof), and for allocation-free custom paths (orders 0 to 1 for any
+  /// dof; orders 2 to 3 for dof <= 32). Throws std::invalid_argument on invalid `t`, `order`,
+  /// or output size.
+  void evalInto(value_type t, int order, Eigen::Ref<Vector> out) const;
   /// Derivative of the given order of q at each of `times`.
   Vectors eval(const Vector& times, int order = 0) const;
   /// Evaluate into columns of out, one per time (configSize rows for order 0, dof otherwise).
@@ -35,9 +48,24 @@ class Parameterizer {
   void evalDerivatives(const Vector& times, Eigen::Ref<Matrix> q, Eigen::Ref<Matrix> qd,
                        Eigen::Ref<Matrix> qdd, Eigen::Ref<Matrix> qddd,
                        Vector* positions = nullptr) const;
-  /// Single-time evaluation into pre-sized buffers (zero heap allocations for PiecewisePolyPath).
+  /// Single-time evaluation into pre-sized buffers (zero heap allocations for built-in
+  /// parameterizers with PiecewisePolyPath or any allocation-free GeometricPath::evalInto).
+  /// Throws std::invalid_argument on non-finite `t` or output buffer size mismatch.
   void evalDerivativesSingle(value_type t, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
                              Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd) const;
+  /// Non-throwing real-time variant of evalInto(). Returns false without modifying `out` if
+  /// `t` is non-finite, `order` is outside [0, 3], `out` has the wrong size, or evaluation fails
+  /// (e.g., a custom subclass throws or produces non-finite values). Optional `intervalHint`
+  /// accelerates sequential ticks to O(1) and is updated on success with the resolved interval.
+  bool tryEvalInto(value_type t, int order, Eigen::Ref<Vector> out,
+                   Eigen::Index* intervalHint = nullptr) const noexcept;
+  /// Non-throwing real-time variant of evalDerivativesSingle(). Returns false without modifying
+  /// outputs if `t` is non-finite, any buffer has the wrong size, or evaluation fails (e.g., a
+  /// custom subclass throws or produces non-finite values). Optional `intervalHint` accelerates
+  /// sequential ticks to O(1) and is updated on success with the resolved interval.
+  bool tryEvalDerivativesSingle(value_type t, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
+                                Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd,
+                                Eigen::Index* intervalHint = nullptr) const noexcept;
 
   /// Time grid used by sampleAtCycle, including the final sample.
   Vector cycleTimes(value_type dt) const;
@@ -52,14 +80,10 @@ class Parameterizer {
   /// @{
   /// Path position s(t) and its time derivatives sd, sdd, sddd at `times`.
   void evalPathPosition(const Vector& times, Vector& s, Vector& sd, Vector& sdd,
-                        Vector& sddd) const {
-    evalPathPositionImpl(times, s, sd, sdd, sddd);
-  }
+                        Vector& sddd) const;
   /// evalPathPosition() at a single time.
   void evalPathPositionSingle(value_type t, value_type& s, value_type& sd, value_type& sdd,
-                              value_type& sddd) const {
-    evalPathPositionSingleImpl(t, s, sd, sdd, sddd);
-  }
+                              value_type& sddd) const;
   /// Earliest time at which s(t) reaches `s`.
   value_type timeAtPathPosition(value_type s) const { return timeAtPathPositionImpl(s); }
   /// timeAtPathPosition() of each of `positions`.
