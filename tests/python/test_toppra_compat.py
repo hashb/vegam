@@ -138,6 +138,7 @@ def test_default_grid_is_fixed():
     assert np.diff(grid).max() <= 0.05
     np.testing.assert_allclose(instance.gridpoints, grid, rtol=0, atol=1e-12)
     assert isinstance(instance.compute_trajectory(), ta.ParametrizeSpline)
+    assert instance.problem_data.gridpoints is not None
     np.testing.assert_allclose(instance.problem_data.gridpoints, grid, rtol=0, atol=1e-12)
 
 
