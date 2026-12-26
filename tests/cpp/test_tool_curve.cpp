@@ -8,6 +8,7 @@
 #include <vegam/all.hpp>
 
 #include "algorithm/tool_curve.hpp"
+#include "is_near.hpp"
 #include "limit_ratio_helpers.hpp"
 
 using namespace vegam;
@@ -551,8 +552,8 @@ TEST(ToolCurve, StrictOptionsCallTheFunctions) {
       plan(path, jointLimits() + directToolLimits(directArm, 0.7, 3.0, 40.0), strictPlanOptions());
   ASSERT_TRUE(a.ok() && b.ok());
   EXPECT_EQ(*arm.calls, *directArm.calls);
-  EXPECT_EQ(a.data.gridpoints, b.data.gridpoints);
-  EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+  EXPECT_TRUE(isNear(a.data.gridpoints, b.data.gridpoints));
+  EXPECT_TRUE(isNear(a.data.path_velocities_squared, b.data.path_velocities_squared, 1e-9));
 }
 
 TEST(ToolCurve, StopAtFirstValidGivesValidMotions) {

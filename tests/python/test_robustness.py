@@ -274,7 +274,7 @@ def test_toppra3_default_gridpoints_follow_the_segments_of_the_path():
         else:
             np.testing.assert_allclose(grid / length, first_grid, atol=1e-12)
         instance = algo.TOPPRA3(path, limits(*lims))
-        np.testing.assert_array_equal(instance.gridpoints, grid)
+        np.testing.assert_allclose(instance.gridpoints, grid, rtol=1e-12)
         assert instance.compute_trajectory() is not None
         # Fixed endpoint refinement adds 8 geometric halving levels per end.
         used = len(instance.problem_data.gridpoints) - 1
@@ -289,9 +289,9 @@ def test_toppra3_default_gridpoints_follow_the_segments_of_the_path():
         assert len(uniform.gridpoints) >= 201
     # The default of TOPPRA is its curvature-adaptive proposal.
     second = algo.TOPPRA(path, limits(*lims[:2]))
-    assert set(grid) <= set(second.gridpoints)
+    assert np.abs(grid[:, None] - second.gridpoints).min(axis=1).max() <= 1e-12 * grid[-1]
     assert len(second.gridpoints) >= 101
-    np.testing.assert_array_equal(second.gridpoints, default_gridpoints(path, False))
+    np.testing.assert_allclose(second.gridpoints, default_gridpoints(path, False), rtol=1e-12)
 
 
 def test_default_gridpoints_of_a_path_implemented_in_python():

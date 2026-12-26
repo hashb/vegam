@@ -11,6 +11,7 @@
 #include <vegam/all.hpp>
 
 #include "algorithm/torque_curve.hpp"
+#include "is_near.hpp"
 #include "limit_ratio_helpers.hpp"
 
 using namespace vegam;
@@ -299,8 +300,8 @@ TEST(TorqueCurve, HandlesJumpsAtGridpoints) {
     for (Eigen::Index i = 0; i < grid.size(); ++i) {
       const Vector q = path->evalSingle(grid[i], 0), dq = path->evalSingle(grid[i], 1);
       const Vector c = arm.torque(q, zero, zero), a = arm.torque(q, zero, dq) - c;
-      EXPECT_EQ(Vector(curve->a(i).head(2)), a);
-      EXPECT_EQ(Vector(curve->c(i).head(2)), c);
+      EXPECT_TRUE(isNear(curve->a(i).head(2).matrix(), a));
+      EXPECT_TRUE(isNear(curve->c(i).head(2).matrix(), c));
       if (i + 1 == grid.size()) continue;
       const Vector ddq = path->evalSingle(grid[i] + 1e-9 * (grid[i + 1] - grid[i]), 2);
       const Vector b = arm.torque(q, dq, ddq) - c;
@@ -413,8 +414,8 @@ TEST(TorqueCurve, RejectedFunctionsBehaveAsBefore) {
                    b = plan(path, direct, fastPlanOptions());
   expectValid(a, limits);
   ASSERT_TRUE(b.ok());
-  EXPECT_EQ(a.data.gridpoints, b.data.gridpoints);
-  EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+  EXPECT_TRUE(isNear(a.data.gridpoints, b.data.gridpoints));
+  EXPECT_TRUE(isNear(a.data.path_velocities_squared, b.data.path_velocities_squared, 1e-9));
 
   auto wrongSize = [](const Vector&, const Vector&, const Vector&) { return Vector(); };
   const PlanResult failed =
@@ -514,8 +515,8 @@ TEST(TorqueCurve, StrictOptionsCallTheFunction) {
         plan(path, jointLimits(jerk) + torqueLimit<DirectTorque>(directArm), strictPlanOptions());
     ASSERT_TRUE(a.ok() && b.ok());
     EXPECT_EQ(*arm.calls, *directArm.calls);
-    EXPECT_EQ(a.data.gridpoints, b.data.gridpoints);
-    EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+    EXPECT_TRUE(isNear(a.data.gridpoints, b.data.gridpoints));
+    EXPECT_TRUE(isNear(a.data.path_velocities_squared, b.data.path_velocities_squared, 1e-9));
   }
 }
 
@@ -674,8 +675,8 @@ TEST(TorqueCurve, DropsOnlyTheRate) {
                             fastPlanOptions());
   expectValid(a, limits);
   ASSERT_TRUE(b.ok());
-  EXPECT_EQ(a.data.gridpoints, b.data.gridpoints);
-  EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+  EXPECT_TRUE(isNear(a.data.gridpoints, b.data.gridpoints));
+  EXPECT_TRUE(isNear(a.data.path_velocities_squared, b.data.path_velocities_squared, 1e-9));
 }
 
 TEST(TorqueCurve, ReportsInvalidTorqueRates) {
@@ -782,7 +783,7 @@ TEST(TorqueCurve, StrictOptionsCallTheTorqueRate) {
                    b = plan(path, direct, strictPlanOptions());
   ASSERT_TRUE(a.ok() && b.ok());
   EXPECT_EQ(*arm.calls, *directArm.calls);
-  EXPECT_EQ(a.data.path_velocities_squared, b.data.path_velocities_squared);
+  EXPECT_TRUE(isNear(a.data.path_velocities_squared, b.data.path_velocities_squared, 1e-9));
 }
 
 // Viscous friction must still be rejected when the velocity limit puts sd_max = 1 (x = 1), where

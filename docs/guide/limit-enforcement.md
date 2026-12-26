@@ -58,7 +58,10 @@ slowdown):
      cannot be localized). Refinement is also triggered when static headroom
      was more than halved, an internal near-zero velocity dip appears, or a
      target duration is missed by $\le 10\%$. A refined solution is kept only
-     if it improves on the coarser grid.
+     if it improves on the coarser grid. If the first forward pass of `TOPPRA3`
+     already stops at a gridpoint where the limits require no stop, the intervals
+     next to it are bisected before the first jerk solve. This does not count
+     towards `grid_refinements`.
    - *Uniform slowdown* (`uniform_slowdown`, default `true`): as a final
      fallback, scales time by the minimum $c > 1$ bringing all samples within
      limits (scaling velocities by $c^{-1}$, accelerations by $c^{-2}$, and

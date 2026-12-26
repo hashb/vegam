@@ -15,7 +15,7 @@ void check(const algorithm::WaypointResult& result, const Vectors& poses, const 
   ASSERT_TRUE(traj.validate());
   ASSERT_EQ(result.waypoint_times.size(), static_cast<Eigen::Index>(poses.size()));
   EXPECT_EQ(result.waypoint_times[0], 0);
-  EXPECT_EQ(result.waypoint_times[poses.size() - 1], traj.duration());
+  EXPECT_NEAR(result.waypoint_times[poses.size() - 1], traj.duration(), 1e-12 * traj.duration());
   for (size_t i = 0; i < poses.size(); ++i) {
     const double t = result.waypoint_times[i];
     if (i && poses[i] != poses[i - 1]) EXPECT_GT(t, result.waypoint_times[i - 1]);

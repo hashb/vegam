@@ -115,7 +115,7 @@ class Toppra3Core : public ToppraCore {
         m_limitSteps->anyContinuous() ? kContinuousLimitIntervals : 40);
   }
   Vector refineGridpoints(const Vector& gridpoints) const override;
-  Vector refineForwardGrid() const override;
+  Vector refineForwardGrid(bool& countRefinement) const override;
   bool constantAccelerationOutput() const override {
     return m_outputType == OutputType::ConstAccel;
   }

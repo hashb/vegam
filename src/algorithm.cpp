@@ -692,7 +692,7 @@ void detail::AlgorithmCore::restoreSolution(ParameterizationData data) {
   m_data = std::move(data);
 }
 
-ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
+ReturnCode detail::AlgorithmCore::enforceLimits(bool* splitEarly) {
   for (std::size_t c = 0; c < m_limitScale.size(); ++c) initLimitScale(c, m_limitScale[c]);
   m_stagesCompiled = false;
   const bool enforce = limitsEnforced();
@@ -702,11 +702,13 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool refineForward) {
   m_solveIndex = 0;
   ReturnCode rc = solveSecondOrder();
   if (rc != ReturnCode::OK) return rc;
-  if (refineForward && enforce && m_enforcement.grid_refinements > 0) {
-    if (Vector grid = refineForwardGrid(); grid.size() > 0) {
-      ++m_gridRefinement;
+  if (splitEarly && enforce && m_enforcement.grid_refinements > 0) {
+    bool countRefinement = false;
+    if (Vector grid = refineForwardGrid(countRefinement); grid.size() > 0) {
+      if (countRefinement) ++m_gridRefinement;
+      *splitEarly = true;
       useAdaptedGrid(std::move(grid));
-      m_messages << "The forward pass stopped inside a spline. Nearby intervals were bisected "
+      m_messages << "The forward pass stopped inside the path. Nearby intervals were bisected "
                     "before jerk refinement.\n";
       rc = solveSecondOrder();
       if (rc != ReturnCode::OK) return rc;
@@ -996,8 +998,8 @@ bool detail::AlgorithmCore::markIntervalsForRefinement(ReturnCode rc,
 ReturnCode detail::AlgorithmCore::computeImpl() {
   m_enforcementSolves = 0;
   m_data.time_scaling = 1;
-  const ReturnCode initial = enforceLimits(true);
-  const bool splitEarly = m_gridRefinement > 0;
+  bool splitEarly = false;
+  const ReturnCode initial = enforceLimits(&splitEarly);
   const ReturnCode rc = finishComputation(initial);
   const bool positionDependent =
       std::any_of(m_constraints.begin(), m_constraints.end(),
@@ -1010,6 +1012,7 @@ ReturnCode detail::AlgorithmCore::computeImpl() {
   auto messages = std::move(m_messages);
   m_data = {};
   resetDiagnostics();
+  if (m_gridRefinement == 0) m_gridRefinement = 1;
   useAdaptedGrid({});
   finishComputation(enforceLimits());
   if (keepFirstAttempt(first, m_data))

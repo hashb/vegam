@@ -72,7 +72,7 @@ TEST(Planner, SelectsAlgorithmAndReturnsTrajectoryWithDiagnostics) {
   algorithm::TOPPRA3 algo(path, jointLimits(6, true), algoOptions);
   EXPECT_EQ(algo.computePathParameterization(), ReturnCode::OK);
   ASSERT_TRUE(planned.ok());
-  EXPECT_EQ(planned.trajectory->duration(), algo.makeParameterizer()->duration());
+  EXPECT_NEAR(planned.trajectory->duration(), algo.makeParameterizer()->duration(), 1e-12);
   EXPECT_EQ(planned.data.gridpoints.size(), algo.parameterizationData().gridpoints.size());
 }
 

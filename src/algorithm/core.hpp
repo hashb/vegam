@@ -250,8 +250,13 @@ class AlgorithmCore {
   virtual ReturnCode computeForwardPass() = 0;
   virtual ReturnCode refine() { return ReturnCode::OK; }
   ReturnCode solveSecondOrder();
-  virtual Vector refineForwardGrid() const { return {}; }
-  ReturnCode enforceLimits(bool refineForward = false);
+  /// Grid refined around forward-pass stops before jerk refinement, or empty without any.
+  /// Sets `countRefinement` to true when this consumes one `grid_refinements` step.
+  virtual Vector refineForwardGrid(bool& countRefinement) const {
+    countRefinement = false;
+    return {};
+  }
+  ReturnCode enforceLimits(bool* splitEarly = nullptr);
   value_type checkAndTightenLimits(const Parameterizer& trajectory, bool tighten);
   virtual void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst);
   virtual bool handleViolation(std::size_t, Eigen::Index, value_type, value_type) { return false; }

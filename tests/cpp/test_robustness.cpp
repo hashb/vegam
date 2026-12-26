@@ -1443,6 +1443,53 @@ TEST(Robustness, Toppra3SharesGridBudgetAcrossForwardGridRetry) {
   EXPECT_EQ(solver.refinedGrids, 1);
 }
 
+TEST(Robustness, Toppra3SplitsForwardStopsBeforeJerkRefinement) {
+  // On the automatic grid, the first forward pass stops at a gridpoint inside the path although
+  // the limits require no stop. The grid used to be bisected there only after a whole limit
+  // enforcement, which then started over.
+  struct CountingSolver : algorithm::Toppra3Core {
+    using Toppra3Core::Toppra3Core;
+    int enforcements = 0, refinedGrids = 0;
+    ReturnCode refine() override {
+      if (m_solveIndex == 0) {
+        ++enforcements;
+        if (m_adaptedGrid.size() > 0) ++refinedGrids;
+      }
+      return Toppra3Core::refine();
+    }
+  };
+  const Vector v = Vector::Constant(1, 2), a = Vector::Constant(1, 5), j = Vector::Constant(1, 40);
+  const auto path = splinePath(portableWaypoints(1, 8, 1));
+  const auto slowEnd = [](double s) { return s < 0.5 ? 1.0 : 0.3; };
+  const LinearConstraintPtrs stepped{
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(v).scaled(slowEnd)),
+      std::make_shared<constraint::JointAcceleration>(constraint::Limits(a).scaled(slowEnd)),
+      std::make_shared<constraint::JointJerk>(constraint::Limits(j).scaled(slowEnd))};
+  for (const PlanOptions& options : {strictPlanOptions(), fastPlanOptions()}) {
+    for (const bool steps : {false, true}) {
+      CountingSolver solver(path, steps ? stepped : limits(v, a, j));
+      solver.configure(options);
+      ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
+      const ParameterizationData& data = solver.parameterizationData();
+      EXPECT_TRUE(data.limits_satisfied);
+      EXPECT_EQ(solver.enforcements, 1);
+      EXPECT_NE(data.message.find("forward pass stopped"), std::string::npos) << data.message;
+      const Eigen::Index inner = data.path_velocities_squared.size() - 2;
+      EXPECT_GT(data.path_velocities_squared.segment(1, inner).minCoeff(), 0);
+      EXPECT_LT(solver.makeParameterizer()->duration(), steps ? 7.7 : 4.3);
+    }
+  }
+  // Retrying on the unsplit grid after a failed target must not spend another refinement
+  // to recreate the same split when grid_refinements == 1.
+  PlanOptions retryOptions = fastPlanOptions();
+  retryOptions.duration = 2.0;
+  retryOptions.enforcement.grid_refinements = 1;
+  CountingSolver retrySolver(path, limits(v, a, j));
+  retrySolver.configure(retryOptions);
+  ASSERT_EQ(retrySolver.computePathParameterization(), ReturnCode::ERR_TARGET_DURATION);
+  EXPECT_EQ(retrySolver.refinedGrids, 1);
+}
+
 TEST(Robustness, Toppra3RetryDoesNotDropPositionDependentCap) {
   // Position-dependent cap placed at a midpoint introduced by refineForwardGrid().
   // Retrying on the coarser input grid must not silently drop the cap.

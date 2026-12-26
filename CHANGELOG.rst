@@ -34,6 +34,9 @@ Forthcoming
   equally long or slightly shorter. The torque interpolation now also works with
   such limits. Limits that ramp keep the grid of at least 100 intervals, which
   ``TOPPRA`` and ``TOPPRA3`` now also use when constructed directly.
+* Speed up ``TOPPRA3`` by up to ~2x on paths where the grid is too coarse at a sharp
+  turn or a limit step: the grid is bisected there before the first jerk solve
+  instead of after a whole limit enforcement that then starts over.
 * Add ``ComponentwiseConstraint::scalePositions()`` and ``scaleFactors()``.
 * Add ``JointTorqueRate::inverseDynamics()``.
 * Add ``TOPPRA3Options::stop_at_first_valid`` (off by default) to return the
