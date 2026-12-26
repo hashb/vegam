@@ -145,21 +145,21 @@ endmacro()
 # --- nanobind ----------------------------------------------------------------
 
 # Defines nanobind_add_module and nanobind_add_stub. Requires Python
-# (Interpreter Development.Module) to have been found.
+# (Interpreter Development.Module, and optional Development.SABIModule) to have been found.
 macro(vegam_find_nanobind)
-  find_package(nanobind CONFIG QUIET)
+  find_package(nanobind 3.0.1 CONFIG QUIET)
   if(NOT nanobind_FOUND AND NOT CMAKE_DISABLE_FIND_PACKAGE_nanobind)
     # nanobind installed in the Python environment: ask the interpreter where its CMake files are.
     execute_process(COMMAND ${Python_EXECUTABLE} -m nanobind --cmake_dir
       OUTPUT_VARIABLE _vegam_nanobind_dir OUTPUT_STRIP_TRAILING_WHITESPACE
       RESULT_VARIABLE _vegam_nanobind_result ERROR_QUIET)
     if(_vegam_nanobind_result EQUAL 0)
-      find_package(nanobind CONFIG QUIET PATHS ${_vegam_nanobind_dir} NO_DEFAULT_PATH)
+      find_package(nanobind 3.0.1 CONFIG QUIET PATHS ${_vegam_nanobind_dir} NO_DEFAULT_PATH)
     endif()
   endif()
   if(NOT nanobind_FOUND)
     if(NOT VEGAM_FETCH_DEPENDENCIES)
-      vegam_dependency_missing(nanobind "Install it (uv pip install nanobind)")
+      vegam_dependency_missing(nanobind "Install it (uv pip install 'nanobind>=3.0.1')")
     endif()
     vegam_fetch_sources(nanobind VEGAM_NANOBIND_URLS ${VEGAM_NANOBIND_SHA256})
     # The extracted nanobind sdist already contains cmake/nanobind-config.cmake.

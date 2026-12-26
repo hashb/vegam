@@ -176,11 +176,15 @@ if(VEGAM_BUILD_PINOCCHIO_EXAMPLES)
 endif()
 
 if(VEGAM_BUILD_PYTHON)
-  find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
+  find_package(Python 3.10 REQUIRED
+    COMPONENTS Interpreter Development.Module
+    OPTIONAL_COMPONENTS Development.SABIModule)
   vegam_find_nanobind()
   # NOMINSIZE: the bindings are optimized for speed like the library (by
-  # default nanobind optimizes them for size).
+  # default nanobind optimizes them for size). BACKEND_MODULE enables split
+  # mode so a single cp310-abi3 extension works across Python 3.10+.
   nanobind_add_module(_vegam NOMINSIZE
+    BACKEND_MODULE nanobind_backend
     bindings/python/module.cpp
     bindings/python/common.cpp
     bindings/python/paths.cpp
@@ -206,11 +210,16 @@ if(VEGAM_BUILD_PYTHON)
   if(VEGAM_PYTHON_STUBS AND NOT CMAKE_CROSSCOMPILING)
     execute_process(COMMAND ${Python_EXECUTABLE} -c "import numpy"
       RESULT_VARIABLE VEGAM_NUMPY_RESULT OUTPUT_QUIET ERROR_QUIET)
+    execute_process(COMMAND ${Python_EXECUTABLE} -c "import nanobind_backend"
+      RESULT_VARIABLE VEGAM_NB_BACKEND_RESULT OUTPUT_QUIET ERROR_QUIET)
   endif()
   if(VEGAM_PYTHON_STUBS AND CMAKE_CROSSCOMPILING)
     message(STATUS "Cross-compiling: the type stubs of the Python extension are not generated")
   elseif(VEGAM_PYTHON_STUBS AND NOT VEGAM_NUMPY_RESULT EQUAL 0)
     message(STATUS "numpy is not installed for ${Python_EXECUTABLE}: the type stubs "
+      "of the Python extension are not generated")
+  elseif(VEGAM_PYTHON_STUBS AND NOT VEGAM_NB_BACKEND_RESULT EQUAL 0)
+    message(STATUS "nanobind-backend is not installed for ${Python_EXECUTABLE}: the type stubs "
       "of the Python extension are not generated")
   elseif(VEGAM_PYTHON_STUBS)
     set(VEGAM_STUBGEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/stubgen)
