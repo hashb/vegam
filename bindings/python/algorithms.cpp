@@ -261,6 +261,7 @@ void bindOptions(nb::module_& m) {
                 "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
                 "else TOPPRA), TOPPRA, or TOPPRA3.")
         .def_rw("gridpoints", &PlanOptions::gridpoints, nb::for_getter(nb::rv_policy::copy),
+                nb::lock_self(),
                 "Explicit gridpoints; empty uses `intervals` or auto-proposed gridpoints.")
         .def_rw(
             "intervals", &PlanOptions::intervals,
