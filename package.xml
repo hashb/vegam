@@ -6,7 +6,7 @@
      with VERSION. -->
 <package format="3">
   <name>vegam</name>
-  <version>0.0.5</version>
+  <version>0.0.6</version>
   <description>
     Time-optimal path parameterization (TOPP) for robots. Computes rest-to-rest
     trajectories subject to joint, Cartesian tool, and torque constraints up to

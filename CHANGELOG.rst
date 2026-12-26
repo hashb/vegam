@@ -2,8 +2,8 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.6 (2026-12-26)
+------------------
 
 * **Breaking:** Rename ``plan()`` presets from ``default`` / ``conservative``
   to ``fast`` / ``strict``: ``fastPlanOptions()`` / ``strictPlanOptions()``
