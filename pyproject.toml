@@ -56,9 +56,6 @@ VEGAM_BUILD_EXAMPLES = "OFF"
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
 
-# Split mode (wheel.py-api = "cp310" + BACKEND_MODULE nanobind_backend) produces
-# one cp310-abi3 wheel per platform; cibuildwheel builds it once on the lowest
-# CPython version and reuses it to run tests across all newer Python versions.
 [tool.cibuildwheel]
 build-frontend = "uv"
 build-verbosity = 1
