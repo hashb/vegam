@@ -8,6 +8,7 @@
 #include "limit_ratio_helpers.hpp"
 
 #include "test_options.hpp"
+#include "test_random.hpp"
 
 #include "constraint/raw_params.hpp"
 
@@ -16,9 +17,7 @@ using namespace vegam;
 namespace {
 
 GeometricPathPtr randomPath(int dof, int nwp, unsigned seed) {
-  srand(seed);
-  Vectors w;
-  for (int i = 0; i < nwp; ++i) w.push_back(Vector::Random(dof));
+  const Vectors w = vegam_test::randomWaypoints(nwp, dof, seed);
   return PiecewisePolyPath::cubicSpline(w, Vector::LinSpaced(nwp, 0, 1),
                                         {BoundaryCond::Clamped, BoundaryCond::Clamped});
 }

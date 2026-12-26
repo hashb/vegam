@@ -14,6 +14,7 @@
 
 #include "is_near.hpp"
 #include "test_options.hpp"
+#include "test_random.hpp"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define VEGAM_TEST_HAS_ASAN 1
@@ -104,9 +105,7 @@ struct TestProblem {
 };
 
 TestProblem makeQuinticProblem(int dof = 6, unsigned seed = 7) {
-  srand(seed);
-  Vectors wp;
-  for (int i = 0; i < 6; ++i) wp.push_back(Vector::Random(dof));
+  const Vectors wp = vegam_test::randomWaypoints(6, dof, seed);
   TestProblem p;
   p.path = PiecewisePolyPath::cubicSpline(wp, Vector::LinSpaced(6, 0, 1),
                                           {BoundaryCond::Clamped, BoundaryCond::Clamped});
@@ -249,7 +248,7 @@ TEST(ParameterizerEval, SingleDerivativesAvoidHeapAllocations) {
   // Positive control: verify that the allocation hook intercepts heap allocations.
   {
     AllocationCounter sanity;
-    Vector* probe = new Vector(16);
+    Vector* volatile probe = new Vector(16);
     const std::size_t sanity_allocs = sanity.count();
     delete probe;
     EXPECT_GE(sanity_allocs, 1);
@@ -321,9 +320,7 @@ TEST(ParameterizerEval, SingleDerivativesAvoidHeapAllocations) {
 TEST(ParameterizerEval, TimeAtPathPositionInvertsTrajectory) {
   using namespace vegam;
   const int dof = 3;
-  srand(17);
-  Vectors w;
-  for (int i = 0; i < 7; ++i) w.push_back(Vector::Random(dof));
+  const Vectors w = vegam_test::randomWaypoints(7, dof, 17);
   auto path = PiecewisePolyPath::blendedWaypoints(w, 0.01);
   const Vector& at = path->waypointPositions();
   const LinearConstraintPtrs second = {

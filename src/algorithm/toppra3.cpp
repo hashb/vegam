@@ -6,6 +6,7 @@
 #include "algorithm/tool_curve.hpp"
 #include "algorithm/torque_curve.hpp"
 #include "constraint/bounds_helpers.hpp"
+#include "exact_type.hpp"
 #include "log_internal.hpp"
 #include "parameterizer/quintic_helpers.hpp"
 #include "solver/banded_lp.hpp"
@@ -17,7 +18,6 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <typeinfo>
 #include <vegam/constraint/joint_acceleration.hpp>
 #include <vegam/constraint/joint_jerk.hpp>
 #include <vegam/parameterizer/quintic_spline.hpp>
@@ -62,19 +62,19 @@ Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs cons
       const LinearConstraint& lc = *m_constraints[c];
       if (isPoly) {
         using namespace constraint;
-        const std::type_info& ti = typeid(lc);
-        if (ti == typeid(ToolVelocityNorm) || ti == typeid(ToolAccelerationNorm) ||
-            ti == typeid(ToolJerkNorm) || ti == typeid(ToolVelocity) ||
-            ti == typeid(ToolAcceleration) || ti == typeid(ToolJerk) ||
-            (torqueDofOk && (ti == typeid(JointTorque) || ti == typeid(JointTorqueRate))))
+        if (detail::isExactType<ToolVelocityNorm>(lc) ||
+            detail::isExactType<ToolAccelerationNorm>(lc) ||
+            detail::isExactType<ToolJerkNorm>(lc) || detail::isExactType<ToolVelocity>(lc) ||
+            detail::isExactType<ToolAcceleration>(lc) || detail::isExactType<ToolJerk>(lc) ||
+            (torqueDofOk &&
+             (detail::isExactType<JointTorque>(lc) || detail::isExactType<JointTorqueRate>(lc))))
           m_hasCurveConstraints = true;
       }
       if (lc.order() < 3) continue;
       if (lc.order() > 3)
         throw std::invalid_argument("TOPPRA3 only supports second- and third-order constraints.");
-      if (typeid(lc) == typeid(constraint::JointJerk)) {
-        constraint::checkDof(static_cast<const constraint::JointJerk&>(lc).dof(), m_path->dof(),
-                             "JointJerk");
+      if (const auto* jerk = detail::exactCast<constraint::JointJerk>(lc)) {
+        constraint::checkDof(jerk->dof(), m_path->dof(), "JointJerk");
         m_jointJerkConstraints.push_back(c);
       } else {
         m_generalThirdOrderConstraints.push_back(c);
@@ -460,15 +460,14 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
       const ConstraintParams& prm = m_params[idx];
       if (!prm.hasLinear() || onToolCurve(prm.cid) || onTorqueCurve(prm.cid)) continue;
       const LinearConstraint& lc = *m_constraints[prm.cid];
-      if (typeid(lc) == typeid(constraint::JointAcceleration) &&
-          (prm.constantF || m_limitSteps->constantInIntervals(prm.cid))) {
+      if (const auto* acc = detail::exactCast<constraint::JointAcceleration>(lc);
+          acc && (prm.constantF || m_limitSteps->constantInIntervals(prm.cid))) {
         DirectAccelEval da{idx, prm.constantF, {}};
         if (!prm.constantF) {
-          const auto& acc = static_cast<const constraint::JointAcceleration&>(lc);
           da.intervalG.resize(2 * dof, N);
           Vector lo(dof), hi(dof);
           for (Eigen::Index k = 0; k < N; ++k) {
-            acc.limitsInto(m_data.gridpoints[k] + 0.5 * m_deltas[k], lo, hi);
+            acc->limitsInto(m_data.gridpoints[k] + 0.5 * m_deltas[k], lo, hi);
             da.intervalG.col(k) << hi, -lo;
           }
         }

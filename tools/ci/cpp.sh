@@ -11,6 +11,8 @@
 #   clang                  Build only the library in build-clang/ with
 #                          clang++-18 and warnings as errors, and export
 #                          compile_commands.json for tools/run_clang_tidy.sh.
+#   clang-test             Build and run the C++ tests in build-clang-tests/
+#                          with clang++-18 and warnings as errors.
 #   asan                   Build and run the C++ tests in build-asan/ under
 #                          AddressSanitizer and UndefinedBehaviorSanitizer.
 #   fuzz                   Build and run vegam_fuzz_1m in build-fuzz/
@@ -25,7 +27,7 @@
 #
 # BUILD_DIR overrides the build directory of build and test (default: build).
 # CXX, CMAKE_GENERATOR and CMAKE_PREFIX_PATH from the environment are used.
-# For clang, CLANG_CXX overrides the compiler (default: clang++-18).
+# For clang and clang-test, CLANG_CXX overrides the compiler (default: clang++-18).
 
 # shellcheck source-path=SCRIPTDIR source=common.sh
 source "$(dirname "$0")/common.sh"
@@ -50,6 +52,14 @@ cmd_clang() {
     -DVEGAM_WARNINGS_AS_ERRORS=ON -DVEGAM_BUILD_TESTS=OFF -DVEGAM_BUILD_EXAMPLES=OFF \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
   run cmake --build build-clang
+}
+
+cmd_clang_test() {
+  run cmake -S . -B build-clang-tests -G Ninja \
+    -DCMAKE_CXX_COMPILER="${CLANG_CXX:-clang++-18}" \
+    -DVEGAM_WARNINGS_AS_ERRORS=ON -DVEGAM_BUILD_EXAMPLES=OFF ${1+"$@"}
+  run cmake --build build-clang-tests -- -k 0
+  run ctest --test-dir build-clang-tests -LE performance --output-on-failure --parallel 4
 }
 
 # Configure DIR with the sanitizer FLAGS (-O1, assertions off), then build

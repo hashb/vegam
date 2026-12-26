@@ -29,9 +29,7 @@ class JointAcceleration : public ComponentwiseConstraint {
     ratiosOf(s, qdd, ratios);
   }
 
-  unsigned requiredDerivatives() const override {
-    return typeid(*this) == typeid(JointAcceleration) ? kNeedQdd : kNeedAllDerivatives;
-  }
+  unsigned requiredDerivatives() const override;
 
   std::ostream& print(std::ostream& os) const override;
 

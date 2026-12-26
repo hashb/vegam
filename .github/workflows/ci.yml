@@ -223,6 +223,24 @@ jobs:
           name: vegam-wasm
           path: build-wasm/wasm/vegam.*
 
+  clang-tests:
+    name: C++ tests (Linux x86-64, Clang)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      CMAKE_C_COMPILER_LAUNCHER: sccache
+      CMAKE_CXX_COMPILER_LAUNCHER: sccache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Clang, Eigen and Ninja
+        run: tools/ci/install.sh clang
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
+      - name: Build and run the C++ tests with Clang
+        run: tools/ci/cpp.sh clang-test
+
   sanitizers:
     name: C++ tests under ASan and UBSan
     runs-on: ubuntu-latest

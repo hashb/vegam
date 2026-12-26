@@ -5,6 +5,7 @@
 #include <vegam/all.hpp>
 
 #include "test_options.hpp"
+#include "test_random.hpp"
 
 #include <iostream>
 #include <limits>
@@ -20,26 +21,13 @@ using namespace vegam;
 namespace {
 
 Vectors randomWaypoints(int dof, int nwp, unsigned seed) {
-  srand(seed);
-  Vectors w;
-  for (int i = 0; i < nwp; ++i) w.push_back(Vector::Random(dof));
-  return w;
+  return vegam_test::randomWaypoints(nwp, dof, seed);
 }
 
 // Waypoints in [-1, 1] that are the same on every platform (the raw output
 // of minstd_rand is specified by the standard; rand() is not).
 Vectors portableWaypoints(int dof, int nwp, unsigned seed) {
-  std::minstd_rand generator(seed);
-  Vectors w;
-  for (int i = 0; i < nwp; ++i) {
-    Vector q(dof);
-    for (int j = 0; j < dof; ++j)
-      q[j] = 2.0 * (generator() - generator.min()) /
-                 static_cast<double>(generator.max() - generator.min()) -
-             1;
-    w.push_back(q);
-  }
-  return w;
+  return vegam_test::randomWaypoints(nwp, dof, seed);
 }
 
 // Clamped cubic spline through the waypoints, over [0, length].

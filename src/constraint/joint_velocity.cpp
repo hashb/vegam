@@ -9,6 +9,7 @@
 #include <vegam/geometric_path.hpp>
 
 #include "bounds_helpers.hpp"
+#include "exact_type.hpp"
 #include "path_derivative_cache.hpp"
 
 namespace vegam {
@@ -16,6 +17,10 @@ namespace constraint {
 
 JointVelocity::JointVelocity(const Limits& limits)
     : ComponentwiseConstraint(limits, "velocity", 0, 0, true, false, true) {}
+
+unsigned JointVelocity::requiredDerivatives() const {
+  return detail::isExactType<JointVelocity>(*this) ? kNeedQd : kNeedAllDerivatives;
+}
 
 std::ostream& JointVelocity::print(std::ostream& os) const {
   os << "JointVelocity\n";

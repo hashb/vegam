@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ios>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -377,7 +379,23 @@ Bound PiecewisePolyPath::pathInterval() const {
   return Bound{m_breakpoints.front(), m_breakpoints.back()};
 }
 
+namespace {
+class ClassicLocaleGuard {
+ public:
+  explicit ClassicLocaleGuard(std::ios_base &stream)
+      : m_stream(stream), m_previous(stream.imbue(std::locale::classic())) {}
+  ~ClassicLocaleGuard() { m_stream.imbue(m_previous); }
+  ClassicLocaleGuard(const ClassicLocaleGuard &) = delete;
+  ClassicLocaleGuard &operator=(const ClassicLocaleGuard &) = delete;
+
+ private:
+  std::ios_base &m_stream;
+  std::locale m_previous;
+};
+}  // namespace
+
 void PiecewisePolyPath::serialize(std::ostream &os) const {
+  const ClassicLocaleGuard localeGuard(os);
   os.precision(17);
   os << m_numSegments << ' ' << m_degree << ' ' << m_dof << '\n';
   for (value_type b : m_breakpoints) os << b << ' ';
@@ -392,6 +410,7 @@ void PiecewisePolyPath::serialize(std::ostream &os) const {
 }
 
 PiecewisePolyPathPtr PiecewisePolyPath::deserialize(std::istream &is) {
+  const ClassicLocaleGuard localeGuard(is);
   long long nsegIn = 0;
   int degree = -1, dof = 0;
   if (!(is >> nsegIn >> degree >> dof))

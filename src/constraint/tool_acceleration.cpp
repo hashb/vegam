@@ -4,6 +4,7 @@
 #include <vegam/geometric_path.hpp>
 
 #include "bounds_helpers.hpp"
+#include "exact_type.hpp"
 #include "path_derivative_cache.hpp"
 #include "tool_axes.hpp"
 
@@ -18,6 +19,11 @@ ToolAcceleration::ToolAcceleration(Kinematics toolAcceleration, const Limits& li
   if (!m_toolAcceleration)
     throw std::invalid_argument("ToolAcceleration: no tool acceleration function.");
   checkToolAxes("ToolAcceleration", m_count, m_axes);
+}
+
+unsigned ToolAcceleration::requiredDerivatives() const {
+  return detail::isExactType<ToolAcceleration>(*this) ? (kNeedQ | kNeedQd | kNeedQdd)
+                                                      : kNeedAllDerivatives;
 }
 
 std::ostream& ToolAcceleration::print(std::ostream& os) const {

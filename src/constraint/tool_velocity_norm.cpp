@@ -2,8 +2,9 @@
 
 #include <stdexcept>
 
-#include "path_derivative_cache.hpp"
+#include "exact_type.hpp"
 #include "limit_ratios.hpp"
+#include "path_derivative_cache.hpp"
 #include "tool_axes.hpp"
 
 namespace vegam {
@@ -26,6 +27,10 @@ ToolVelocityNorm::ToolVelocityNorm(Kinematics toolVelocity, ScalarLimitFn limitF
   if (!m_toolVelocity) throw std::invalid_argument("ToolVelocityNorm: no tool velocity function.");
   if (!m_limitFn) throw std::invalid_argument("ToolVelocityNorm: no speed limit function.");
   checkToolNormLimit("ToolVelocityNorm", "speed", 0.0, m_axes);
+}
+
+unsigned ToolVelocityNorm::requiredDerivatives() const {
+  return detail::isExactType<ToolVelocityNorm>(*this) ? (kNeedQ | kNeedQd) : kNeedAllDerivatives;
 }
 
 value_type ToolVelocityNorm::limitAt(value_type s) const {

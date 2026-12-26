@@ -45,7 +45,7 @@ inline value_type weightedQuantileSorted(const std::vector<std::pair<value_type,
 
 inline value_type weightedQuantile(std::vector<std::pair<value_type, value_type>>& vw,
                                    value_type quantile) {
-  std::sort(vw.begin(), vw.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::sort(vw.begin(), vw.end());
   value_type total = 0;
   for (const auto& p : vw) total += p.second;
   return weightedQuantileSorted(vw, total, quantile);

@@ -5,6 +5,7 @@
 
 #include "constraint/limit_ratios.hpp"
 #include "constraint/raw_params.hpp"
+#include "exact_type.hpp"
 #include "parameterizer_internal.hpp"
 #include "tolerances.hpp"
 #include "tool_curve.hpp"
@@ -13,7 +14,6 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
-#include <typeinfo>
 #include <vegam/constraint/componentwise.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer.hpp>
@@ -564,12 +564,10 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
   m_derivMask = mask;
   const Eigen::Index N = gridpoints.size() - 1;
   const std::size_t uN = static_cast<std::size_t>(N), nc = constraints.size();
-  const auto* spline = typeid(traj) == typeid(parameterizer::QuinticSpline)
-                           ? static_cast<const parameterizer::QuinticSpline*>(&traj)
-                           : nullptr;
-  const ParamKind kind = spline ? ParamKind::QuinticSpline
-                         : typeid(traj) == typeid(parameterizer::ConstAccel) ? ParamKind::ConstAccel
-                                                                             : ParamKind::Other;
+  const auto* spline = exactCast<parameterizer::QuinticSpline>(traj);
+  const ParamKind kind = spline                                         ? ParamKind::QuinticSpline
+                         : isExactType<parameterizer::ConstAccel>(traj) ? ParamKind::ConstAccel
+                                                                        : ParamKind::Other;
   m_toolCurves = (toolCurves && !toolCurves->ready().empty() && kind != ParamKind::Other &&
                   toolCurves->onGrid(gridpoints))
                      ? toolCurves
@@ -592,9 +590,7 @@ void OutputSamples::sample(const Parameterizer& traj, const Vector& gridpoints,
             constraints[c]->requiredDerivatives() & LinearConstraint::kNeedAllDerivatives;
     }
   }
-  const auto* pp = typeid(path) == typeid(PiecewisePolyPath)
-                       ? static_cast<const PiecewisePolyPath*>(&path)
-                       : nullptr;
+  const auto* pp = exactCast<PiecewisePolyPath>(path);
   m_limitsVary = limitsVary;
   const int M = (!(pp && pp->degree() <= 3) || options.tolerance < 5e-4 ||
                  (kind == ParamKind::QuinticSpline && limitsVary))

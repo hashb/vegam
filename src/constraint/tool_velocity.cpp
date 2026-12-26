@@ -2,6 +2,7 @@
 
 #include <stdexcept>
 
+#include "exact_type.hpp"
 #include "path_derivative_cache.hpp"
 #include "tool_axes.hpp"
 
@@ -14,6 +15,10 @@ ToolVelocity::ToolVelocity(Kinematics toolVelocity, const Limits& limits, Axes a
       m_axes(std::move(axes)) {
   if (!m_toolVelocity) throw std::invalid_argument("ToolVelocity: no tool velocity function.");
   checkToolAxes("ToolVelocity", m_count, m_axes);
+}
+
+unsigned ToolVelocity::requiredDerivatives() const {
+  return detail::isExactType<ToolVelocity>(*this) ? (kNeedQ | kNeedQd) : kNeedAllDerivatives;
 }
 
 std::ostream& ToolVelocity::print(std::ostream& os) const {

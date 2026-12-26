@@ -9,7 +9,6 @@
 #define VEGAM_CONSTRAINT_HPP
 
 #include <ostream>
-#include <typeinfo>
 #include <vegam/vegam.hpp>
 
 namespace vegam {

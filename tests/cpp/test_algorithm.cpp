@@ -6,6 +6,7 @@
 #include <vegam/all.hpp>
 
 #include "test_options.hpp"
+#include "test_random.hpp"
 
 #include "algorithm/toppra3_core.hpp"
 
@@ -18,9 +19,7 @@ GeometricPathPtr straightLine(const Vector& q0, const Vector& q1) {
 }
 
 GeometricPathPtr wavyPath(int dof, int nwp, unsigned seed) {
-  srand(seed);
-  Vectors w;
-  for (int i = 0; i < nwp; ++i) w.push_back(Vector::Random(dof));
+  const Vectors w = vegam_test::randomWaypoints(nwp, dof, seed);
   return PiecewisePolyPath::cubicSpline(w, Vector::LinSpaced(nwp, 0, 1),
                                         {BoundaryCond::Clamped, BoundaryCond::Clamped});
 }
