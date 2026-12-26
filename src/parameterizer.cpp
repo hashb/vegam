@@ -18,7 +18,7 @@ namespace vegam {
 
 namespace {
 
-constexpr Eigen::Index kStackDof = 32;
+constexpr Eigen::Index kStackDof = 64;
 
 const PiecewisePolyPath* exactPiecewisePoly(const GeometricPath& path) {
   if (typeid(path) != typeid(PiecewisePolyPath)) return nullptr;
@@ -45,45 +45,49 @@ void forEachPolySegment(const std::vector<value_type>& breaks, const Vector& pos
   }
 }
 
-inline void evalPolyDerivsAt(const PiecewisePolyPath& pp, std::size_t seg, value_type pos,
-                             value_type sd, value_type sdd, value_type sddd, value_type* qOut,
-                             value_type* qdOut, value_type* qddOut, value_type* qdddOut) {
+inline void evalPolyDerivsRange(const PiecewisePolyPath& pp, std::size_t seg, value_type pos,
+                                value_type sd, value_type sdd, value_type sddd, Eigen::Index jBegin,
+                                Eigen::Index jEnd, value_type* qOut, value_type* qdOut,
+                                value_type* qddOut, value_type* qdddOut) {
   const auto& breaks = pp.breakpoints();
-  const Eigen::Index rows = static_cast<Eigen::Index>(pp.degree()) + 1, dof = pp.dof();
+  const Eigen::Index rows = static_cast<Eigen::Index>(pp.degree()) + 1;
+  const Eigen::Index count = jEnd - jBegin;
   if (pos < breaks.front() || pos > breaks.back()) {
     if (qOut) {
       const value_type* segData = pp.segmentCoefficients(seg).data();
       const value_type tau = std::clamp(pos, breaks.front(), breaks.back()) - breaks[seg];
-      for (Eigen::Index j = 0; j < dof; ++j) {
+      for (Eigen::Index j = jBegin; j < jEnd; ++j) {
         const value_type* col = segData + j * rows;
         value_type v = col[0];
         for (Eigen::Index k = 1; k < rows; ++k) v = v * tau + col[k];
-        qOut[j] = v;
+        qOut[j - jBegin] = v;
       }
     }
     for (value_type* p : {qdOut, qddOut, qdddOut})
-      if (p) std::fill_n(p, dof, value_type(0));
+      if (p) std::fill_n(p, count, value_type(0));
     return;
   }
   const value_type* segData = pp.segmentCoefficients(seg).data();
   const value_type tau = pos - breaks[seg], sd2 = sd * sd, sd3 = sd2 * sd, c32 = 3 * sd * sdd;
   const bool needHigher = qdOut || qddOut || qdddOut;
   if (rows == 4) {
-    for (Eigen::Index j = 0; j < dof; ++j) {
+    for (Eigen::Index j = jBegin; j < jEnd; ++j) {
       const value_type* col = segData + j * 4;
+      const Eigen::Index outIdx = j - jBegin;
       const value_type c0 = col[0], c1 = col[1], c2 = col[2];
-      if (qOut) qOut[j] = ((c0 * tau + c1) * tau + c2) * tau + col[3];
+      if (qOut) qOut[outIdx] = ((c0 * tau + c1) * tau + c2) * tau + col[3];
       if (!needHigher) continue;
       const value_type c0_3t = (3 * c0) * tau, c1_2 = 2 * c1;
       const value_type p1 = (c0_3t + c1_2) * tau + c2, p2 = 2 * c0_3t + c1_2;
-      if (qdOut) qdOut[j] = p1 * sd;
-      if (qddOut) qddOut[j] = p2 * sd2 + p1 * sdd;
-      if (qdddOut) qdddOut[j] = (6 * c0) * sd3 + p2 * c32 + p1 * sddd;
+      if (qdOut) qdOut[outIdx] = p1 * sd;
+      if (qddOut) qddOut[outIdx] = p2 * sd2 + p1 * sdd;
+      if (qdddOut) qdddOut[outIdx] = (6 * c0) * sd3 + p2 * c32 + p1 * sddd;
     }
     return;
   }
-  for (Eigen::Index j = 0; j < dof; ++j) {
+  for (Eigen::Index j = jBegin; j < jEnd; ++j) {
     const value_type* col = segData + j * rows;
+    const Eigen::Index outIdx = j - jBegin;
     value_type d0 = col[0], d1 = 0, d2 = 0, d3 = 0;
     for (Eigen::Index k = 1; k < rows; ++k) {
       if (qdddOut) d3 = d3 * tau + d2;
@@ -91,11 +95,55 @@ inline void evalPolyDerivsAt(const PiecewisePolyPath& pp, std::size_t seg, value
       if (needHigher) d1 = d1 * tau + d0;
       d0 = d0 * tau + col[k];
     }
-    if (qOut) qOut[j] = d0;
-    if (qdOut) qdOut[j] = d1 * sd;
-    if (qddOut) qddOut[j] = (2 * d2) * sd2 + d1 * sdd;
-    if (qdddOut) qdddOut[j] = (6 * d3) * sd3 + (2 * d2) * c32 + d1 * sddd;
+    if (qOut) qOut[outIdx] = d0;
+    if (qdOut) qdOut[outIdx] = d1 * sd;
+    if (qddOut) qddOut[outIdx] = (2 * d2) * sd2 + d1 * sdd;
+    if (qdddOut) qdddOut[outIdx] = (6 * d3) * sd3 + (2 * d2) * c32 + d1 * sddd;
   }
+}
+
+inline void evalPolyDerivsAt(const PiecewisePolyPath& pp, std::size_t seg, value_type pos,
+                             value_type sd, value_type sdd, value_type sddd, value_type* qOut,
+                             value_type* qdOut, value_type* qddOut, value_type* qdddOut) {
+  evalPolyDerivsRange(pp, seg, pos, sd, sdd, sddd, 0, pp.dof(), qOut, qdOut, qddOut, qdddOut);
+}
+
+bool evalPolyDerivsChecked(const PiecewisePolyPath& pp, std::size_t seg, value_type pos,
+                           value_type sd, value_type sdd, value_type sddd, bool needQ, bool needQd,
+                           bool needQdd, bool needQddd, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
+                           Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd) noexcept {
+  const Eigen::Index dof = pp.dof();
+  value_type qBuf[kStackDof], qdBuf[kStackDof], qddBuf[kStackDof], qdddBuf[kStackDof];
+  auto allFiniteChunk = [](const value_type* p, Eigen::Index n) noexcept {
+    return Eigen::Map<const Vector>(p, n).allFinite();
+  };
+  if (dof <= kStackDof) {
+    evalPolyDerivsRange(pp, seg, pos, sd, sdd, sddd, 0, dof, needQ ? qBuf : nullptr,
+                        needQd ? qdBuf : nullptr, needQdd ? qddBuf : nullptr,
+                        needQddd ? qdddBuf : nullptr);
+    if ((needQ && !allFiniteChunk(qBuf, dof)) || (needQd && !allFiniteChunk(qdBuf, dof)) ||
+        (needQdd && !allFiniteChunk(qddBuf, dof)) || (needQddd && !allFiniteChunk(qdddBuf, dof)))
+      return false;
+    if (needQ) q = Eigen::Map<const Vector>(qBuf, dof);
+    if (needQd) qd = Eigen::Map<const Vector>(qdBuf, dof);
+    if (needQdd) qdd = Eigen::Map<const Vector>(qddBuf, dof);
+    if (needQddd) qddd = Eigen::Map<const Vector>(qdddBuf, dof);
+    return true;
+  }
+  for (Eigen::Index j = 0; j < dof; j += kStackDof) {
+    const Eigen::Index end = std::min(j + kStackDof, dof);
+    const Eigen::Index n = end - j;
+    evalPolyDerivsRange(pp, seg, pos, sd, sdd, sddd, j, end, needQ ? qBuf : nullptr,
+                        needQd ? qdBuf : nullptr, needQdd ? qddBuf : nullptr,
+                        needQddd ? qdddBuf : nullptr);
+    if ((needQ && !allFiniteChunk(qBuf, n)) || (needQd && !allFiniteChunk(qdBuf, n)) ||
+        (needQdd && !allFiniteChunk(qddBuf, n)) || (needQddd && !allFiniteChunk(qdddBuf, n)))
+      return false;
+  }
+  evalPolyDerivsAt(pp, seg, pos, sd, sdd, sddd, needQ ? q.data() : nullptr,
+                   needQd ? qd.data() : nullptr, needQdd ? qdd.data() : nullptr,
+                   needQddd ? qddd.data() : nullptr);
+  return true;
 }
 
 void evalGenericPathDerivs(const GeometricPath& path, Eigen::Index dof, value_type s, value_type sd,
@@ -141,6 +189,74 @@ void evalGenericPathDerivs(const GeometricPath& path, Eigen::Index dof, value_ty
   if (needQd) qd *= sd;
 }
 
+bool evalGenericPathDerivsChecked(const GeometricPath& path, Eigen::Index configSize,
+                                  Eigen::Index dof, value_type s, value_type sd, value_type sdd,
+                                  value_type sddd, bool needQ, bool needQd, bool needQdd,
+                                  bool needQddd, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
+                                  Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd) {
+  value_type qStack[kStackDof], p1Stack[kStackDof], p2Stack[kStackDof], p3Stack[kStackDof];
+  Vector qHeap, p1Heap, p2Heap, p3Heap;
+  auto scratchData = [](Eigen::Index size, value_type* stackBuf, Vector& heapBuf) -> value_type* {
+    if (size <= kStackDof) return stackBuf;
+    heapBuf.resize(size);
+    return heapBuf.data();
+  };
+
+  value_type* qPtr = nullptr;
+  if (needQ) {
+    qPtr = scratchData(configSize, qStack, qHeap);
+    Eigen::Map<Vector> qMap(qPtr, configSize);
+    path.evalInto(s, 0, qMap);
+    if (!qMap.allFinite()) return false;
+  }
+
+  const bool needP1 = needQd || needQdd || needQddd;
+  const bool needP2 = needQdd || needQddd;
+  value_type *p1Ptr = nullptr, *p2Ptr = nullptr, *p3Ptr = nullptr;
+  if (needP1) {
+    p1Ptr = scratchData(dof, p1Stack, p1Heap);
+    Eigen::Map<Vector> p1Map(p1Ptr, dof);
+    path.evalInto(s, 1, p1Map);
+    if (!p1Map.allFinite()) return false;
+  }
+  if (needP2) {
+    p2Ptr = scratchData(dof, p2Stack, p2Heap);
+    Eigen::Map<Vector> p2Map(p2Ptr, dof);
+    path.evalInto(s, 2, p2Map);
+    if (!p2Map.allFinite()) return false;
+  }
+  if (needQddd) {
+    p3Ptr = scratchData(dof, p3Stack, p3Heap);
+    Eigen::Map<Vector> p3Map(p3Ptr, dof);
+    path.evalInto(s, 3, p3Map);
+    if (!p3Map.allFinite()) return false;
+  }
+
+  if (needP1) {
+    Eigen::Map<Vector> p1(p1Ptr, dof);
+    Eigen::Map<Vector> p2(p2Ptr, needP2 ? dof : 0);
+    Eigen::Map<Vector> p3(p3Ptr, needQddd ? dof : 0);
+    if (needQddd) {
+      p3 = p3 * (sd * sd * sd) + p2 * (3 * sd * sdd) + p1 * sddd;
+      if (!p3.allFinite()) return false;
+    }
+    if (needQdd) {
+      p2 = p2 * (sd * sd) + p1 * sdd;
+      if (!p2.allFinite()) return false;
+    }
+    if (needQd) {
+      p1 *= sd;
+      if (!p1.allFinite()) return false;
+    }
+  }
+
+  if (needQ) q = Eigen::Map<const Vector>(qPtr, configSize);
+  if (needQd) qd = Eigen::Map<const Vector>(p1Ptr, dof);
+  if (needQdd) qdd = Eigen::Map<const Vector>(p2Ptr, dof);
+  if (needQddd) qddd = Eigen::Map<const Vector>(p3Ptr, dof);
+  return true;
+}
+
 bool evalSingleNoThrow(const Parameterizer& traj, value_type t, bool isStationary,
                        Eigen::Index interval, unsigned mask, Eigen::Ref<Vector> q,
                        Eigen::Ref<Vector> qd, Eigen::Ref<Vector> qdd,
@@ -174,16 +290,13 @@ bool evalSingleNoThrow(const Parameterizer& traj, value_type t, bool isStationar
 
   const GeometricPath& path = *traj.geometricPath();
   if (const auto* pp = exactPiecewisePoly(path)) {
-    evalPolyDerivsAt(*pp, findPolySegment(pp->breakpoints(), s), s, sd, sdd, sddd,
-                     needQ ? q.data() : nullptr, needQd ? qd.data() : nullptr,
-                     needQdd ? qdd.data() : nullptr, needQddd ? qddd.data() : nullptr);
-    return true;
+    return evalPolyDerivsChecked(*pp, findPolySegment(pp->breakpoints(), s), s, sd, sdd, sddd,
+                                 needQ, needQd, needQdd, needQddd, q, qd, qdd, qddd);
   }
 
   try {
-    evalGenericPathDerivs(path, traj.dof(), s, sd, sdd, sddd, needQ, needQd, needQdd, needQddd, q,
-                          qd, qdd, qddd);
-    return true;
+    return evalGenericPathDerivsChecked(path, traj.configSize(), traj.dof(), s, sd, sdd, sddd,
+                                        needQ, needQd, needQdd, needQddd, q, qd, qdd, qddd);
   } catch (...) {
     return false;
   }
@@ -247,7 +360,6 @@ bool Parameterizer::tryEvalInto(value_type t, int order, Eigen::Ref<Vector> out,
   if (intervalHint != nullptr && m_ts.size() >= 2) {
     const Eigen::Index clamped = std::clamp<Eigen::Index>(*intervalHint, 0, m_ts.size() - 2);
     interval = isStationary ? 0 : findInterval(t, clamped);
-    *intervalHint = interval;
   } else if (isBuiltin && !isStationary) {
     interval = findInterval(t);
   }
@@ -255,8 +367,10 @@ bool Parameterizer::tryEvalInto(value_type t, int order, Eigen::Ref<Vector> out,
   auto pick = [&](int ord) -> Eigen::Ref<Vector> {
     return order == ord ? out : Eigen::Ref<Vector>(empty);
   };
-  return evalSingleNoThrow(*this, t, isStationary, interval, 1u << order, pick(0), pick(1), pick(2),
-                           pick(3));
+  const bool ok = evalSingleNoThrow(*this, t, isStationary, interval, 1u << order, pick(0), pick(1),
+                                    pick(2), pick(3));
+  if (ok && intervalHint != nullptr && interval >= 0) *intervalHint = interval;
+  return ok;
 }
 
 bool Parameterizer::tryEvalDerivativesSingle(value_type t, Eigen::Ref<Vector> q,
@@ -273,12 +387,13 @@ bool Parameterizer::tryEvalDerivativesSingle(value_type t, Eigen::Ref<Vector> q,
   if (intervalHint != nullptr && m_ts.size() >= 2) {
     const Eigen::Index clamped = std::clamp<Eigen::Index>(*intervalHint, 0, m_ts.size() - 2);
     interval = isStationary ? 0 : findInterval(t, clamped);
-    *intervalHint = interval;
   } else if (isBuiltin && !isStationary) {
     interval = findInterval(t);
   }
-  return evalSingleNoThrow(*this, t, isStationary, interval, LinearConstraint::kNeedAllDerivatives,
-                           q, qd, qdd, qddd);
+  const bool ok = evalSingleNoThrow(*this, t, isStationary, interval,
+                                    LinearConstraint::kNeedAllDerivatives, q, qd, qdd, qddd);
+  if (ok && intervalHint != nullptr && interval >= 0) *intervalHint = interval;
+  return ok;
 }
 
 void Parameterizer::evalPathPosition(const Vector& times, Vector& s, Vector& sd, Vector& sdd,

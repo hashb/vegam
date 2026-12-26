@@ -244,7 +244,7 @@ TEST(RealtimeEval, ZeroAllocationsAcrossPathsParameterizersAndHighDof) {
 
   const PiecewisePolyPathPtr cubic6 = makeCubicSpline(6);
   const PiecewisePolyPathPtr blend6 = makeBlendedPath(6);
-  const PiecewisePolyPathPtr cubic48 = makeCubicSpline(48);
+  const PiecewisePolyPathPtr cubic72 = makeCubicSpline(72);
   const GeometricPathPtr smooth3 =
       smoothPath(std::make_shared<SmoothSinPath>(3), Vector::Constant(3, 0.05), grid);
   const GeometricPathPtr smooth48 =
@@ -257,7 +257,7 @@ TEST(RealtimeEval, ZeroAllocationsAcrossPathsParameterizersAndHighDof) {
       std::make_shared<parameterizer::ConstAccel>(cubic6, grid, v),
       std::make_shared<parameterizer::Stationary>(cubic6, 1.0),
       std::make_shared<parameterizer::QuinticSpline>(blend6, blendGrid, v, true),
-      std::make_shared<parameterizer::QuinticSpline>(cubic48, grid, v, true),
+      std::make_shared<parameterizer::QuinticSpline>(cubic72, grid, v, true),
       std::make_shared<parameterizer::QuinticSpline>(smooth3, grid, v, true),
       std::make_shared<parameterizer::QuinticSpline>(smooth48, grid, v, true),
       std::make_shared<parameterizer::ConstAccel>(smooth48, grid, v),
@@ -288,8 +288,8 @@ TEST(RealtimeEval, ZeroAllocationsAcrossPathsParameterizersAndHighDof) {
       traj->geometricPath()->evalInto(s, 3, singleOut);
 
       // evalInto / tryEvalInto: zero-alloc for PiecewisePolyPath (any DOF),
-      // and for custom paths on orders 0-1 (any DOF) and orders 2-3 (dof <= 32).
-      const int maxSingleOrder = (isPoly || dof <= 32) ? 3 : 1;
+      // and for custom paths on orders 0-3 (dof <= 64).
+      const int maxSingleOrder = (isPoly || dof <= 64) ? 3 : 1;
       for (int order = 0; order <= maxSingleOrder; ++order) {
         Eigen::Ref<Vector> buf =
             order == 0 ? Eigen::Ref<Vector>(qOut) : Eigen::Ref<Vector>(singleOut);
@@ -409,11 +409,167 @@ TEST(RealtimeEval, TryEvalCatchesCustomSubclassExceptions) {
   const parameterizer::ConstAccel withBadPath(throwingPath, grid, v);
   const ThrowingParameterizer badParam(makeCubicSpline(3), grid, v);
 
-  Vector q(3), qd(3), qdd(3), qddd(3);
-  EXPECT_FALSE(withBadPath.tryEvalDerivativesSingle(0.2, q, qd, qdd, qddd));
-  EXPECT_FALSE(withBadPath.tryEvalInto(0.2, 0, q));
-  EXPECT_FALSE(badParam.tryEvalDerivativesSingle(0.2, q, qd, qdd, qddd));
-  EXPECT_FALSE(badParam.tryEvalInto(0.2, 0, q));
+  Vector q = Vector::Constant(3, 1.25);
+  Vector qd = Vector::Constant(3, 2.25);
+  Vector qdd = Vector::Constant(3, 3.25);
+  Vector qddd = Vector::Constant(3, 4.25);
+  const Vector qOrig = q, qdOrig = qd, qddOrig = qdd, qdddOrig = qddd;
+  Eigen::Index hint = 2;
+
+  EXPECT_FALSE(withBadPath.tryEvalDerivativesSingle(0.2, q, qd, qdd, qddd, &hint));
+  EXPECT_FALSE(withBadPath.tryEvalInto(0.2, 0, q, &hint));
+  EXPECT_FALSE(badParam.tryEvalDerivativesSingle(0.2, q, qd, qdd, qddd, &hint));
+  EXPECT_FALSE(badParam.tryEvalInto(0.2, 0, q, &hint));
+  EXPECT_EQ(q, qOrig);
+  EXPECT_EQ(qd, qdOrig);
+  EXPECT_EQ(qdd, qddOrig);
+  EXPECT_EQ(qddd, qdddOrig);
+  EXPECT_EQ(hint, 2);
+
+  // Path that succeeds for earlier orders (and even writes partially into `out` before throwing)
+  // must never leak unscaled or partial values into caller buffers when tryEval* returns false.
+  struct PartialThrowPath : GeometricPath {
+    PartialThrowPath(int dof, int failOrder) : GeometricPath(dof), m_failOrder(failOrder) {}
+    Vector evalSingle(value_type s, int order) const override {
+      Vector out(m_dof);
+      evalInto(s, order, out);
+      return out;
+    }
+    void evalInto(value_type, int order, Eigen::Ref<Vector> out) const override {
+      if (order == m_failOrder) {
+        out[0] = 999.0;  // partial write before throwing
+        throw std::runtime_error("partial failure");
+      }
+      out.setConstant(10.0 * static_cast<value_type>(order + 1));
+    }
+    Bound pathInterval() const override { return Bound(0, 1); }
+    int m_failOrder;
+  };
+
+  for (int dof : {3, 72}) {
+    for (int failOrder = 0; failOrder <= 3; ++failOrder) {
+      const auto partialPath = std::make_shared<PartialThrowPath>(dof, failOrder);
+      const parameterizer::ConstAccel traj(partialPath, grid, v);
+      Vector pq = Vector::Constant(dof, -1.5);
+      Vector pqd = Vector::Constant(dof, -2.5);
+      Vector pqdd = Vector::Constant(dof, -3.5);
+      Vector pqddd = Vector::Constant(dof, -4.5);
+      const Vector pqOrig = pq, pqdOrig = pqd, pqddOrig = pqdd, pqdddOrig = pqddd;
+      Eigen::Index phint = 3;
+
+      EXPECT_FALSE(traj.tryEvalDerivativesSingle(0.2, pq, pqd, pqdd, pqddd, &phint));
+      EXPECT_EQ(pq, pqOrig);
+      EXPECT_EQ(pqd, pqdOrig);
+      EXPECT_EQ(pqdd, pqddOrig);
+      EXPECT_EQ(pqddd, pqdddOrig);
+      EXPECT_EQ(phint, 3);
+
+      // tryEvalInto must also fail cleanly on failOrder and on any higher order depending on it.
+      for (int reqOrder = failOrder; reqOrder <= 3; ++reqOrder) {
+        if (failOrder == 0 && reqOrder > 0) continue;
+        Vector out = Vector::Constant(dof, -7.5);
+        const Vector outOrig = out;
+        EXPECT_FALSE(traj.tryEvalInto(0.2, reqOrder, out, &phint));
+        EXPECT_EQ(out, outOrig);
+        EXPECT_EQ(phint, 3);
+      }
+    }
+  }
+}
+
+TEST(RealtimeEval, TryEvalRejectsNonFiniteCustomOutputsAndLeavesBuffersUntouched) {
+  const Vector grid = Vector::LinSpaced(5, 0, 1);
+  const Vector v = makeVelocityProfile(grid.size());
+  const value_type nan = std::numeric_limits<value_type>::quiet_NaN();
+  const value_type inf = std::numeric_limits<value_type>::infinity();
+
+  struct NonFinitePath : GeometricPath {
+    NonFinitePath(int dof, int badOrder, value_type badValue)
+        : GeometricPath(dof), m_badOrder(badOrder), m_badValue(badValue) {}
+    Vector evalSingle(value_type s, int order) const override {
+      Vector out(m_dof);
+      evalInto(s, order, out);
+      return out;
+    }
+    void evalInto(value_type, int order, Eigen::Ref<Vector> out) const override {
+      out.setConstant(1.0 + static_cast<value_type>(order));
+      if (order == m_badOrder) out[m_dof - 1] = m_badValue;
+    }
+    Bound pathInterval() const override { return Bound(0, 1); }
+    int m_badOrder;
+    value_type m_badValue;
+  };
+
+  for (value_type badVal : {nan, inf, -inf}) {
+    for (int badOrder = 0; badOrder <= 3; ++badOrder) {
+      const auto path = std::make_shared<NonFinitePath>(3, badOrder, badVal);
+      const parameterizer::ConstAccel traj(path, grid, v);
+      Vector q = Vector::Constant(3, 1.25);
+      Vector qd = Vector::Constant(3, 2.25);
+      Vector qdd = Vector::Constant(3, 3.25);
+      Vector qddd = Vector::Constant(3, 4.25);
+      const Vector qOrig = q, qdOrig = qd, qddOrig = qdd, qdddOrig = qddd;
+      Eigen::Index hint = 1;
+
+      // Test both interior (sd > 0) and endpoint t = 0 (sd == 0).
+      for (value_type t : {0.2, 0.0}) {
+        EXPECT_FALSE(traj.tryEvalDerivativesSingle(t, q, qd, qdd, qddd, &hint));
+        EXPECT_EQ(q, qOrig);
+        EXPECT_EQ(qd, qdOrig);
+        EXPECT_EQ(qdd, qddOrig);
+        EXPECT_EQ(qddd, qdddOrig);
+        EXPECT_EQ(hint, 1);
+
+        Vector out = Vector::Constant(3, 5.5);
+        const Vector outOrig = out;
+        EXPECT_FALSE(traj.tryEvalInto(t, badOrder, out, &hint));
+        EXPECT_EQ(out, outOrig);
+        EXPECT_EQ(hint, 1);
+      }
+    }
+  }
+
+  // Overflow during chain rule (finite s, sd, sdd, sddd and finite path values whose product
+  // overflows to +/-Inf or NaN) must also return false without modifying outputs or hint.
+  struct HugeSpeedParameterizer : Parameterizer {
+    HugeSpeedParameterizer(GeometricPathPtr path, const Vector& g, const Vector& vs)
+        : Parameterizer(std::move(path), g, vs) {
+      m_ts = Vector::LinSpaced(g.size(), 0, 1);
+    }
+    void evalPathPositionImpl(const Vector& times, Vector& s, Vector& sd, Vector& sdd,
+                              Vector& sddd) const override {
+      s.setConstant(times.size(), 0.5);
+      sd.setConstant(times.size(), 1e200);
+      sdd.setConstant(times.size(), 1e200);
+      sddd.setConstant(times.size(), 1e200);
+    }
+    void evalPathPositionSingleImpl(value_type, value_type& s, value_type& sd, value_type& sdd,
+                                    value_type& sddd) const override {
+      s = 0.5;
+      sd = 1e200;
+      sdd = 1e200;
+      sddd = 1e200;
+    }
+  };
+
+  for (const GeometricPathPtr& path :
+       {GeometricPathPtr(makeCubicSpline(4)), GeometricPathPtr(makeCubicSpline(72)),
+        GeometricPathPtr(std::make_shared<SmoothSinPath>(4))}) {
+    const HugeSpeedParameterizer hugeParam(path, grid, v);
+    const int dof = hugeParam.dof();
+    Vector q = Vector::Constant(dof, 1.5);
+    Vector qd = Vector::Constant(dof, 2.5);
+    Vector qdd = Vector::Constant(dof, 3.5);
+    Vector qddd = Vector::Constant(dof, 4.5);
+    const Vector qOrig = q, qdOrig = qd, qddOrig = qdd, qdddOrig = qddd;
+    Eigen::Index hint = 2;
+    EXPECT_FALSE(hugeParam.tryEvalDerivativesSingle(0.2, q, qd, qdd, qddd, &hint));
+    EXPECT_EQ(q, qOrig);
+    EXPECT_EQ(qd, qdOrig);
+    EXPECT_EQ(qdd, qddOrig);
+    EXPECT_EQ(qddd, qdddOrig);
+    EXPECT_EQ(hint, 2);
+  }
 }
 
 TEST(RealtimeEval, ThrowingEvalRejectsNonFiniteAndSizeMismatch) {

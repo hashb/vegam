@@ -54,15 +54,15 @@ class Parameterizer {
   void evalDerivativesSingle(value_type t, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
                              Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd) const;
   /// Non-throwing real-time variant of evalInto(). Returns false without modifying `out` if
-  /// `t` is non-finite, `order` is outside [0, 3], or `out` has the wrong size (or if a custom
-  /// subclass throws). Optional `intervalHint` accelerates sequential ticks to O(1) and is
-  /// updated with the resolved grid interval.
+  /// `t` is non-finite, `order` is outside [0, 3], `out` has the wrong size, or evaluation fails
+  /// (e.g., a custom subclass throws or produces non-finite values). Optional `intervalHint`
+  /// accelerates sequential ticks to O(1) and is updated on success with the resolved interval.
   bool tryEvalInto(value_type t, int order, Eigen::Ref<Vector> out,
                    Eigen::Index* intervalHint = nullptr) const noexcept;
   /// Non-throwing real-time variant of evalDerivativesSingle(). Returns false without modifying
-  /// outputs if `t` is non-finite or any buffer has the wrong size (or if a custom subclass
-  /// throws). Optional `intervalHint` accelerates sequential ticks to O(1) and is updated with
-  /// the resolved grid interval.
+  /// outputs if `t` is non-finite, any buffer has the wrong size, or evaluation fails (e.g., a
+  /// custom subclass throws or produces non-finite values). Optional `intervalHint` accelerates
+  /// sequential ticks to O(1) and is updated on success with the resolved interval.
   bool tryEvalDerivativesSingle(value_type t, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
                                 Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd,
                                 Eigen::Index* intervalHint = nullptr) const noexcept;
