@@ -2,8 +2,8 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.6 (2026-12-26)
+------------------
 
 * **Breaking:** Rename ``plan()`` presets from ``default`` / ``conservative``
   to ``fast`` / ``strict``: ``fastPlanOptions()`` / ``strictPlanOptions()``
@@ -34,9 +34,18 @@ Forthcoming
   equally long or slightly shorter. The torque interpolation now also works with
   such limits. Limits that ramp keep the grid of at least 100 intervals, which
   ``TOPPRA`` and ``TOPPRA3`` now also use when constructed directly.
+* Extend tool curve interpolation to componentwise ``ToolVelocity``,
+  ``ToolAcceleration``, and ``ToolJerk`` limits (sharing curves with matching
+  norm constraints and supporting stepped limits), merge smooth intervals on
+  dense ``TorqueCurve`` grids, add quadratic cost terms to ``BandedLP``,
+  optimize curve-mode ``TOPPRA3`` settings and output limit checks, and fix
+  planar XZ jerk, step-knot snapping, infinite/subnormal torque bounds, and
+  mixed NaN/negative ratio edge cases.
 * Speed up ``TOPPRA3`` by up to ~2x on paths where the grid is too coarse at a sharp
   turn or a limit step: the grid is bisected there before the first jerk solve
   instead of after a whole limit enforcement that then starts over.
+* Replace exact floating-point equality comparisons in C++, Python, Rust, and
+  WebAssembly tests with tolerance-based checks for FMA/ARM portability.
 * Add ``ComponentwiseConstraint::scalePositions()`` and ``scaleFactors()``.
 * Add ``JointTorqueRate::inverseDynamics()``.
 * Add ``TOPPRA3Options::stop_at_first_valid`` (off by default) to return the
