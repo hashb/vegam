@@ -548,8 +548,8 @@ def test_demo_paths_ok_and_limits_satisfied() -> None:
 
 
 @pytest.mark.skipif(
-    sys.platform != "linux" or platform.machine().lower() not in ("x86_64", "amd64"),
-    reason="Duration baseline is tracked on Linux x86-64 only.",
+    sys.platform != "darwin" or platform.machine().lower() != "arm64",
+    reason="Duration baseline is tracked on macOS arm64 only.",
 )
 def test_duration_baseline() -> None:
     """A1: fail if any fixed baseline trajectory duration grows by more than 0.5%."""
