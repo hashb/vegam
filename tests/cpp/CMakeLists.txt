@@ -41,10 +41,39 @@ if(MSVC)
   target_compile_options(vegam_tsan_tests PRIVATE /utf-8 /bigobj)
 endif()
 
+# Real-time evaluation test target: compiles the trajectory/path evaluation
+# sources directly with EIGEN_RUNTIME_NO_MALLOC and an eigen_assert counter so
+# both Eigen aligned_malloc and C++ operator new allocations are caught in
+# Release, Debug, and sanitizer builds.
+add_executable(vegam_rt_eval_tests
+  test_rt_eval.cpp
+  ${PROJECT_SOURCE_DIR}/src/geometric_path.cpp
+  ${PROJECT_SOURCE_DIR}/src/geometric_path/piecewise_poly_path.cpp
+  ${PROJECT_SOURCE_DIR}/src/geometric_path/smoothing.cpp
+  ${PROJECT_SOURCE_DIR}/src/parameterizer.cpp
+  ${PROJECT_SOURCE_DIR}/src/parameterizer/const_accel.cpp
+  ${PROJECT_SOURCE_DIR}/src/parameterizer/quintic_spline.cpp
+  ${PROJECT_SOURCE_DIR}/src/parameterizer/stationary.cpp
+)
+target_include_directories(vegam_rt_eval_tests PRIVATE
+  "${PROJECT_SOURCE_DIR}/include"
+  "${PROJECT_BINARY_DIR}/include"
+  "${PROJECT_SOURCE_DIR}/src"
+)
+target_link_libraries(vegam_rt_eval_tests PRIVATE ${VEGAM_EIGEN_TARGET} GTest::gtest_main)
+if(MSVC)
+  target_compile_options(vegam_rt_eval_tests PRIVATE /W3 /utf-8 /bigobj
+    "/FI${CMAKE_CURRENT_SOURCE_DIR}/rt_eigen_assert.hpp")
+else()
+  target_compile_options(vegam_rt_eval_tests PRIVATE -Wall -Wextra -Wshadow
+    -include "${CMAKE_CURRENT_SOURCE_DIR}/rt_eigen_assert.hpp")
+endif()
+
 include(GoogleTest)
 if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
   # Source scanning works without running the target binary.
   gtest_add_tests(TARGET vegam_tests TEST_LIST vegam_tests_TESTS)
+  gtest_add_tests(TARGET vegam_rt_eval_tests)
   include(TestProperties.cmake)
   if(TARGET vegam_cxx20_tests)
     gtest_add_tests(TARGET vegam_cxx20_tests)
@@ -52,6 +81,7 @@ if(CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR)
 else()
   # Discover each parameterized case individually, with its GoogleTest name.
   gtest_discover_tests(vegam_tests NO_PRETTY_VALUES DISCOVERY_MODE PRE_TEST)
+  gtest_discover_tests(vegam_rt_eval_tests DISCOVERY_MODE PRE_TEST)
   if(TARGET vegam_cxx20_tests)
     gtest_discover_tests(vegam_cxx20_tests DISCOVERY_MODE PRE_TEST)
   endif()

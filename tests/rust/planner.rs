@@ -291,6 +291,11 @@ fn varying_limits_and_reusable_buffers() {
     assert!(traj
         .eval_into(t, &mut [], &mut qd, &mut qdd, &mut qddd)
         .is_err());
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert!(traj
+            .eval_into(bad, &mut q, &mut qd, &mut qdd, &mut qddd)
+            .is_err());
+    }
 }
 
 #[test]

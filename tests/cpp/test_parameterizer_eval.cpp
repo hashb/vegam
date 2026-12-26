@@ -190,8 +190,9 @@ TEST(ParameterizerEval, AllEntryPointsAgree) {
     Vectors vq, vqd, vqdd, vqddd;
     t->evalDerivatives(ts, vq, vqd, vqdd, vqddd);
     const Vectors* vectors[] = {&vq, &vqd, &vqdd, &vqddd};
-    Vector q(dof), qd(dof), qdd(dof), qddd(dof);
+    Vector q(dof), qd(dof), qdd(dof), qddd(dof), single(dof);
     Matrix columns(dof, n);
+    Eigen::Index hint = 0;
     for (int o = 0; o < 4; ++o) {
       const Matrix& expected = *reference[o];
       t->evalColumns(ts, o, columns);
@@ -204,14 +205,28 @@ TEST(ParameterizerEval, AllEntryPointsAgree) {
         EXPECT_LT(((*vectors[o])[k] - expected.col(i)).cwiseAbs().maxCoeff(), tol) << "order " << o;
         EXPECT_LT((t->evalSingle(ts[i], o) - expected.col(i)).cwiseAbs().maxCoeff(), tol)
             << "order " << o << " t " << ts[i];
+        t->evalInto(ts[i], o, single);
+        EXPECT_LT((single - expected.col(i)).cwiseAbs().maxCoeff(), tol)
+            << "evalInto order " << o << " t " << ts[i];
+        ASSERT_TRUE(t->tryEvalInto(ts[i], o, single, &hint));
+        EXPECT_LT((single - expected.col(i)).cwiseAbs().maxCoeff(), tol)
+            << "tryEvalInto order " << o << " t " << ts[i];
       }
     }
+    hint = 0;
     for (Eigen::Index i = 0; i < n; ++i) {
       t->evalDerivativesSingle(ts[i], q, qd, qdd, qddd);
-      const Vector* single[] = {&q, &qd, &qdd, &qddd};
+      const Vector* singleDerivs[] = {&q, &qd, &qdd, &qddd};
       for (int o = 0; o < 4; ++o) {
         const double tol = 1e-12 * (1 + reference[o]->col(i).cwiseAbs().maxCoeff());
-        EXPECT_LT((*single[o] - reference[o]->col(i)).cwiseAbs().maxCoeff(), tol) << "order " << o;
+        EXPECT_LT((*singleDerivs[o] - reference[o]->col(i)).cwiseAbs().maxCoeff(), tol)
+            << "order " << o;
+      }
+      ASSERT_TRUE(t->tryEvalDerivativesSingle(ts[i], q, qd, qdd, qddd, &hint));
+      for (int o = 0; o < 4; ++o) {
+        const double tol = 1e-12 * (1 + reference[o]->col(i).cwiseAbs().maxCoeff());
+        EXPECT_LT((*singleDerivs[o] - reference[o]->col(i)).cwiseAbs().maxCoeff(), tol)
+            << "tryEvalDerivativesSingle order " << o;
       }
     }
 
@@ -250,13 +265,14 @@ TEST(ParameterizerEval, SingleDerivativesAvoidHeapAllocations) {
       std::make_shared<parameterizer::ConstAccel>(p.path, grid, v),
   };
 
-  // Also test a smoothed custom non-polynomial path (CorrectedPath), whose
-  // single-point evalInto must perform zero heap allocations.
+  // Also test smoothed custom non-polynomial paths (CorrectedPath), including
+  // dof > 16, whose single-point evalInto must perform zero heap allocations
+  // (Eigen aligned_malloc is additionally enforced by vegam_rt_eval_tests).
   struct SmoothSinPath : GeometricPath {
-    SmoothSinPath() : GeometricPath(3) {}
+    explicit SmoothSinPath(int d) : GeometricPath(d) {}
     void evalInto(value_type s, int order, Eigen::Ref<Vector> out) const override {
-      for (Eigen::Index j = 0; j < 3; ++j) {
-        const value_type f = 1.0 + j;
+      for (Eigen::Index j = 0; j < m_dof; ++j) {
+        const value_type f = 1.0 + 0.1 * static_cast<value_type>(j);
         const value_type a = f * s;
         if (order == 0)
           out[j] = std::sin(a);
@@ -269,15 +285,18 @@ TEST(ParameterizerEval, SingleDerivativesAvoidHeapAllocations) {
       }
     }
     Vector evalSingle(value_type s, int order) const override {
-      Vector out(3);
+      Vector out(m_dof);
       evalInto(s, order, out);
       return out;
     }
     Bound pathInterval() const override { return Bound(0, 1); }
   };
   const GeometricPathPtr corrected =
-      smoothPath(std::make_shared<SmoothSinPath>(), Vector::Constant(3, 0.05), grid);
+      smoothPath(std::make_shared<SmoothSinPath>(3), Vector::Constant(3, 0.05), grid);
   trajs.push_back(std::make_shared<parameterizer::QuinticSpline>(corrected, grid, v, true));
+  const GeometricPathPtr correctedHighDof =
+      smoothPath(std::make_shared<SmoothSinPath>(24), Vector::Constant(24, 0.05), grid);
+  trajs.push_back(std::make_shared<parameterizer::QuinticSpline>(correctedHighDof, grid, v, true));
 
   for (const ParameterizerPtr& traj : trajs) {
     Vector q(traj->configSize()), qd(traj->dof()), qdd(traj->dof()), qddd(traj->dof());

@@ -2,6 +2,7 @@
 #include <vegam/parameterizer.hpp>
 #include <vegam/parameterizer/const_accel.hpp>
 #include <vegam/parameterizer/quintic_spline.hpp>
+#include <vegam/parameterizer/stationary.hpp>
 
 #include "cycle_quantize.hpp"
 #include "parameterizer_internal.hpp"
@@ -16,6 +17,8 @@
 namespace vegam {
 
 namespace {
+
+constexpr Eigen::Index kStackDof = 32;
 
 const PiecewisePolyPath* exactPiecewisePoly(const GeometricPath& path) {
   if (typeid(path) != typeid(PiecewisePolyPath)) return nullptr;
@@ -95,6 +98,97 @@ inline void evalPolyDerivsAt(const PiecewisePolyPath& pp, std::size_t seg, value
   }
 }
 
+void evalGenericPathDerivs(const GeometricPath& path, Eigen::Index dof, value_type s, value_type sd,
+                           value_type sdd, value_type sddd, bool needQ, bool needQd, bool needQdd,
+                           bool needQddd, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
+                           Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd) {
+  if (needQ) path.evalInto(s, 0, q);
+  const bool needP1 = needQd || needQdd || needQddd, needP2 = needQdd || needQddd;
+  value_type p1Stack[kStackDof], p2Stack[kStackDof];
+  Vector p1Heap, p2Heap;
+  auto scratchData = [&](value_type* stackBuf, Vector& heapBuf) -> value_type* {
+    if (dof <= kStackDof) return stackBuf;
+    heapBuf.resize(dof);
+    return heapBuf.data();
+  };
+  value_type *p1Ptr = nullptr, *p2Ptr = nullptr;
+  if (needP1) {
+    if (needQd) {
+      path.evalInto(s, 1, qd);
+      p1Ptr = qd.data();
+    } else {
+      p1Ptr = scratchData(p1Stack, p1Heap);
+      Eigen::Map<Vector> p1Map(p1Ptr, dof);
+      path.evalInto(s, 1, p1Map);
+    }
+  }
+  if (needP2) {
+    if (needQdd) {
+      path.evalInto(s, 2, qdd);
+      p2Ptr = qdd.data();
+    } else {
+      p2Ptr = scratchData(p2Stack, p2Heap);
+      Eigen::Map<Vector> p2Map(p2Ptr, dof);
+      path.evalInto(s, 2, p2Map);
+    }
+  }
+  if (needQddd) path.evalInto(s, 3, qddd);
+  if (!needP1) return;
+  const Eigen::Map<const Vector> p1(p1Ptr, dof);
+  const Eigen::Map<const Vector> p2(p2Ptr, needP2 ? dof : 0);
+  if (needQddd) qddd = qddd * (sd * sd * sd) + p2 * (3 * sd * sdd) + p1 * sddd;
+  if (needQdd) qdd = qdd * (sd * sd) + p1 * sdd;
+  if (needQd) qd *= sd;
+}
+
+bool evalSingleNoThrow(const Parameterizer& traj, value_type t, bool isStationary,
+                       Eigen::Index interval, unsigned mask, Eigen::Ref<Vector> q,
+                       Eigen::Ref<Vector> qd, Eigen::Ref<Vector> qdd,
+                       Eigen::Ref<Vector> qddd) noexcept {
+  const unsigned m = mask & LinearConstraint::kNeedAllDerivatives;
+  const bool needQ = m & LinearConstraint::kNeedQ, needQd = m & LinearConstraint::kNeedQd,
+             needQdd = m & LinearConstraint::kNeedQdd, needQddd = m & LinearConstraint::kNeedQddd;
+  if (q.size() != (needQ ? traj.configSize() : 0) || qd.size() != (needQd ? traj.dof() : 0) ||
+      qdd.size() != (needQdd ? traj.dof() : 0) || qddd.size() != (needQddd ? traj.dof() : 0))
+    return false;
+  if (m == 0) return true;
+
+  value_type s = 0, sd = 0, sdd = 0, sddd = 0;
+  if (typeid(traj) == typeid(parameterizer::ConstAccel)) {
+    detail::ParameterizerAccess::evalConstAccelSingle(
+        static_cast<const parameterizer::ConstAccel&>(traj), t, interval, s, sd, sdd, sddd);
+  } else if (typeid(traj) == typeid(parameterizer::QuinticSpline)) {
+    detail::ParameterizerAccess::evalQuinticSingle(
+        static_cast<const parameterizer::QuinticSpline&>(traj), t, interval, s, sd, sdd, sddd);
+  } else if (isStationary) {
+    s = traj.gridpoints()[0];
+  } else {
+    try {
+      traj.evalPathPositionSingle(t, s, sd, sdd, sddd);
+    } catch (...) {
+      return false;
+    }
+    if (!std::isfinite(s) || !std::isfinite(sd) || !std::isfinite(sdd) || !std::isfinite(sddd))
+      return false;
+  }
+
+  const GeometricPath& path = *traj.geometricPath();
+  if (const auto* pp = exactPiecewisePoly(path)) {
+    evalPolyDerivsAt(*pp, findPolySegment(pp->breakpoints(), s), s, sd, sdd, sddd,
+                     needQ ? q.data() : nullptr, needQd ? qd.data() : nullptr,
+                     needQdd ? qdd.data() : nullptr, needQddd ? qddd.data() : nullptr);
+    return true;
+  }
+
+  try {
+    evalGenericPathDerivs(path, traj.dof(), s, sd, sdd, sddd, needQ, needQd, needQdd, needQddd, q,
+                          qd, qdd, qddd);
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 }  // namespace
 
 Parameterizer::Parameterizer(GeometricPathPtr path, const Vector& gridpoints, const Vector& vs)
@@ -125,13 +219,78 @@ Vector Parameterizer::velocitiesFromSquared(const Vector& vsquared) {
 Vector Parameterizer::evalSingle(value_type t, int order) const {
   if (order < 0 || order > 3)
     throw std::invalid_argument("Parameterizer: order must be in [0, 3].");
-  Vector out(order == 0 ? m_configSize : m_dof), empty;
+  Vector out(order == 0 ? m_configSize : m_dof);
+  evalInto(t, order, out);
+  return out;
+}
+
+void Parameterizer::evalInto(value_type t, int order, Eigen::Ref<Vector> out) const {
+  if (order < 0 || order > 3)
+    throw std::invalid_argument("Parameterizer: order must be in [0, 3].");
+  if (!std::isfinite(t)) throw std::invalid_argument("Parameterizer: time must be finite.");
+  Vector empty;
   auto pick = [&](int ord) -> Eigen::Ref<Vector> {
-    return order == ord ? Eigen::Ref<Vector>(out) : Eigen::Ref<Vector>(empty);
+    return order == ord ? out : Eigen::Ref<Vector>(empty);
   };
   detail::evalDerivativesSingleInInterval(*this, t, -1, 1u << order, pick(0), pick(1), pick(2),
                                           pick(3));
-  return out;
+}
+
+bool Parameterizer::tryEvalInto(value_type t, int order, Eigen::Ref<Vector> out,
+                                Eigen::Index* intervalHint) const noexcept {
+  if (!std::isfinite(t) || order < 0 || order > 3) return false;
+  if (out.size() != (order == 0 ? m_configSize : m_dof)) return false;
+  const bool isStationary = typeid(*this) == typeid(parameterizer::Stationary);
+  const bool isBuiltin = isStationary || typeid(*this) == typeid(parameterizer::ConstAccel) ||
+                         typeid(*this) == typeid(parameterizer::QuinticSpline);
+  Eigen::Index interval = -1;
+  if (intervalHint != nullptr && m_ts.size() >= 2) {
+    const Eigen::Index clamped = std::clamp<Eigen::Index>(*intervalHint, 0, m_ts.size() - 2);
+    interval = isStationary ? 0 : findInterval(t, clamped);
+    *intervalHint = interval;
+  } else if (isBuiltin && !isStationary) {
+    interval = findInterval(t);
+  }
+  Vector empty;
+  auto pick = [&](int ord) -> Eigen::Ref<Vector> {
+    return order == ord ? out : Eigen::Ref<Vector>(empty);
+  };
+  return evalSingleNoThrow(*this, t, isStationary, interval, 1u << order, pick(0), pick(1), pick(2),
+                           pick(3));
+}
+
+bool Parameterizer::tryEvalDerivativesSingle(value_type t, Eigen::Ref<Vector> q,
+                                             Eigen::Ref<Vector> qd, Eigen::Ref<Vector> qdd,
+                                             Eigen::Ref<Vector> qddd,
+                                             Eigen::Index* intervalHint) const noexcept {
+  if (!std::isfinite(t)) return false;
+  if (q.size() != m_configSize || qd.size() != m_dof || qdd.size() != m_dof || qddd.size() != m_dof)
+    return false;
+  const bool isStationary = typeid(*this) == typeid(parameterizer::Stationary);
+  const bool isBuiltin = isStationary || typeid(*this) == typeid(parameterizer::ConstAccel) ||
+                         typeid(*this) == typeid(parameterizer::QuinticSpline);
+  Eigen::Index interval = -1;
+  if (intervalHint != nullptr && m_ts.size() >= 2) {
+    const Eigen::Index clamped = std::clamp<Eigen::Index>(*intervalHint, 0, m_ts.size() - 2);
+    interval = isStationary ? 0 : findInterval(t, clamped);
+    *intervalHint = interval;
+  } else if (isBuiltin && !isStationary) {
+    interval = findInterval(t);
+  }
+  return evalSingleNoThrow(*this, t, isStationary, interval, LinearConstraint::kNeedAllDerivatives,
+                           q, qd, qdd, qddd);
+}
+
+void Parameterizer::evalPathPosition(const Vector& times, Vector& s, Vector& sd, Vector& sdd,
+                                     Vector& sddd) const {
+  if (!times.allFinite()) throw std::invalid_argument("Parameterizer: times must be finite.");
+  evalPathPositionImpl(times, s, sd, sdd, sddd);
+}
+
+void Parameterizer::evalPathPositionSingle(value_type t, value_type& s, value_type& sd,
+                                           value_type& sdd, value_type& sddd) const {
+  if (!std::isfinite(t)) throw std::invalid_argument("Parameterizer: time must be finite.");
+  evalPathPositionSingleImpl(t, s, sd, sdd, sddd);
 }
 
 bool Parameterizer::validate() const {
@@ -289,6 +448,7 @@ void detail::evalDerivativesMasked(const Parameterizer& traj, const Eigen::Ref<c
       qddd.rows() != (needQddd ? traj.dof() : 0) || qddd.cols() != n)
     throw std::invalid_argument(
         "Parameterizer::evalDerivatives: output matrix dimensions must match dof and times.");
+  if (!times.allFinite()) throw std::invalid_argument("Parameterizer: times must be finite.");
 
   ParameterizerAccess::evalPathPosition(traj, times, intervals, needQddd || needSddd, scratch);
   if (m == 0) return;
@@ -363,6 +523,7 @@ void detail::evalDerivativesSingleInInterval(const Parameterizer& traj, value_ty
                                              Eigen::Index interval, unsigned mask,
                                              Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
                                              Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd) {
+  if (!std::isfinite(time)) throw std::invalid_argument("Parameterizer: time must be finite.");
   const unsigned m = mask & LinearConstraint::kNeedAllDerivatives;
   const bool needQ = m & LinearConstraint::kNeedQ, needQd = m & LinearConstraint::kNeedQd,
              needQdd = m & LinearConstraint::kNeedQdd, needQddd = m & LinearConstraint::kNeedQddd;
@@ -381,27 +542,8 @@ void detail::evalDerivativesSingleInInterval(const Parameterizer& traj, value_ty
                      needQdd ? qdd.data() : nullptr, needQddd ? qddd.data() : nullptr);
     return;
   }
-  const Eigen::Index dof = traj.dof();
-  if (needQ) path.evalInto(s, 0, q);
-  const bool needP1 = needQd || needQdd || needQddd, needP2 = needQdd || needQddd;
-  Vector p1Buf, p2Buf;
-  if (needP1) {
-    if (!needQd) p1Buf.resize(dof);
-    path.evalInto(s, 1, needQd ? qd : Eigen::Ref<Vector>(p1Buf));
-  }
-  if (needP2) {
-    if (!needQdd) p2Buf.resize(dof);
-    path.evalInto(s, 2, needQdd ? qdd : Eigen::Ref<Vector>(p2Buf));
-  }
-  if (needQddd) path.evalInto(s, 3, qddd);
-  if (!needP1) return;
-  const Eigen::Ref<const Vector> p1 =
-      needQd ? Eigen::Ref<const Vector>(qd) : Eigen::Ref<const Vector>(p1Buf);
-  const Eigen::Ref<const Vector> p2 =
-      needQdd ? Eigen::Ref<const Vector>(qdd) : Eigen::Ref<const Vector>(p2Buf);
-  if (needQddd) qddd = qddd * (sd * sd * sd) + p2 * (3 * sd * sdd) + p1 * sddd;
-  if (needQdd) qdd = qdd * (sd * sd) + p1 * sdd;
-  if (needQd) qd *= sd;
+  evalGenericPathDerivs(path, traj.dof(), s, sd, sdd, sddd, needQ, needQd, needQdd, needQddd, q, qd,
+                        qdd, qddd);
 }
 
 void Parameterizer::evalDerivativesSingle(value_type t, Eigen::Ref<Vector> q, Eigen::Ref<Vector> qd,
