@@ -36,20 +36,24 @@ class Toppra3Core : public ToppraCore {
                                   int minIntervals = 40, int maxIntervals = 0);
 
   // Fixed SLP tuning (not part of TOPPRA3Options; see docs/design.md).
-  static constexpr value_type kContinuationFactor = 4.0;       // per-step divisor (strict)
-  static constexpr value_type kFastContinuationFactor = 14.0;  // per-step divisor (fast mode)
-  static constexpr value_type kTrustRegion = 0.5;              // initial relative radius
-  static constexpr value_type kMaxTrustRegion = 1.0;           // cap on the relative radius
-  static constexpr value_type kMinTrustRegion = 1e-4;          // stopping floor on relative radius
+  static constexpr value_type kContinuationFactor = 4.0;        // per-step divisor (strict)
+  static constexpr value_type kFastContinuationFactor = 10.0;   // per-step divisor (fast mode)
+  static constexpr value_type kCurveContinuationFactor = 14.0;  // per-step divisor (curve fast)
+  static constexpr value_type kTrustRegion = 0.5;               // initial relative radius
+  static constexpr value_type kMaxTrustRegion = 1.0;            // cap on the relative radius
+  static constexpr value_type kMinTrustRegion = 1e-4;           // stopping floor on relative radius
   // Subproblem constraint margin (factor 1 - modelMargin()) and SLP acceptance threshold.
-  static constexpr value_type kFastModelMargin = 2e-3;
-  static constexpr value_type kFastLimitMargin = 4.5e-3;
+  static constexpr value_type kCurveModelMargin = 2e-3;
   static constexpr value_type kFeasibilityTolerance = 5e-3;
+  static constexpr value_type kLimitMargin = 1e-2;
+  static constexpr value_type kCurveLimitMargin = 4.5e-3;
   static constexpr int kFastIntervalsPerSegment = 10;  // sparser grid in fast mode
   static constexpr int kCurveIntervalsPerSegment = 7;  // sparser grid with tool/torque curves
   static constexpr int kFastLocalResolveWindow = 6;    // wider local re-solve in fast mode
-  static constexpr int kFastEndpointJerkSamples = 5;   // end-interval samples in fast mode
-  static constexpr int kFastEndpointRefinement = 5;    // fewer endpoint levels in fast mode
+  static constexpr int kFastEndpointJerkSamples = 3;   // flat end-interval samples in fast mode
+  static constexpr int kCurveEndpointJerkSamples = 5;  // end-interval samples with curves
+  static constexpr int kFastEndpointRefinement = 6;    // fewer endpoint levels in fast mode
+  static constexpr int kCurveEndpointRefinement = 5;   // endpoint levels with curves
   static constexpr int kJerkSamples = 3;               // collocation points per interior interval
   static constexpr int kEndpointJerkSamples = 17;      // collocation points on end intervals
   // The next step of each gridpoint stays within this multiple of the last step around it, or
@@ -81,31 +85,34 @@ class Toppra3Core : public ToppraCore {
   value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
   bool fastMode() const { return m_options.tolerance >= 5e-4; }
   bool fastSolve() const { return fastMode() && !m_strictFallback; }
-  bool hasActiveCurves() const {
+  bool curveMode() const {
     return interpolatesConstraints() && m_hasCurveConstraints &&
+           !(m_limitSteps && m_limitSteps->anyContinuous());
+  }
+  bool curveSolve() const {
+    return fastSolve() && (torqueCurve() || !toolCurves().empty()) &&
            !(m_limitSteps && m_limitSteps->anyContinuous());
   }
   int endpointRefinement() const {
     return m_customEndpointRefinement
                ? m_endpointRefinement
-               : (fastMode() ? kFastEndpointRefinement : kEndpointRefinement);
+               : (curveMode() ? kCurveEndpointRefinement
+                              : (fastMode() ? kFastEndpointRefinement : kEndpointRefinement));
   }
-  value_type modelMargin() const {
-    return (fastSolve() && hasActiveCurves()) ? kFastModelMargin : kFeasibilityTolerance;
-  }
+  value_type modelMargin() const { return curveMode() ? kCurveModelMargin : kFeasibilityTolerance; }
   void initLimitScale(std::size_t cid, Vector& scale) const override {
     const Eigen::Index N1 = m_data.gridpoints.size();
-    const value_type margin = hasActiveCurves() ? kFastLimitMargin : value_type(1e-2);
+    const value_type margin = curveMode() ? kCurveLimitMargin : kLimitMargin;
     scale.setConstant(N1, (fastMode() && limitsEnforced() && hasThirdOrderConstraints() &&
                            !isPureXBound(cid) && N1 > 1)
                               ? (1 - margin)
                               : 1.0);
   }
   Vector defaultGridpoints() const override {
-    return proposeGridpoints(*m_path,
-                             hasActiveCurves() ? kCurveIntervalsPerSegment
-                                               : (fastMode() ? kFastIntervalsPerSegment : 15),
-                             m_limitSteps->anyContinuous() ? kContinuousLimitIntervals : 40);
+    return proposeGridpoints(
+        *m_path,
+        curveMode() ? kCurveIntervalsPerSegment : (fastMode() ? kFastIntervalsPerSegment : 15),
+        m_limitSteps->anyContinuous() ? kContinuousLimitIntervals : 40);
   }
   Vector refineGridpoints(const Vector& gridpoints) const override;
   Vector refineForwardGrid(bool& countRefinement) const override;
@@ -128,7 +135,7 @@ class Toppra3Core : public ToppraCore {
     return fastMode() && m_enforcement.tolerance >= 5e-4;
   }
   bool recheckCurveGrid() override {
-    if (!hasActiveCurves() || torqueCurve() || !toolCurves().empty()) return false;
+    if (!curveMode() || torqueCurve() || !toolCurves().empty()) return false;
     m_hasCurveConstraints = false;
     m_initialGridReady = false;
     return true;
@@ -145,7 +152,7 @@ class Toppra3Core : public ToppraCore {
                          const std::vector<value_type>* precomputedViolations = nullptr);
   bool handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) override;
   bool needsSecondOrderResolve(std::size_t c, value_type factor) const override {
-    if (!hasThirdOrderConstraints() || factor > 1.05) return true;
+    if (!curveSolve() || !hasThirdOrderConstraints() || factor > 1.05) return true;
     for (const ConstraintParams& p : m_params)
       if (p.cid == c) return p.hasXbounds || p.hasUbounds;
     return true;

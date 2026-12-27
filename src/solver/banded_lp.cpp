@@ -654,10 +654,10 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
       fail();
       break;
     }
-    if ((m_options.abort_on_divergence && m_iterations >= 6 &&
-         ((rp > 10 * rpTol && rp >= 0.9 * rp_best && gap > 2 * bestGap) ||
-          (gap > 1e2 * bestGap && gap > 10 * tol * (1 + std::abs(fx))))) ||
-        (m_iterations >= 10 && gap > 1e6 * bestGap && gap > 10 * tol * (1 + std::abs(fx)))) {
+    if (m_options.abort_on_divergence && m_iterations >= 6 &&
+        ((rp > 10 * rpTol && rp >= 0.9 * rp_best && gap > 2 * bestGap) ||
+         (m_n >= 64 && m_iterations >= 12 && rp > std::min<value_type>(tol, 1e-3) * (1 + bnorm) &&
+          gap > 1e2 * bestGap && gap > 10 * tol * (1 + std::abs(fx))))) {
       fail();
       break;
     }

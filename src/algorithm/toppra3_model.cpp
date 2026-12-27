@@ -66,7 +66,7 @@ value_type Toppra3Core::duration(const Vector& x, const Vector& a) const {
 value_type Toppra3Core::objective(const Vector& x, const Vector& a) const {
   const value_type wj = m_jerkRegularization, wa = m_accelerationRegularization;
   if (wj <= 0 && wa <= 0) return duration(x, a);
-  const bool l2 = fastMode();
+  const bool l2 = curveMode();
   auto term = [&](value_type w, value_type v) { return l2 ? 0.5 * w * v * v : w * std::abs(v); };
   value_type Ttotal = 0, penalty = 0, previous = 0;
   for (Eigen::Index k = 0; k < m_N; ++k) {
@@ -1078,7 +1078,7 @@ void Toppra3Core::addThirdOrderRows(Subproblem& sp, Eigen::Index k, const Sample
 
 void Toppra3Core::addRegularizationCost(const Subproblem& sp, value_type weight) {
   const Eigen::Index N = sp.N;
-  const bool l2 = fastMode();
+  const bool l2 = curveMode();
   auto addVariation = [&](Eigen::Index g0, const std::array<value_type, 6>& c, value_type c0,
                           value_type w, value_type unitScale, int width) {
     std::array<value_type, 6> coef{};
@@ -1141,8 +1141,8 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
                                   const SubproblemParams& params, Vector& xnew, Vector& anew) {
   const Eigen::Index N = m_N;
   const value_type wj = m_jerkRegularization, wa = m_accelerationRegularization;
-  const bool fast = fastSolve();
-  const bool regularize = (wj > 0 || wa > 0) && (!fast || !(params.relax > 1));
+  const bool curves = curveSolve();
+  const bool regularize = (wj > 0 || wa > 0) && (!curves || !(params.relax > 1));
   Subproblem sp{this, xbar, abar, params};
   sp.relaxOthers = params.relax > 1;
   sp.N = N;
@@ -1225,7 +1225,7 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
     if (const Eigen::Index col = m_colOf[g]; col >= 0)
       m_z[col] = std::clamp(sp.value(g), m_lb[col], m_ub[col]) / m_scale[col];
   m_lp->options().tolerance = params.lpTolerance;
-  m_lp->options().abort_on_divergence = m_localResolve || (fast && !params.elastic);
+  m_lp->options().abort_on_divergence = m_localResolve || (curves && !params.elastic);
   auto runLP = [&](int maxCorrectors) {
     ++m_lpSolves;
     if (m_localResolve) ++m_localLpSolves;

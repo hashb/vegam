@@ -427,7 +427,7 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
   const int epLevels = endpointRefinement();
   if (epLevels > 0 && n >= 2) {
     auto endLevels = [&](Eigen::Index e) {
-      if (!hasThirdOrderConstraints() || m_customEndpointRefinement ||
+      if (!curveMode() || !hasThirdOrderConstraints() || m_customEndpointRefinement ||
           epLevels >= kEndpointRefinement)
         return epLevels;
       const Vector dq = m_path->evalSingle(g[e], 1), ddq = m_path->evalSingle(g[e], 2);

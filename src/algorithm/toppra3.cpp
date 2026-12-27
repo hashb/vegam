@@ -234,7 +234,9 @@ void Toppra3Core::buildSamplePoints() {
   m_interiorInterval.clear();
   std::vector<value_type> thetas;
   Eigen::Index nInterior = 0;
-  const int endpointSamples = fastSolve() ? kFastEndpointJerkSamples : kEndpointJerkSamples;
+  const int endpointSamples = curveSolve()  ? kCurveEndpointJerkSamples
+                              : fastSolve() ? kFastEndpointJerkSamples
+                                            : kEndpointJerkSamples;
   for (Eigen::Index k = 0; k < N; ++k) {
     const Eigen::Index fromEnd = std::min(k, N - 1 - k);
     int n = kJerkSamples;
@@ -272,17 +274,18 @@ bool Toppra3Core::handleViolation(std::size_t c, Eigen::Index k, value_type thet
         break;
       }
     if (!interiorRows || theta <= 0 || theta >= 1 ||
-        (!(fastSolve() && hasActiveCurves()) && r <= 1 + kFeasibilityTolerance))
+        (!curveSolve() && r <= 1 + kFeasibilityTolerance))
       return false;
   }
   for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p)
     if (std::abs(m_points[p].theta - theta) < kSampleSpacing) return false;
   if (m_pendingSamples.size() != static_cast<std::size_t>(m_N))
     m_pendingSamples.assign(m_N, {{{0, 0}, {0, 0}}});
-  auto& slot = m_pendingSamples[k][theta < 0.5 ? 0 : 1];
+  const bool curves = curveSolve();
+  auto& slot = m_pendingSamples[k][curves && theta >= 0.5 ? 1 : 0];
   if (r > slot.second) slot = {theta, r};
-  return !(fastSolve() && r <= 1 + kFeasibilityTolerance &&
-           (m_solveIndex >= 2 || (m_solveIndex >= 1 && hasActiveCurves() && lc.order() == 3)));
+  return !(curves && r <= 1 + kFeasibilityTolerance &&
+           (m_solveIndex >= 2 || (m_solveIndex >= 1 && lc.order() == 3)));
 }
 
 bool Toppra3Core::zeroDerivativeEnd(Eigen::Index e) const {
@@ -366,7 +369,7 @@ void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
   }
   // Forward and backward jerk-limited S-curve sweeps out of rest-to-rest ends (and interior
   // drops when no second-order acceleration constraint bounds the profile).
-  if (m_jerkWeight.size() == N + 1) {
+  if (curveSolve() && m_jerkWeight.size() == N + 1) {
     const bool interiorSweep =
         m_knotRows.empty() &&
         std::none_of(toolCurves().begin(), toolCurves().end(),
@@ -511,7 +514,7 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
       if (pair[0].second > 0) addSample(k, pair[0].first);
       if (pair[1].second > 0) addSample(k, pair[1].first);
     }
-    if (fastSolve() && hasActiveCurves()) {
+    if (curveSolve()) {
       for (Eigen::Index k = 0; k < N; ++k) {
         const auto& pair = m_pendingSamples[k];
         if (pair[0].second > 1 + kFeasibilityTolerance && pair[0].first < 0.35 && k > 0)
@@ -624,7 +627,7 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
           }
         }
 
-  if (!sameGrid) {
+  if (!sameGrid && (m_jerkRegularization > 0 || curveSolve())) {
     m_jerkWeight.setZero(N + 1);
     for (Eigen::Index k = 0; k <= N; ++k) {
       auto accum = [&](Eigen::Index iv, bool startSide) {
@@ -640,6 +643,8 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
       if (k < N) accum(k, true);
       if (k > 0) accum(k - 1, false);
     }
+  } else if (!sameGrid && m_accelerationRegularization > 0) {
+    m_jerkWeight.setZero(N + 1);
   }
 
   const bool rebuildKnots =
@@ -795,8 +800,10 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       1 + (st.initThirdOrderViolation >= 0 ? st.initThirdOrderViolation
                                            : modelViolation(st.xbest, st.abest, false));
   value_type hull = velocityHullViolation(st.xbest, st.abest);
-  const bool fast = fastSolve();
-  value_type kappa = fast ? kFastContinuationFactor : kContinuationFactor;
+  const bool fast = fastSolve(), curves = curveSolve();
+  value_type kappa = curves ? kCurveContinuationFactor
+                     : fast ? kFastContinuationFactor
+                            : kContinuationFactor;
   while (lambda > 1 + tolV && st.it < m_options.max_iterations) {
     ++st.it;
     const value_type target = std::max(1.0, lambda / kappa);
@@ -804,15 +811,17 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     const value_type radius = m_adaptedGrid.size() > 0 && m_enforcementSolves == 0 && target == 1
                                   ? std::min(st.rho, kTrustRegion * std::sqrt(lambda - 1))
                                   : st.rho;
-    const value_type rho1 = std::max(radius, 1 - std::pow(lambda / target, shrinkExp));
-    const value_type targetOneTol = limitsEnforced()
-                                        ? (hasActiveCurves() ? value_type(5e-3) : value_type(1e-3))
-                                        : std::min<value_type>(1e-3, 0.25 * tolV);
-    const value_type lpTol = (fast && st.rho >= kMinLocalRadius)
-                                 ? (target > 1.1 ? 1e-1 : (target > 1.0 ? 5e-2 : targetOneTol))
-                                 : (target > 1.0 ? 1e-5 : 1e-6);
+    const value_type rho1 =
+        std::max(radius, 1 - (curves ? 1.0 : 0.9) * std::pow(lambda / target, shrinkExp));
+    const value_type targetOneTol =
+        limitsEnforced() ? value_type(5e-3) : std::min<value_type>(1e-3, 0.25 * tolV);
+    const value_type lpTol =
+        (curves && st.rho >= kTrustRegion)
+            ? (target > 1.1 ? 1e-1 : (target > 1.0 ? 5e-2 : targetOneTol))
+            : ((fast && st.rho >= kTrustRegion) ? (target > 1.0 ? 1e-2 : 1e-3)
+                                                : (target > 1.0 ? 1e-5 : 1e-6));
     SubproblemParams params{
-        rho1, target, 1.0, 1.0, false, lpTol, fast && target > 1.1 && st.rho >= kTrustRegion};
+        rho1, target, 1.0, 1.0, false, lpTol, curves && target > 1.1 && st.rho >= kTrustRegion};
     bool solved = solveSubproblemChecked(st.xbest, st.abest, params, st.xnew, st.anew);
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
     if (!solved) {
@@ -847,13 +856,13 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
       if (R <= 1 + tolV) {
         st.Vbest = target == 1.0 ? vFullNew : modelViolation(st.xnew, st.anew, true);
-        if (fast && target == 1 && st.Vbest <= std::max(tolV, kFeasibilityTolerance))
+        if (curves && target == 1 && st.Vbest <= std::max(tolV, kFeasibilityTolerance))
           setLocalRadii(st.xnew, st.anew, prevX, prevA);
         if (st.Vbest <= tolV) {
           st.Cfeas = C;
           st.xfeas = st.xnew;
           st.afeas = st.anew;
-          const bool shorten = params.elastic && fast && torqueCurve();
+          const bool shorten = params.elastic && curves;
           if (stalled || (m_solveIndex > 0 && !shorten) || m_options.stop_at_first_valid)
             st.converged = true;
         }
@@ -875,7 +884,7 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
                                              value_type tolT) {
   auto merit = [&](value_type C, value_type V) { return C * (1 + std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
-  const bool fast = fastSolve();
+  const bool fast = fastSolve(), curves = curveSolve();
   st.rho = std::clamp(st.rho, kTrustRegion, kMaxTrustRegion);
   const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const value_type fallbackCap = fast ? 1e-5 : 1e-7;
@@ -884,14 +893,17 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
     const bool nearConv =
         !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
-    const value_type fastTol = canTightenMore
-                                   ? (hasActiveCurves() ? value_type(5e-3) : value_type(1e-4))
-                                   : std::min<value_type>(nearConv ? 5e-5 : 2e-4, 0.1 * tolV);
+    const value_type curveTol = canTightenMore
+                                    ? value_type(5e-3)
+                                    : std::min<value_type>(nearConv ? 5e-5 : 2e-4, 0.1 * tolV);
     const value_type lpTol =
-        (fast && st.rho >= kTrustRegion)
-            ? fastTol
-            : ((fast && st.rho >= 0.05) ? std::min<value_type>(fastTol, 1e-4)
-                                        : (canTightenMore ? 1e-6 : (nearConv ? 1e-8 : 1e-7)));
+        curves ? (st.rho >= kTrustRegion
+                      ? curveTol
+                      : (st.rho >= 0.05 ? std::min<value_type>(curveTol, 1e-4)
+                                        : (canTightenMore ? 1e-6 : (nearConv ? 1e-8 : 1e-7))))
+               : ((fast && st.rho >= kTrustRegion)
+                      ? (canTightenMore ? 1e-4 : (nearConv ? 1e-8 : 1e-7))
+                      : (canTightenMore ? 1e-6 : (nearConv ? 1e-8 : 1e-7)));
     bool solved = solveSubproblemChecked(st.xbest, st.abest, {st.rho, 1.0, 0.5, 1.0, false, lpTol},
                                          st.xnew, st.anew);
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
@@ -911,7 +923,8 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
     value_type C = objective(st.xnew, st.anew), V = modelViolation(st.xnew, st.anew, true);
     bool backtracked = false;
     if (!first && st.Vbest <= tolV && V > tolV && C < st.Cbest &&
-        (merit(C, V) >= merit(st.Cbest, st.Vbest) || (fast && st.Cbest - C < tolT * st.Cbest))) {
+        (curves ? (merit(C, V) >= merit(st.Cbest, st.Vbest) || st.Cbest - C < tolT * st.Cbest)
+                : (st.Cbest - C < tolT * st.Cbest && merit(C, V) >= merit(st.Cbest, st.Vbest)))) {
       const Vector dx = st.xnew - st.xbest, da = st.anew - st.abest;
       for (value_type alpha = 0.5; alpha >= 1.0 / 32; alpha *= 0.5) {
         Vector x = st.xbest + alpha * dx, a = st.abest + alpha * da;
@@ -935,19 +948,19 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
       st.xfeas = st.xnew;
       st.afeas = st.anew;
     }
-    const bool better =
-        first || (fast && V <= tolV && st.Vbest > tolV) || merit(C, V) < merit(st.Cbest, st.Vbest);
+    const bool better = first || (curves && V <= tolV && st.Vbest > tolV) ||
+                        merit(C, V) < merit(st.Cbest, st.Vbest);
     st.converged = (!first && V <= tolV && std::abs(st.Cbest - C) < tolT * st.Cbest) ||
                    ((m_solveIndex > 0 || m_options.stop_at_first_valid) && V <= tolV);
     if (better) {
       prevC = st.Cbest;
-      if (fast && V <= std::max(tolV, kFeasibilityTolerance))
+      if (curves && V <= std::max(tolV, kFeasibilityTolerance))
         setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;
       st.Vbest = V;
-      if (!backtracked && (V <= 0.25 * tolV || (fast && V <= tolV)))
+      if (!backtracked && (V <= 0.25 * tolV || (curves && V <= tolV)))
         st.rho = std::min((V <= 0.25 * tolV ? 1.5 : 1.25) * st.rho, kMaxTrustRegion);
       first = false;
     } else {
@@ -994,8 +1007,7 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const value_type tolV = limitsEnforced() ? kFeasibilityTolerance : modelMargin();
   const value_type tolT =
-      canTightenMore ? std::max<value_type>(m_options.tolerance,
-                                            (fastSolve() && hasActiveCurves()) ? 2e-3 : 3e-4)
+      canTightenMore ? std::max<value_type>(m_options.tolerance, curveSolve() ? 2e-3 : 3e-4)
                      : m_options.tolerance;
 
   ReturnCode rc = runContinuationPhase(st, tolV, tolT);
@@ -1005,9 +1017,10 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   if (st.xfeas.size() > 0) {
     st.xbest = st.xfeas;
     st.abest = st.afeas;
-  } else if (!limitsEnforced()) {
+  } else if (!limitsEnforced() || fastSolve()) {
     const value_type violation = modelViolation(st.xbest, st.abest, true);
-    if (!(violation <= tolV)) {
+    const value_type limit = limitsEnforced() ? value_type(0.05) : tolV;
+    if (!(violation <= limit)) {
       m_messages << "TOPPRA3: the jerk refinement found no profile within the third-order limits "
                     "(programs solved: "
                  << st.it << ", relative violation " << violation

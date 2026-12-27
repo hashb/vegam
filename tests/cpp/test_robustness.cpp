@@ -1146,9 +1146,7 @@ TEST(Robustness, LimitCheckDetectsSubsampleBlends) {
     // slowed down until it crosses them within the limits.
     EXPECT_EQ(code, ReturnCode::OK);
     EXPECT_TRUE(data.limits_satisfied);
-    // TOPPRA3's 69-interval solve needs ~1.87x-2.04x slowdown across x86-64/ARM64 while keeping
-    // the dense physical limit ratio <= 0.98.
-    EXPECT_GT(data.time_scaling, 1.5);
+    EXPECT_GT(data.time_scaling, 2);
     const double ratio =
         worstRatio(*algo->makeParameterizer(), v, a, order == 3 ? j : Vector(), 2000001);
     std::cout << "      sampled limit ratio " << ratio << "\n";
