@@ -301,7 +301,7 @@ void Toppra3Core::forEachThirdOrderBound(Eigen::Index k, Eigen::Index iv, bool s
     return intervalScale ? std::min(limitScale(cid, iv), limitScale(cid, iv + 1))
                          : limitScale(cid, k);
   };
-  if (!m_jointJerkConstraints.empty())
+  if (intervalScale && !m_jointJerkConstraints.empty())
     for (Eigen::Index j = 0; j < m_dq[k].size(); ++j)
       visit(m_dq[k][j], 3 * m_ddq[k][j], m_jhi(iv, j), -m_jlo(iv, j));
   const std::size_t idx = static_cast<std::size_t>(2 * iv + (startSide ? 0 : 1));
@@ -630,6 +630,13 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   if (!sameGrid && (m_jerkRegularization > 0 || curveSolve())) {
     m_jerkWeight.setZero(N + 1);
     for (Eigen::Index k = 0; k <= N; ++k) {
+      if (!m_jointJerkConstraints.empty()) {
+        const Eigen::Index i = std::min(k, N - 1);
+        for (Eigen::Index j = 0; j < dof; ++j)
+          if (const value_type head = std::max(m_jhi(i, j), -m_jlo(i, j));
+              head > 0 && std::isfinite(head))
+            m_jerkWeight[k] = std::max(m_jerkWeight[k], std::abs(m_dq[k][j]) / head);
+      }
       auto accum = [&](Eigen::Index iv, bool startSide) {
         forEachThirdOrderBound(k, iv, startSide, false,
                                [&](value_type fa, value_type, value_type hi, value_type lo) {
@@ -811,8 +818,10 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     const value_type radius = m_adaptedGrid.size() > 0 && m_enforcementSolves == 0 && target == 1
                                   ? std::min(st.rho, kTrustRegion * std::sqrt(lambda - 1))
                                   : st.rho;
+    const bool shrinkFloor =
+        curves || (m_gridRefinement > 0 && radius < 0.05 && lambda <= 1 + 2 * tolV);
     const value_type rho1 =
-        std::max(radius, 1 - (curves ? 1.0 : 0.9) * std::pow(lambda / target, shrinkExp));
+        std::max(radius, 1 - (shrinkFloor ? 1.0 : 0.9) * std::pow(lambda / target, shrinkExp));
     const value_type targetOneTol =
         limitsEnforced() ? value_type(5e-3) : std::min<value_type>(1e-3, 0.25 * tolV);
     const value_type lpTol =
@@ -1017,7 +1026,7 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   if (st.xfeas.size() > 0) {
     st.xbest = st.xfeas;
     st.abest = st.afeas;
-  } else if (!limitsEnforced() || fastSolve()) {
+  } else if (!limitsEnforced() || curveSolve()) {
     const value_type violation = modelViolation(st.xbest, st.abest, true);
     const value_type limit = limitsEnforced() ? value_type(0.05) : tolV;
     if (!(violation <= limit)) {
