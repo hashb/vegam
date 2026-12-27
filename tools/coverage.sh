@@ -3,7 +3,7 @@
 # Python tests, and of the Python package by the Python tests.
 # Usage: tools/coverage.sh [OUTPUT_DIR]   (default: coverage)
 # Needs CMake, Ninja, GCC, uv and, in the active Python environment, gcovr,
-# pytest, pytest-cov, scipy, nanobind and scikit-build-core. Installs the
+# pytest, pytest-cov, scipy, nanobind, nanobind-backend and scikit-build-core. Installs the
 # Python package (built with coverage) into that environment. Writes the
 # reports to OUTPUT_DIR: cpp/index.html, cpp.xml, python/index.html and
 # python.xml (Cobertura), and summary.md.
