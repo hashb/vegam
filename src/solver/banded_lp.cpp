@@ -744,21 +744,20 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
     if (!m_dx.allFinite() && fail()) break;
     multiply(m_dx, m_Adx);
     Lanes invAp_l(0.995), invAd_l(0.995);
+    bool stepNaN = false;
     forEachLane(m, [&](Eigen::Index k, int l) {
       const value_type axr = Adxd[k] + rpd[k], dy = Dd[k] * axr - zd[k], ds = -axr;
       dyd[k] = dy;
       dsd[k] = ds;
       const value_type qp = axr * invSd[k];
-      if (!(qp <= invAp_l[l])) invAp_l[l] = qp;
-      if (!(dy >= -invAd_l[l] * yd[k])) invAd_l[l] = -dy / yd[k];
+      stepNaN = stepNaN || std::isnan(qp) || std::isnan(dy);
+      if (qp > invAp_l[l]) invAp_l[l] = qp;
+      if (-dy > invAd_l[l] * yd[k]) invAd_l[l] = -dy / yd[k];
     });
     const value_type invAp = invAp_l.max(), invAd = invAd_l.max();
     value_type ap = invAp > 0.995 ? 0.995 / invAp : 1.0;
     value_type ad = invAd > 0.995 ? 0.995 / invAd : 1.0;
-    if ((!std::isfinite(invAp) || !std::isfinite(invAd) || !std::isfinite(ap) ||
-         !std::isfinite(ad)) &&
-        fail())
-      break;
+    if ((stepNaN || !std::isfinite(ap) || !std::isfinite(ad)) && fail()) break;
     if (m_options.max_correctors > 0 && std::min(ap, ad) < 0.65 && mu > 0)
       improveCentrality(mu, sigma, ap, ad);
     x += ap * m_dx;

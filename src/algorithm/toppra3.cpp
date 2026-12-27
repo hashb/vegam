@@ -811,7 +811,8 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     const value_type lpTol = (fast && st.rho >= kMinLocalRadius)
                                  ? (target > 1.1 ? 1e-1 : (target > 1.0 ? 5e-2 : targetOneTol))
                                  : (target > 1.0 ? 1e-5 : 1e-6);
-    SubproblemParams params{rho1, target, 1.0, 1.0, false, lpTol, fast && target > 1.1};
+    SubproblemParams params{
+        rho1, target, 1.0, 1.0, false, lpTol, fast && target > 1.1 && st.rho >= kTrustRegion};
     bool solved = solveSubproblemChecked(st.xbest, st.abest, params, st.xnew, st.anew);
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
     if (!solved) {
