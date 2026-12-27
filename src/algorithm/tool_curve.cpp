@@ -15,8 +15,8 @@ namespace detail {
 namespace {
 using V3 = Eigen::Vector3d;
 constexpr value_type kMaxError = 1e-4, kPlanarTolerance = 1e-9;
-constexpr int kMaxSplits = 5;
-constexpr std::size_t kMaxPieces = 8;
+constexpr int kMaxSplits = 8;
+constexpr std::size_t kMaxPieces = 32;
 
 bool sameVec(const V3& u, const V3& v) {
   return (u - v).norm() <= 1e-6 * std::max(u.norm(), v.norm());

@@ -369,7 +369,12 @@ void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
   }
   // Forward and backward jerk-limited S-curve sweeps out of rest-to-rest ends (and interior
   // drops when no second-order acceleration constraint bounds the profile).
-  if (curveSolve() && m_jerkWeight.size() == N + 1) {
+  const bool hasHigherOrderCurve =
+      torqueCurve() != nullptr ||
+      std::any_of(toolCurves().begin(), toolCurves().end(), [](const vegam::detail::ToolCurve* c) {
+        return c->hasAcceleration() || c->hasJerk();
+      });
+  if (curveSolve() && hasHigherOrderCurve && m_jerkWeight.size() == N + 1) {
     const bool interiorSweep =
         m_knotRows.empty() &&
         std::none_of(toolCurves().begin(), toolCurves().end(),

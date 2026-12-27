@@ -13,8 +13,8 @@ namespace detail {
 namespace {
 constexpr value_type kMaxError = 2e-4, kMaxRateError = 5e-4, kCheckQuarticAt = 0.09,
                      kCheckRateAt = 0.025;
-constexpr int kMaxSplits = 5;
-constexpr std::size_t kMaxPieces = 8;
+constexpr int kMaxSplits = 8;
+constexpr std::size_t kMaxPieces = 32;
 }  // namespace
 
 template <class Constraint>

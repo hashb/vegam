@@ -1056,3 +1056,22 @@ TEST(ToolCurve, JerkOnlyPlansMatchDirectEvaluation) {
                 0.02 * direct.trajectory->duration());
   }
 }
+
+TEST(ToolCurve, NonUniformSplineBuildsToolCurve) {
+  const Arm arm;
+  const Vectors wps = waypoints(7, 41, 0.8);
+  const int segments = static_cast<int>(wps.size()) - 1;
+  Vector knots(segments + 1);
+  knots[0] = 0.0;
+  for (int i = 1; i <= segments; ++i) knots[i] = knots[i - 1] + ((i % 2 == 0) ? 0.3 : 2.2);
+  knots /= knots[segments];
+  const auto path = PiecewisePolyPath::cubicSpline(wps, knots);
+  const LinearConstraintPtrs cs{
+      std::make_shared<constraint::ToolAccelerationNorm>(arm.acceleration(), 5.0, kLinear),
+      std::make_shared<constraint::ToolJerkNorm>(arm.jerk(), 50.0, kLinear),
+  };
+  const auto curves = ToolCurves::create(cs, *path);
+  ASSERT_TRUE(curves);
+  curves->setGrid(uniformGrid(*path, 80));
+  ASSERT_EQ(curves->ready().size(), 1u);
+}
