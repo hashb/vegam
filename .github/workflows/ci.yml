@@ -62,6 +62,9 @@ jobs:
           - name: Linux x86-64
             os: ubuntu-latest
             warnings-as-errors: "ON"
+          - name: Linux x86-64 (Python 3.15t)
+            os: ubuntu-latest
+            python: "3.15t"
           - name: macOS arm64 (Eigen 5, Python 3.10)
             os: macos-latest
             eigen: "5.0.1"

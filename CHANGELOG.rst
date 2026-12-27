@@ -6,9 +6,9 @@ Forthcoming
 -----------
 
 * Build the Python bindings (``pyvegam``) in nanobind 3 split mode targeting
-  the Python 3.10 stable ABI (``cp310-abi3``), reducing wheel builds to one
-  wheel per platform and adding ``nanobind-backend>=1.0`` as a runtime
-  dependency.
+  the Python 3.10 stable ABI (``cp310-abi3``) and free-threaded Python 3.15+
+  (``cp315-abi3t``), reducing wheel builds to two wheels per platform and
+  adding ``nanobind-backend>=1.0`` as a runtime dependency.
 
 0.0.6 (2026-12-26)
 ------------------

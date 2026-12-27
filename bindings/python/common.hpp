@@ -253,7 +253,8 @@ template <class T, class Cls>
 void bindOptionalVectorProp(Cls& cls, const char* name, Vector T::*member, const char* doc) {
   cls.def_prop_rw(
       name, [member](const T& o) { return o.*member; },
-      [member](T& o, std::optional<Vector> v) { o.*member = v ? std::move(*v) : Vector(); }, doc);
+      [member](T& o, std::optional<Vector> v) { o.*member = v ? std::move(*v) : Vector(); },
+      nb::lock_self(), doc);
 }
 
 template <class T>

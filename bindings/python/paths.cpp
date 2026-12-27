@@ -473,9 +473,9 @@ void bindPaths(nb::module_& m) {
         auto spline = makeCubicSpline(waypoints, path_positions, bc_start, bc_end);
         initPiecewisePoly(self, std::move(*spline));
       },
-      nb::arg("self"), nb::arg("waypoints"), nb::arg("path_positions").none(), nb::arg("bc_start"),
-      nb::arg("bc_end"));
-  m.def("_init_toppra_spline", &initToppraSpline, nb::arg("self"), nb::arg("path"),
+      nb::arg("self").lock(), nb::arg("waypoints"), nb::arg("path_positions").none(),
+      nb::arg("bc_start"), nb::arg("bc_end"));
+  m.def("_init_toppra_spline", &initToppraSpline, nb::arg("self").lock(), nb::arg("path"),
         nb::arg("gridpoints"), nb::arg("velocities"));
   m.def(
       "_init_blended_path",
@@ -484,7 +484,7 @@ void bindPaths(nb::module_& m) {
         auto path = makeBlendedWaypoints(waypoints, tolerance, options);
         initPiecewisePoly(self, std::move(*path));
       },
-      nb::arg("self"), nb::arg("waypoints"), nb::arg("tolerance"), nb::arg("options"));
+      nb::arg("self").lock(), nb::arg("waypoints"), nb::arg("tolerance"), nb::arg("options"));
 
   m.def(
       "unique_waypoint_indices",

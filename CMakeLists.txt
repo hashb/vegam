@@ -181,9 +181,11 @@ if(VEGAM_BUILD_PYTHON)
     OPTIONAL_COMPONENTS Development.SABIModule)
   vegam_find_nanobind()
   # NOMINSIZE: the bindings are optimized for speed like the library (by
-  # default nanobind optimizes them for size). BACKEND_MODULE enables split
-  # mode so a single cp310-abi3 extension works across Python 3.10+.
+  # default nanobind optimizes them for size). BACKEND_MODULE + FREE_THREADED
+  # enable split mode: cp310-abi3 on GIL Python 3.10+ and cp315-abi3t on
+  # free-threaded Python 3.15+.
   nanobind_add_module(_vegam NOMINSIZE
+    FREE_THREADED
     BACKEND_MODULE nanobind_backend
     bindings/python/module.cpp
     bindings/python/common.cpp
