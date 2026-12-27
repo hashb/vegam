@@ -30,6 +30,13 @@ value_type detail::AlgorithmCore::slowDownToLimits(value_type largest) {
     m_data.time_scaling = scaling0;
   };
   value_type total = 1, reached = infty;
+  if (m_pendingStretch > 1 && m_pendingStretch <= largest) {
+    const value_type st = m_pendingStretch;
+    stretchTime(st);
+    total = st;
+  } else {
+    m_pendingStretch = 0;
+  }
   constexpr int kRounds = 6;
   for (int round = 0; round <= kRounds; ++round) {
     const auto trajectory = sampleOutput();
@@ -300,6 +307,7 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
         if (i > 0) m_stageDirty[static_cast<std::size_t>(i - 1)] = 1;
         m_stageDirty[static_cast<std::size_t>(i)] = 1;
         if (i < N) m_stageDirty[static_cast<std::size_t>(i + 1)] = 1;
+        if (needsSecondOrderResolve(c, m_tightenFactor[i])) m_needSecondOrderResolve = true;
       }
     }
   }

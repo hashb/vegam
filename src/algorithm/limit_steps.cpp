@@ -26,11 +26,6 @@ namespace {
 constexpr Eigen::Index kSamples = 1001;
 constexpr value_type kMoveWithin = 0.3, kSkipWithin = 0.02, kSamePosition = 0.1 * kOneSidedOffset;
 
-template <class Constraint>
-const Constraint* exactly(const LinearConstraint& c) {
-  return exactCast<Constraint>(c);
-}
-
 bool sameScalar(value_type a, value_type b) {
   return a == b || std::abs(a - b) <= 1e-12 * std::min(std::abs(a), std::abs(b));
 }
@@ -55,18 +50,12 @@ void compareBoxStep(const A& before, const B& after, bool& tighterBefore, bool& 
   tighterBefore = anyBefore;
 }
 
-template <class... Constraints>
-const constraint::ComponentwiseConstraint* asComponentwiseOf(const LinearConstraint& c) {
-  const constraint::ComponentwiseConstraint* out = nullptr;
-  ((out = out ? out : exactly<Constraints>(c)), ...);
-  return out;
-}
-
 const constraint::ComponentwiseConstraint* asComponentwise(const LinearConstraint& c) {
-  return asComponentwiseOf<constraint::JointVelocity, constraint::JointAcceleration,
-                           constraint::JointJerk, constraint::JointTorque,
-                           constraint::JointTorqueRate, constraint::ToolVelocity,
-                           constraint::ToolAcceleration, constraint::ToolJerk>(c);
+  using namespace constraint;
+  return isAnyExactType<JointVelocity, JointAcceleration, JointJerk, JointTorque, JointTorqueRate,
+                        ToolVelocity, ToolAcceleration, ToolJerk>(c)
+             ? static_cast<const ComponentwiseConstraint*>(&c)
+             : nullptr;
 }
 }  // namespace
 
@@ -161,9 +150,9 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
       return limit;
     });
   };
-  searchNorm(exactly<constraint::ToolVelocityNorm>(constraint));
-  searchNorm(exactly<constraint::ToolAccelerationNorm>(constraint));
-  searchNorm(exactly<constraint::ToolJerkNorm>(constraint));
+  searchNorm(exactCast<constraint::ToolVelocityNorm>(constraint));
+  searchNorm(exactCast<constraint::ToolAccelerationNorm>(constraint));
+  searchNorm(exactCast<constraint::ToolJerkNorm>(constraint));
   return finish(out);
 }
 

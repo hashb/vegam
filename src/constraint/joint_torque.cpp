@@ -75,19 +75,7 @@ void JointTorque::computeParamsImpl(const GeometricPath& path, const Vector& gri
     computeInverseDynamics(q, qd, qdd, tau);
     checkTorques(tau);
   };
-  if (!hasVaryingLimits()) {
-    fillBoxConstraintMatrix(F[0], ndofs);
-    g[0].head(ndofs) = m_upper;
-    g[0].tail(ndofs) = -m_lower;
-  } else {
-    Vector lo(ndofs), hi(ndofs);
-    for (Eigen::Index i = 0; i < gridpoints.size(); ++i) {
-      fillBoxConstraintMatrix(F[i], ndofs);
-      limitsInto(gridpoints[i], lo, hi);
-      g[i].head(ndofs) = hi;
-      g[i].tail(ndofs) = -lo;
-    }
-  }
+  fillBoxConstraintParams(*this, gridpoints, F, g);
 
   const Vectors& qs = pathData.eval(0);
   const Vectors& dqs = pathData.eval(1);

@@ -189,17 +189,25 @@ void expectAccurate(const ToolCurves& curves, const PiecewisePolyPath& path, con
       const double u = unit(rng) * (grid[k + 1] - grid[k]), s = grid[k] + u;
       const Vector q = path.evalSingle(s, 0), dq = path.evalSingle(s, 1),
                    ddq = path.evalSingle(s, 2), dddq = path.evalSingle(s, 3);
-      const double tangent = curve->velocity()->toolVelocity(q, dq).norm();
+      const double tangent =
+          curve->velocity()
+              ? curve->velocity()->toolVelocity(q, dq).norm()
+              : (curve->acceleration()
+                     ? curve->acceleration()->toolAcceleration(q, Vector::Zero(3), dq).norm()
+                     : curve->jerk()->toolJerk(q, Vector::Zero(3), Vector::Zero(3), dq).norm());
       if (tangent < 1e-3) continue;
-      const double sd = std::min(20.0, curve->velocity()->limitAt(s) / tangent),
+      const double sd = std::min(
+                       20.0, (curve->velocity() ? curve->velocity()->limitAt(s) : 0.8) / tangent),
                    sdd = 3 * (unit(rng) - 0.5), sddd = 30 * (unit(rng) - 0.5);
       const Vector qd = dq * sd, qdd = dq * sdd + ddq * sd * sd,
                    qddd = dq * sddd + 3 * ddq * sd * sdd + dddq * sd * sd * sd;
       ToolCurve::V3 tv, ta, tj;
       curve->values(k, u, sd, sdd, sddd, tv, ta, tj);
       const double norms[3] = {tv.norm(), ta.norm(), tj.norm()};
-      const double v = curve->velocity()->toolVelocity(q, qd).norm();
-      EXPECT_NEAR(norms[ToolCurve::kVelocity], v, 1e-3 * v);
+      if (curve->velocity()) {
+        const double v = curve->velocity()->toolVelocity(q, qd).norm();
+        EXPECT_NEAR(norms[ToolCurve::kVelocity], v, 1e-3 * v);
+      }
       if (curve->acceleration()) {
         const auto& tool = *curve->acceleration();
         const double a = tool.toolAcceleration(q, qd, qdd).norm(),
@@ -210,10 +218,11 @@ void expectAccurate(const ToolCurves& curves, const PiecewisePolyPath& path, con
       }
       if (curve->jerk()) {
         const double j = curve->jerk()->toolJerk(q, qd, qdd, qddd).norm();
-        const double size =
-            std::abs(sddd) * tangent +
-            3 * sd * std::abs(sdd) * curve->acceleration()->toolAcceleration(q, dq, ddq).norm() +
-            sd * sd * sd * curve->jerk()->toolJerk(q, dq, ddq, dddq).norm();
+        const double d2Norm = curve->acceleration()
+                                  ? curve->acceleration()->toolAcceleration(q, dq, ddq).norm()
+                                  : curve->d2(k).norm();
+        const double size = std::abs(sddd) * tangent + 3 * sd * std::abs(sdd) * d2Norm +
+                            sd * sd * sd * curve->jerk()->toolJerk(q, dq, ddq, dddq).norm();
         EXPECT_NEAR(norms[ToolCurve::kJerk], j, 1e-3 * std::max(size, curve->jerk()->limitAt(s)));
       }
     }
@@ -257,8 +266,7 @@ TEST(ToolCurve, RefiningTheGridOnlyEvaluatesNewIntervals) {
   Vector finer(grid.size() + 1);
   finer << grid.head(11), 0.5 * (grid[10] + grid[11]), grid.tail(grid.size() - 11);
   curves->setGrid(finer);
-  EXPECT_GT(*arm.calls, 0);
-  EXPECT_LE(*arm.calls, 12);
+  EXPECT_EQ(*arm.calls, 0);
   ASSERT_EQ(curves->ready().size(), 1u);
   expectAccurate(*curves, *path, finer);
   // Back to a coarser grid.
@@ -368,8 +376,24 @@ TEST(ToolCurve, RejectsInconsistentFunctions) {
     }
     EXPECT_TRUE(rejected);
   }
-  // Without an acceleration function, the jerk function cannot be split into its terms.
-  EXPECT_FALSE(ToolCurves::create({std::make_shared<Jerk>(jerk, 60.0, kLinear)}, *path));
+  // A jerk-only constraint without acceleration is covered by ToolCurve via exact split.
+  {
+    const LinearConstraintPtrs jerkLimits{std::make_shared<Jerk>(jerk, 60.0, kLinear)};
+    const auto jerkOnly = ToolCurves::create(jerkLimits, *path);
+    ASSERT_TRUE(jerkOnly);
+    const Vector grid = uniformGrid(*path, 40);
+    jerkOnly->setGrid(grid);
+    EXPECT_EQ(jerkOnly->ready().size(), 1u);
+    expectAccurate(*jerkOnly, *path, grid);
+    // A jerk callback missing curvature terms must be rejected at both coarse and fine grids.
+    for (int n : {40, 2000}) {
+      const LinearConstraintPtrs badLimits{std::make_shared<Jerk>(noCurvature, 60.0, kLinear)};
+      const auto badJerk = ToolCurves::create(badLimits, *path);
+      ASSERT_TRUE(badJerk);
+      badJerk->setGrid(uniformGrid(*path, n));
+      EXPECT_TRUE(badJerk->ready().empty());
+    }
+  }
   EXPECT_FALSE(ToolCurves::create(directToolLimits(arm, 0.8, 4.0, 60.0), *path));
   EXPECT_FALSE(ToolCurves::create(jointLimits(), *path));
 }
@@ -995,4 +1019,40 @@ TEST(ToolCurve, SeparatesEmptyAxesMapsWhenSampleFractionsStationary) {
   EXPECT_NE(curves->find(0), nullptr);
   EXPECT_NE(curves->find(1), nullptr);
   EXPECT_NE(curves->find(0), curves->find(1));
+}
+
+TEST(ToolCurve, JerkOnlyPlansMatchDirectEvaluation) {
+  const Arm arm, directArm;
+  for (const auto& path : {spline(2), blend(3)}) {
+    const LinearConstraintPtrs fastLimits{
+        std::make_shared<constraint::JointVelocity>(Vector::Constant(3, 2.5)),
+        std::make_shared<constraint::ToolJerkNorm>(arm.jerk(), 45.0, kLinear),
+        std::make_shared<constraint::ToolJerk>(
+            [fn = arm.jerk()](const Vector& q, const Vector& qd, const Vector& qdd,
+                              const Vector& qddd) -> Vector {
+              return fn(q, qd, qdd, qddd).head<3>();
+            },
+            Vector::Constant(3, 35.0), kLinear),
+    };
+    const LinearConstraintPtrs directLimits{
+        std::make_shared<constraint::JointVelocity>(Vector::Constant(3, 2.5)),
+        std::make_shared<DirectJerkNorm>(directArm.jerk(), 45.0, kLinear),
+        std::make_shared<DirectToolJerk>(
+            [fn = directArm.jerk()](const Vector& q, const Vector& qd, const Vector& qdd,
+                                    const Vector& qddd) -> Vector {
+              return fn(q, qd, qdd, qddd).head<3>();
+            },
+            Vector::Constant(3, 35.0), kLinear),
+    };
+    *arm.calls = *directArm.calls = 0;
+    const PlanResult fast = plan(path, fastLimits, fastPlanOptions());
+    const int fastCalls = *arm.calls;
+    const PlanResult direct = plan(path, directLimits, fastPlanOptions());
+    ASSERT_TRUE(fast.ok()) << fast.data.message;
+    ASSERT_TRUE(direct.ok()) << direct.data.message;
+    expectValid(fast, directLimits);
+    EXPECT_LT(fastCalls, *directArm.calls / 3);
+    EXPECT_NEAR(fast.trajectory->duration(), direct.trajectory->duration(),
+                0.02 * direct.trajectory->duration());
+  }
 }

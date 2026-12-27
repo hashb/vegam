@@ -426,15 +426,25 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
   const Eigen::Index n = g.size();
   const int epLevels = endpointRefinement();
   if (epLevels > 0 && n >= 2) {
+    auto endLevels = [&](Eigen::Index e) {
+      if (!hasThirdOrderConstraints() || m_customEndpointRefinement ||
+          epLevels >= kEndpointRefinement)
+        return epLevels;
+      const Vector dq = m_path->evalSingle(g[e], 1), ddq = m_path->evalSingle(g[e], 2);
+      return dq.cwiseAbs().maxCoeff() <= 1e-6 * (g[n - 1] - g[0]) * ddq.cwiseAbs().maxCoeff()
+                 ? kEndpointRefinement
+                 : epLevels;
+    };
+    const int ep0 = endLevels(0), ep1 = endLevels(n - 1);
     const value_type d0 = g[1] - g[0], d1 = g[n - 1] - g[n - 2];
     std::vector<value_type> out{g[0]};
-    out.reserve(n + 2 * epLevels);
+    out.reserve(n + ep0 + ep1);
     auto appendInterior = [&](value_type pt) {
       if (pt > out.back() && pt < g[n - 1]) out.push_back(pt);
     };
-    for (int l = epLevels; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
+    for (int l = ep0; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
     for (Eigen::Index i = 1; i + 1 < n; ++i) appendInterior(g[i]);
-    for (int l = 1; l <= epLevels; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
+    for (int l = 1; l <= ep1; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
     out.push_back(g[n - 1]);
     g = Eigen::Map<const Vector>(out.data(), out.size());
   }

@@ -299,12 +299,12 @@ void BandedLP::transposePass(const value_type* VEGAM_RESTRICT yd, value_type smu
                                    *VEGAM_RESTRICT a2 = m_a[2].data(),
                                    *VEGAM_RESTRICT a3 = m_a[3].data();
   const value_type *VEGAM_RESTRICT dsd = m_ds.data(), *VEGAM_RESTRICT dyd = m_dy.data(),
-                                   *VEGAM_RESTRICT sd = m_s.data(),
+                                   *VEGAM_RESTRICT invSd = m_invS.data(),
                                    *VEGAM_RESTRICT tmpd = m_tmp.data();
   value_type *VEGAM_RESTRICT zd = m_z.data(), *VEGAM_RESTRICT o = out.data();
   auto weightAt = [&](Eigen::Index i) -> value_type {
     if constexpr (Corrector) {
-      const value_type c = (dsd[i] * dyd[i] - smu) / sd[i];
+      const value_type c = (dsd[i] * dyd[i] - smu) * invSd[i];
       zd[i] = yd[i] + c;
       return tmpd[i] - c;
     } else {
@@ -320,7 +320,7 @@ void BandedLP::transposePass(const value_type* VEGAM_RESTRICT yd, value_type smu
     for (Eigen::Index r = r0; r < r1; ++r) {
       value_type w;
       if constexpr (Corrector) {
-        const value_type c = (dsd[r] * dyd[r] - smu) / sd[r];
+        const value_type c = (dsd[r] * dyd[r] - smu) * invSd[r];
         zd[r] = yd[r] + c;
         w = tmpd[r] - c;
       } else {
@@ -347,8 +347,8 @@ void BandedLP::transposePass(const value_type* VEGAM_RESTRICT yd, value_type smu
     for (Eigen::Index j = 0; j < m_n; ++j) {
       const Eigen::Index iu = mBase + j, il = iu + m_n;
       if constexpr (Corrector) {
-        const value_type cu = (dsd[iu] * dyd[iu] - smu) / sd[iu];
-        const value_type cl = (dsd[il] * dyd[il] - smu) / sd[il];
+        const value_type cu = (dsd[iu] * dyd[iu] - smu) * invSd[iu];
+        const value_type cl = (dsd[il] * dyd[il] - smu) * invSd[il];
         zd[iu] = yd[iu] + cu;
         zd[il] = yd[il] + cl;
         o[j] += (tmpd[iu] - cu) - (tmpd[il] - cl);
@@ -482,7 +482,8 @@ void BandedLP::solveNormal(Vector& rhs) {
 
 void BandedLP::improveCentrality(value_type mu, value_type sigma, value_type& ap, value_type& ad) {
   const Eigen::Index m = m_s.size();
-  const value_type *VEGAM_RESTRICT sd = m_s.data(), *VEGAM_RESTRICT yd = m_y.data(),
+  const value_type *VEGAM_RESTRICT sd = m_s.data(), *VEGAM_RESTRICT invSd = m_invS.data(),
+                                   *VEGAM_RESTRICT yd = m_y.data(),
                                    *VEGAM_RESTRICT Dd = m_scaling.data();
   value_type *VEGAM_RESTRICT dsd = m_ds.data(), *VEGAM_RESTRICT dyd = m_dy.data(),
                              *VEGAM_RESTRICT Adxd = m_Adx.data(),
@@ -496,7 +497,7 @@ void BandedLP::improveCentrality(value_type mu, value_type sigma, value_type& ap
       const value_type st = sd[i] + ap_t * dsd[i], yt = yd[i] + ad_t * dyd[i];
       const value_type vt = (st < 0 && yt < 0) ? -(st * yt) : (st * yt);
       const value_type t = vt < lo_t ? lo_t - vt : (vt > hi_t ? std::max(hi_t - vt, -hi_t) : 0.0);
-      tmpd[i] = t / sd[i];
+      tmpd[i] = t * invSd[i];
       tmax_l[l] = std::max(tmax_l[l], std::abs(t));
     });
     if (!(tmax_l.max() > 0) || !std::isfinite(tmax_l.max())) break;
@@ -606,12 +607,14 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
   value_type rp_best = infty, bestGap = infty;
   int rp_stalled = 0;
   bool rowsUnconverged = false;
-  for (Vector* v : {&m_rp, &m_tmp, &m_dy, &m_ds, &m_z, &m_Adx, &m_scaling}) v->resize(m);
+  for (Vector* v : {&m_invS, &m_rp, &m_tmp, &m_dy, &m_ds, &m_z, &m_Adx, &m_scaling}) v->resize(m);
   value_type *VEGAM_RESTRICT rpd = m_rp.data(), *VEGAM_RESTRICT sd = m_s.data(),
-                             *VEGAM_RESTRICT yd = m_y.data(), *VEGAM_RESTRICT Dd = m_scaling.data(),
+                             *VEGAM_RESTRICT invSd = m_invS.data(), *VEGAM_RESTRICT yd = m_y.data(),
+                             *VEGAM_RESTRICT Dd = m_scaling.data(),
                              *VEGAM_RESTRICT tmpd = m_tmp.data(), *VEGAM_RESTRICT dyd = m_dy.data(),
                              *VEGAM_RESTRICT dsd = m_ds.data(), *VEGAM_RESTRICT Axd = m_Ax.data();
-  const value_type *VEGAM_RESTRICT bd = b.data(), *VEGAM_RESTRICT zd = m_z.data();
+  const value_type *VEGAM_RESTRICT bd = b.data(), *VEGAM_RESTRICT zd = m_z.data(),
+                                   *VEGAM_RESTRICT Adxd = m_Adx.data();
   auto refreshResiduals = [&] {
     for (Eigen::Index i = 0; i < m; ++i) tmpd[i] = Dd[i] * (rpd[i] = Axd[i] + sd[i] - bd[i]);
   };
@@ -619,18 +622,31 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
     status = Status::NumericalFailure;
     return true;
   };
-
-  for (; m_iterations < m_options.max_iterations; ++m_iterations) {
+  value_type gap = 0, rp = 0;
+  auto evalState = [&](auto advance, value_type ap, value_type ad) {
     Lanes gap_l(0), rp_l(0);
     forEachLane(m, [&](Eigen::Index k, int l) {
-      const value_type r = Axd[k] + sd[k] - bd[k], d = yd[k] / sd[k];
+      value_type ax = Axd[k], si = sd[k], yi = yd[k];
+      if constexpr (decltype(advance)::value) {
+        Axd[k] = ax += ap * Adxd[k];
+        sd[k] = si = std::max(si + ap * dsd[k], 1e-300);
+        yd[k] = yi = std::max(yi + ad * dyd[k], 1e-300);
+      }
+      const value_type r = ax + si - bd[k], invS = 1.0 / si, d = yi * invS;
       rpd[k] = r;
+      invSd[k] = invS;
       rp_l[l] = std::max(rp_l[l], std::abs(r));
-      gap_l[l] += sd[k] * yd[k];
+      gap_l[l] += si * yi;
       Dd[k] = d;
       tmpd[k] = d * r;
     });
-    const value_type gap = gap_l.sum(), rp = rp_l.max(), mu = gap / m;
+    gap = gap_l.sum();
+    rp = rp_l.max();
+  };
+  evalState(std::false_type{}, 0, 0);
+
+  for (; m_iterations < m_options.max_iterations; ++m_iterations) {
+    const value_type mu = gap / m;
     if (hasQuad) computeGradient(x, m_grad);
     const Vector& grad = hasQuad ? m_grad : f;
     const value_type fx = hasQuad ? 0.5 * (f + m_grad).dot(x) + m_quadConst : f.dot(x);
@@ -638,10 +654,10 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
       fail();
       break;
     }
-    if (m_options.abort_on_divergence && m_iterations >= 6 &&
-        ((rp > 10 * rpTol && rp >= 0.9 * rp_best && gap > 2 * bestGap) ||
-         (m_n >= 64 && m_iterations >= 12 && rp > std::min<value_type>(tol, 1e-3) * (1 + bnorm) &&
-          gap > 1e2 * bestGap && gap > 10 * tol * (1 + std::abs(fx))))) {
+    if ((m_options.abort_on_divergence && m_iterations >= 6 &&
+         ((rp > 10 * rpTol && rp >= 0.9 * rp_best && gap > 2 * bestGap) ||
+          (gap > 1e2 * bestGap && gap > 10 * tol * (1 + std::abs(fx))))) ||
+        (m_iterations >= 10 && gap > 1e6 * bestGap && gap > 10 * tol * (1 + std::abs(fx)))) {
       fail();
       break;
     }
@@ -702,10 +718,9 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
     solveNormal(m_dx);
     if (!m_dx.allFinite() && fail()) break;
     multiply(m_dx, m_Adx);
-    const value_type* VEGAM_RESTRICT Adxd = m_Adx.data();
     Lanes qmax_l(1.0), qmin_l(0.0), s1_l(0), s2_l(0), s3_l(0);
     forEachLane(m, [&](Eigen::Index k, int l) {
-      const value_type axr = Adxd[k] + rpd[k], si = sd[k], yi = yd[k], q = axr / si;
+      const value_type axr = Adxd[k] + rpd[k], si = sd[k], yi = yd[k], q = axr * invSd[k];
       const value_type dy = yi * (q - 1.0), ds = -axr;
       dyd[k] = dy;
       dsd[k] = ds;
@@ -728,25 +743,26 @@ BandedLP::Status BandedLP::solve(const Vector& f_in, Vector& x_out, WarmStart* w
     solveNormal(m_dx);
     if (!m_dx.allFinite() && fail()) break;
     multiply(m_dx, m_Adx);
-    Lanes ap_l(infty), ad_l(infty);
+    Lanes invAp_l(0.995), invAd_l(0.995);
     forEachLane(m, [&](Eigen::Index k, int l) {
       const value_type axr = Adxd[k] + rpd[k], dy = Dd[k] * axr - zd[k], ds = -axr;
       dyd[k] = dy;
       dsd[k] = ds;
-      ap_l[l] = std::min(ap_l[l], stepBound(sd[k], ds));
-      ad_l[l] = std::min(ad_l[l], stepBound(yd[k], dy));
+      const value_type qp = axr * invSd[k];
+      if (!(qp <= invAp_l[l])) invAp_l[l] = qp;
+      if (!(dy >= -invAd_l[l] * yd[k])) invAd_l[l] = -dy / yd[k];
     });
-    value_type ap = std::min(1.0, 0.995 * ap_l.min()), ad = std::min(1.0, 0.995 * ad_l.min());
-    if ((!std::isfinite(ap) || !std::isfinite(ad)) && fail()) break;
+    const value_type invAp = invAp_l.max(), invAd = invAd_l.max();
+    value_type ap = invAp > 0.995 ? 0.995 / invAp : 1.0;
+    value_type ad = invAd > 0.995 ? 0.995 / invAd : 1.0;
+    if ((!std::isfinite(invAp) || !std::isfinite(invAd) || !std::isfinite(ap) ||
+         !std::isfinite(ad)) &&
+        fail())
+      break;
     if (m_options.max_correctors > 0 && std::min(ap, ad) < 0.65 && mu > 0)
       improveCentrality(mu, sigma, ap, ad);
     x += ap * m_dx;
-#pragma omp simd
-    for (Eigen::Index i = 0; i < m; ++i) {
-      Axd[i] += ap * Adxd[i];
-      sd[i] = std::max(sd[i] + ap * dsd[i], 1e-300);
-      yd[i] = std::max(yd[i] + ad * dyd[i], 1e-300);
-    }
+    evalState(std::true_type{}, ap, ad);
     if (!x.allFinite() && fail()) break;
   }
   x_out = x.head(m_n);

@@ -20,6 +20,7 @@ class LimitSteps {
     return m_limits[constraint].kind != Kind::kContinuous;
   }
   bool isStep(value_type s) const;
+  const std::vector<value_type>& positions() const { return m_positions; }
   Vector addTo(const Vector& grid) const;
 
   void setGrid(const Vector& grid);

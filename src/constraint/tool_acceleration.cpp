@@ -45,25 +45,13 @@ void ToolAcceleration::computeParamsImpl(const GeometricPath& path, const Vector
                                          Vectors& g, Bounds&, Bounds&) const {
   const detail::PathDerivativeCache local(path, gridpoints);
   const detail::PathDerivativeCache& pathData = detail::activePathDerivatives(local);
-  const Eigen::Index n = m_count;
-  fillBoxConstraintMatrix(F[0], n);
-  if (!hasVaryingLimits()) g[0] << m_upper, -m_lower;
+  fillBoxConstraintParams(*this, gridpoints, F, g);
 
   const Vectors& qs = pathData.eval(0);
   const Vectors& dqs = pathData.eval(1);
   const Vectors& ddqs = pathData.eval(2);
   const Vector zero = Vector::Zero(path.dof());
-  Vector lo, hi;
-  if (hasVaryingLimits()) {
-    lo.resize(n);
-    hi.resize(n);
-  }
   for (std::size_t i = 0; i < qs.size(); ++i) {
-    if (hasVaryingLimits()) {
-      limitsInto(gridpoints[i], lo, hi);
-      if (i > 0) F[i] = F[0];
-      g[i] << hi, -lo;
-    }
     c[i] = toolAcceleration(qs[i], zero, zero);
     a[i] = toolAcceleration(qs[i], zero, dqs[i]) - c[i];
     b[i] = toolAcceleration(qs[i], dqs[i], ddqs[i]) - c[i];

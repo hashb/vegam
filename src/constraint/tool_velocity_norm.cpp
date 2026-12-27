@@ -20,13 +20,9 @@ ToolVelocityNorm::ToolVelocityNorm(Kinematics toolVelocity, value_type limit, Ax
 }
 
 ToolVelocityNorm::ToolVelocityNorm(Kinematics toolVelocity, ScalarLimitFn limitFn, Axes axes)
-    : LinearConstraint(0, 0, true, false, true),
-      m_toolVelocity(std::move(toolVelocity)),
-      m_limitFn(std::move(limitFn)),
-      m_axes(std::move(axes)) {
-  if (!m_toolVelocity) throw std::invalid_argument("ToolVelocityNorm: no tool velocity function.");
-  if (!m_limitFn) throw std::invalid_argument("ToolVelocityNorm: no speed limit function.");
-  checkToolNormLimit("ToolVelocityNorm", "speed", 0.0, m_axes);
+    : ToolVelocityNorm(std::move(toolVelocity), 0.0, std::move(axes)) {
+  if (!limitFn) throw std::invalid_argument("ToolVelocityNorm: no speed limit function.");
+  m_limitFn = std::move(limitFn);
 }
 
 unsigned ToolVelocityNorm::requiredDerivatives() const {

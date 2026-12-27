@@ -37,21 +37,8 @@ void JointAcceleration::computeParamsImpl(const GeometricPath& path, const Vecto
                                           Vectors& g, Bounds&, Bounds&) const {
   const detail::PathDerivativeCache local(path, gridpoints);
   const detail::PathDerivativeCache& pathData = detail::activePathDerivatives(local);
-  const Eigen::Index ndofs = nbVariables();
-  checkDof(ndofs, path.dof(), "JointAcceleration");
-  if (!hasVaryingLimits()) {
-    fillBoxConstraintMatrix(F[0], ndofs);
-    g[0].head(ndofs) = m_upper;
-    g[0].tail(ndofs) = -m_lower;
-  } else {
-    Vector lo(ndofs), hi(ndofs);
-    for (Eigen::Index i = 0; i < gridpoints.size(); ++i) {
-      fillBoxConstraintMatrix(F[i], ndofs);
-      limitsInto(gridpoints[i], lo, hi);
-      g[i].head(ndofs) = hi;
-      g[i].tail(ndofs) = -lo;
-    }
-  }
+  checkDof(nbVariables(), path.dof(), "JointAcceleration");
+  fillBoxConstraintParams(*this, gridpoints, F, g);
   a = pathData.eval(1);
   b = pathData.eval(2);
   for (Vector& ci : c) ci.setZero();

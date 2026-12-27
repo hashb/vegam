@@ -398,9 +398,9 @@ TEST(LimitSteps, TorqueCurveHasTheLimitsOfEachInterval) {
   ASSERT_TRUE(curve->ready());
   for (Eigen::Index k = 0; k + 1 < grid.size(); ++k) {
     const double factor = z.function()(0.5 * (grid[k] + grid[k + 1]));
-    EXPECT_TRUE(curve->upper(k).head(2).matrix().isApprox(factor * kTorque));
-    EXPECT_TRUE(curve->lower(k).head(2).matrix().isApprox(-factor * kTorque));
-    EXPECT_TRUE(curve->rateUpper(k).head(2).matrix().isApprox(factor * kTorqueRate));
+    EXPECT_TRUE(curve->limits(k).upper.head(2).matrix().isApprox(factor * kTorque));
+    EXPECT_TRUE(curve->limits(k).lower.head(2).matrix().isApprox(-factor * kTorque));
+    EXPECT_TRUE(curve->rateLimits(k).upper.head(2).matrix().isApprox(factor * kTorqueRate));
     double ratios[2];
     const double u = 0.3 * (grid[k + 1] - grid[k]), s = grid[k] + u;
     curve->evalRatios(k, u, 0.8, 1.5, 0, ratios, nullptr);

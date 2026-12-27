@@ -38,6 +38,26 @@ inline void fillBoxConstraintMatrix(Matrix& F, Eigen::Index n) {
   F.bottomRows(n).diagonal().setConstant(-1);
 }
 
+// Fill F (box [I_n; -I_n]) and g ([upper; -lower]) across `gridpoints` for a box constraint.
+template <class Box>
+inline void fillBoxConstraintParams(const Box& box, const Vector& gridpoints, Matrices& F,
+                                    Vectors& g) {
+  const Eigen::Index n = box.count();
+  fillBoxConstraintMatrix(F[0], n);
+  if (!box.isPositionDependent()) {
+    Vector lo(n), hi(n);
+    box.limitsInto(gridpoints[0], lo, hi);
+    g[0] << hi, -lo;
+    return;
+  }
+  Vector lo(n), hi(n);
+  for (Eigen::Index i = 0; i < gridpoints.size(); ++i) {
+    if (i > 0) F[static_cast<std::size_t>(i)] = F[0];
+    box.limitsInto(gridpoints[i], lo, hi);
+    g[static_cast<std::size_t>(i)] << hi, -lo;
+  }
+}
+
 }  // namespace constraint
 }  // namespace vegam
 

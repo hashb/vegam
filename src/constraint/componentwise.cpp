@@ -157,15 +157,10 @@ void ComponentwiseConstraint::limitsInto(value_type s, Eigen::Ref<Vector> lower,
 }
 
 std::pair<Vector, Vector> ComponentwiseConstraint::limitsAt(value_type s) const {
-  if (m_scaleFn) {
-    Vector lo(m_count), hi(m_count);
-    writeScaledBounds(scaleAt(s), lo, hi);
-    return {std::move(lo), std::move(hi)};
-  }
-  if (!m_limitFn) return {m_lower, m_upper};
-  auto bounds = m_limitFn(s);
-  checkOrderedLimits(bounds.first, bounds.second, m_count, m_quantity);
-  return bounds;
+  if (!m_scaleFn && !m_limitFn) return {m_lower, m_upper};
+  Vector lo(m_count), hi(m_count);
+  limitsInto(s, lo, hi);
+  return {std::move(lo), std::move(hi)};
 }
 
 void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
@@ -191,76 +186,74 @@ void ComponentwiseConstraint::ratiosOf(const Eigen::Ref<const Vector>& s,
     if (values.rows() != m)
       throw std::invalid_argument("Limit ratios: value and bounds must have the same size.");
     const bool fastRecip = m_invLower.size() != 0;
-    const value_type* invL = fastRecip ? m_invLower.data() : nullptr;
-    const value_type* invU = fastRecip ? m_invUpper.data() : nullptr;
-    Vector loBuf, hiBuf, sInvL, sInvU;
+    constexpr Eigen::Index kStack = 16;
+    value_type sInvLStack[kStack], sInvUStack[kStack];
+    Vector loBuf, hiBuf, sInvLHeap, sInvUHeap;
+    value_type *sInvL = m <= kStack ? sInvLStack : nullptr,
+               *sInvU = m <= kStack ? sInvUStack : nullptr;
     value_type prevScale = -1;
-    bool prevScaledOk = false;
+    bool prevOk = false;
     auto prepScale = [&](value_type scale) {
-      if (scale == prevScale) return prevScaledOk;
+      if (scale == prevScale) return prevOk;
       prevScale = scale;
-      prevScaledOk = false;
+      prevOk = false;
       if (!fastRecip || !(scale > 0)) return false;
       const value_type invScale = 1.0 / scale;
       if (!std::isfinite(invScale)) return false;
-      if (sInvL.size() != m) {
-        sInvL.resize(m);
-        sInvU.resize(m);
+      if (!sInvL) {
+        sInvLHeap.resize(m);
+        sInvUHeap.resize(m);
+        sInvL = sInvLHeap.data();
+        sInvU = sInvUHeap.data();
       }
       for (Eigen::Index j = 0; j < m; ++j) {
-        sInvL[j] = invL[j] * invScale;
-        sInvU[j] = invU[j] * invScale;
-        if ((std::isfinite(invL[j]) && !std::isfinite(sInvL[j])) ||
-            (std::isfinite(invU[j]) && !std::isfinite(sInvU[j])))
+        sInvL[j] = m_invLower[j] * invScale;
+        sInvU[j] = m_invUpper[j] * invScale;
+        if ((std::isfinite(m_invLower[j]) && !std::isfinite(sInvL[j])) ||
+            (std::isfinite(m_invUpper[j]) && !std::isfinite(sInvU[j])))
           return false;
       }
-      prevScaledOk = true;
-      return true;
+      return (prevOk = true);
     };
-    auto evalSample = [&](Eigen::Index i, value_type scale) {
+    auto evalRun = [&](Eigen::Index i0, Eigen::Index i1, value_type scale) {
       if (prepScale(scale)) {
-        evalFastCols(i, i + 1, sInvL.data(), sInvU.data(), m);
+        evalFastCols(i0, i1, sInvL, sInvU, m);
         return;
       }
-      if (loBuf.size() != m) {
-        loBuf.resize(m);
-        hiBuf.resize(m);
-      }
+      loBuf.resize(m);
+      hiBuf.resize(m);
       writeScaledBounds(scale, loBuf, hiBuf);
-      boxRatios(values.col(i), loBuf, hiBuf, limitsExcludeZero(loBuf, hiBuf), ratios.col(i));
+      const bool ex = limitsExcludeZero(loBuf, hiBuf);
+      for (Eigen::Index k = i0; k < i1; ++k)
+        boxRatios(values.col(k), loBuf, hiBuf, ex, ratios.col(k));
     };
     if (m_scalePositions.size() > 0) {
-      const value_type* kp = m_scalePositions.data();
-      const value_type* kv = m_scaleFactors.data();
+      const value_type *kp = m_scalePositions.data(), *kv = m_scaleFactors.data();
       const Eigen::Index nk = m_scalePositions.size();
       Eigen::Index idx = 0;
       value_type prevX = infty;
       for (Eigen::Index i = 0; i < n;) {
-        const value_type x = s[i];
-        const value_type scale = evalScalePointsCursor(kp, kv, nk, x, prevX, idx);
+        const value_type x = s[i], scale = evalScalePointsCursor(kp, kv, nk, x, prevX, idx);
         prevX = x;
-        // Run-length fast path when consecutive samples stay inside a constant scale piece.
-        if (idx > 0 && idx < nk && kv[idx - 1] == kv[idx] && prepScale(scale)) {
+        Eigen::Index j = i + 1;
+        if (idx > 0 && idx < nk && kv[idx - 1] == kv[idx]) {
           const value_type lo = kp[idx - 1], hi = kp[idx];
-          Eigen::Index j = i + 1;
-          if (lo == kp[0] && kv[0] != scale) {
-            while (j < n && s[j] > lo && s[j] < hi) ++j;
-          } else {
-            while (j < n && s[j] >= lo && s[j] < hi) ++j;
-          }
-          evalFastCols(i, j, sInvL.data(), sInvU.data(), m);
+          const bool strictLo = lo == kp[0] && kv[0] != scale;
+          while (j < n && (strictLo ? s[j] > lo : s[j] >= lo) && s[j] < hi) ++j;
           prevX = s[j - 1];
-          i = j;
-          continue;
         }
-        evalSample(i++, scale);
+        evalRun(i, j, scale);
+        i = j;
       }
-    } else if (m_batchScaleFn) {
+    } else {
       Vector scales;
       evalScales(s, scales);
-      for (Eigen::Index i = 0; i < n; ++i) evalSample(i, scales[i]);
-    } else {
-      for (Eigen::Index i = 0; i < n; ++i) evalSample(i, scaleAt(s[i]));
+      for (Eigen::Index i = 0; i < n;) {
+        Eigen::Index j = i + 1;
+        while (j < n && scales[j] == scales[i]) ++j;
+        evalRun(i, j, scales[i]);
+        i = j;
+      }
     }
     return;
   }
@@ -289,10 +282,8 @@ void ComponentwiseConstraint::limitRatios(const Eigen::Ref<const Vector>& s,
   detail::checkSampleCounts(n, q, qd, qdd, qddd);
   Matrix values(m_count, n);
   Vector qi, qdi, qddi, qdddi;
-  const bool hasQ = q.rows() > 0;
-  const bool hasQd = qd.rows() > 0;
-  const bool hasQdd = qdd.rows() > 0;
-  const bool hasQddd = qddd.rows() > 0;
+  const bool hasQ = q.rows() > 0, hasQd = qd.rows() > 0, hasQdd = qdd.rows() > 0,
+             hasQddd = qddd.rows() > 0;
   for (Eigen::Index i = 0; i < n; ++i) {
     if (hasQ) qi = q.col(i);
     if (hasQd) qdi = qd.col(i);

@@ -57,19 +57,12 @@ Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs cons
   if (!m_inputError.empty()) return;
   try {
     const bool isPoly = dynamic_cast<const PiecewisePolyPath*>(m_path.get()) != nullptr;
-    const bool torqueDofOk = m_path->dof() <= vegam::detail::TorqueCurve::kMaxDof;
     for (std::size_t c = 0; c < m_constraints.size(); ++c) {
       const LinearConstraint& lc = *m_constraints[c];
-      if (isPoly) {
-        using namespace constraint;
-        if (detail::isExactType<ToolVelocityNorm>(lc) ||
-            detail::isExactType<ToolAccelerationNorm>(lc) ||
-            detail::isExactType<ToolJerkNorm>(lc) || detail::isExactType<ToolVelocity>(lc) ||
-            detail::isExactType<ToolAcceleration>(lc) || detail::isExactType<ToolJerk>(lc) ||
-            (torqueDofOk &&
-             (detail::isExactType<JointTorque>(lc) || detail::isExactType<JointTorqueRate>(lc))))
-          m_hasCurveConstraints = true;
-      }
+      if (isPoly &&
+          (vegam::detail::isToolConstraint(lc) ||
+           detail::isAnyExactType<constraint::JointTorque, constraint::JointTorqueRate>(lc)))
+        m_hasCurveConstraints = true;
       if (lc.order() < 3) continue;
       if (lc.order() > 3)
         throw std::invalid_argument("TOPPRA3 only supports second- and third-order constraints.");
@@ -149,9 +142,12 @@ void Toppra3Core::evaluateThirdOrderConstraints(
     if (onTorqueRate(c)) {
       const vegam::detail::TorqueCurve& tc = *torqueCurve();
       for (Eigen::Index k = 0; k < N && !m_hasLinearThirdOrder; ++k)
-        if ((tc.rateStart(k).r.head(tc.dof()) != 0).any() ||
-            (tc.rateEnd(k).r.head(tc.dof()) != 0).any())
-          m_hasLinearThirdOrder = true;
+        for (std::size_t blk = 0; blk < tc.numBlocks() && !m_hasLinearThirdOrder; ++blk) {
+          const Eigen::Index nb = tc.blockCount(blk);
+          if ((tc.rateStart(k, blk).r.head(nb) != 0).any() ||
+              (tc.rateEnd(k, blk).r.head(nb) != 0).any())
+            m_hasLinearThirdOrder = true;
+        }
       continue;
     }
     ThirdOrderConstraintParams p;
@@ -238,9 +234,7 @@ void Toppra3Core::buildSamplePoints() {
   m_interiorInterval.clear();
   std::vector<value_type> thetas;
   Eigen::Index nInterior = 0;
-  const int endpointSamples = curveSolve()  ? kCurveEndpointJerkSamples
-                              : fastSolve() ? kFastEndpointJerkSamples
-                                            : kEndpointJerkSamples;
+  const int endpointSamples = fastSolve() ? kFastEndpointJerkSamples : kEndpointJerkSamples;
   for (Eigen::Index k = 0; k < N; ++k) {
     const Eigen::Index fromEnd = std::min(k, N - 1 - k);
     int n = kJerkSamples;
@@ -277,14 +271,18 @@ bool Toppra3Core::handleViolation(std::size_t c, Eigen::Index k, value_type thet
         interiorRows = p.hasLinear();
         break;
       }
-    if (!interiorRows || theta <= 0 || theta >= 1 || r <= 1 + kFeasibilityTolerance) return false;
+    if (!interiorRows || theta <= 0 || theta >= 1 ||
+        (!(fastSolve() && hasActiveCurves()) && r <= 1 + kFeasibilityTolerance))
+      return false;
   }
   for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p)
     if (std::abs(m_points[p].theta - theta) < kSampleSpacing) return false;
   if (m_pendingSamples.size() != static_cast<std::size_t>(m_N))
-    m_pendingSamples.assign(m_N, {0, 0});
-  if (r > m_pendingSamples[k].second) m_pendingSamples[k] = {theta, r};
-  return true;
+    m_pendingSamples.assign(m_N, {{{0, 0}, {0, 0}}});
+  auto& slot = m_pendingSamples[k][theta < 0.5 ? 0 : 1];
+  if (r > slot.second) slot = {theta, r};
+  return !(fastSolve() && r <= 1 + kFeasibilityTolerance &&
+           (m_solveIndex >= 2 || (m_solveIndex >= 1 && hasActiveCurves() && lc.order() == 3)));
 }
 
 bool Toppra3Core::zeroDerivativeEnd(Eigen::Index e) const {
@@ -292,62 +290,71 @@ bool Toppra3Core::zeroDerivativeEnd(Eigen::Index e) const {
   return m_dq[e].cwiseAbs().maxCoeff() <= 1e-6 * (g[m_N] - g[0]) * m_ddq[e].cwiseAbs().maxCoeff();
 }
 
+template <typename F>
+void Toppra3Core::forEachThirdOrderBound(Eigen::Index k, Eigen::Index iv, bool startSide,
+                                         bool intervalScale, F&& visit) const {
+  const value_type tight = 1 - modelMargin(), s = m_data.gridpoints[k];
+  auto scaleOf = [&](std::size_t cid) {
+    return intervalScale ? std::min(limitScale(cid, iv), limitScale(cid, iv + 1))
+                         : limitScale(cid, k);
+  };
+  if (!m_jointJerkConstraints.empty())
+    for (Eigen::Index j = 0; j < m_dq[k].size(); ++j)
+      visit(m_dq[k][j], 3 * m_ddq[k][j], m_jhi(iv, j), -m_jlo(iv, j));
+  const std::size_t idx = static_cast<std::size_t>(2 * iv + (startSide ? 0 : 1));
+  for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
+    const value_type kappa = scaleOf(prm.cid);
+    const Vector &Fa = prm.Fa[idx], &Fb = prm.Fb[idx], &Fd = prm.Fd[idx], &G = prm.G[idx];
+    for (Eigen::Index r = 0; r < G.size(); ++r) {
+      if (!std::isfinite(G[r])) continue;
+      const value_type head = scaledHeadroom(kappa, G[r], Fd[r]) * tight;
+      if (intervalScale ||
+          head > vegam::detail::kRelativeZero * std::max<value_type>(1.0, std::abs(G[r])))
+        visit(Fa[r], Fb[r], head, infty);
+    }
+  }
+  if (const vegam::detail::TorqueCurve* tc = torqueCurve(); tc && tc->hasRate()) {
+    const value_type kappa = scaleOf(tc->rateId()) * tight;
+    for (std::size_t blk = 0; blk < tc->numBlocks(); ++blk) {
+      const auto& rc = startSide ? tc->rateStart(iv, blk) : tc->rateEnd(iv, blk);
+      const auto& lim = tc->rateLimits(iv, blk);
+      for (Eigen::Index j = 0; j < tc->blockCount(blk); ++j)
+        visit(rc.a[j], rc.p[j], (lim.hiMask & (1u << j)) ? kappa * lim.upper[j] : infty,
+              (lim.loMask & (1u << j)) ? kappa * (-lim.lower[j]) : infty);
+    }
+  }
+  for (const vegam::detail::ToolCurve* curve : toolCurves()) {
+    if (curve->jerk()) {
+      const value_type head = scaleOf(curve->constraintId(vegam::detail::ToolCurve::kJerk)) *
+                              tight * curve->jerk()->limitAt(s);
+      visit(curve->d1(k).norm(), 3 * curve->d2(k).norm(), head, head);
+    }
+    if (const auto* box = curve->box(vegam::detail::ToolCurve::kJerk)) {
+      const value_type kappa =
+          scaleOf(curve->boxConstraintId(vegam::detail::ToolCurve::kJerk)) * tight;
+      Eigen::Vector3d lo, hi;
+      const Eigen::Index m = box->count();
+      box->limitsInto(s, lo.head(m), hi.head(m));
+      for (Eigen::Index j = 0; j < m; ++j)
+        visit(curve->d1(k)[j], 3 * curve->d2(k)[j], kappa * hi[j], kappa * (-lo[j]));
+    }
+  }
+}
+
 void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
   const Eigen::Index N = m_N;
   const Vector& g = m_data.gridpoints;
-  const value_type tight = 1 - modelMargin();
   // At clamped ends (q' == 0), cap initial x by the S-curve sd^2 = 2.25 K^(2/3) |s - s_e|^(2/3).
   for (int end = 0; end < 2; ++end) {
     const Eigen::Index e = end == 0 ? 0 : N, k = end == 0 ? 0 : N - 1;
     if (!hasThirdOrderConstraints() || !zeroDerivativeEnd(e)) continue;
     value_type K = infty;
-    auto capK = [&](value_type b, value_type head) {
-      if (b > 0 && head > 0) K = std::min(K, head / b);
-    };
     const value_type sign = end == 0 ? 1.0 : -1.0;
-    if (!m_jointJerkConstraints.empty()) {
-      value_type jstar = infty;
-      for (Eigen::Index j = 0; j < m_ddq[e].size(); ++j)
-        if (const value_type lim = std::min(m_jhi(k, j), -m_jlo(k, j)); lim > 0)
-          jstar = std::min(
-              jstar, lim / std::max(std::abs(m_ddq[e][j]), std::numeric_limits<value_type>::min()));
-      if (std::isfinite(jstar)) K = std::min(K, jstar / 3);
-    }
-    const std::size_t idx = static_cast<std::size_t>(end == 0 ? 0 : 2 * N - 1);
-    for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
-      const value_type kappa = std::min(limitScale(prm.cid, k), limitScale(prm.cid, k + 1));
-      const Vector &Fb = prm.Fb[idx], &Fd = prm.Fd[idx], &G = prm.G[idx];
-      for (Eigen::Index r = 0; r < G.size(); ++r)
-        if (std::isfinite(G[r])) capK(sign * Fb[r], scaledHeadroom(kappa, G[r], Fd[r]) * tight);
-    }
-    if (const vegam::detail::TorqueCurve* tc = torqueCurve(); tc && tc->hasRate()) {
-      const value_type kappa =
-          std::min(limitScale(tc->rateId(), k), limitScale(tc->rateId(), k + 1)) * tight;
-      const auto& rc = end == 0 ? tc->rateStart(0) : tc->rateEnd(N - 1);
-      const unsigned hiM = tc->rateUpperMask(k), loM = tc->rateLowerMask(k);
-      for (Eigen::Index j = 0; j < tc->dof(); ++j) {
-        if (hiM & (1u << j)) capK(sign * rc.p[j], kappa * tc->rateUpper(k)[j]);
-        if (loM & (1u << j)) capK(-sign * rc.p[j], kappa * (-tc->rateLower(k)[j]));
-      }
-    }
-    for (const vegam::detail::ToolCurve* curve : toolCurves()) {
-      if (curve->jerk()) {
-        const std::size_t c = curve->constraintId(vegam::detail::ToolCurve::kJerk);
-        const value_type kappa = std::min(limitScale(c, k), limitScale(c, k + 1)) * tight;
-        capK(3 * curve->d2(e).norm(), kappa * curve->jerk()->limitAt(g[e]));
-      }
-      if (const auto* box = curve->box(vegam::detail::ToolCurve::kJerk)) {
-        const std::size_t c = curve->boxConstraintId(vegam::detail::ToolCurve::kJerk);
-        const value_type kappa = std::min(limitScale(c, k), limitScale(c, k + 1)) * tight;
-        Eigen::Vector3d lo, hi;
-        const Eigen::Index m = box->count();
-        box->limitsInto(g[e], lo.head(m), hi.head(m));
-        for (Eigen::Index j = 0; j < m; ++j) {
-          capK(3 * sign * curve->d2(e)[j], kappa * hi[j]);
-          capK(-3 * sign * curve->d2(e)[j], kappa * (-lo[j]));
-        }
-      }
-    }
+    forEachThirdOrderBound(e, k, end == 0, true,
+                           [&](value_type, value_type fb, value_type hi, value_type lo) {
+                             if (sign * fb > 0 && hi > 0) K = std::min(K, hi / (sign * fb));
+                             if (-sign * fb > 0 && lo > 0) K = std::min(K, lo / (-sign * fb));
+                           });
     if (!std::isfinite(K)) continue;
     const value_type C = 2.25 * std::pow(K, 2.0 / 3.0);
     const Eigen::Index step = end == 0 ? 1 : -1;
@@ -355,6 +362,70 @@ void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
       const value_type cap = C * std::pow(std::abs(g[i] - g[e]), 2.0 / 3.0);
       if (!(cap < x[i])) break;
       x[i] = cap;
+    }
+  }
+  // Forward and backward jerk-limited S-curve sweeps out of rest-to-rest ends (and interior
+  // drops when no second-order acceleration constraint bounds the profile).
+  if (m_jerkWeight.size() == N + 1) {
+    const bool interiorSweep =
+        m_knotRows.empty() &&
+        std::none_of(toolCurves().begin(), toolCurves().end(),
+                     [](const vegam::detail::ToolCurve* c) { return c->hasAcceleration(); });
+    for (const bool forward : {true, false}) {
+      const bool startZeroA =
+          m_options.zero_end_acceleration && !zeroDerivativeEnd(forward ? 0 : N);
+      if (!startZeroA && !interiorSweep) continue;
+      value_type acc = startZeroA ? value_type(0) : infty;
+      for (Eigen::Index step = 0; step < N; ++step) {
+        const Eigen::Index cur = forward ? step : N - step, nxt = forward ? step + 1 : N - 1 - step,
+                           k = forward ? step : N - 1 - step;
+        const value_type h = g[k + 1] - g[k], w = std::min(m_jerkWeight[cur], m_jerkWeight[nxt]);
+        if (!(std::isfinite(acc) && w > 0 && h > 0)) {
+          if (!interiorSweep) break;
+          acc = h > 0 ? std::max<value_type>(0.0, (x[nxt] - x[cur]) / (2 * h)) : 0;
+          continue;
+        }
+        const value_type K = 1 / w, v0 = std::sqrt(std::max(x[cur], 0.0));
+        value_type t = std::min({std::cbrt(6 * h / K), v0 > 0 ? h / v0 : infty,
+                                 acc > 0 ? std::sqrt(2 * h / acc) : infty});
+        for (int it = 0; it < 5; ++it)
+          if (const value_type df = (0.5 * K * t + acc) * t + v0; df > 0)
+            t -= (((K / 6 * t + 0.5 * acc) * t + v0) * t - h) / df;
+        const value_type vCap = v0 + (acc + 0.5 * K * t) * t, xCap = vCap * vCap;
+        if (std::isfinite(xCap) && xCap < x[nxt]) {
+          x[nxt] = xCap;
+          acc += K * t;
+        } else if (!interiorSweep) {
+          break;
+        } else {
+          acc = std::min(acc + K * t, std::max<value_type>(0.0, (x[nxt] - x[cur]) / (2 * h)));
+        }
+      }
+    }
+    bool smooth = interiorSweep;
+    const value_type L = g[N] - g[0], wMin = m_jerkWeight.minCoeff();
+    if (m_options.zero_end_acceleration && x[0] == 0 && x[N] == 0 && !zeroDerivativeEnd(0) &&
+        !zeroDerivativeEnd(N) && L > 0 && wMin > 0)
+      if (const value_type xCap = std::pow(0.3 * L * L / wMin, 2.0 / 3.0); std::isfinite(xCap))
+        for (Eigen::Index k = 1; k < N; ++k)
+          if (xCap < x[k]) {
+            x[k] = xCap;
+            smooth = true;
+          }
+    for (int pass = 0; smooth && pass < 16; ++pass) {
+      bool changed = false;
+      for (Eigen::Index step = 1; step < N; ++step) {
+        const Eigen::Index k = (pass & 1) == 0 ? step : N - step;
+        const value_type w = m_jerkWeight[k], hL = g[k] - g[k - 1], hR = g[k + 1] - g[k];
+        if (!(w > 0 && x[k] > 0)) continue;
+        const value_type avg = (hR * x[k - 1] + hL * x[k + 1]) / (hL + hR);
+        if (const value_type cap = avg + (2 / w) * hL * hR / std::sqrt(x[k]);
+            avg < x[k] && cap < x[k]) {
+          x[k] = cap;
+          changed = true;
+        }
+      }
+      if (!changed) break;
     }
   }
   a = vegam::detail::computePathAccelerations(g, x, m_options.zero_end_acceleration);
@@ -425,16 +496,28 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
   }
   m_newSampleIntervals.assign(N, 0);
   if (m_pendingSamples.size() == static_cast<std::size_t>(N)) {
-    for (Eigen::Index k = 0; k < N; ++k) {
-      if (m_pendingSamples[k].second <= 0) continue;
-      m_newSampleIntervals[k] = 1;
-      const value_type th = m_pendingSamples[k].first;
-      bool close = false;
+    auto addSample = [&](Eigen::Index k, value_type th) {
       for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p)
-        close = close || std::abs(m_points[p].theta - th) < kSampleSpacing;
-      if (!close) {
-        m_extraSamples[k].push_back(th);
-        m_samplesDirty = true;
+        if (std::abs(m_points[p].theta - th) < kSampleSpacing) return;
+      for (value_type ex : m_extraSamples[k])
+        if (std::abs(ex - th) < kSampleSpacing) return;
+      m_extraSamples[k].push_back(th);
+      m_samplesDirty = true;
+    };
+    for (Eigen::Index k = 0; k < N; ++k) {
+      const auto& pair = m_pendingSamples[k];
+      if (!(pair[0].second > 0) && !(pair[1].second > 0)) continue;
+      m_newSampleIntervals[k] = 1;
+      if (pair[0].second > 0) addSample(k, pair[0].first);
+      if (pair[1].second > 0) addSample(k, pair[1].first);
+    }
+    if (fastSolve() && hasActiveCurves()) {
+      for (Eigen::Index k = 0; k < N; ++k) {
+        const auto& pair = m_pendingSamples[k];
+        if (pair[0].second > 1 + kFeasibilityTolerance && pair[0].first < 0.35 && k > 0)
+          addSample(k - 1, 0.75);
+        if (pair[1].second > 1 + kFeasibilityTolerance && pair[1].first > 0.65 && k + 1 < N)
+          addSample(k + 1, 0.25);
       }
     }
     m_pendingSamples.clear();
@@ -541,66 +624,22 @@ ReturnCode Toppra3Core::prepareRefinementModel() {
           }
         }
 
-  if (!sameGrid && m_jerkRegularization > 0) {
+  if (!sameGrid) {
     m_jerkWeight.setZero(N + 1);
-    const value_type tight = 1 - modelMargin();
     for (Eigen::Index k = 0; k <= N; ++k) {
-      auto bump = [&](value_type fa, value_type head) {
-        if (head > 0 && std::isfinite(head)) m_jerkWeight[k] = std::max(m_jerkWeight[k], fa / head);
+      auto accum = [&](Eigen::Index iv, bool startSide) {
+        forEachThirdOrderBound(k, iv, startSide, false,
+                               [&](value_type fa, value_type, value_type hi, value_type lo) {
+                                 const value_type afa = std::abs(fa);
+                                 if (hi > 0 && std::isfinite(hi))
+                                   m_jerkWeight[k] = std::max(m_jerkWeight[k], afa / hi);
+                                 if (lo > 0 && std::isfinite(lo))
+                                   m_jerkWeight[k] = std::max(m_jerkWeight[k], afa / lo);
+                               });
       };
-      if (!m_jointJerkConstraints.empty()) {
-        const Eigen::Index i = std::min(k, N - 1);
-        for (Eigen::Index j = 0; j < dof; ++j)
-          bump(std::abs(m_dq[k][j]), std::max(m_jhi(i, j), -m_jlo(i, j)));
-      }
-      for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
-        const value_type kappa = limitScale(prm.cid, k);
-        auto accumAt = [&](std::size_t idx) {
-          const Vector &Fa = prm.Fa[idx], &Fd = prm.Fd[idx], &G = prm.G[idx];
-          for (Eigen::Index r = 0; r < G.size(); ++r) {
-            if (!std::isfinite(G[r])) continue;
-            const value_type head = scaledHeadroom(kappa, G[r], Fd[r]) * tight;
-            if (head > vegam::detail::kRelativeZero * std::max<value_type>(1.0, std::abs(G[r])))
-              bump(std::abs(Fa[r]), head);
-          }
-        };
-        if (k < N) accumAt(static_cast<std::size_t>(2 * k));
-        if (k > 0) accumAt(static_cast<std::size_t>(2 * k - 1));
-      }
-      if (const vegam::detail::TorqueCurve* tc = torqueCurve(); tc && tc->hasRate()) {
-        const value_type kappa = limitScale(tc->rateId(), k) * tight;
-        auto accumRate = [&](Eigen::Index iv,
-                             const vegam::detail::TorqueCurve::RateCoefficients& rc) {
-          const unsigned hiM = tc->rateUpperMask(iv), loM = tc->rateLowerMask(iv);
-          for (Eigen::Index j = 0; j < tc->dof(); ++j) {
-            if (hiM & (1u << j)) bump(std::abs(rc.a[j]), kappa * tc->rateUpper(iv)[j]);
-            if (loM & (1u << j)) bump(std::abs(rc.a[j]), kappa * (-tc->rateLower(iv)[j]));
-          }
-        };
-        if (k < N) accumRate(k, tc->rateStart(k));
-        if (k > 0) accumRate(k - 1, tc->rateEnd(k - 1));
-      }
-      for (const vegam::detail::ToolCurve* curve : toolCurves()) {
-        if (curve->jerk()) {
-          const std::size_t c = curve->constraintId(vegam::detail::ToolCurve::kJerk);
-          bump(curve->d1(k).norm(),
-               limitScale(c, k) * curve->jerk()->limitAt(m_data.gridpoints[k]) * tight);
-        }
-        if (const auto* box = curve->box(vegam::detail::ToolCurve::kJerk)) {
-          const std::size_t c = curve->boxConstraintId(vegam::detail::ToolCurve::kJerk);
-          Eigen::Vector3d lo, hi;
-          const Eigen::Index m = box->count();
-          box->limitsInto(m_data.gridpoints[k], lo.head(m), hi.head(m));
-          const value_type kappa = limitScale(c, k) * tight;
-          for (Eigen::Index j = 0; j < m; ++j) {
-            bump(std::abs(curve->d1(k)[j]), kappa * hi[j]);
-            bump(std::abs(curve->d1(k)[j]), kappa * (-lo[j]));
-          }
-        }
-      }
+      if (k < N) accum(k, true);
+      if (k > 0) accum(k - 1, false);
     }
-  } else if (!sameGrid && m_accelerationRegularization > 0) {
-    m_jerkWeight.setZero(N + 1);
   }
 
   const bool rebuildKnots =
@@ -741,16 +780,23 @@ void Toppra3Core::setLocalRadii(const Vector& x, const Vector& a, const Vector& 
   }
 }
 
+bool Toppra3Core::solveSubproblemChecked(const Vector& xbar, const Vector& abar,
+                                         const SubproblemParams& params, Vector& xnew,
+                                         Vector& anew) {
+  if (solveSubproblem(xbar, abar, params, xnew, anew)) return true;
+  if (m_localRadius.size() == 0) return false;
+  m_localRadius.resize(0);
+  return solveSubproblem(xbar, abar, params, xnew, anew);
+}
+
 ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tolV,
                                              value_type tolT) {
   value_type lambda =
       1 + (st.initThirdOrderViolation >= 0 ? st.initThirdOrderViolation
                                            : modelViolation(st.xbest, st.abest, false));
   value_type hull = velocityHullViolation(st.xbest, st.abest);
-  const bool fast = fastSolve(), curves = curveSolve();
-  value_type kappa = curves ? kCurveContinuationFactor
-                     : fast ? kFastContinuationFactor
-                            : kContinuationFactor;
+  const bool fast = fastSolve();
+  value_type kappa = fast ? kFastContinuationFactor : kContinuationFactor;
   while (lambda > 1 + tolV && st.it < m_options.max_iterations) {
     ++st.it;
     const value_type target = std::max(1.0, lambda / kappa);
@@ -758,16 +804,19 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
     const value_type radius = m_adaptedGrid.size() > 0 && m_enforcementSolves == 0 && target == 1
                                   ? std::min(st.rho, kTrustRegion * std::sqrt(lambda - 1))
                                   : st.rho;
-    const value_type rho1 = std::max(radius, 1 - 0.9 * std::pow(lambda / target, shrinkExp));
-    const value_type lpTol = (fast && st.rho >= kTrustRegion)
-                                 ? (curves ? (target > 1.1 ? 1e-1 : (target > 1.0 ? 5e-2 : 5e-3))
-                                           : (target > 1.0 ? 1e-2 : 1e-3))
+    const value_type rho1 = std::max(radius, 1 - std::pow(lambda / target, shrinkExp));
+    const value_type targetOneTol = limitsEnforced()
+                                        ? (hasActiveCurves() ? value_type(5e-3) : value_type(1e-3))
+                                        : std::min<value_type>(1e-3, 0.25 * tolV);
+    const value_type lpTol = (fast && st.rho >= kMinLocalRadius)
+                                 ? (target > 1.1 ? 1e-1 : (target > 1.0 ? 5e-2 : targetOneTol))
                                  : (target > 1.0 ? 1e-5 : 1e-6);
-    SubproblemParams params{rho1, target, 1.0, 1.0, false, lpTol};
-    bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
+    SubproblemParams params{rho1, target, 1.0, 1.0, false, lpTol, fast && target > 1.1};
+    bool solved = solveSubproblemChecked(st.xbest, st.abest, params, st.xnew, st.anew);
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
     if (!solved) {
       params.elastic = true;
+      params.skipInterior = false;
       params.lpTolerance = std::min<value_type>(params.lpTolerance, fast ? 1e-5 : 1e-6);
       solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
     }
@@ -787,8 +836,7 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       const value_type C = objective(st.xnew, st.anew);
       const bool stalled = target == 1 && lambda <= 1 + 10 * tolV && st.Cbest < infty &&
                            std::abs(st.Cbest - C) < tolT * st.Cbest;
-      if (curves && target == 1 && R <= 1 + tolV)
-        setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
+      const Vector prevX = st.xbest, prevA = st.abest;
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;
@@ -798,6 +846,8 @@ ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tol
       st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
       if (R <= 1 + tolV) {
         st.Vbest = target == 1.0 ? vFullNew : modelViolation(st.xnew, st.anew, true);
+        if (fast && target == 1 && st.Vbest <= std::max(tolV, kFeasibilityTolerance))
+          setLocalRadii(st.xnew, st.anew, prevX, prevA);
         if (st.Vbest <= tolV) {
           st.Cfeas = C;
           st.xfeas = st.xnew;
@@ -824,7 +874,7 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
                                              value_type tolT) {
   auto merit = [&](value_type C, value_type V) { return C * (1 + std::max(0.0, V - tolV)); };
   const Eigen::Index N = m_N;
-  const bool fast = fastSolve(), hasCurves = torqueCurve() || !toolCurves().empty();
+  const bool fast = fastSolve();
   st.rho = std::clamp(st.rho, kTrustRegion, kMaxTrustRegion);
   const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
   const value_type fallbackCap = fast ? 1e-5 : 1e-7;
@@ -833,17 +883,16 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
   for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
     const bool nearConv =
         !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
-    const value_type fastTol =
-        canTightenMore ? (hasCurves ? 5e-3 : 1e-4) : (nearConv ? 1e-8 : 1e-7);
-    const value_type lpTol = (fast && st.rho >= kTrustRegion)
-                                 ? fastTol
-                                 : (canTightenMore ? 1e-6 : (nearConv ? 1e-8 : 1e-7));
-    const SubproblemParams params{st.rho, 1.0, 0.5, 1.0, false, lpTol};
-    bool solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
-    if (!solved && m_localRadius.size() > 0) {
-      m_localRadius.resize(0);
-      solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
-    }
+    const value_type fastTol = canTightenMore
+                                   ? (hasActiveCurves() ? value_type(5e-3) : value_type(1e-4))
+                                   : std::min<value_type>(nearConv ? 5e-5 : 2e-4, 0.1 * tolV);
+    const value_type lpTol =
+        (fast && st.rho >= kTrustRegion)
+            ? fastTol
+            : ((fast && st.rho >= 0.05) ? std::min<value_type>(fastTol, 1e-4)
+                                        : (canTightenMore ? 1e-6 : (nearConv ? 1e-8 : 1e-7)));
+    bool solved = solveSubproblemChecked(st.xbest, st.abest, {st.rho, 1.0, 0.5, 1.0, false, lpTol},
+                                         st.xnew, st.anew);
     if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
     if (!solved)
       solved = solveSubproblem(st.xbest, st.abest,
@@ -860,8 +909,8 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
     }
     value_type C = objective(st.xnew, st.anew), V = modelViolation(st.xnew, st.anew, true);
     bool backtracked = false;
-    if (!first && st.Vbest <= tolV && V > tolV && C < st.Cbest && st.Cbest - C < tolT * st.Cbest &&
-        merit(C, V) >= merit(st.Cbest, st.Vbest)) {
+    if (!first && st.Vbest <= tolV && V > tolV && C < st.Cbest &&
+        (merit(C, V) >= merit(st.Cbest, st.Vbest) || (fast && st.Cbest - C < tolT * st.Cbest))) {
       const Vector dx = st.xnew - st.xbest, da = st.anew - st.abest;
       for (value_type alpha = 0.5; alpha >= 1.0 / 32; alpha *= 0.5) {
         Vector x = st.xbest + alpha * dx, a = st.abest + alpha * da;
@@ -885,18 +934,20 @@ ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tol
       st.xfeas = st.xnew;
       st.afeas = st.anew;
     }
-    const bool better = first || (curveSolve() && V <= tolV && st.Vbest > tolV) ||
-                        merit(C, V) < merit(st.Cbest, st.Vbest);
+    const bool better =
+        first || (fast && V <= tolV && st.Vbest > tolV) || merit(C, V) < merit(st.Cbest, st.Vbest);
     st.converged = (!first && V <= tolV && std::abs(st.Cbest - C) < tolT * st.Cbest) ||
                    ((m_solveIndex > 0 || m_options.stop_at_first_valid) && V <= tolV);
     if (better) {
       prevC = st.Cbest;
-      if (curveSolve()) setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
+      if (fast && V <= std::max(tolV, kFeasibilityTolerance))
+        setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
       st.xbest = st.xnew;
       st.abest = st.anew;
       st.Cbest = C;
       st.Vbest = V;
-      if (!backtracked && V <= 0.25 * tolV) st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
+      if (!backtracked && (V <= 0.25 * tolV || (fast && V <= tolV)))
+        st.rho = std::min((V <= 0.25 * tolV ? 1.5 : 1.25) * st.rho, kMaxTrustRegion);
       first = false;
     } else {
       value_type step = 0;
@@ -940,12 +991,11 @@ ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
   }
 
   const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
-  const bool hasCurves = torqueCurve() || !toolCurves().empty();
   const value_type tolV = limitsEnforced() ? kFeasibilityTolerance : modelMargin();
   const value_type tolT =
-      canTightenMore
-          ? std::max<value_type>(m_options.tolerance, (fastSolve() && hasCurves) ? 2e-3 : 3e-4)
-          : m_options.tolerance;
+      canTightenMore ? std::max<value_type>(m_options.tolerance,
+                                            (fastSolve() && hasActiveCurves()) ? 2e-3 : 3e-4)
+                     : m_options.tolerance;
 
   ReturnCode rc = runContinuationPhase(st, tolV, tolT);
   if (rc == ReturnCode::OK) rc = runOptimizationPhase(st, tolV, tolT);

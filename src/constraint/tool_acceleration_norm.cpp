@@ -29,18 +29,10 @@ ToolAccelerationNorm::ToolAccelerationNorm(Kinematics toolAcceleration, value_ty
 
 ToolAccelerationNorm::ToolAccelerationNorm(Kinematics toolAcceleration, ScalarLimitFn limitFn,
                                            Axes axes, int directions)
-    : LinearConstraint(directions, 2, false, false, false),
-      m_toolAcceleration(std::move(toolAcceleration)),
-      m_limitFn(std::move(limitFn)),
-      m_axes(std::move(axes)) {
-  if (!m_toolAcceleration)
-    throw std::invalid_argument("ToolAccelerationNorm: no tool acceleration function.");
-  if (!m_limitFn)
+    : ToolAccelerationNorm(std::move(toolAcceleration), 0.0, std::move(axes), directions) {
+  if (!limitFn)
     throw std::invalid_argument("ToolAccelerationNorm: no acceleration limit function.");
-  checkToolNormLimit("ToolAccelerationNorm", "acceleration", 0.0, m_axes);
-  if (directions < 4 || directions % 2 != 0)
-    throw std::invalid_argument(
-        "ToolAccelerationNorm: the number of directions must be even and at least 4.");
+  m_limitFn = std::move(limitFn);
 }
 
 unsigned ToolAccelerationNorm::requiredDerivatives() const {

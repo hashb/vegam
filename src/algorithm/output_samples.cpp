@@ -94,63 +94,63 @@ void crossingFractions(const Parameterizer& traj, const std::vector<Eigen::Index
     fraction[static_cast<std::size_t>(i)] = detail::awayFromEnds(0.5 * (lo[i] + hi[i]));
 }
 
-template <int NR>
-void reduceFixed(const value_type* base, std::size_t count, value_type* out, bool& anyNeg) {
-  value_type minN[NR] = {};
-  for (std::size_t col = 0; col < count; ++col) {
-    const value_type* e = base + col * NR;
-    if constexpr (NR == 1) {
-      const value_type v = e[0];
-      minN[0] = v < minN[0] ? v : minN[0];
+template <int FixedNR>
+void reduceCols(const value_type* base, std::size_t nr, std::size_t count, value_type* out,
+                bool& anyNeg) {
+  if constexpr (FixedNR == 1) {
+    value_type lo = 0;
+    for (std::size_t col = 0; col < count; ++col) {
+      const value_type v = base[col];
+      lo = v < lo ? v : lo;
       out[col] = v;
-    } else if constexpr (NR == 3) {
-      const value_type a0 = e[0], a1 = e[1], a2 = e[2], sum = (a0 + a1) + a2;
-      minN[0] = a0 < minN[0] ? a0 : minN[0];
-      minN[1] = a1 < minN[1] ? a1 : minN[1];
-      minN[2] = a2 < minN[2] ? a2 : minN[2];
-      out[col] = (sum == sum) ? std::max(a0 > a1 ? a0 : a1, a2) : sum;
-    } else {
-      const value_type a0 = e[0], a1 = e[1], a2 = e[2], a3 = e[3], a4 = e[4], a5 = e[5];
-      minN[0] = a0 < minN[0] ? a0 : minN[0];
-      minN[1] = a1 < minN[1] ? a1 : minN[1];
-      minN[2] = a2 < minN[2] ? a2 : minN[2];
-      minN[3] = a3 < minN[3] ? a3 : minN[3];
-      minN[4] = a4 < minN[4] ? a4 : minN[4];
-      minN[5] = a5 < minN[5] ? a5 : minN[5];
-      const value_type hi =
-          std::max(a0 > a1 ? a0 : a1, std::max(a2 > a3 ? a2 : a3, a4 > a5 ? a4 : a5));
-      const value_type sum = ((a0 + a1) + (a2 + a3)) + (a4 + a5);
+    }
+    if (lo < 0) anyNeg = true;
+  } else if constexpr (FixedNR == 3 || FixedNR == 6) {
+    value_type minN[FixedNR] = {};
+    for (std::size_t col = 0; col < count; ++col) {
+      const value_type* e = base + col * FixedNR;
+      for (int k = 0; k < FixedNR; ++k) minN[k] = e[k] < minN[k] ? e[k] : minN[k];
+      if constexpr (FixedNR == 3) {
+        const value_type sum = (e[0] + e[1]) + e[2];
+        out[col] = (sum == sum) ? std::max(e[0] > e[1] ? e[0] : e[1], e[2]) : sum;
+      } else {
+        const value_type hi =
+            std::max(e[0] > e[1] ? e[0] : e[1],
+                     std::max(e[2] > e[3] ? e[2] : e[3], e[4] > e[5] ? e[4] : e[5]));
+        const value_type sum = ((e[0] + e[1]) + (e[2] + e[3])) + (e[4] + e[5]);
+        out[col] = (sum == sum) ? hi : sum;
+      }
+    }
+    for (int k = 0; k < FixedNR; ++k)
+      if (minN[k] < 0) anyNeg = true;
+  } else {
+    value_type minCol = 0;
+    for (std::size_t col = 0; col < count; ++col) {
+      const value_type* e = base + col * nr;
+      value_type hi = e[0], sum = hi, lo = hi < 0 ? hi : 0;
+      for (std::size_t k = 1; k < nr; ++k) {
+        const value_type ek = e[k];
+        sum += ek;
+        hi = ek > hi ? ek : hi;
+        lo = ek < lo ? ek : lo;
+      }
+      minCol = lo < minCol ? lo : minCol;
       out[col] = (sum == sum) ? hi : sum;
     }
+    if (minCol < 0) anyNeg = true;
   }
-  for (int k = 0; k < NR; ++k)
-    if (minN[k] < 0) anyNeg = true;
 }
 
 void reduceChunkMax(const value_type* base, std::size_t nr, std::size_t count, value_type* out,
                     bool& anyNeg) {
   if (nr == 1)
-    reduceFixed<1>(base, count, out, anyNeg);
+    reduceCols<1>(base, 1, count, out, anyNeg);
   else if (nr == 3)
-    reduceFixed<3>(base, count, out, anyNeg);
+    reduceCols<3>(base, 3, count, out, anyNeg);
   else if (nr == 6)
-    reduceFixed<6>(base, count, out, anyNeg);
-  else {
-    value_type minAll = 0;
-    for (std::size_t col = 0; col < count; ++col) {
-      const value_type* e = base + col * nr;
-      value_type hi = e[0], sum = hi;
-      minAll = hi < minAll ? hi : minAll;
-      for (std::size_t k = 1; k < nr; ++k) {
-        const value_type ek = e[k];
-        sum += ek;
-        hi = ek > hi ? ek : hi;
-        minAll = ek < minAll ? ek : minAll;
-      }
-      out[col] = (sum == sum) ? hi : sum;
-    }
-    if (minAll < 0) anyNeg = true;
-  }
+    reduceCols<6>(base, 6, count, out, anyNeg);
+  else
+    reduceCols<0>(base, nr, count, out, anyNeg);
 }
 
 }  // namespace
@@ -330,41 +330,36 @@ class OutputSamples::PeakSearch {
           push(0.5 * step);
         }
       };
-      if (mid[t]) {
-        const value_type least = thresh[t];
-        for (std::size_t k = 0; k < nr; ++k) {
-          const value_type b = r0[k];
-          if (!(b > least)) continue;
-          const value_type a = rm[k], c = rp[k];
-          if (!(b >= a && b >= c)) continue;
-          const value_type lo = a < c ? a : c;
-          if (b + shareT * (b - lo) <= 1 || !(lo >= 0) || !std::isfinite(a + b + c)) continue;
+      const bool isMid = mid[t] != 0;
+      const value_type least = thresh[t];
+      const value_type h1 = isMid ? h0 : (m_frac[t + 1] - fracT), invSumH = 1.0 / (h0 + h1);
+      const value_type loX = (isMid || (t >= 2 && m_share[t - 1] >= 0)) ? -0.5 * h0 : -h0;
+      const value_type hiX = (isMid || (t + 2 < m_end && m_share[t + 1] >= 0)) ? 0.5 * h1 : h1;
+      for (std::size_t k = 0; k < nr; ++k) {
+        const value_type b = r0[k];
+        if (isMid && !(b > least)) continue;
+        const value_type a = rm[k], c = rp[k];
+        if (isMid && !(b >= a && b >= c)) continue;
+        const value_type top = isMid ? b : std::max({a, b, c});
+        const value_type lo = isMid ? (a < c ? a : c) : std::min({a, b, c});
+        if (top + shareT * (top - lo) <= 1 || !(lo >= 0) || !std::isfinite(a + b + c)) continue;
+        value_type x, peak;
+        if (isMid) {
           const value_type denom = 2 * b - a - c;
           if (!(denom > 0)) continue;
-          const value_type ca = c - a, x = 0.5 * h0 * (ca / denom);
-          const value_type peak = b + peakGain * (0.25 * ca * ca / denom);
-          if (peak > peakFloor && (peak - b > riseFloor || (b <= 1 + m_tol && peak > 1 + m_tol)))
-            record(x, h0);
-        }
-      } else {
-        const value_type h1 = m_frac[t + 1] - fracT, invSumH = 1.0 / (h0 + h1);
-        const value_type loX = (t < 2 || m_share[t - 1] < 0) ? -h0 : -0.5 * h0;
-        const value_type hiX = (t + 2 >= m_end || m_share[t + 1] < 0) ? h1 : 0.5 * h1;
-        for (std::size_t k = 0; k < nr; ++k) {
-          const value_type a = rm[k], b = r0[k], c = rp[k], top = std::max({a, b, c});
-          if (top + shareT * (top - std::min({a, b, c})) <= 1 || !(a >= 0 && b >= 0 && c >= 0) ||
-              !std::isfinite(a + b + c))
-            continue;
+          const value_type ca = c - a;
+          x = 0.5 * h0 * (ca / denom);
+          peak = b + peakGain * (0.25 * ca * ca / denom);
+        } else {
           const value_type d0 = (b - a) / h0, d1 = (c - b) / h1;
           if (!(d1 < d0)) continue;
           const value_type slope = (d0 * h1 + d1 * h0) * invSumH;
-          const value_type x = -slope / (2 * (d1 - d0) * invSumH);
+          x = -slope / (2 * (d1 - d0) * invSumH);
           if (x < loX || x > hiX) continue;
-          const value_type peak = b + peakGain * slope * x;
-          if (peak > peakFloor &&
-              (peak - top > riseFloor || (top <= 1 + m_tol && peak > 1 + m_tol)))
-            record(x, h1);
+          peak = b + peakGain * slope * x;
         }
+        if (peak > peakFloor && (peak - top > riseFloor || (top <= 1 + m_tol && peak > 1 + m_tol)))
+          record(x, h1);
       }
     }
   }
@@ -457,13 +452,10 @@ void OutputSamples::evaluateTorqueCurve(const Vector& gridpoints, std::size_t fi
   const bool third = needRate && m_posScratch.sddd.size() == eCount;
   if (needTorque) m_torqueRatios.resize(dof, eCount);
   if (needRate) m_torqueRateRatios.resize(dof, eCount);
-  for (std::size_t i = 0; i < count; ++i) {
-    const Eigen::Index col = static_cast<Eigen::Index>(i), k = m_seg[first + i];
-    m_torqueCurve->evalRatios(k, m_posScratch.s[col] - gridpoints[k], m_posScratch.sd[col],
-                              m_posScratch.sdd[col], third ? m_posScratch.sddd[col] : 0,
-                              needTorque ? m_torqueRatios.col(col).data() : nullptr,
-                              needRate ? m_torqueRateRatios.col(col).data() : nullptr);
-  }
+  m_torqueCurve->evalRatiosBatch(
+      m_seg.data() + first, m_posScratch.s.data(), gridpoints.data(), m_posScratch.sd.data(),
+      m_posScratch.sdd.data(), third ? m_posScratch.sddd.data() : nullptr, count,
+      needTorque ? m_torqueRatios.data() : nullptr, needRate ? m_torqueRateRatios.data() : nullptr);
 }
 
 void OutputSamples::evalChunkDerivatives(const Parameterizer& traj, const Vector& gridpoints,
