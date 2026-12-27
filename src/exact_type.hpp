@@ -27,6 +27,11 @@ inline const T* exactCast(const Base& obj) noexcept {
   return isExactType<T>(obj) ? static_cast<const T*>(&obj) : nullptr;
 }
 
+template <class... Ts, class Base>
+inline bool isAnyExactType(const Base& obj) noexcept {
+  return (isExactType<Ts>(obj) || ...);
+}
+
 }  // namespace vegam::detail
 
 #endif  // VEGAM_SRC_EXACT_TYPE_HPP

@@ -91,8 +91,8 @@ class BandedLP {
   std::vector<value_type> m_a[kWidth];
   Vector m_b;
   std::vector<value_type> m_L, m_invD, m_U;
-  Vector m_f, m_grad, m_x, m_s, m_y, m_rp, m_rd, m_dx, m_dy, m_ds, m_tmp, m_scaling, m_z, m_Ax,
-      m_Adx, m_ddx, m_Addx;
+  Vector m_f, m_grad, m_x, m_s, m_invS, m_y, m_rp, m_rd, m_dx, m_dy, m_ds, m_tmp, m_scaling, m_z,
+      m_Ax, m_Adx, m_ddx, m_Addx;
   Options m_options;
   int m_iterations = 0;
 };

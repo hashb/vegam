@@ -461,7 +461,7 @@ def test_unfinished_refinement_checks_custom_jerk_rows():
 
     path = vegam.SplineInterpolator([0.0, 1.0])
     limits = [c.JointVelocity([1]), c.JointAcceleration([2]), ModelOnlyJerk([0.01])]
-    result = vegam.plan(path, limits, toppra3=vegam.TOPPRA3Options(max_iterations=1))
+    result = vegam.plan(path, limits, toppra3=vegam.TOPPRA3Options(max_iterations=0))
     assert not result.ok
     assert not result.data.limits_satisfied
 

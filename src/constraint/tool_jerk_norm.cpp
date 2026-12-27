@@ -29,99 +29,49 @@ Vector anyUnitOrthogonal(Eigen::Index m, const Vector& u1, const Vector& u2) {
 }
 
 std::vector<Eigen::Vector3d> buildSphereDirections(int K) {
-  const double phi = 0.5 * (1.0 + std::sqrt(5.0));
-  auto icoVerts = [&] {
-    std::vector<Eigen::Vector3d> v;
-    v.reserve(12);
-    for (double s1 : {-1.0, 1.0}) {
-      for (double s2 : {-1.0, 1.0}) {
-        v.push_back(Eigen::Vector3d(0.0, s1, s2 * phi).normalized());
-        v.push_back(Eigen::Vector3d(s1, s2 * phi, 0.0).normalized());
-        v.push_back(Eigen::Vector3d(s2 * phi, 0.0, s1).normalized());
-      }
-    }
-    return v;
-  };
-  auto minEdgeLen = [](const std::vector<Eigen::Vector3d>& iv) {
-    double best = infty;
-    for (std::size_t i = 0; i < iv.size(); ++i)
-      for (std::size_t j = i + 1; j < iv.size(); ++j) best = std::min(best, (iv[i] - iv[j]).norm());
-    return best;
-  };
-  auto icoFaces = [&](const std::vector<Eigen::Vector3d>& iv) {
-    const double el = minEdgeLen(iv);
-    std::vector<Eigen::Vector3d> f;
-    f.reserve(20);
-    for (std::size_t i = 0; i < iv.size(); ++i) {
-      for (std::size_t j = i + 1; j < iv.size(); ++j) {
-        if (std::abs((iv[i] - iv[j]).norm() - el) > 1e-4) continue;
-        for (std::size_t k = j + 1; k < iv.size(); ++k) {
-          if (std::abs((iv[i] - iv[k]).norm() - el) < 1e-4 &&
-              std::abs((iv[j] - iv[k]).norm() - el) < 1e-4) {
-            f.push_back((iv[i] + iv[j] + iv[k]).normalized());
-          }
-        }
-      }
-    }
-    return f;
-  };
-  auto icoEdges = [&](const std::vector<Eigen::Vector3d>& iv) {
-    const double el = minEdgeLen(iv);
-    std::vector<Eigen::Vector3d> e;
-    e.reserve(30);
-    for (std::size_t i = 0; i < iv.size(); ++i)
-      for (std::size_t j = i + 1; j < iv.size(); ++j)
-        if (std::abs((iv[i] - iv[j]).norm() - el) < 1e-4) e.push_back((iv[i] + iv[j]).normalized());
-    return e;
-  };
-
   std::vector<Eigen::Vector3d> dirs;
-  if (K == 6) {
-    dirs = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-  } else if (K == 12) {
-    dirs = icoVerts();
-  } else if (K == 20) {
-    dirs = icoFaces(icoVerts());
-  } else if (K == 26) {
-    dirs.reserve(26);
+  if (K == 6) return {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  if (K == 26) {
     for (int i : {-1, 0, 1})
       for (int j : {-1, 0, 1})
         for (int k : {-1, 0, 1})
-          if (i != 0 || j != 0 || k != 0) dirs.push_back(Eigen::Vector3d(i, j, k).normalized());
-  } else if (K == 32) {
-    auto iv = icoVerts();
-    auto icf = icoFaces(iv);
-    dirs.reserve(32);
-    dirs.insert(dirs.end(), iv.begin(), iv.end());
-    dirs.insert(dirs.end(), icf.begin(), icf.end());
-  } else if (K == 42) {
-    auto iv = icoVerts();
-    auto ice = icoEdges(iv);
-    dirs.reserve(42);
-    dirs.insert(dirs.end(), iv.begin(), iv.end());
-    dirs.insert(dirs.end(), ice.begin(), ice.end());
-  } else if (K == 62) {
-    auto iv = icoVerts();
-    auto icf = icoFaces(iv);
-    auto ice = icoEdges(iv);
-    dirs.reserve(62);
-    dirs.insert(dirs.end(), iv.begin(), iv.end());
-    dirs.insert(dirs.end(), icf.begin(), icf.end());
-    dirs.insert(dirs.end(), ice.begin(), ice.end());
-  } else {
-    // Antipodal Fibonacci hemisphere.
-    const int half = K / 2;
-    const double goldenAngle = kPi * (1.0 + std::sqrt(5.0));
-    dirs.reserve(K);
-    for (int i = 0; i < half; ++i) {
-      const double idx = i + 0.5;
-      const double z = 1.0 - idx / half;
-      const double r = std::sqrt(std::max(0.0, 1.0 - z * z));
-      const double theta = goldenAngle * idx;
-      dirs.emplace_back(z, r * std::cos(theta), r * std::sin(theta));
-    }
-    for (int i = 0; i < half; ++i) dirs.push_back(-dirs[i]);
+          if (i || j || k) dirs.push_back(Eigen::Vector3d(i, j, k).normalized());
+    return dirs;
   }
+  const int mask = K == 12 ? 1 : K == 20 ? 2 : K == 32 ? 3 : K == 42 ? 5 : K == 62 ? 7 : 0;
+  if (mask) {
+    const double phi = 0.5 * (1.0 + std::sqrt(5.0));
+    std::vector<Eigen::Vector3d> iv;
+    for (double s1 : {-1.0, 1.0})
+      for (double s2 : {-1.0, 1.0}) {
+        iv.push_back(Eigen::Vector3d(0.0, s1, s2 * phi).normalized());
+        iv.push_back(Eigen::Vector3d(s1, s2 * phi, 0.0).normalized());
+        iv.push_back(Eigen::Vector3d(s2 * phi, 0.0, s1).normalized());
+      }
+    double el = infty;
+    for (std::size_t i = 0; i < iv.size(); ++i)
+      for (std::size_t j = i + 1; j < iv.size(); ++j) el = std::min(el, (iv[i] - iv[j]).norm());
+    if (mask & 1) dirs.insert(dirs.end(), iv.begin(), iv.end());
+    for (std::size_t i = 0; (mask & 6) && i < iv.size(); ++i)
+      for (std::size_t j = i + 1; j < iv.size(); ++j) {
+        if (std::abs((iv[i] - iv[j]).norm() - el) >= 1e-4) continue;
+        if (mask & 4) dirs.push_back((iv[i] + iv[j]).normalized());
+        for (std::size_t k = j + 1; (mask & 2) && k < iv.size(); ++k)
+          if (std::abs((iv[i] - iv[k]).norm() - el) < 1e-4 &&
+              std::abs((iv[j] - iv[k]).norm() - el) < 1e-4)
+            dirs.push_back((iv[i] + iv[j] + iv[k]).normalized());
+      }
+    return dirs;
+  }
+  // Antipodal Fibonacci hemisphere.
+  const int half = K / 2;
+  const double goldenAngle = kPi * (1.0 + std::sqrt(5.0));
+  dirs.reserve(K);
+  for (int i = 0; i < half; ++i) {
+    const double idx = i + 0.5, z = 1.0 - idx / half, r = std::sqrt(std::max(0.0, 1.0 - z * z));
+    dirs.emplace_back(z, r * std::cos(goldenAngle * idx), r * std::sin(goldenAngle * idx));
+  }
+  for (int i = 0; i < half; ++i) dirs.push_back(-dirs[i]);
   return dirs;
 }
 
@@ -132,52 +82,35 @@ std::vector<Eigen::Vector3d> buildSphereDirections(int K) {
 void buildInscribed3DPolyhedron(int K, Matrix& normalsOut, value_type& rhoOut) {
   const std::vector<Eigen::Vector3d> pts = buildSphereDirections(K);
   const int n = static_cast<int>(pts.size());
-  int i0 = 0, i1 = 0, i2 = 0, i3 = 0;
-  double best = -1;
-  for (int i = 0; i < n; ++i) {
-    const double d = (pts[i] - pts[i0]).squaredNorm();
-    if (d > best) {
-      best = d;
-      i1 = i;
-    }
-  }
-  best = -1;
-  for (int i = 0; i < n; ++i) {
-    const double d = (pts[i] - pts[i0]).cross(pts[i1] - pts[i0]).squaredNorm();
-    if (d > best) {
-      best = d;
-      i2 = i;
-    }
-  }
+  auto argmax = [&](auto&& score) {
+    int bestIdx = 0;
+    double bestVal = -1;
+    for (int i = 0; i < n; ++i)
+      if (const double v = score(i); v > bestVal) {
+        bestVal = v;
+        bestIdx = i;
+      }
+    return bestIdx;
+  };
+  const int i0 = 0, i1 = argmax([&](int i) { return (pts[i] - pts[i0]).squaredNorm(); });
+  const int i2 =
+      argmax([&](int i) { return (pts[i] - pts[i0]).cross(pts[i1] - pts[i0]).squaredNorm(); });
   const Eigen::Vector3d n0 = (pts[i1] - pts[i0]).cross(pts[i2] - pts[i0]);
-  best = -1;
-  for (int i = 0; i < n; ++i) {
-    const double d = std::abs((pts[i] - pts[i0]).dot(n0));
-    if (d > best) {
-      best = d;
-      i3 = i;
-    }
-  }
+  const int i3 = argmax([&](int i) { return std::abs((pts[i] - pts[i0]).dot(n0)); });
   const Eigen::Vector3d center = 0.25 * (pts[i0] + pts[i1] + pts[i2] + pts[i3]);
   using Face = std::array<int, 3>;
-  std::vector<Face> faces;
-  const Face init[4] = {{i0, i1, i2}, {i0, i1, i3}, {i0, i2, i3}, {i1, i2, i3}};
-  for (Face f : init) {
-    const Eigen::Vector3d fn = (pts[f[1]] - pts[f[0]]).cross(pts[f[2]] - pts[f[0]]);
-    if (fn.dot(pts[f[0]] - center) < 0) std::swap(f[1], f[2]);
-    faces.push_back(f);
-  }
+  auto faceNormal = [&](const Face& f) {
+    return (pts[f[1]] - pts[f[0]]).cross(pts[f[2]] - pts[f[0]]);
+  };
+  std::vector<Face> faces{{i0, i1, i2}, {i0, i1, i3}, {i0, i2, i3}, {i1, i2, i3}};
+  for (Face& f : faces)
+    if (faceNormal(f).dot(pts[f[0]] - center) < 0) std::swap(f[1], f[2]);
   for (int p = 0; p < n; ++p) {
     if (p == i0 || p == i1 || p == i2 || p == i3) continue;
     std::vector<Face> visible, kept;
     kept.reserve(faces.size());
-    for (const Face& f : faces) {
-      const Eigen::Vector3d fn = (pts[f[1]] - pts[f[0]]).cross(pts[f[2]] - pts[f[0]]);
-      if (fn.dot(pts[p] - pts[f[0]]) > 1e-11)
-        visible.push_back(f);
-      else
-        kept.push_back(f);
-    }
+    for (const Face& f : faces)
+      (faceNormal(f).dot(pts[p] - pts[f[0]]) > 1e-11 ? visible : kept).push_back(f);
     if (visible.empty()) continue;
     std::set<std::pair<int, int>> visEdges;
     for (const Face& f : visible) {
@@ -185,18 +118,14 @@ void buildInscribed3DPolyhedron(int K, Matrix& normalsOut, value_type& rhoOut) {
       visEdges.insert({f[1], f[2]});
       visEdges.insert({f[2], f[0]});
     }
-    for (const auto& e : visEdges) {
-      if (visEdges.find({e.second, e.first}) == visEdges.end())
-        kept.push_back({e.first, e.second, p});
-    }
+    for (const auto& e : visEdges)
+      if (!visEdges.count({e.second, e.first})) kept.push_back({e.first, e.second, p});
     faces = std::move(kept);
   }
-
-  // Dual vertex of hull face (a, b, c) is u / d where u is outward unit normal, d = u . pts[a].
   double bestR2 = 0;
   Eigen::Vector3d bestV(1, 0, 0);
   for (const Face& f : faces) {
-    const Eigen::Vector3d fn = (pts[f[1]] - pts[f[0]]).cross(pts[f[2]] - pts[f[0]]);
+    const Eigen::Vector3d fn = faceNormal(f);
     const double fnNorm = fn.norm();
     if (!(fnNorm > 1e-14)) continue;
     Eigen::Vector3d u = fn / fnNorm;
@@ -205,24 +134,15 @@ void buildInscribed3DPolyhedron(int K, Matrix& normalsOut, value_type& rhoOut) {
       u = -u;
       d = -d;
     }
-    if (!(d > 1e-12)) continue;
-    const double r2 = 1.0 / (d * d);
-    if (r2 > bestR2) {
-      bestR2 = r2;
+    if (d > 1e-12 && 1.0 / (d * d) > bestR2) {
+      bestR2 = 1.0 / (d * d);
       bestV = u / d;
     }
   }
   const double Rmax = std::sqrt(bestR2);
-  const Eigen::Vector3d e1 = bestV / Rmax;
-  const Eigen::Vector3d tmp =
-      std::abs(e1[0]) > 0.9 ? Eigen::Vector3d(0, 1, 0) : Eigen::Vector3d(1, 0, 0);
-  const Eigen::Vector3d e2 = (tmp - tmp.dot(e1) * e1).normalized();
-  const Eigen::Vector3d e3 = e1.cross(e2);
+  const Eigen::Vector3d e1 = bestV / Rmax, e2 = e1.unitOrthogonal().normalized();
   Eigen::Matrix3d Q;
-  Q.row(0) = e1.transpose();
-  Q.row(1) = e2.transpose();
-  Q.row(2) = e3.transpose();
-
+  Q << e1.transpose(), e2.transpose(), e1.cross(e2).transpose();
   normalsOut.resize(n, 3);
   for (int i = 0; i < n; ++i) normalsOut.row(i) = (Q * pts[i]).transpose();
   rhoOut = 1.0 / Rmax;
@@ -350,6 +270,24 @@ void fill3DPolyhedronRows(const Matrix& normals, value_type rho, value_type limi
   G.setConstant(rho * R);
 }
 
+void pickLocalBasis(const Vector& A, const Vector& B, const Vector& C, const Vector& E,
+                    const Vector* prevE1, Vector& e1, Vector& e2, Vector& e3) {
+  const Eigen::Index m = A.size();
+  const value_type eps = 1e-9 * std::max({A.norm(), B.norm(), C.norm(), E.norm()});
+  const Vector empty;
+  auto firstOrtho = [&](const Vector& u1, const Vector& u2,
+                        std::initializer_list<const Vector*> cands) {
+    for (const Vector* v : cands)
+      if (Vector w = unitOrthogonal(*v, u1, u2, eps); w.size() > 0) return w;
+    return Vector();
+  };
+  e1 = firstOrtho(empty, empty, {&A, &B, &C, &E});
+  if (e1.size() == 0) e1 = (prevE1 && prevE1->size() > 0) ? *prevE1 : Vector::Unit(m, 0).eval();
+  if (prevE1 && e1.dot(*prevE1) < 0) e1 = -e1;
+  e2 = firstOrtho(e1, empty, {&B, &C, &E});
+  e3 = (m >= 3 && e2.size() > 0) ? firstOrtho(e1, e2, {&C, &E}) : Vector();
+}
+
 }  // namespace
 
 ToolJerkNorm::ToolJerkNorm(Kinematics toolJerk, value_type limit, Axes axes, int directions)
@@ -405,32 +343,14 @@ void ToolJerkNorm::computeThirdOrderParams(value_type s, const Vector& q, const 
         return toolJerk(q_, qd_, qdd_, qddd_);
       },
       q, dq, ddq, dddq, A, B, C, E, D);
-  const Eigen::Index m = A.size();
-  const value_type scale = std::max({A.norm(), B.norm(), C.norm(), E.norm()});
-  const value_type eps = 1e-9 * scale;
-  const Vector empty;
-  Vector e1 = unitOrthogonal(A, empty, empty, eps);
-  if (e1.size() == 0) e1 = unitOrthogonal(B, empty, empty, eps);
-  if (e1.size() == 0) e1 = unitOrthogonal(C, empty, empty, eps);
-  if (e1.size() == 0) e1 = unitOrthogonal(E, empty, empty, eps);
-  if (e1.size() == 0) e1 = Vector::Unit(m, 0);
-
-  Vector e2 = unitOrthogonal(B, e1, empty, eps);
-  if (e2.size() == 0) e2 = unitOrthogonal(C, e1, empty, eps);
-  if (e2.size() == 0) e2 = unitOrthogonal(E, e1, empty, eps);
-
-  Vector e3;
-  if (m >= 3 && e2.size() > 0) {
-    e3 = unitOrthogonal(C, e1, e2, eps);
-    if (e3.size() == 0) e3 = unitOrthogonal(E, e1, e2, eps);
-  }
-  if (e3.size() == 0) {
-    const Vector e2Full = e2.size() > 0 ? e2 : Vector::Zero(m).eval();
-    fill2DPolygonRows(m_directions, limit, A, B, C, E, D, e1, e2Full, Fa, Fb, Fc, Fe, Fd, G);
-  } else {
+  Vector e1, e2, e3;
+  pickLocalBasis(A, B, C, E, nullptr, e1, e2, e3);
+  if (e3.size() == 0)
+    fill2DPolygonRows(m_directions, limit, A, B, C, E, D, e1,
+                      e2.size() > 0 ? e2 : Vector::Zero(A.size()).eval(), Fa, Fb, Fc, Fe, Fd, G);
+  else
     fill3DPolyhedronRows(m_normals3D, m_rho3D, limit, A, B, C, E, D, e1, e2, e3, Fa, Fb, Fc, Fe, Fd,
                          G);
-  }
 }
 
 void ToolJerkNorm::computeThirdOrderIntervalParams(const GeometricPath&, const Vector& gridpoints,
@@ -485,30 +405,9 @@ void ToolJerkNorm::computeThirdOrderIntervalParams(const GeometricPath&, const V
   Vectors e1s(n2), e2s(n2), e3s(n2);
   bool has3D = false;
   for (std::size_t i = 0; i < n2; ++i) {
-    const value_type scale = std::max({As[i].norm(), Bs[i].norm(), Cs[i].norm(), Es[i].norm()});
-    const value_type eps = 1e-9 * scale;
-    Vector e1 = unitOrthogonal(As[i], empty, empty, eps);
-    if (e1.size() == 0) e1 = unitOrthogonal(Bs[i], empty, empty, eps);
-    if (e1.size() == 0) e1 = unitOrthogonal(Cs[i], empty, empty, eps);
-    if (e1.size() == 0) e1 = unitOrthogonal(Es[i], empty, empty, eps);
-    if (e1.size() == 0 && i > 0) e1 = e1s[i - 1];
-    if (e1.size() == 0) e1 = Vector::Unit(m, 0);
-    if (i > 0 && e1.dot(e1s[i - 1]) < 0) e1 = -e1;
-    e1s[i] = e1;
-
-    Vector e2 = unitOrthogonal(Bs[i], e1, empty, eps);
-    if (e2.size() == 0) e2 = unitOrthogonal(Cs[i], e1, empty, eps);
-    if (e2.size() == 0) e2 = unitOrthogonal(Es[i], e1, empty, eps);
-    e2s[i] = e2;
-
-    if (m >= 3 && e2.size() > 0) {
-      Vector e3 = unitOrthogonal(Cs[i], e1, e2, eps);
-      if (e3.size() == 0) e3 = unitOrthogonal(Es[i], e1, e2, eps);
-      if (e3.size() > 0) {
-        e3s[i] = e3;
-        has3D = true;
-      }
-    }
+    pickLocalBasis(As[i], Bs[i], Cs[i], Es[i], i > 0 ? &e1s[i - 1] : nullptr, e1s[i], e2s[i],
+                   e3s[i]);
+    if (e3s[i].size() > 0) has3D = true;
   }
 
   if (!has3D) {

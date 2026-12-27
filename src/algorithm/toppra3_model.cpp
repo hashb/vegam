@@ -135,11 +135,9 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
           !changed.empty() && changed.size() * 2 < static_cast<std::size_t>(nInterior);
     }
     if (incrementalPath) {
-      const Eigen::Index nCh = static_cast<Eigen::Index>(changed.size());
-      ic.sChanged.resize(nCh);
-      for (Eigen::Index j = 0; j < nCh; ++j)
-        ic.sChanged[j] = ic.s[changed[static_cast<std::size_t>(j)]] =
-            sNext[changed[static_cast<std::size_t>(j)]];
+      ic.sChanged.resize(static_cast<Eigen::Index>(changed.size()));
+      for (std::size_t j = 0; j < changed.size(); ++j)
+        ic.sChanged[static_cast<Eigen::Index>(j)] = ic.s[changed[j]] = sNext[changed[j]];
     } else {
       ic.s.swap(sNext);
     }
@@ -147,9 +145,8 @@ void Toppra3Core::prepareInteriorCache(const Vector& x, const Vector& a, bool us
     Vectors &dqDst = incrementalPath ? ic.dqChanged : ic.dq,
             &ddqDst = incrementalPath ? ic.ddqChanged : ic.ddq,
             &dddqDst = incrementalPath ? ic.dddqChanged : ic.dddq;
-    m_path->evalInto(sEval, 1, dqDst);
-    m_path->evalInto(sEval, 2, ddqDst);
-    m_path->evalInto(sEval, 3, dddqDst);
+    for (int ord = 1; ord <= 3; ++ord)
+      m_path->evalInto(sEval, ord, ord == 1 ? dqDst : (ord == 2 ? ddqDst : dddqDst));
     if (incrementalPath)
       for (std::size_t j = 0; j < changed.size(); ++j) {
         const std::size_t idx = static_cast<std::size_t>(changed[j]);
@@ -237,59 +234,50 @@ void Toppra3Core::forEachInteriorRow(Eigen::Index k, Eigen::Index interiorIdx, v
       continue;
     }
     const bool sameLimits = m_limitSteps->constantInIntervals(prm.cid);
-    struct Side {
-      bool ok;
-      value_type d, scale;
-      Ref Fa, Fb, Fc, G;
-      value_type eval(Eigen::Index r, value_type sddv, value_type sd2v, value_type t,
-                      bool& has) const {
-        has = ok && !(std::isinf(G[r]) && G[r] > 0);
-        return has ? Fa[r] * sddv + Fb[r] * sd2v -
-                         tightenedHeadroom(scale, t, G[r], Fc.size() > 0 ? Fc[r] : 0.0)
-                   : 0.0;
-      }
-    };
-    auto makeSide = [&](bool useInt, Eigen::Index adj, Eigen::Index col, value_type sGrid) -> Side {
-      const value_type dGrid = std::abs(sp - sGrid);
-      const bool ok = ev.constantF ? (dGrid > 0)
+    auto makeSide = [&](bool useInt, Eigen::Index adj, Eigen::Index col, value_type sGrid,
+                        value_type& dist, value_type& sc) {
+      const bool ok = ev.constantF ? (std::abs(sp - sGrid) > 0)
                                    : (adj >= 0 && adj < nInterior &&
                                       std::abs(sp - m_interiorCache->s[adj]) > minStep);
-      const value_type d = ev.constantF ? dGrid : (ok ? std::abs(sp - m_interiorCache->s[adj]) : 0);
-      value_type sc = kP;
+      dist =
+          ev.constantF ? std::abs(sp - sGrid) : (ok ? std::abs(sp - m_interiorCache->s[adj]) : 0);
       if (ev.constantF) {
         sc = k0 + ((sGrid - g[k]) / D) * (k1 - k0);
       } else if (ok) {
         const Eigen::Index ki = m_interiorInterval[adj];
         sc = limitScale(prm.cid, ki) + ((m_interiorCache->s[adj] - g[ki]) / m_deltas[ki]) *
                                            (limitScale(prm.cid, ki + 1) - limitScale(prm.cid, ki));
+      } else {
+        sc = kP;
       }
       auto pick = [&](const Vectors& v, const Matrix& m, const Vector& fb) -> Ref {
         return ev.constantF ? (useInt ? Ref(v[adj]) : Ref(m.col(col)))
                             : (ok ? Ref(v[adj]) : Ref(fb));
       };
+      const Ref fa = pick(ev.Fa, prm.Fa, FaP), fb = pick(ev.Fb, prm.Fb, FbP);
       const Ref fc = (!ev.constantF || useInt)
                          ? (ok || ev.constantF ? Ref(ev.Fc[adj]) : Ref(FcP))
                          : (prm.hasStaticFc() ? Ref(prm.Fc.col(col)) : Ref(kEmptyVec));
-      return {ok,
-              d,
-              sc,
-              pick(ev.Fa, prm.Fa, FaP),
-              pick(ev.Fb, prm.Fb, FbP),
-              fc,
-              sameLimits ? Ref(GP) : pick(ev.G, prm.G, GP)};
+      const Ref gr = sameLimits ? Ref(GP) : pick(ev.G, prm.G, GP);
+      return [=, &sc](Eigen::Index r, bool& has) {
+        has = ok && !(std::isinf(gr[r]) && gr[r] > 0);
+        return has ? fa[r] * sdd + fb[r] * sd2 -
+                         tightenedHeadroom(sc, tight, gr[r], fc.size() > 0 ? fc[r] : 0.0)
+                   : 0.0;
+      };
     };
-    const Side L = makeSide(leftInt, interiorIdx - 1, k, sLG);
-    const Side R = makeSide(rightInt, interiorIdx + 1, k + 1, sRG);
+    value_type dL = 0, dR = 0, scL = kP, scR = kP;
+    const auto evalL = makeSide(leftInt, interiorIdx - 1, k, sLG, dL, scL);
+    const auto evalR = makeSide(rightInt, interiorIdx + 1, k + 1, sRG, dR, scR);
     for (Eigen::Index r = 0; r < GP.size(); ++r) {
       if (std::isinf(GP[r]) && GP[r] > 0) continue;
       const value_type hP =
           FaP[r] * sdd + FbP[r] * sd2 - tightenedHeadroom(kP, tight, GP[r], FcP[r]);
       bool hasL = false, hasR = false;
-      const value_type hL = L.eval(r, sdd, sd2, tight, hasL);
-      const value_type hR = R.eval(r, sdd, sd2, tight, hasR);
-      const value_type slope =
-          (hasL && hasR) ? (((hR - hP) / R.d) * L.d + ((hP - hL) / L.d) * R.d) / (L.d + R.d)
-                         : (hasL ? (hP - hL) / L.d : (hasR ? (hR - hP) / R.d : 0.0));
+      const value_type hL = evalL(r, hasL), hR = evalR(r, hasR);
+      const value_type slope = (hasL && hasR)
+                                   ? (((hR - hP) / dR) * dL + ((hP - hL) / dL) * dR) / (dL + dR)
+                                   : (hasL ? (hP - hL) / dL : (hasR ? (hR - hP) / dR : 0.0));
       f(hP, FaP[r], 2 * FbP[r] * sd, slope, std::abs(kP * GP[r]));
     }
   }
@@ -485,7 +473,7 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
   const bool hasJointJerk = !m_jointJerkConstraints.empty(), hasGeneral = hasNonCurveThirdOrder();
   const auto& tcs = toolCurves();
   const bool hasToolCurves = std::any_of(tcs.begin(), tcs.end(), [interior](const auto* t) {
-    return interior ? t->hasAcceleration() : t->hasJerk();
+    return interior ? (t->hasAcceleration() || t->hasJerk()) : t->hasJerk();
   });
   const TorqueCurve* curve = torqueCurve();
   const bool hasTorque = interior && curve && curve->hasTorque();
@@ -506,6 +494,11 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
     const value_type k0 = limitScale(cid, k);
     return k0 + lam * (limitScale(cid, k + 1) - k0);
   };
+  auto addBox = [&](auto&& rec, value_type v, value_type hi, value_type lo, value_type c,
+                    value_type sc, value_type t, bool hiOk, bool loOk, bool thirdOrder = false) {
+    if (hiOk) rec(evalBoxSideViolation(v, hi, c, sc, t, thirdOrder));
+    if (loOk) rec(evalBoxSideViolation(-v, lo, -c, sc, t, thirdOrder));
+  };
   for (Eigen::Index k = 0; k < m_N; ++k) {
     if (m_localResolve && !perInterval && !intervalFree(k)) continue;
     const value_type D = m_deltas[k];
@@ -518,6 +511,8 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
       continue;
     }
     const value_type dv = (v1 - v0) / T;
+    auto addK = [&](value_type v) { add(k, v); };
+    auto add3K = [&](value_type v) { add3(k, v); };
     if (interior) add(k, velocityHullViolation(k, v0, v1, a[k], a[k + 1], T));
     for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p) {
       const ProfilePoint& c = m_points[p];
@@ -530,70 +525,61 @@ value_type Toppra3Core::modelViolation(const Vector& x, const Vector& a, bool in
                      : 0.0;
       const value_type u = isInterior ? vegam::detail::insideInterval(pos, D) : 0.0;
       const value_type lam = c.theta <= 0 ? 0.0 : (c.theta >= 1 ? 1.0 : u / D);
-      if (isInterior) {
+      if (isInterior && interior && m_interiorOfPoint[p] >= 0) {
         const Eigen::Index idx = m_interiorOfPoint[p];
-        if (interior && idx >= 0) {
-          if (!m_interiorCache->evals.empty())
-            forEachInteriorRow<false>(
-                k, idx, sd, sdd,
-                [&](value_type h, value_type, value_type, value_type, value_type scale) {
-                  add(k, h / std::max(scale, std::numeric_limits<value_type>::min()));
-                });
-          const Vector &dqP = m_interiorCache->dq[idx], &ddqP = m_interiorCache->ddq[idx];
-          for (const DirectAccelEval& da : directAccels) {
-            const ConstraintParams& prm = m_params[da.paramIdx];
-            const auto G = da.constant ? prm.G.col(0) : da.intervalG.col(k);
-            const value_type sc = scaleAt(prm.cid, k, lam);
-            for (Eigen::Index j0 = 0; j0 < dof; j0 += 8) {
-              const Eigen::Index nb = std::min<Eigen::Index>(8, dof - j0);
-              Arr8 mv = Arr8::Zero();
-              BoxBounds8 lim;
-              for (Eigen::Index i = 0; i < nb; ++i) {
-                mv[i] = dqP[j0 + i] * sdd + ddqP[j0 + i] * (sd * sd);
-                lim.set(i, G[j0 + i], G[dof + j0 + i]);
-              }
-              add(k, evalBox2ndViolation(nb, mv, Arr8::Zero(), lim, sc, tight));
-            }
-          }
-        }
-        if (hasTorque) {
-          TorqueCurve::Coefficients f;
-          curve->eval(k, u, f);
-          BoxBounds8 lim;
-          const unsigned hiM = curve->upperMask(k), loM = curve->lowerMask(k);
-          for (Eigen::Index j = 0; j < curve->dof(); ++j)
-            lim.set(j, (hiM & (1u << j)) ? curve->upper(k)[j] : infty,
-                    (loM & (1u << j)) ? -curve->lower(k)[j] : infty);
-          add(k, evalBox2ndViolation(curve->dof(), f.a * sdd + f.b * (sd * sd), f.c, lim,
-                                     scaleAt(curve->constraintId(), k, lam), tight));
+        if (!m_interiorCache->evals.empty())
+          forEachInteriorRow<false>(
+              k, idx, sd, sdd,
+              [&](value_type h, value_type, value_type, value_type, value_type scale) {
+                add(k, h / std::max(scale, std::numeric_limits<value_type>::min()));
+              });
+        const Vector &dqP = m_interiorCache->dq[idx], &ddqP = m_interiorCache->ddq[idx];
+        for (const DirectAccelEval& da : directAccels) {
+          const ConstraintParams& prm = m_params[da.paramIdx];
+          const auto G = da.constant ? prm.G.col(0) : da.intervalG.col(k);
+          const value_type sc = scaleAt(prm.cid, k, lam), sd2 = sd * sd;
+          for (Eigen::Index j = 0; j < dof; ++j)
+            addBox(addK, dqP[j] * sdd + ddqP[j] * sd2, G[j], G[dof + j], 0, sc, tight, true, true);
         }
       }
-      if (hasTorqueRate) {
-        Arr8 ratios;
-        if (!isInterior) {
-          const Arr8 rate =
-              (c.theta <= 0 ? curve->rateStart(k) : curve->rateEnd(k)).at(sd, sdd, sddd);
-          ratios = (rate * curve->rateInvUpper(k)).max(rate * curve->rateInvLower(k));
-        } else {
-          curve->rateRatios(k, u, sd, sdd, sddd, ratios.data());
+      const bool doTorque = isInterior && hasTorque;
+      if (doTorque || hasTorqueRate) {
+        const TorqueCurve::Location loc =
+            isInterior ? curve->locate(k, u) : TorqueCurve::Location{};
+        const value_type scTorque = doTorque ? scaleAt(curve->constraintId(), k, lam) : 1.0;
+        const value_type scRate = hasTorqueRate ? scaleAt(curve->rateId(), k, lam) : 1.0;
+        for (std::size_t blk = 0; blk < curve->numBlocks(); ++blk) {
+          const Eigen::Index nb = curve->blockCount(blk);
+          TorqueCurve::Coefficients f;
+          TorqueCurve::RateCoefficients rc;
+          if (isInterior)
+            curve->evalBlock(loc, blk, doTorque ? &f : nullptr, nullptr,
+                             hasTorqueRate ? &rc : nullptr, nullptr);
+          else
+            rc = c.theta <= 0 ? curve->rateStart(k, blk) : curve->rateEnd(k, blk);
+          if (doTorque) {
+            const auto& lim = curve->limits(k, blk);
+            const TorqueCurve::Joints mv = f.a * sdd + f.b * (sd * sd);
+            for (Eigen::Index i = 0; i < nb; ++i)
+              addBox(addK, mv[i], lim.upper[i], -lim.lower[i], f.c[i], scTorque, tight,
+                     lim.hiMask & (1u << i), lim.loMask & (1u << i));
+          }
+          if (hasTorqueRate) {
+            const auto& lim = curve->rateLimits(k, blk);
+            const TorqueCurve::Joints rate = rc.at(sd, sdd, sddd);
+            for (Eigen::Index i = 0; i < nb; ++i)
+              addBox(add3K, rate[i], lim.upper[i], -lim.lower[i], 0, scRate, tight,
+                     lim.hiMask & (1u << i), lim.loMask & (1u << i), true);
+          }
         }
-        add3(k, ratios.head(curve->dof()).maxCoeff() / scaleAt(curve->rateId(), k, lam) - tight);
       }
       if (hasJointJerk) {
         const PathDerivatives q = pathDerivativesAt(k, p);
         const value_type sd3 = sd * sd * sd, sdsdd3 = 3 * sd * sdd;
         const value_type *jhiRow = m_jhi.row(k).data(), *jloRow = m_jlo.row(k).data();
-        for (Eigen::Index j0 = 0; j0 < dof; j0 += 8) {
-          const Eigen::Index nb = std::min<Eigen::Index>(8, dof - j0);
-          Arr8 J = Arr8::Zero();
-          BoxBounds8 lim;
-          for (Eigen::Index i = 0; i < nb; ++i) {
-            const Eigen::Index j = j0 + i;
-            J[i] = q.dddq[j] * sd3 + q.ddq[j] * sdsdd3 + q.dq[j] * sddd;
-            lim.set(i, jhiRow[j], -jloRow[j]);
-          }
-          add3(k, evalBox2ndViolation(nb, J, Arr8::Zero(), lim, 1.0, 1.0));
-        }
+        for (Eigen::Index j = 0; j < dof; ++j)
+          addBox(add3K, q.dddq[j] * sd3 + q.ddq[j] * sdsdd3 + q.dq[j] * sddd, jhiRow[j], -jloRow[j],
+                 0, 1.0, 1.0, true, true, true);
       }
       if (hasToolCurves) {
         value_type va, vj;
@@ -712,14 +698,15 @@ void Toppra3Core::addKnotRows(Subproblem& sp, Eigen::Index k) {
   const value_type lbX = fast ? m_lb[cx] : 0, ubX = fast ? m_ub[cx] : 0, lbA = fast ? m_lb[ca] : 0,
                    ubA = fast ? m_ub[ca] : 0;
   const value_type midX = 0.5 * (lbX + ubX), midA = 0.5 * (lbA + ubA);
+  const value_type scX = fast ? m_scale[cx] : 1.0, scA = fast ? m_scale[ca] : 1.0;
   for (std::size_t i = begin; i < end; ++i) {
     const KnotRow& row = m_knotRows[i];
     if (fast) {
       if (std::max(row.cx * lbX, row.cx * ubX) + std::max(row.ca * lbA, row.ca * ubA) <= row.rhs)
         continue;
       if (sp.fastActive) {
-        sp.emitFastNormalized({row.cx, row.ca, 0, 0}, row.rhs,
-                              row.rhs - row.cx * midX - row.ca * midA);
+        sp.emitFastNormalized({row.cx * scX, row.ca * scA, 0, 0},
+                              row.rhs - row.cx * midX - row.ca * midA, row.scale);
         continue;
       }
     }
@@ -777,6 +764,7 @@ Toppra3Core::IntervalModel Toppra3Core::linearizeInterval(const Subproblem& sp, 
     m.ddv[w] = u * rho_k * rho_k * (2 * T * alpha * m.g[w] + T * T * dalpha[w]) / D;
   m.ddv[0] -= rho_k / (2 * D);
   m.ddv[2] += rho_k / (2 * D);
+  m.scale = {1, 1, 1, 1};
   return m;
 }
 
@@ -809,14 +797,14 @@ void Toppra3Core::addVelocityHullRows(Subproblem& sp, Eigen::Index k, const Inte
   const value_type v0 = m.v0, v1 = m.v1, a0 = m.a0, a1 = m.a1, T = m.T;
   const std::array<value_type, 4> P{v0, v0 + a0 * T / 3, v1 - a1 * T / 3, v1};
   std::array<std::array<value_type, 4>, 4> dP{};
-  dP[0][0] = 1 / (2 * std::max(v0, m.vfloor0));
-  dP[3][2] = 1 / (2 * std::max(v1, m.vfloor1));
+  dP[0][0] = m.scale[0] / (2 * std::max(v0, m.vfloor0));
+  dP[3][2] = m.scale[2] / (2 * std::max(v1, m.vfloor1));
   for (int w = 0; w < 4; ++w) {
     dP[1][w] = dP[0][w] + a0 / 3 * m.g[w];
     dP[2][w] = dP[3][w] - a1 / 3 * m.g[w];
   }
-  dP[1][1] += T / 3;
-  dP[2][3] -= T / 3;
+  dP[1][1] += (T / 3) * m.scale[1];
+  dP[2][3] -= (T / 3) * m.scale[3];
   forEachVelocityHullRow(
       k, v0, v1, T, [&](const std::array<value_type, 4>& c, value_type rhs, value_type scale) {
         const value_type h = c[0] * P[0] + c[1] * P[1] + c[2] * P[2] + c[3] * P[3] - rhs;
@@ -842,27 +830,31 @@ Toppra3Core::SampleModel Toppra3Core::sampleModel(Eigen::Index k, Eigen::Index p
                 c.cv0 * v0 + c.cv1 * v1 + T * ca,
                 c.cd * m.dvbar + c.cb0 * a0 + c.cb1 * a1,
                 c.ce * m.dvbar + c.cf0 * a0 + c.cf1 * a1,
-                {c.cv0 / (2 * std::max(v0, m.vfloor0)), T * c.ca0,
-                 c.cv1 / (2 * std::max(v1, m.vfloor1)), T * c.ca1},
+                {c.cv0 * m.scale[0] / (2 * std::max(v0, m.vfloor0)), T * c.ca0 * m.scale[1],
+                 c.cv1 * m.scale[2] / (2 * std::max(v1, m.vfloor1)), T * c.ca1 * m.scale[3]},
                 {},
                 {},
                 {},
-                interior ? (T * Sv + T * T * Sa) : 0.0};
+                interior ? (T * Sv + T * T * Sa) : 0.0,
+                0.0,
+                0.0};
   for (int w = 0; w < 4; ++w) {
     s.dsd[w] += ca * m.g[w];
     s.dsdd[w] = c.cd * m.ddv[w];
     s.dN[w] = c.ce * m.ddv[w];
     s.ds[w] = interior ? (Sv + 2 * T * Sa) * m.g[w] : 0;
   }
-  s.dsdd[1] += c.cb0;
-  s.dsdd[3] += c.cb1;
-  s.dN[1] += c.cf0;
-  s.dN[3] += c.cf1;
+  s.dsdd[1] += c.cb0 * m.scale[1];
+  s.dsdd[3] += c.cb1 * m.scale[3];
+  s.dN[1] += c.cf0 * m.scale[1];
+  s.dN[3] += c.cf1 * m.scale[3];
   if (interior) {
-    s.ds[0] += T * c.sv0 / (2 * std::max(v0, m.vfloor0));
-    s.ds[2] += T * c.sv1 / (2 * std::max(v1, m.vfloor1));
-    s.ds[1] += T * T * c.sa0;
-    s.ds[3] += T * T * c.sa1;
+    s.ds[0] += T * c.sv0 * m.scale[0] / (2 * std::max(v0, m.vfloor0));
+    s.ds[2] += T * c.sv1 * m.scale[2] / (2 * std::max(v1, m.vfloor1));
+    s.ds[1] += T * T * c.sa0 * m.scale[1];
+    s.ds[3] += T * T * c.sa1 * m.scale[3];
+    s.dsMid = Subproblem::dot4(s.ds, m.dzMid);
+    s.dsHalf = Subproblem::absDot4(s.ds, m.dzHalf);
   }
   return s;
 }
@@ -884,111 +876,178 @@ void Toppra3Core::addInteriorRows(Subproblem& sp, Eigen::Index k, const SampleMo
 
 void Toppra3Core::addDirectBoxRows(Subproblem& sp, Eigen::Index k, const SampleModel& s,
                                    const IntervalModel& m) {
-  const value_type D = m.D, T = m.T, sd = s.sd, sdd = s.sdd, sd2 = sd * sd,
-                   tight = 1 - modelMargin();
+  const value_type D = m.D, T = m.T, sd = s.sd, sdd = s.sdd, sd2 = sd * sd, sd3 = sd2 * sd,
+                   sdsdd = sd * sdd, tight = 1 - modelMargin();
   const value_type u =
       s.interior ? vegam::detail::insideInterval(s.pos, D) : (s.point.theta <= 0 ? 0.0 : D);
   const Eigen::Index dof = m_path->dof();
-  const Arr8 zero = Arr8::Zero();
+  const TorqueCurve* curve = torqueCurve();
+  const bool hasDirectAccel = s.interior && !m_interiorCache->directAccels.empty();
+  const bool doTorque = curve && s.interior && curve->hasTorque();
+  const bool doRate = curve && curve->hasRate();
+  const bool hasJointJerk = !m_jointJerkConstraints.empty();
+  if (!hasDirectAccel && !doTorque && !doRate && !hasJointJerk) return;
+
   auto scaleOf = [&](std::size_t cid, value_type& slope) {
     const value_type k0 = limitScale(cid, k), k1 = limitScale(cid, k + 1);
     slope = (k1 - k0) / D;
     return k0 + u * slope;
   };
-  if (s.interior) {
+  auto mayHit2nd = [&](value_type sign, value_type midH, value_type halfB, value_type G,
+                       value_type c, value_type dc, value_type sc, value_type slope) {
+    if (std::isinf(G)) return false;
+    const value_type head = G - sign * c;
+    const value_type room = head > 0 ? tight * sc * head : head;
+    const value_type dHead = -sign * dc;
+    const value_type dRoom =
+        (dHead != 0 || slope != 0) ? (head > 0 ? tight * (sc * dHead + slope * head) : dHead) : 0.0;
+    return sign * midH + halfB > room + dRoom * s.dsMid - std::abs(dRoom) * s.dsHalf;
+  };
+
+  // Shared 2nd-order basis (a*sdd + b*sd^2 + along*ds) for JointAcceleration and TorqueCurve.
+  std::array<value_type, 4> dsd2{};
+  value_type midA = 0, radA = 0, midB = 0, radB = 0;
+  if (hasDirectAccel || doTorque) {
+    for (int w = 0; w < 4; ++w) dsd2[w] = 2 * sd * s.dsd[w];
+    midA = sdd + Subproblem::dot4(s.dsdd, m.dzMid);
+    radA = Subproblem::absDot4(s.dsdd, m.dzHalf);
+    midB = sd2 + Subproblem::dot4(dsd2, m.dzMid);
+    radB = Subproblem::absDot4(dsd2, m.dzHalf);
+  }
+  auto emit2nd = [&](value_type a, value_type b, value_type along, value_type hi, value_type lo,
+                     value_type c, value_type dc, value_type sc, value_type slope, bool hiOk,
+                     bool loOk) {
+    const value_type midH = a * midA + b * midB + along * s.dsMid;
+    const value_type halfB = std::abs(a) * radA + std::abs(b) * radB + std::abs(along) * s.dsHalf;
+    const bool hitHi = hiOk && mayHit2nd(1.0, midH, halfB, hi, c, dc, sc, slope);
+    const bool hitLo = loOk && mayHit2nd(-1.0, midH, halfB, lo, c, dc, sc, slope);
+    if (!hitHi && !hitLo) return;
+    const value_type H = a * sdd + b * sd2;
+    std::array<value_type, 4> d;
+    for (int w = 0; w < 4; ++w) d[w] = a * s.dsdd[w] + b * dsd2[w] + along * s.ds[w];
+    const value_type halfH = Subproblem::absDot4(d, m.dzHalf);
+    if (hitHi) sp.emitBox2ndSide(k, s, m, 1.0, H, d, midH, halfH, hi, c, dc, 0, sc, slope, tight);
+    if (hitLo) sp.emitBox2ndSide(k, s, m, -1.0, H, d, midH, halfH, lo, c, dc, 0, sc, slope, tight);
+  };
+
+  // Shared 3rd-order basis (ra*N + rp*(T*sd*sdd) + rq*(T*sd^3) + rr*(T*sd) + along*ds) for
+  // TorqueRate and JointJerk (with ra=q', rp=3q'', rq=q''', rr=0).
+  std::array<value_type, 4> dP{}, dQ{}, dR{};
+  value_type midRA = 0, radRA = 0, midRP = 0, radRP = 0, midRQ = 0, radRQ = 0, midRR = 0, radRR = 0;
+  const value_type Thalf = m.Tmid - m.Tmin;
+  if (doRate || hasJointJerk) {
+    for (int w = 0; w < 4; ++w) {
+      dP[w] = sdsdd * m.g[w] + T * (sdd * s.dsd[w] + sd * s.dsdd[w]);
+      dQ[w] = sd3 * m.g[w] + 3 * T * sd2 * s.dsd[w];
+    }
+    midRA = s.Nbar + Subproblem::dot4(s.dN, m.dzMid);
+    radRA = Subproblem::absDot4(s.dN, m.dzHalf);
+    midRP = T * sdsdd + Subproblem::dot4(dP, m.dzMid);
+    radRP = Subproblem::absDot4(dP, m.dzHalf);
+    midRQ = T * sd3 + Subproblem::dot4(dQ, m.dzMid);
+    radRQ = Subproblem::absDot4(dQ, m.dzHalf);
+    if (doRate) {
+      for (int w = 0; w < 4; ++w) dR[w] = sd * m.g[w] + T * s.dsd[w];
+      midRR = T * sd + Subproblem::dot4(dR, m.dzMid);
+      radRR = Subproblem::absDot4(dR, m.dzHalf);
+    }
+  }
+  auto emit3rd = [&](value_type ra, value_type rp, value_type rq, value_type rr, value_type along,
+                     value_type roomHi, value_type roomLo, value_type scHi, value_type scLo,
+                     value_type drHi, value_type drLo, bool hiOk, bool loOk) {
+    const value_type midH = ra * midRA + rp * midRP + rq * midRQ + rr * midRR + along * s.dsMid;
+    const value_type halfB = std::abs(ra) * radRA + std::abs(rp) * radRP + std::abs(rq) * radRQ +
+                             std::abs(rr) * radRR + std::abs(along) * s.dsHalf;
+    auto mayHit = [&](value_type sign, value_type room, value_type dr) {
+      const value_type rMin = room * m.Tmid - std::abs(room) * Thalf +
+                              (dr != 0 ? T * (dr * s.dsMid - std::abs(dr) * s.dsHalf) : 0.0);
+      return sign * midH + halfB > rMin;
+    };
+    const bool hitHi = hiOk && mayHit(1.0, roomHi, drHi);
+    const bool hitLo = loOk && mayHit(-1.0, roomLo, drLo);
+    if (!hitHi && !hitLo) return;
+    std::array<value_type, 4> d;
+    if (rr == 0 && along == 0) {
+      for (int w = 0; w < 4; ++w) d[w] = ra * s.dN[w] + rp * dP[w] + rq * dQ[w];
+    } else if (rr == 0) {
+      for (int w = 0; w < 4; ++w) d[w] = ra * s.dN[w] + rp * dP[w] + rq * dQ[w] + along * s.ds[w];
+    } else {
+      for (int w = 0; w < 4; ++w)
+        d[w] = ra * s.dN[w] + rp * dP[w] + rq * dQ[w] + rr * dR[w] + along * s.ds[w];
+    }
+    const value_type H =
+        sp.fastActive ? 0.0 : (ra * s.Nbar + T * (rp * sdsdd + rq * sd3 + rr * sd));
+    if (hitHi) sp.emitBox3rdSide(k, s, m, 1.0, H, d, midH, roomHi, scHi, drHi);
+    if (hitLo) sp.emitBox3rdSide(k, s, m, -1.0, H, d, midH, roomLo, scLo, drLo);
+  };
+
+  if (hasDirectAccel) {
     for (const DirectAccelEval& da : m_interiorCache->directAccels) {
       const ConstraintParams& prm = m_params[da.paramIdx];
       value_type slope;
       const value_type sc = scaleOf(prm.cid, slope);
       const auto G = da.constant ? prm.G.col(0) : da.intervalG.col(k);
-      for (Eigen::Index j0 = 0; j0 < dof; j0 += 8) {
-        const Eigen::Index nb = std::min<Eigen::Index>(8, dof - j0);
-        Arr8 vdq = zero, vddq = zero, vdddq = zero;
-        BoxBounds8 lim;
-        for (Eigen::Index i = 0; i < nb; ++i) {
-          const Eigen::Index j = j0 + i;
-          vdq[i] = s.q.dq[j];
-          vddq[i] = s.q.ddq[j];
-          vdddq[i] = s.q.dddq[j];
-          lim.set(i, G[j], G[dof + j]);
-        }
-        if (lim.infeasible) sp.infeasible = true;
-        sp.emitBox2nd<false>(k, s, m, nb, vdq, vddq, zero, vddq, vdddq, zero, lim.hi, lim.lo,
-                             lim.hiMask, lim.loMask, sc, slope, tight);
+      for (Eigen::Index j = 0; j < dof; ++j) {
+        const value_type hi = G[j], lo = G[dof + j];
+        if ((std::isinf(hi) && hi < 0) || (std::isinf(lo) && lo < 0)) sp.infeasible = true;
+        if (std::isinf(hi) && std::isinf(lo)) continue;
+        emit2nd(s.q.dq[j], s.q.ddq[j], s.q.ddq[j] * sdd + s.q.dddq[j] * sd2, hi, lo, 0, 0, sc,
+                slope, !std::isinf(hi), !std::isinf(lo));
       }
     }
-    if (const TorqueCurve* curve = torqueCurve(); curve && curve->hasTorque()) {
+  }
+  if (doTorque || doRate) {
+    const TorqueCurve::Location loc = s.interior ? curve->locate(k, u) : TorqueCurve::Location{};
+    value_type torqueSlope = 0, rateSlope = 0;
+    const value_type scTorque = doTorque ? scaleOf(curve->constraintId(), torqueSlope) : 0;
+    const value_type scRate = doRate ? scaleOf(curve->rateId(), rateSlope) : 0;
+    const value_type rt = sp.params.relax * tight;
+    const bool varyRate = s.interior && rateSlope != 0;
+    for (std::size_t blk = 0; blk < curve->numBlocks(); ++blk) {
+      const Eigen::Index nb = curve->blockCount(blk);
       TorqueCurve::Coefficients f, df;
-      curve->eval(k, u, f, &df);
-      value_type slope;
-      const value_type sc = scaleOf(curve->constraintId(), slope);
-      sp.emitBox2nd<true>(k, s, m, curve->dof(), f.a, f.b, f.c, df.a, df.b, df.c, curve->upper(k),
-                          -curve->lower(k), curve->upperMask(k), curve->lowerMask(k), sc, slope,
-                          tight);
-    }
-  }
-  if (const TorqueCurve* curve = torqueCurve(); curve && curve->hasRate()) {
-    TorqueCurve::RateCoefficients fBuf, df;
-    const auto& f = !s.interior ? (s.point.theta <= 0 ? curve->rateStart(k) : curve->rateEnd(k))
-                                : (curve->evalRate(k, u, fBuf, &df), fBuf);
-    const Arr8 P = f.p * (sd * sdd) + f.q * (sd2 * sd) + f.r * sd;
-    const Arr8 dPdsd = f.p * sdd + f.q * (3 * sd2) + f.r, dPdsdd = f.p * sd,
-               H = f.a * s.Nbar + T * P;
-    std::array<Arr8, 4> d;
-    if (s.interior) {
-      const Arr8 along = df.a * s.Nbar + T * (df.p * (sd * sdd) + df.q * (sd2 * sd) + df.r * sd);
-      for (int w = 0; w < 4; ++w)
-        d[w] = f.a * s.dN[w] + P * m.g[w] + dPdsd * (T * s.dsd[w]) + dPdsdd * (T * s.dsdd[w]) +
-               along * s.ds[w];
-    } else {
-      for (int w = 0; w < 4; ++w) d[w] = f.a * s.dN[w] + P * m.g[w];
-      const int iw = s.point.theta <= 0 ? 0 : 2;
-      d[iw] += dPdsd * (T * s.dsd[iw]);
-      d[iw + 1] += dPdsdd * T;
-    }
-    value_type slope;
-    const value_type sc = scaleOf(curve->rateId(), slope), rt = sp.params.relax * tight;
-    const Arr8 upper = curve->rateUpper(k), negLo = -curve->rateLower(k);
-    const Arr8 drHi = (rt * slope) * upper, drLo = (rt * slope) * negLo;
-    const bool vary = s.interior && slope != 0;
-    sp.emitBox3rd(k, s, m, curve->dof(), H, d, (rt * sc) * upper, (rt * sc) * negLo, sc * upper,
-                  sc * negLo, vary ? &drHi : nullptr, vary ? &drLo : nullptr,
-                  curve->rateUpperMask(k), curve->rateLowerMask(k));
-  }
-  if (!m_jointJerkConstraints.empty()) {
-    const value_type sd3 = sd2 * sd, sdsdd3 = 3 * sd * sdd, Tsdsdd3 = T * sdsdd3, Tsd3 = T * sd3;
-    const value_type T3 = 3 * T, T3sd2 = T3 * sd2, relaxM1 = sp.params.relax - 1;
-    std::array<value_type, 4> aDd{}, aDdd{};
-    for (int w = 0; w < 4; ++w) {
-      aDd[w] = T3 * (s.dsd[w] * sdd + sd * s.dsdd[w]) + sdsdd3 * m.g[w] +
-               (s.interior ? s.Nbar * s.ds[w] : 0);
-      aDdd[w] = T3sd2 * s.dsd[w] + sd3 * m.g[w] + (s.interior ? Tsdsdd3 * s.ds[w] : 0);
-    }
-    const value_type *jhiRow = m_jhi.row(k).data(), *jloRow = m_jlo.row(k).data();
-    for (Eigen::Index j0 = 0; j0 < dof; j0 += 8) {
-      const Eigen::Index nb = std::min<Eigen::Index>(8, dof - j0);
-      Arr8 vdq = zero, vddq = zero, vdddq = zero, roomHi = zero, roomLo = zero;
-      Arr8 scHi = Arr8::Ones(), scLo = Arr8::Ones();
-      unsigned hiMask = 0, loMask = 0;
-      auto setLim = [&](Eigen::Index i, value_type v, Arr8& room, Arr8& sc, unsigned& mask) {
-        if (!std::isfinite(v)) return;
-        sc[i] = v > 0 ? v : std::max<value_type>(std::abs(v), 1.0);
-        room[i] = v + relaxM1 * sc[i];
-        mask |= (1u << i);
-      };
-      for (Eigen::Index i = 0; i < nb; ++i) {
-        const Eigen::Index j = j0 + i;
-        vdq[i] = s.q.dq[j];
-        vddq[i] = s.q.ddq[j];
-        vdddq[i] = s.q.dddq[j];
-        setLim(i, jhiRow[j], roomHi, scHi, hiMask);
-        setLim(i, -jloRow[j], roomLo, scLo, loMask);
+      TorqueCurve::RateCoefficients rf, drf;
+      if (s.interior)
+        curve->evalBlock(loc, blk, doTorque ? &f : nullptr, doTorque ? &df : nullptr,
+                         doRate ? &rf : nullptr, doRate ? &drf : nullptr);
+      else if (doRate)
+        rf = s.point.theta <= 0 ? curve->rateStart(k, blk) : curve->rateEnd(k, blk);
+      if (doTorque) {
+        const auto& lim = curve->limits(k, blk);
+        for (Eigen::Index i = 0; (lim.hiMask | lim.loMask) && i < nb; ++i)
+          if (const bool hiOk = lim.hiMask & (1u << i), loOk = lim.loMask & (1u << i); hiOk || loOk)
+            emit2nd(f.a[i], f.b[i], df.a[i] * sdd + df.b[i] * sd2, lim.upper[i], -lim.lower[i],
+                    f.c[i], df.c[i], scTorque, torqueSlope, hiOk, loOk);
       }
-      const Arr8 H = vdq * s.Nbar + vddq * Tsdsdd3 + vdddq * Tsd3;
-      std::array<Arr8, 4> d;
-      for (int w = 0; w < 4; ++w) d[w] = vdq * s.dN[w] + vddq * aDd[w] + vdddq * aDdd[w];
-      sp.emitBox3rd(k, s, m, nb, H, d, roomHi, roomLo, scHi, scLo, nullptr, nullptr, hiMask,
-                    loMask);
+      if (doRate) {
+        const auto& lim = curve->rateLimits(k, blk);
+        for (Eigen::Index i = 0; (lim.hiMask | lim.loMask) && i < nb; ++i)
+          if (const bool hiOk = lim.hiMask & (1u << i), loOk = lim.loMask & (1u << i);
+              hiOk || loOk) {
+            const value_type up = lim.upper[i], lo = -lim.lower[i];
+            const value_type along =
+                s.interior
+                    ? (drf.a[i] * s.Nbar + T * (drf.p[i] * sdsdd + drf.q[i] * sd3 + drf.r[i] * sd))
+                    : 0.0;
+            emit3rd(rf.a[i], rf.p[i], rf.q[i], rf.r[i], along, rt * scRate * up, rt * scRate * lo,
+                    scRate * up, scRate * lo, varyRate ? rt * rateSlope * up : 0.0,
+                    varyRate ? rt * rateSlope * lo : 0.0, hiOk, loOk);
+          }
+      }
+    }
+  }
+  if (hasJointJerk) {
+    const value_type relaxM1 = sp.params.relax - 1, T3sdsdd = 3 * T * sdsdd;
+    const value_type *jhiRow = m_jhi.row(k).data(), *jloRow = m_jlo.row(k).data();
+    for (Eigen::Index j = 0; j < dof; ++j) {
+      const value_type hi = jhiRow[j], lo = -jloRow[j];
+      if (!std::isfinite(hi) && !std::isfinite(lo)) continue;
+      const value_type scHi = hi > 0 ? hi : std::max<value_type>(std::abs(hi), 1.0);
+      const value_type scLo = lo > 0 ? lo : std::max<value_type>(std::abs(lo), 1.0);
+      const value_type q2 = s.q.ddq[j], q3 = s.q.dddq[j];
+      emit3rd(s.q.dq[j], 3 * q2, q3, 0.0, s.interior ? (q2 * s.Nbar + T3sdsdd * q3) : 0.0,
+              hi + relaxM1 * scHi, lo + relaxM1 * scLo, scHi, scLo, 0.0, 0.0, std::isfinite(hi),
+              std::isfinite(lo));
     }
   }
 }
@@ -1109,8 +1168,8 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
   const bool hasGeneral = hasNonCurveThirdOrder(),
              hasGeneralInterior = !m_interiorCache->evals.empty();
   const auto& tcs = toolCurves();
-  const bool hasToolCurves =
-      std::any_of(tcs.begin(), tcs.end(), [](const auto* t) { return t->hasAcceleration(); });
+  const bool hasToolCurves = std::any_of(
+      tcs.begin(), tcs.end(), [](const auto* t) { return t->hasAcceleration() || t->hasJerk(); });
   for (Eigen::Index k = 0; k < N; ++k) {
     sp.fastActive = false;
     if (m_localResolve && !intervalFree(k)) {
@@ -1119,20 +1178,27 @@ bool Toppra3Core::solveSubproblem(const Vector& xbar, const Vector& abar,
         setPathJerkModels(k, linearizeInterval(sp, k));
       continue;
     }
-    const IntervalModel m = linearizeInterval(sp, k);
+    IntervalModel m = linearizeInterval(sp, k);
     if (regularize) setPathJerkModels(k, m);
     if (!sp.params.elastic) {
       const Eigen::Index c0 = m_colOf[2 * k];
       if (c0 >= 0 && m_colOf[2 * k + 1] == c0 + 1 && m_colOf[2 * k + 2] == c0 + 2 &&
           m_colOf[2 * k + 3] == c0 + 3) {
         sp.fastActive = true;
-        sp.fastStart = c0;
-        for (int w = 0; w < 4; ++w) sp.fastScale[w] = m_scale[c0 + w];
+        for (int w = 0; w < 4; ++w) {
+          const value_type sc = m_scale[c0 + w], inv = 1.0 / sc;
+          m.scale[w] = sc;
+          m.g[w] *= sc;
+          m.ddv[w] *= sc;
+          m.dzMid[w] *= inv;
+          m.dzHalf[w] *= inv;
+        }
+        hardRows.openGroup(c0);
       }
     }
     addKnotRows(sp, k);
     addVelocityHullRows(sp, k, m);
-    const bool skipInterior = curves && sp.params.relax > 1.1 && k > 0 && k + 1 < N;
+    const bool skipInterior = params.skipInterior && k > 0 && k + 1 < N;
     for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p) {
       if (skipInterior && m_interiorOfPoint[p] >= 0) continue;
       const SampleModel s = sampleModel(k, p, m);

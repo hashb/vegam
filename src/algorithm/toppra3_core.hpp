@@ -41,7 +41,7 @@ class Toppra3Core : public ToppraCore {
   static constexpr value_type kCurveContinuationFactor = 14.0;  // per-step divisor (curve fast)
   static constexpr value_type kTrustRegion = 0.5;               // initial relative radius
   static constexpr value_type kMaxTrustRegion = 1.0;            // cap on the relative radius
-  static constexpr value_type kMinTrustRegion = 1e-4;  // stopping floor on the relative radius
+  static constexpr value_type kMinTrustRegion = 1e-4;           // stopping floor on relative radius
   // Subproblem constraint margin (factor 1 - modelMargin()) and SLP acceptance threshold.
   static constexpr value_type kCurveModelMargin = 2e-3;
   static constexpr value_type kFeasibilityTolerance = 5e-3;
@@ -151,6 +151,12 @@ class Toppra3Core : public ToppraCore {
                          value_type* thirdOrderViolation = nullptr,
                          const std::vector<value_type>* precomputedViolations = nullptr);
   bool handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) override;
+  bool needsSecondOrderResolve(std::size_t c, value_type factor) const override {
+    if (!curveSolve() || !hasThirdOrderConstraints() || factor > 1.05) return true;
+    for (const ConstraintParams& p : m_params)
+      if (p.cid == c) return p.hasXbounds || p.hasUbounds;
+    return true;
+  }
   value_type duration(const Vector& x, const Vector& a) const;
   value_type objective(const Vector& x, const Vector& a) const;
   value_type modelViolation(const Vector& x, const Vector& a, bool interior,
@@ -201,11 +207,16 @@ class Toppra3Core : public ToppraCore {
                               F&& f) const;
   struct ThirdOrderRow;
   template <typename F>
+  void forEachThirdOrderBound(Eigen::Index k, Eigen::Index iv, bool startSide, bool intervalScale,
+                              F&& visit) const;
+  template <typename F>
   bool forEachThirdOrderRow(Eigen::Index k, value_type lam, value_type relax, F&& f,
                             std::optional<std::size_t> originalConstraint = {}) const;
   struct SubproblemParams;
   bool solveSubproblem(const Vector& xbar, const Vector& abar, const SubproblemParams& params,
                        Vector& xnew, Vector& anew);
+  bool solveSubproblemChecked(const Vector& xbar, const Vector& abar,
+                              const SubproblemParams& params, Vector& xnew, Vector& anew);
   struct Subproblem;
   struct IntervalModel;
   struct SampleModel;
@@ -276,7 +287,7 @@ class Toppra3Core : public ToppraCore {
   struct InteriorCache;
   std::unique_ptr<InteriorCache> m_interiorCache;
   std::vector<std::vector<value_type>> m_extraSamples;
-  std::vector<std::pair<value_type, value_type>> m_pendingSamples;
+  std::vector<std::array<std::pair<value_type, value_type>, 2>> m_pendingSamples;
   bool m_samplesDirty = true;
   void initialPoint(Vector& x, Vector& a) const;
   bool zeroDerivativeEnd(Eigen::Index e) const;

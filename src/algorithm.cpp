@@ -123,29 +123,20 @@ void fillSignedBoxParams(const constraint::ComponentwiseConstraint& box, std::si
 }  // namespace
 
 const char* toString(ReturnCode code) {
-  switch (code) {
-    case ReturnCode::OK:
-      return "OK";
-    case ReturnCode::ERR_UNKNOWN:
-      return "ERR_UNKNOWN";
-    case ReturnCode::ERR_FAIL_CONTROLLABLE:
-      return "ERR_FAIL_CONTROLLABLE";
-    case ReturnCode::ERR_FAIL_FORWARD_PASS:
-      return "ERR_FAIL_FORWARD_PASS";
-    case ReturnCode::ERR_UNINITIALIZED:
-      return "ERR_UNINITIALIZED";
-    case ReturnCode::ERR_FAIL_FEASIBLE:
-      return "ERR_FAIL_FEASIBLE";
-    case ReturnCode::ERR_FAIL_JERK_REFINEMENT:
-      return "ERR_FAIL_JERK_REFINEMENT";
-    case ReturnCode::ERR_LIMITS_NOT_SATISFIED:
-      return "ERR_LIMITS_NOT_SATISFIED";
-    case ReturnCode::ERR_TARGET_DURATION:
-      return "ERR_TARGET_DURATION";
-    case ReturnCode::ERR_INVALID_INPUT:
-      return "ERR_INVALID_INPUT";
-  }
-  return "ERR_UNKNOWN";
+  static constexpr const char* kNames[] = {
+      "OK",
+      "ERR_UNKNOWN",
+      "ERR_FAIL_CONTROLLABLE",
+      "ERR_FAIL_FORWARD_PASS",
+      "ERR_UNINITIALIZED",
+      "ERR_FAIL_FEASIBLE",
+      "ERR_FAIL_JERK_REFINEMENT",
+      "ERR_LIMITS_NOT_SATISFIED",
+      "ERR_TARGET_DURATION",
+      "ERR_INVALID_INPUT",
+  };
+  const int idx = static_cast<int>(code);
+  return (idx >= 0 && idx < static_cast<int>(std::size(kNames))) ? kNames[idx] : "ERR_UNKNOWN";
 }
 
 detail::AlgorithmCore::AlgorithmCore(const GeometricPathPtr& path, LinearConstraintPtrs constraints)
@@ -364,15 +355,31 @@ detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::toolCurveParams(
 detail::AlgorithmCore::ConstraintParams detail::AlgorithmCore::torqueCurveParams() const {
   const TorqueCurve& curve = *m_torqueCurve;
   const Eigen::Index N1 = m_data.gridpoints.size(), dof = curve.dof();
+  Vector buf(dof);
+  auto gather = [&](auto&& blockAt) -> const Vector& {
+    for (std::size_t blk = 0; blk < curve.numBlocks(); ++blk) {
+      const Eigen::Index j0 = static_cast<Eigen::Index>(blk) * TorqueCurve::kBlockSize,
+                         nb = curve.blockCount(blk);
+      buf.segment(j0, nb) = blockAt(blk).head(nb).matrix();
+    }
+    return buf;
+  };
   ConstraintParams p;
   p.cid = curve.constraintId();
   fillSignedBoxParams(
       curve.constraint(), p.cid, dof, m_limitSteps->tighterSides(p.cid), *m_limitSteps, p.Fa, p.Fb,
-      p.G, [&](Eigen::Index i) { return curve.a(i).head(dof).matrix(); },
-      [&](Eigen::Index i) { return curve.b(i).head(dof).matrix(); });
+      p.G,
+      [&](Eigen::Index i) -> const Vector& {
+        return gather([&](std::size_t blk) { return curve.a(i, blk); });
+      },
+      [&](Eigen::Index i) -> const Vector& {
+        return gather([&](std::size_t blk) { return curve.b(i, blk); });
+      });
   p.Fc.resize(2 * dof, N1);
-  for (Eigen::Index i = 0; i < N1; ++i)
-    p.Fc.col(i) << curve.c(i).head(dof).matrix(), -curve.c(i).head(dof).matrix();
+  for (Eigen::Index i = 0; i < N1; ++i) {
+    const Vector& ci = gather([&](std::size_t blk) { return curve.c(i, blk); });
+    p.Fc.col(i) << ci, -ci;
+  }
   if (p.Fc.isZero(0)) p.Fc.resize(0, 0);
   return p;
 }
@@ -584,7 +591,7 @@ void detail::AlgorithmCore::initialize() {
   m_stageInfeasible.assign(N1, 0);
   m_stageRestFeasible.assign(N1, 0);
   m_stageDirty.assign(N1, 1);
-  m_stagesCompiled = m_anyStageExcludesRest = false;
+  m_stagesCompiled = m_anyStageExcludesRest = m_needSecondOrderResolve = false;
   m_xBounds.assign(N1, Bound(0, infty));
   m_xUpperAtGridpoints.setConstant(N1, infty);
   m_uBounds.assign(N1, Bound(-infty, infty));
@@ -646,31 +653,25 @@ Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, doubl
     const auto& bp = pp->breakpoints();
     const std::vector<char> curved = algorithm::classifyCurvedSegments(*pp);
     std::vector<char> needSwitch(nSeg, 0);
-    int straightLegs = 0;
+    bool anySwitch = false;
     for (std::size_t i = 0; curved.size() == nSeg && i < nSeg; ++i)
       if (!curved[i] && bp[i + 1] > bp[i] &&
-          ((i > 0 && curved[i - 1]) || (i + 1 < nSeg && curved[i + 1]))) {
-        needSwitch[i] = 1;
-        ++straightLegs;
-      }
-    if (straightLegs > 0) {
+          ((i > 0 && curved[i - 1]) || (i + 1 < nSeg && curved[i + 1])))
+        needSwitch[i] = anySwitch = true;
+    if (anySwitch) {
       constexpr int kPerLeg = 15;
       std::vector<value_type> refined{seed[0]};
-      refined.reserve(static_cast<std::size_t>(seed.size()) +
-                      static_cast<std::size_t>(straightLegs) * kPerLeg);
       for (Eigen::Index k = 1; k < seed.size(); ++k) {
         const value_type left = seed[k - 1], right = seed[k];
         const auto it = std::upper_bound(bp.begin() + 1, bp.end() - 1, 0.5 * (left + right));
         const std::size_t seg = std::min(static_cast<std::size_t>(it - bp.begin() - 1), nSeg - 1);
-        if (needSwitch[seg]) {
-          const value_type maxStep = (bp[seg + 1] - bp[seg]) / kPerLeg;
-          if (maxStep > 0 && right - left > maxStep * (1 + 1e-9)) {
-            const int parts = static_cast<int>(std::ceil((right - left) / maxStep));
-            for (int p = 1; p < parts; ++p) {
-              const value_type pt = left + (right - left) * p / parts;
-              if (pt > refined.back() && pt < right) refined.push_back(pt);
-            }
-          }
+        const value_type maxStep = needSwitch[seg] ? (bp[seg + 1] - bp[seg]) / kPerLeg : 0.0;
+        if (maxStep > 0 && right - left > maxStep * (1 + 1e-9)) {
+          const int parts = static_cast<int>(std::ceil((right - left) / maxStep));
+          for (int p = 1; p < parts; ++p)
+            if (const value_type pt = left + (right - left) * p / parts;
+                pt > refined.back() && pt < right)
+              refined.push_back(pt);
         }
         refined.push_back(right);
       }
@@ -688,12 +689,14 @@ Vector detail::AlgorithmCore::defaultGridpoints() const {
 
 void detail::AlgorithmCore::restoreSolution(ParameterizationData data) {
   m_validatedTrajectory.reset();
+  m_pendingStretch = 0;
   m_data = std::move(data);
 }
 
 ReturnCode detail::AlgorithmCore::enforceLimits(bool* splitEarly) {
+  m_pendingStretch = 0;
   for (std::size_t c = 0; c < m_limitScale.size(); ++c) initLimitScale(c, m_limitScale[c]);
-  m_stagesCompiled = false;
+  m_stagesCompiled = m_needSecondOrderResolve = false;
   const bool enforce = limitsEnforced();
   const int iterations = enforce ? m_enforcement.max_iterations : 1;
   m_data.max_limit_ratio.reset();
@@ -721,10 +724,8 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool* splitEarly) {
   for (int it = 0; it < iterations; ++it) {
     m_solveIndex = it;
     if (it > 0) {
-      const bool anyDirty =
-          !m_stagesCompiled ||
-          std::any_of(m_stageDirty.begin(), m_stageDirty.end(), [](char d) { return d != 0; });
-      if (anyDirty) {
+      if (!m_stagesCompiled || m_needSecondOrderResolve) {
+        m_needSecondOrderResolve = false;
         rc = solveSecondOrder();
         if (rc == ReturnCode::OK) {
           secondOrderX = m_data.path_velocities_squared;
@@ -770,8 +771,14 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool* splitEarly) {
     }
     if (it > 0 && !std::isfinite(ratio) && !std::isfinite(best_ratio)) break;
     if (m_enforcement.uniform_slowdown && it + 1 >= kSolvesBeforeSlowdown && ratio <= best_ratio &&
-        requiredStretch(*trajectory, kSmallSlowdown) <= kSmallSlowdown)
-      break;
+        ratio <= 1.004) {
+      if (const value_type st = requiredStretch(*trajectory, kSmallSlowdown);
+          st <= kSmallSlowdown) {
+        best.reset();
+        m_pendingStretch = st;
+        break;
+      }
+    }
   }
   if (best) restoreSolution(std::move(*best));
   m_data.limits_satisfied =
@@ -1338,6 +1345,7 @@ ParameterizerPtr detail::AlgorithmCore::makeStationaryParameterizer() const {
 
 void detail::AlgorithmCore::stretchTime(value_type c) {
   m_validatedTrajectory.reset();
+  m_pendingStretch = 0;
   const value_type f = 1 / (c * c);
   m_data.path_velocities_squared *= f;
   m_data.path_accelerations *= f;

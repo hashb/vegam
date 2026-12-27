@@ -176,9 +176,7 @@ class AlgorithmCore {
   void resetDiagnostics();
   void preparePathAndGrid();
   void evaluateSecondOrderConstraints();
-  virtual bool interpolatesConstraints() const {
-    return limitsEnforced() && m_enforcement.tolerance >= 5e-4;
-  }
+  virtual bool interpolatesConstraints() const { return m_enforcement.tolerance >= 5e-4; }
   virtual bool recheckCurveGrid() { return false; }
   void prepareCurves();
   struct ConstraintParams;
@@ -260,6 +258,7 @@ class AlgorithmCore {
   value_type checkAndTightenLimits(const Parameterizer& trajectory, bool tighten);
   virtual void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst);
   virtual bool handleViolation(std::size_t, Eigen::Index, value_type, value_type) { return false; }
+  virtual bool needsSecondOrderResolve(std::size_t, value_type) const { return true; }
 
   virtual bool boundVelocityBetweenGridpoints() const { return limitsEnforced(); }
   bool limitsEnforced() const { return m_enforcement.enabled && m_enforcement.max_iterations > 0; }
@@ -312,6 +311,7 @@ class AlgorithmCore {
   LimitEnforcementOptions m_enforcement;
   EnforcementTuning m_tuning;
   int m_solveIndex = 0, m_enforcementSolves = 0;
+  value_type m_pendingStretch = 0;
 
   Vector m_deltas;
   Vectors m_dq, m_ddq;
@@ -322,7 +322,8 @@ class AlgorithmCore {
   solver::RowsX3 m_stageRows;
   std::vector<Eigen::Index> m_stageRowOffset, m_stageNbRows;
   std::vector<char> m_stageCoeffInfeasible, m_stageInfeasible, m_stageRestFeasible, m_stageDirty;
-  bool m_stagesCompiled = false, m_compiledBetween = false, m_anyStageExcludesRest = false;
+  bool m_stagesCompiled = false, m_compiledBetween = false, m_anyStageExcludesRest = false,
+       m_needSecondOrderResolve = false;
   Bounds m_xBounds, m_uBounds;
   Vector m_xUpperAtGridpoints;
 

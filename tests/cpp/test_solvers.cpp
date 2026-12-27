@@ -696,6 +696,7 @@ TEST(Solvers, BandedLPAbortsDivergingSolveWhenEnabled) {
   EXPECT_EQ(lp.solve(f, xDefault), solver::BandedLP::Status::NumericalFailure);
   const int defaultIters = lp.iterations();
   EXPECT_GT(defaultIters, 6);
+  EXPECT_LT(defaultIters, 25);
 
   Vector xAbort = Vector::Zero(2);
   lp.options().abort_on_divergence = true;

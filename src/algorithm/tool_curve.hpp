@@ -26,6 +26,8 @@ struct NormFaces {
   value_type radius = 1;
 };
 
+bool isToolConstraint(const LinearConstraint& c) noexcept;
+
 class ToolCurve {
  public:
   using V3 = Eigen::Vector3d;
@@ -34,7 +36,10 @@ class ToolCurve {
   };
   enum Quantity { kVelocity = 0, kAcceleration = 1, kJerk = 2 };
   struct BoxLimit {
-    V3 lo, hi, invLo, invHi;
+    V3 lo = V3::Zero(), hi = V3::Zero(), invLo = V3::Zero(), invHi = V3::Zero();
+    unsigned hiMask = 0, loMask = 0;
+    bool infeasible = false;
+    bool fill(const constraint::ComponentwiseConstraint& box, value_type s);
   };
 
   const constraint::ToolVelocityNorm* velocity() const {
@@ -124,23 +129,30 @@ class ToolCurve {
   };
 
   bool add(const LinearConstraint& constraint, std::size_t id, const Probe& probe);
-  bool usable() const { return hasAcceleration() || (hasVelocity() && !hasJerk()); }
+  bool usable() const { return hasVelocity() || hasAcceleration() || hasJerk(); }
+  bool build(const PiecewisePolyPath& path, const LimitSteps* steps);
   bool setGrid(const PiecewisePolyPath& path, const Vector& grid, const LimitSteps* steps);
   void updateIntervalLimits(const Vector& grid, const LimitSteps* steps);
   bool addPieces(const PiecewisePolyPath& path, value_type s0, value_type s1, const Node& n0,
-                 const Node& n1, int splits);
+                 const Node& n1, int splits, std::size_t maxPieces, const V3* midVel = nullptr);
   bool evaluateNode(const PiecewisePolyPath& path, value_type s, value_type hBefore,
                     value_type hAfter, Node& out);
   bool matches(const PiecewisePolyPath& path, const Piece& piece, value_type start, value_type u,
-               value_type h);
+               value_type h, Node* midOut = nullptr, unsigned* midGot = nullptr);
   void findPlane(std::size_t k, value_type h);
   bool restsWithoutMotion(const PiecewisePolyPath& path);
   Vector evalRaw(Quantity q, bool isBox, const Vector& pos, const Vector& dq, const Vector& ddq,
                  const Vector& dddq) const;
   bool callVel(const Vector& q, const Vector& dq, V3& out);
-  bool callAcc(const Vector& q, const Vector& dq, const Vector& ddq, V3& out);
-  bool callJrk(const Vector& q, const Vector& dq, const Vector& ddq, const Vector& dddq, V3& out);
-  bool read(const Vector& v, V3& out);
+  bool callAcc(const Vector& q, const Vector& dq, const Vector& ddq, V3& out) {
+    return readVec(evalRaw(kAcceleration, !acceleration(), q, dq, ddq, ddq), out);
+  }
+  bool callAccFromJrk(const Vector& q, const Vector& dq, const Vector& ddq, const Vector& dddq,
+                      const V3& jrkVal, V3& out);
+  bool callJrk(const Vector& q, const Vector& dq, const Vector& ddq, const Vector& dddq, V3& out) {
+    return readVec(evalRaw(kJerk, !jerk(), q, dq, ddq, dddq), out);
+  }
+  bool readVec(const Vector& v, V3& out);
   value_type limitScaleAt(Quantity quantity, value_type s) const;
 
   static void evalPiece(const V3* c, value_type u, Point& p, bool needD4 = true) {
@@ -154,7 +166,7 @@ class ToolCurve {
   const constraint::ComponentwiseConstraint* m_box[3] = {};
   std::size_t m_id[3] = {}, m_boxId[3] = {};
   std::vector<Eigen::Index> m_axes;
-  bool m_hasAxes = false, m_hasProbe = false, m_ready = false;
+  bool m_hasAxes = false, m_hasProbe = false, m_ready = false, m_built = false, m_rejected = false;
   Eigen::Index m_probeSize = 0, m_components = 0;
   V3 m_probeVel[Probe::kMax] = {V3::Zero(), V3::Zero(), V3::Zero()};
   PiecewiseCurve<Piece> m_curve;
@@ -163,7 +175,7 @@ class ToolCurve {
   std::vector<value_type> m_normCache[3];
   std::vector<BoxLimit> m_boxCache[3];
   bool m_boxFastRecip[3] = {};
-  Vector m_q, m_dq, m_ddq, m_dddq, m_side;
+  Vector m_q, m_dq, m_ddq, m_dddq, m_side, m_zero, m_qddScratch, m_qdddScratch;
 };
 
 class ToolCurves {
