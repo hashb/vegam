@@ -93,6 +93,15 @@ constraints, and numerical solvers to primary research papers.
   constraints, motivating sequential linearization approaches such as
   [`TOPPRA3`](guide/toppra3.md).
 
+- **Sundaralingam, B., Murali, A., & Birchfield, S. (2026).** *cuRoboV2-Fast:
+  Fast Torque-Limited Collision-Free Motion Planning.* arXiv preprint.
+  [arXiv:2611.06913](https://arxiv.org/abs/2611.06913)
+
+  Introduces the fixed-path `TimeOpt` formulation (Section III-C) optimizing a
+  clamped cubic B-spline squared-speed profile with banded Newton systems and a
+  primal-dual predictor-corrector interior-point solver; implemented in vegam
+  as [`TimeOpt`](guide/timeopt.md).
+
 ## Task-specific and manipulation constraints
 
 - **Lee, J.-E., Sun, R., Bylard, A., & Sentis, L. (2024).** *Grasp Failure

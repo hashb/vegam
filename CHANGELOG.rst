@@ -2,6 +2,18 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* Add the ``TimeOpt`` fixed-path timing optimizer (``algorithm::TimeOpt`` and
+  ``PlanOptions::Algorithm::TimeOpt`` in C++, ``vegam.algorithm.TimeOpt`` and
+  ``algorithm="timeopt"`` in Python, ``Algorithm::TimeOpt`` in Rust, and
+  ``algorithm: "timeopt"`` in WebAssembly), implementing the clamped cubic
+  B-spline squared-speed primal-dual interior-point formulation from
+  Sundaralingam et al. (arXiv:2611.06913) across all vegam second- and
+  third-order constraints with exact 2D/3D row pruning, vectorized SoA
+  assembly, banded width-4 Cholesky solves, and ``TimeOptOptions``.
+
 0.0.6 (2026-12-26)
 ------------------
 

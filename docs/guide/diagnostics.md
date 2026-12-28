@@ -83,15 +83,18 @@ for a runnable example.
 
 ## `vegam.plan` vs. algorithm classes
 
-`vegam.plan` (C++: `vegam::plan`) selects `TOPPRA` or `TOPPRA3` according to
-`PlanOptions.algorithm` (`Auto` by default) and returns a `PlanResult`
-containing the trajectory and `ParameterizationData`.
+`vegam.plan` (C++: `vegam::plan`) selects `TOPPRA`, `TOPPRA3`, or `TimeOpt`
+according to `PlanOptions.algorithm` (`Auto` by default, which picks `TOPPRA3`
+when third-order constraints are present and `TOPPRA` otherwise) and returns a
+`PlanResult` containing the trajectory and `ParameterizationData`.
 
-Instantiate `algorithm.TOPPRA` or `algorithm.TOPPRA3` directly when you want to
-reuse a fixed path and constraint set across solves, or inspect
-`controllable_sets` / `feasible_sets`. The class determines the algorithm:
-both classes ignore `PlanOptions.algorithm`, and `TOPPRA` ignores
-`PlanOptions.toppra3`.
+Instantiate `algorithm.TOPPRA`, `algorithm.TOPPRA3`, or `algorithm.TimeOpt`
+directly when you want to reuse a fixed path and constraint set across solves,
+or inspect `controllable_sets` / `feasible_sets`. The class determines the
+algorithm: each class ignores `PlanOptions.algorithm`, `TOPPRA` ignores
+`toppra3` and `timeopt`, `TOPPRA3` ignores `timeopt`, and `TimeOpt` ignores
+`toppra3`. See [TimeOpt](timeopt.md) for configuring
+{py:class}`~vegam.TimeOptOptions`.
 
 ```python
 # One-shot planning (recommended for most code):

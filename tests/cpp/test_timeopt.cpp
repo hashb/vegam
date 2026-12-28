@@ -710,3 +710,42 @@ TEST(TimeOpt, PlanApiDurationCycleTimeControlsAndOutputs) {
     EXPECT_LE(m.a, 1.0 + 1e-4);
   }
 }
+
+TEST(TimeOpt, ExtremeEndpointSpanRatio) {
+  // Tiny sub-millimeter legs at both ends separated by a large wrist flip cause
+  // geometrically refined endpoint intervals to have normalized Greville abscissae < 1e-6.
+  Vectors wps;
+  Vector q = Vector::Zero(6);
+  wps.push_back(q);
+  for (int i = 1; i <= 6; ++i) {
+    q += Vector::Constant(6, 5e-4 * ((i % 2) ? 1.0 : -0.6));
+    wps.push_back(q);
+  }
+  q[4] -= 1.8;
+  q[3] -= 0.7;
+  wps.push_back(q);
+  for (int i = 1; i <= 5; ++i) {
+    q += Vector::Constant(6, 5e-4 * ((i % 2) ? -0.8 : 0.9));
+    wps.push_back(q);
+  }
+  const GeometricPathPtr path = PiecewisePolyPath::blendedWaypoints(wps, 0.01);
+  const Vector vlim = Vector::Constant(6, 2.0);
+  const Vector alim = Vector::Constant(6, 6.0);
+  const Vector jlim = Vector::Constant(6, 80.0);
+  LinearConstraintPtrs lims = {
+      std::make_shared<constraint::JointVelocity>(vlim),
+      std::make_shared<constraint::JointAcceleration>(alim),
+      std::make_shared<constraint::JointJerk>(jlim),
+  };
+
+  for (const PlanOptions& preset : {fastPlanOptions(), strictPlanOptions()}) {
+    const PlanResult res = plan(path, lims, preset.withAlgorithm(PlanOptions::Algorithm::TimeOpt));
+    ASSERT_TRUE(res.ok()) << res.data.message;
+    EXPECT_TRUE(res.data.limits_satisfied);
+    EXPECT_LT(res.data.gridpoints.size(), 1000);
+    const Ratios m = sampleJointRatios(*res.trajectory, vlim, alim, jlim);
+    EXPECT_LE(m.v, 1.0 + preset.enforcement.tolerance + 1e-4);
+    EXPECT_LE(m.a, 1.0 + preset.enforcement.tolerance + 1e-4);
+    EXPECT_LE(m.j, 1.0 + preset.enforcement.tolerance + 1e-4);
+  }
+}

@@ -19,7 +19,7 @@ For conceptual explanations and task-oriented recipes, start in
 | Concept | Python | C++ |
 |---|---|---|
 | One-call planning | {py:func}`vegam.plan` | `vegam::plan` |
-| Solvers | {py:class}`vegam.algorithm.TOPPRA`, {py:class}`vegam.algorithm.TOPPRA3` | `vegam::algorithm::TOPPRA`, `vegam::algorithm::TOPPRA3` |
+| Solvers | {py:class}`vegam.algorithm.TOPPRA`, {py:class}`vegam.algorithm.TOPPRA3`, {py:class}`vegam.algorithm.TimeOpt` | `vegam::algorithm::TOPPRA`, `vegam::algorithm::TOPPRA3`, `vegam::algorithm::TimeOpt` |
 | Paths | {py:class}`vegam.SplineInterpolator`, {py:class}`vegam.BlendedPath` | `vegam::PiecewisePolyPath` |
 | Constraints | {py:mod}`vegam.constraint` | `vegam::constraint` |
 | Output trajectories | {py:mod}`vegam.parameterizer` | `vegam::parameterizer` |

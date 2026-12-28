@@ -24,15 +24,18 @@ input path through optimization and sampled limit enforcement.
    parameterization, banded sequential linear programming (SLP) over
    $(x_k, a_k)$, L1 smoothness regularization, and connection to recent
    jerk-constrained TOPP papers.
-4. **[Limit enforcement](limit-enforcement.md)** — Phase 3: dense continuous
+4. **[TimeOpt](timeopt.md)** — alternative Phase 2 solver: clamped cubic
+   B-spline squared-speed parameterization, exact 2D/3D row pruning, and a
+   vectorized banded primal-dual interior-point method.
+5. **[Limit enforcement](limit-enforcement.md)** — Phase 3: dense continuous
    output sampling, targeted tightening and collocation insertion, local
    re-solves, adaptive 2:1-graded refinement, uniform slowdown, and path-varying
    limit caveats.
-5. **[Design and internals](../design.md)** — `solver::BandedLP` ($LDL^T$
+6. **[Design and internals](../design.md)** — `solver::BandedLP` ($LDL^T$
    factorization, SoA SIMD, L1 elimination), `HardConstraintRows`,
    `solver::LP2D`, gridpoint selection studies, blending/smoothing algorithms,
    static headroom scaling, polytope approximations, and current benchmarks.
-6. **[Research references](../references.md)** — annotated bibliography with
+7. **[Research references](../references.md)** — annotated bibliography with
    DOIs and links covering TOPP/TOPP-RA, jerk-constrained speed planning,
    manipulation constraints, and numerical optimization.
 

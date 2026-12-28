@@ -80,8 +80,8 @@ layer that matches what you need today:
 4. Deep dive & research *(math, internals, and papers)*
 : [How vegam works](guide/index.md) introduces the three-phase pipeline,
   followed by [Path parameterization](guide/parameterization.md),
-  [TOPP-RA](guide/toppra.md), [TOPPRA3](guide/toppra3.md), and
-  [Limit enforcement](guide/limit-enforcement.md).
+  [TOPP-RA](guide/toppra.md), [TOPPRA3](guide/toppra3.md),
+  [TimeOpt](guide/timeopt.md), and [Limit enforcement](guide/limit-enforcement.md).
   [Design and internals](design.md) covers `BandedLP`, `LP2D`, grid studies,
   blending/smoothing algorithms, and benchmarks.
   [Research references](references.md) collects the annotated bibliography and
@@ -130,6 +130,7 @@ Overview <guide/index>
 guide/parameterization
 guide/toppra
 guide/toppra3
+guide/timeopt
 guide/limit-enforcement
 design
 references

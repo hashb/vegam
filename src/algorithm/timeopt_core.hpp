@@ -69,33 +69,43 @@ class TimeOptCore : public detail::AlgorithmCore {
     value_type w;
   };
 
-  // Linear inequality constraint: sum_{d=0}^3 a[d] * r[colStart + d] <= rhs.
-  // colStart is clamped so colStart + d is in [0, nFree) for all nonzero a[d].
+  // One-sided linear inequality: sum_{d=0}^3 a[d] * r[colStart + d] <= rhs.
   struct LinearRow {
     Eigen::Index colStart;
     std::array<value_type, 4> a;
     value_type rhs;
   };
 
-  // Sample sharing x_i = b^T r for a group of nonlinear third-order rows.
-  struct NonlinearSample {
+  // Two-sided paired linear inequality sharing `a`: -rhsLo <= a^T r <= rhsHi.
+  struct LinearPairRow {
     Eigen::Index colStart;
-    std::array<value_type, 4> b;  // basis weights for x_i
-    std::size_t rowBegin;
-    std::size_t rowEnd;
+    std::array<value_type, 4> a;
+    value_type rhsHi;
+    value_type rhsLo;
   };
 
-  // Paired third-order constraint at NonlinearSample:
-  //   upper:  sqrt(x_i) * (p^T r + e) <= rhsHi   (if hasHi)
-  //   lower: -sqrt(x_i) * (p^T r + e) <= rhsLo   (if hasLo)
-  // Using a single pair avoids recomputing p^T r for symmetric/box bounds.
-  struct NonlinearRowPair {
+  // Staging structures for nonlinear 3rd-order rows before colStart-grouped SoA packing.
+  struct StagedNlSample {
+    Eigen::Index colStart;
+    std::array<value_type, 4> b;
+    std::size_t pairBegin;
+    std::size_t pairEnd;
+    std::size_t oneBegin;
+    std::size_t oneEnd;
+  };
+
+  struct StagedNlPair {
     std::array<value_type, 4> p;
     value_type e = 0.0;
     value_type rhsHi = infty;
     value_type rhsLo = infty;
-    bool hasHi = false;
-    bool hasLo = false;
+  };
+
+  struct StagedNlOne {
+    std::array<value_type, 4> p;
+    value_type e = 0.0;
+    value_type rhs = infty;
+    value_type sign = 1.0;
   };
 
   // Shared endpoint QuinticSpline evaluation point (isStart, theta) grouping multiple rows.
@@ -127,28 +137,79 @@ class TimeOptCore : public detail::AlgorithmCore {
     bool zeroEndAN = false;
     detail::ClampedCubicBSpline spline;
     std::vector<ObjSample> obj;
-    // Linear rows sorted by colStart in SoA layout for SIMD accumulation.
-    std::vector<Eigen::Index> linGroupBegin;
-    std::vector<value_type> linA[4];
-    std::vector<value_type> linRhs;
-    Eigen::Index nLin = 0;
-    // Nonlinear 3rd-order rows grouped by sample.
-    std::vector<NonlinearSample> nlSamples;
-    std::vector<NonlinearRowPair> nlPairs;
-    Eigen::Index nNl = 0;  // total active scalar nonlinear inequalities
+
+    // Paired linear rows (-rhsLo <= a^T r <= rhsHi) sorted by colStart in SoA layout.
+    std::vector<Eigen::Index> linPGroupBegin;
+    std::vector<value_type> linPA[4];
+    std::vector<value_type> linPRhsHi;
+    std::vector<value_type> linPRhsLo;
+    Eigen::Index nLinP = 0;
+
+    // One-sided linear rows (a^T r <= rhs) sorted by colStart in SoA layout.
+    std::vector<Eigen::Index> lin1GroupBegin;
+    std::vector<value_type> lin1A[4];
+    std::vector<value_type> lin1Rhs;
+    Eigen::Index nLin1 = 0;
+
+    // Nonlinear 3rd-order samples sorted by colStart in SoA layout.
+    std::vector<Eigen::Index> nlSmpGroupBegin;
+    std::vector<value_type> nlSmpB[4];
+    std::vector<Eigen::Index> nlSmpPBegin;
+    std::vector<Eigen::Index> nlSmpPEnd;
+    std::vector<Eigen::Index> nlSmp1Begin;
+    std::vector<Eigen::Index> nlSmp1End;
+    Eigen::Index nNlSmp = 0;
+
+    // Paired nonlinear rows (-rhsLo <= sqrt(x) * (p^T r + e) <= rhsHi) in colStart SoA layout.
+    std::vector<Eigen::Index> nlPGroupBegin;
+    std::vector<value_type> nlPP[4];
+    std::vector<value_type> nlPE;
+    std::vector<value_type> nlPRhsHi;
+    std::vector<value_type> nlPRhsLo;
+    Eigen::Index nNlP = 0;
+
+    // One-sided nonlinear rows (sign * sqrt(x) * (p^T r + e) <= rhs) in colStart SoA layout.
+    std::vector<Eigen::Index> nl1GroupBegin;
+    std::vector<value_type> nl1P[4];
+    std::vector<value_type> nl1E;
+    std::vector<value_type> nl1Rhs;
+    std::vector<value_type> nl1Sign;
+    Eigen::Index nNl1 = 0;
+
     // Endpoint QuinticSpline samples & rows (2nd- and 3rd-order).
     std::vector<EndpointSample> epSamples;
     std::vector<EndpointRow> epRows;
     Eigen::Index nEp = 0;
+
     // Variable upper bounds and local static speed envelope on free controls (scaled by xRef).
     Vector rUpper;
     Vector rEnv;
   };
 
+  struct BuildContext;
+
   ReturnCode buildProblem(Problem& prob, bool& staticInfeasible, value_type& failPos);
+  ReturnCode initSplineAndObjective(BuildContext& ctx);
+  ReturnCode addGridSecondOrderConstraints(BuildContext& ctx);
+  void buildLocalSpeedEnvelope(BuildContext& ctx) const;
+  void collectInteriorSamples(BuildContext& ctx);
+  ReturnCode addQuarterPointVelocityRows(BuildContext& ctx);
+  bool addBuiltInSecondOrderRows(BuildContext& ctx, bool useLeftKnots);
+  void addEndpointMonotonicityRows(BuildContext& ctx);
+  static void packLinearRows(BuildContext& ctx);
+  ReturnCode addThirdOrderConstraints(BuildContext& ctx);
+  bool addThirdOrderAtPoint(BuildContext& ctx, Eigen::Index k, value_type s, Eigen::Index cs,
+                            const std::array<value_type, 4>& b, const std::array<value_type, 4>& db,
+                            const std::array<value_type, 4>& ddb, const Vector& dq,
+                            const Vector& ddq, const Vector& dddq, std::size_t boundsIdx,
+                            bool fromMidBounds, int sideFlag);
+  static void packNonlinearRows(BuildContext& ctx);
+  bool addEndpointQuinticConstraints(BuildContext& ctx, bool isStart);
+
   bool findInitialFeasible(const Problem& prob, Vector& r, bool& infeasible, value_type& failPos);
   ReturnCode solveIPM(const Problem& prob, Vector& r);
   bool extractGridProfile(const Problem& prob, const Vector& r);
+  void polishQuinticAccelerations(const Vector& xOut, Vector& aOut) const;
 
   // Map a B-spline span + 4 basis values onto free-control column window [colStart, colStart+4).
   static void mapToFreeControls(Eigen::Index span, Eigen::Index nFree,
@@ -165,7 +226,8 @@ class TimeOptCore : public detail::AlgorithmCore {
 
   // Extra violation fractions added by handleViolation for subsequent enforcement passes.
   std::vector<std::vector<value_type>> m_extraFractions;
-  std::vector<std::pair<value_type, value_type>> m_pendingFractions;
+  std::vector<std::vector<value_type>> m_sampledFractions;
+  std::vector<std::array<std::pair<value_type, value_type>, 2>> m_pendingFractions;
   Eigen::Index m_cachedGridSize = 0;
 
   // Cached previous solution for warm-starting enforcement retries on the same grid.

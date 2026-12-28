@@ -18,6 +18,10 @@ namespace algorithm {
 
 std::vector<char> classifyCurvedSegments(const PiecewisePolyPath& path);
 
+Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, const Vector& baseGrid,
+                            const detail::LimitSteps* limitSteps, bool filterSmooth, int ep0,
+                            int ep1);
+
 class Toppra3Core : public ToppraCore {
  public:
   Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs constraints);
