@@ -19,6 +19,7 @@ pub mod ffi {
         TOPPRA,
         #[rust_name = "Toppra3"]
         TOPPRA3,
+        TimeOpt,
     }
 
     #[namespace = "vegam"]
@@ -74,6 +75,16 @@ pub mod ffi {
         stop_at_first_valid: bool,
     }
 
+    /// Settings for the TimeOpt B-spline timing optimizer.
+    #[derive(Clone, Debug, PartialEq)]
+    struct TimeOptOptions {
+        max_iterations: i32,
+        tolerance: f64,
+        num_control_points: i32,
+        samples_per_span: i32,
+        zero_end_acceleration: bool,
+    }
+
     /// Optional position bounds and solver settings for path smoothing.
     #[derive(Clone, Debug, PartialEq)]
     struct PathSmoothingOptions {
@@ -90,6 +101,7 @@ pub mod ffi {
         intervals: i32,
         enforcement: LimitEnforcementOptions,
         toppra3: Toppra3Options,
+        timeopt: TimeOptOptions,
         duration: f64,
         cycle_time: f64,
         output: OutputType,

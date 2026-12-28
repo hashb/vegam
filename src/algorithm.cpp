@@ -702,42 +702,52 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool* splitEarly) {
   m_data.max_limit_ratio.reset();
   m_data.limits_satisfied = false;
   m_solveIndex = 0;
-  ReturnCode rc = solveSecondOrder();
-  if (rc != ReturnCode::OK) return rc;
-  if (splitEarly && enforce && m_enforcement.grid_refinements > 0) {
-    bool countRefinement = false;
-    if (Vector grid = refineForwardGrid(countRefinement); grid.size() > 0) {
-      if (countRefinement) ++m_gridRefinement;
-      *splitEarly = true;
-      useAdaptedGrid(std::move(grid));
-      m_messages << "The forward pass stopped inside the path. Nearby intervals were bisected "
-                    "before jerk refinement.\n";
-      rc = solveSecondOrder();
-      if (rc != ReturnCode::OK) return rc;
+  const bool reachability = usesReachability();
+  ReturnCode rc = ReturnCode::OK;
+  Vector secondOrderX, secondOrderA;
+  if (reachability) {
+    rc = solveSecondOrder();
+    if (rc != ReturnCode::OK) return rc;
+    if (splitEarly && enforce && m_enforcement.grid_refinements > 0) {
+      bool countRefinement = false;
+      if (Vector grid = refineForwardGrid(countRefinement); grid.size() > 0) {
+        if (countRefinement) ++m_gridRefinement;
+        *splitEarly = true;
+        useAdaptedGrid(std::move(grid));
+        m_messages << "The forward pass stopped inside the path. Nearby intervals were bisected "
+                      "before jerk refinement.\n";
+        rc = solveSecondOrder();
+        if (rc != ReturnCode::OK) return rc;
+      }
     }
+    secondOrderX = m_data.path_velocities_squared;
+    secondOrderA = m_data.path_accelerations;
   }
-  Vector secondOrderX = m_data.path_velocities_squared, secondOrderA = m_data.path_accelerations;
   std::optional<ParameterizationData> best;
   std::vector<char> best_violated(m_N, 0), significant_violated(m_N, 0);
   value_type best_ratio = infty;
   m_violatedIntervals.assign(m_N, 0);
   for (int it = 0; it < iterations; ++it) {
     m_solveIndex = it;
-    if (it > 0) {
-      if (!m_stagesCompiled || m_needSecondOrderResolve) {
-        m_needSecondOrderResolve = false;
-        rc = solveSecondOrder();
-        if (rc == ReturnCode::OK) {
-          secondOrderX = m_data.path_velocities_squared;
-          secondOrderA = m_data.path_accelerations;
+    if (!reachability) {
+      rc = solveDirect();
+    } else {
+      if (it > 0) {
+        if (!m_stagesCompiled || m_needSecondOrderResolve) {
+          m_needSecondOrderResolve = false;
+          rc = solveSecondOrder();
+          if (rc == ReturnCode::OK) {
+            secondOrderX = m_data.path_velocities_squared;
+            secondOrderA = m_data.path_accelerations;
+          }
+        } else {
+          m_data.path_velocities_squared = secondOrderX;
+          m_data.path_accelerations = secondOrderA;
+          rc = ReturnCode::OK;
         }
-      } else {
-        m_data.path_velocities_squared = secondOrderX;
-        m_data.path_accelerations = secondOrderA;
-        rc = ReturnCode::OK;
       }
+      if (rc == ReturnCode::OK) rc = refine();
     }
-    if (rc == ReturnCode::OK) rc = refine();
     if (rc != ReturnCode::OK) {
       if (!best) return rc;
       m_messages << "Solve " << it + 1

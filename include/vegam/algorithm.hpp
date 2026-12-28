@@ -141,24 +141,49 @@ struct TOPPRA3Options {
   bool operator!=(const TOPPRA3Options& other) const { return !(*this == other); }
 };
 
+/// Options for the TimeOpt B-spline timing optimizer
+/// (Sundaralingam et al., "cuRoboV2-Fast", arXiv:2611.06913).
+struct TimeOptOptions {
+  int max_iterations = 50;      ///< Maximum primal-dual interior-point iterations.
+  value_type tolerance = 1e-4;  ///< Relative convergence tolerance on the duality gap.
+  /// Number of clamped cubic B-spline timing controls L (0 = auto from gridpoints; >= 4).
+  int num_control_points = 0;
+  /// Constraint samples per grid interval (0 = auto; >= 1).
+  int samples_per_span = 0;
+  /// Drive path acceleration to zero at rest endpoints when third-order constraints are present
+  /// (left free where ||q'|| ~ 0, since joint acceleration vanishes at rest regardless).
+  bool zero_end_acceleration = true;
+
+  bool operator==(const TimeOptOptions& other) const {
+    return max_iterations == other.max_iterations && tolerance == other.tolerance &&
+           num_control_points == other.num_control_points &&
+           samples_per_span == other.samples_per_span &&
+           zero_end_acceleration == other.zero_end_acceleration;
+  }
+  bool operator!=(const TimeOptOptions& other) const { return !(*this == other); }
+};
+
 }  // namespace algorithm
 
-/// Configuration of a solve: the options of plan() and of the TOPPRA and TOPPRA3
+/// Configuration of a solve: the options of plan() and of the TOPPRA, TOPPRA3, and TimeOpt
 /// constructors. A solver keeps the options it was constructed with; construct a new
 /// solver to change them.
 struct PlanOptions {
-  /// Solver selection by plan(). The TOPPRA and TOPPRA3 classes ignore it.
+  /// Solver selection by plan(). The TOPPRA, TOPPRA3, and TimeOpt classes ignore it.
   enum class Algorithm {
     Auto,     ///< TOPPRA3 if any third-order constraint is present, TOPPRA otherwise.
     TOPPRA,   ///< algorithm::TOPPRA (second-order constraints only).
     TOPPRA3,  ///< algorithm::TOPPRA3 (second- and third-order constraints).
+    TimeOpt,  ///< algorithm::TimeOpt (B-spline squared-speed primal-dual solver).
   };
   Algorithm algorithm = Algorithm::Auto;  ///< Solver selection policy of plan().
   Vector gridpoints{};  ///< Explicit gridpoints; empty uses `intervals` or auto-proposed grid.
   int intervals = 0;    ///< Uniform intervals when `gridpoints` is empty (0 = auto-proposed).
   LimitEnforcementOptions enforcement{};  ///< Limit enforcement on the continuous output.
-  /// Third-order SLP options (TOPPRA3; ignored by TOPPRA).
+  /// Third-order SLP options (TOPPRA3; ignored by TOPPRA and TimeOpt).
   algorithm::TOPPRA3Options toppra3{};
+  /// B-spline timing optimization options (TimeOpt; ignored by TOPPRA and TOPPRA3).
+  algorithm::TimeOptOptions timeopt{};
   value_type duration = 0;    ///< Target duration [s] (0 = minimum time).
   value_type cycle_time = 0;  ///< Controller period [s] to quantize duration up to (0 = none).
   OutputType output = OutputType::Default;  ///< Output parameterizer type.
@@ -208,6 +233,15 @@ struct PlanOptions {
     toppra3 = value;
     return std::move(*this);
   }
+  [[nodiscard]] PlanOptions withTimeOpt(algorithm::TimeOptOptions value) const& {
+    PlanOptions copy(*this);
+    copy.timeopt = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withTimeOpt(algorithm::TimeOptOptions value) && {
+    timeopt = value;
+    return std::move(*this);
+  }
   [[nodiscard]] PlanOptions withDuration(value_type value) const& {
     PlanOptions copy(*this);
     copy.duration = value;
@@ -240,13 +274,14 @@ struct PlanOptions {
     return algorithm == other.algorithm && gridpoints.size() == other.gridpoints.size() &&
            (gridpoints.size() == 0 || gridpoints == other.gridpoints) &&
            intervals == other.intervals && enforcement == other.enforcement &&
-           toppra3 == other.toppra3 && duration == other.duration &&
+           toppra3 == other.toppra3 && timeopt == other.timeopt && duration == other.duration &&
            cycle_time == other.cycle_time && output == other.output;
   }
   bool operator!=(const PlanOptions& other) const { return !(*this == other); }
 };
 
-/// Base class for time parameterization algorithms (algorithm::TOPPRA and algorithm::TOPPRA3).
+/// Base class for time parameterization algorithms (algorithm::TOPPRA, algorithm::TOPPRA3,
+/// and algorithm::TimeOpt).
 /// Configured once at construction with PlanOptions. Reuse the solver with the same path,
 /// constraints and options. Limits can vary with path position. Create a new solver if the
 /// options, constraints or callback data change.

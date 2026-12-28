@@ -366,6 +366,7 @@ fn enums_support_exhaustive_matching() {
         Algorithm::Auto => "auto",
         Algorithm::Toppra => "toppra",
         Algorithm::Toppra3 => "toppra3",
+        Algorithm::TimeOpt => "timeopt",
     };
     let out_name = |out| match out {
         OutputType::Default => "default",
@@ -509,10 +510,20 @@ fn plan_options_fast_differs_from_struct_defaults() {
     let built = PlanOptions::fast()
         .with_gridpoints(vec![0.0, 0.5, 1.0])
         .with_enforcement(LimitEnforcementOptions::default())
-        .with_toppra3(vegam::Toppra3Options::default());
+        .with_toppra3(vegam::Toppra3Options::default())
+        .with_timeopt(vegam::TimeOptOptions::default());
     assert_eq!(built.gridpoints, vec![0.0, 0.5, 1.0]);
     assert_eq!(built.enforcement, LimitEnforcementOptions::default());
     assert_eq!(built.toppra3, vegam::Toppra3Options::default());
+    assert_eq!(built.timeopt, vegam::TimeOptOptions::default());
+
+    let timeopt_result = plan_with(
+        &line(),
+        &limits(),
+        &PlanOptions::fast().with_algorithm(Algorithm::TimeOpt),
+    )
+    .unwrap();
+    assert!(timeopt_result.data.limits_satisfied);
 }
 
 #[test]

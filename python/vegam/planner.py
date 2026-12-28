@@ -13,6 +13,7 @@ from ._vegam import (
     LinearConstraint,
     PlanOptions,
     PlanResult,
+    TimeOptOptions,
     TOPPRA3Options,
     _invalid_plan_result,
     _plan_with_cause,
@@ -28,12 +29,13 @@ from .constraint import _constraint_tuple
 
 __all__ = ["plan", "fast_plan_options", "strict_plan_options", "PlanOptions", "PlanResult"]
 
-AlgorithmName = Literal["auto", "toppra", "toppra3"]
+AlgorithmName = Literal["auto", "toppra", "toppra3", "timeopt"]
 AlgorithmOption = AlgorithmName | PlanOptions.Algorithm
 _ALGORITHMS = {
     "auto": PlanOptions.Algorithm.Auto,
     "toppra": PlanOptions.Algorithm.TOPPRA,
     "toppra3": PlanOptions.Algorithm.TOPPRA3,
+    "timeopt": PlanOptions.Algorithm.TimeOpt,
 }
 
 
@@ -44,7 +46,9 @@ def _parse_algorithm(algorithm: AlgorithmOption) -> PlanOptions.Algorithm:
         key = algorithm.strip().lower()
         if key in _ALGORITHMS:
             return _ALGORITHMS[key]
-    raise ValueError(f"algorithm must be 'auto', 'toppra', 'toppra3', or PlanOptions.Algorithm, got {algorithm!r}")
+    raise ValueError(
+        f"algorithm must be 'auto', 'toppra', 'toppra3', 'timeopt', or PlanOptions.Algorithm, got {algorithm!r}"
+    )
 
 
 def _apply_plan_overrides(
@@ -55,6 +59,7 @@ def _apply_plan_overrides(
     intervals: int | None = None,
     enforcement: LimitEnforcementOptions | None = None,
     toppra3: TOPPRA3Options | None = None,
+    timeopt: TimeOptOptions | None = None,
     duration: float | None = None,
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
@@ -76,6 +81,8 @@ def _apply_plan_overrides(
         opts.enforcement = enforcement
     if toppra3 is not None:
         opts.toppra3 = toppra3
+    if timeopt is not None:
+        opts.timeopt = timeopt
     if duration is not None:
         opts.duration = float(duration)
     if cycle_time is not None:
@@ -90,6 +97,7 @@ def fast_plan_options(
     intervals: int | None = None,
     enforcement: LimitEnforcementOptions | None = None,
     toppra3: TOPPRA3Options | None = None,
+    timeopt: TimeOptOptions | None = None,
     duration: float | None = None,
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
@@ -111,6 +119,7 @@ def fast_plan_options(
         intervals=intervals,
         enforcement=enforcement,
         toppra3=toppra3,
+        timeopt=timeopt,
         duration=duration,
         cycle_time=cycle_time,
         output=output,
@@ -124,6 +133,7 @@ def strict_plan_options(
     intervals: int | None = None,
     enforcement: LimitEnforcementOptions | None = None,
     toppra3: TOPPRA3Options | None = None,
+    timeopt: TimeOptOptions | None = None,
     duration: float | None = None,
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
@@ -146,6 +156,7 @@ def strict_plan_options(
         intervals=intervals,
         enforcement=enforcement,
         toppra3=toppra3,
+        timeopt=timeopt,
         duration=duration,
         cycle_time=cycle_time,
         output=output,
@@ -162,6 +173,7 @@ def plan(
     intervals: int | None = None,
     enforcement: LimitEnforcementOptions | None = None,
     toppra3: TOPPRA3Options | None = None,
+    timeopt: TimeOptOptions | None = None,
     duration: float | None = None,
     cycle_time: float | None = None,
     parameterizer: ParameterizerOption | None = None,
@@ -175,8 +187,8 @@ def plan(
         When ``None``, starts from :func:`vegam.fast_plan_options` (balanced leaning
         toward performance). Pass ``PlanOptions()`` explicitly to use the struct defaults.
     :param algorithm: ``"auto"`` selects ``TOPPRA3`` when any third-order constraint is
-        present and ``TOPPRA`` otherwise. Also accepts ``"toppra"``, ``"toppra3"``, or
-        :class:`PlanOptions.Algorithm`.
+        present and ``TOPPRA`` otherwise. Also accepts ``"toppra"``, ``"toppra3"``,
+        ``"timeopt"``, or :class:`PlanOptions.Algorithm`.
     :param gridpoints: Strictly increasing 1D path positions spanning ``path.path_interval``.
     :param intervals: Uniform grid interval count (mutually exclusive with ``gridpoints``).
         Omit both to use automatic geometry-aware gridpoint proposal, which has a gridpoint
@@ -185,11 +197,12 @@ def plan(
     :param enforcement: Continuous-output verification and tightening options. Because
         verification is sample-based, narrow peaks can fall between samples.
     :param toppra3: Third-order SLP refinement options for ``TOPPRA3``.
+    :param timeopt: B-spline timing optimization options for ``TimeOpt``.
     :param duration: Target duration [s] (``0`` for minimum time).
     :param cycle_time: Controller cycle period [s] to quantize duration up to (``0`` disables).
     :param parameterizer: Output parameterizer (``"ConstAccel"`` default for ``TOPPRA``;
-        ``"QuinticSpline"`` default for ``TOPPRA3`` for continuous joint acceleration on
-        C2 paths). ``"ConstAccel"`` can jump in acceleration across gridpoints.
+        ``"QuinticSpline"`` default for ``TOPPRA3`` and ``TimeOpt`` for continuous joint
+        acceleration on C2 paths). ``"ConstAccel"`` can jump in acceleration across gridpoints.
     :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
         and the trajectory. Nothing is raised for invalid input or a failed solve: check
         ``result.ok`` before executing ``result.trajectory``, which is the best attempt
@@ -209,6 +222,7 @@ def plan(
             intervals=intervals,
             enforcement=enforcement,
             toppra3=toppra3,
+            timeopt=timeopt,
             duration=duration,
             cycle_time=cycle_time,
             output=parameterizer,

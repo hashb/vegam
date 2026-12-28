@@ -245,6 +245,8 @@ class AlgorithmCore {
 
   void compileStages();
   ReturnCode computeControllableSets();
+  virtual bool usesReachability() const { return true; }
+  virtual ReturnCode solveDirect() { return ReturnCode::ERR_UNKNOWN; }
   virtual ReturnCode computeForwardPass() = 0;
   virtual ReturnCode refine() { return ReturnCode::OK; }
   ReturnCode solveSecondOrder();

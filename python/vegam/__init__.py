@@ -22,6 +22,7 @@ from ._vegam import (
     PiecewisePolyPath,
     ReturnCode,
     TOPPRA3Options,
+    TimeOptOptions,
     smooth_path,
 )
 from . import algorithm, constraint, parameterizer
@@ -112,6 +113,7 @@ __all__ = [
     "ReturnCode",
     "SplineInterpolator",
     "TOPPRA3Options",
+    "TimeOptOptions",
     "algorithm",
     "constraint",
     "fast_plan_options",

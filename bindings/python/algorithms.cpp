@@ -220,17 +220,63 @@ void bindOptions(nb::module_& m) {
         });
   }
 
+  {
+    const algorithm::TimeOptOptions d;
+    nb::class_<algorithm::TimeOptOptions>(
+        m, "TimeOptOptions",
+        "Options for the TimeOpt B-spline timing optimizer (arXiv:2611.06913).")
+        .def(
+            "__init__",
+            [](algorithm::TimeOptOptions* self, int max_iterations, value_type tolerance,
+               int num_control_points, int samples_per_span, bool zero_end_acceleration) {
+              new (self) algorithm::TimeOptOptions();
+              self->max_iterations = max_iterations;
+              self->tolerance = tolerance;
+              self->num_control_points = num_control_points;
+              self->samples_per_span = samples_per_span;
+              self->zero_end_acceleration = zero_end_acceleration;
+            },
+            nb::arg("max_iterations") = d.max_iterations, nb::arg("tolerance") = d.tolerance,
+            nb::arg("num_control_points") = d.num_control_points,
+            nb::arg("samples_per_span") = d.samples_per_span,
+            nb::arg("zero_end_acceleration") = d.zero_end_acceleration)
+        .def(nb::init<const algorithm::TimeOptOptions&>(), nb::arg("other"))
+        .def_rw("max_iterations", &algorithm::TimeOptOptions::max_iterations,
+                "Maximum primal-dual interior-point iterations.")
+        .def_rw("tolerance", &algorithm::TimeOptOptions::tolerance,
+                "Relative convergence tolerance on the duality gap.")
+        .def_rw("num_control_points", &algorithm::TimeOptOptions::num_control_points,
+                "Number of clamped cubic B-spline timing controls L (0 = auto; >= 4).")
+        .def_rw("samples_per_span", &algorithm::TimeOptOptions::samples_per_span,
+                "Constraint samples per grid interval (0 = auto; >= 1).")
+        .def_rw("zero_end_acceleration", &algorithm::TimeOptOptions::zero_end_acceleration,
+                "Drive path acceleration to zero at rest endpoints when third-order constraints "
+                "are present (left free where the endpoint path tangent is effectively zero).")
+        .def(nb::self == nb::self)
+        .def(nb::self != nb::self)
+        .def("__repr__", [](const algorithm::TimeOptOptions& o) {
+          std::ostringstream os;
+          os << "TimeOptOptions(max_iterations=" << o.max_iterations
+             << ", tolerance=" << o.tolerance << ", num_control_points=" << o.num_control_points
+             << ", samples_per_span=" << o.samples_per_span
+             << ", zero_end_acceleration=" << boolStr(o.zero_end_acceleration) << ")";
+          return os.str();
+        });
+  }
+
   nb::class_<PlanOptions> planOptions(
       m, "PlanOptions",
-      "Configuration of a solve: the options of plan and of the TOPPRA and TOPPRA3 constructors. "
-      "The keyword arguments of vegam.plan override the same fields of its options.");
+      "Configuration of a solve: the options of plan and of the TOPPRA, TOPPRA3, and TimeOpt "
+      "constructors. The keyword arguments of vegam.plan override the same fields of its options.");
   withIntConversion(
       nb::enum_<PlanOptions::Algorithm>(planOptions, "Algorithm", "Solver used by plan.")
           .value("Auto", PlanOptions::Algorithm::Auto,
                  "TOPPRA3 if any third-order constraint is present, TOPPRA otherwise.")
           .value("TOPPRA", PlanOptions::Algorithm::TOPPRA,
                  "TOPPRA (second-order constraints only).")
-          .value("TOPPRA3", PlanOptions::Algorithm::TOPPRA3, "TOPPRA3."));
+          .value("TOPPRA3", PlanOptions::Algorithm::TOPPRA3, "TOPPRA3.")
+          .value("TimeOpt", PlanOptions::Algorithm::TimeOpt,
+                 "TimeOpt B-spline squared-speed primal-dual solver."));
   {
     const PlanOptions d;
     planOptions
@@ -239,13 +285,15 @@ void bindOptions(nb::module_& m) {
             [](PlanOptions* self, PlanOptions::Algorithm algorithm,
                std::optional<Vector> gridpoints, int intervals,
                const LimitEnforcementOptions& enforcement, const algorithm::TOPPRA3Options& toppra3,
-               value_type duration, value_type cycle_time, OutputType output) {
+               const algorithm::TimeOptOptions& timeopt, value_type duration, value_type cycle_time,
+               OutputType output) {
               new (self) PlanOptions();
               self->algorithm = algorithm;
               if (gridpoints) self->gridpoints = std::move(*gridpoints);
               self->intervals = intervals;
               self->enforcement = enforcement;
               self->toppra3 = toppra3;
+              self->timeopt = timeopt;
               self->duration = duration;
               self->cycle_time = cycle_time;
               self->output = output;
@@ -254,12 +302,13 @@ void bindOptions(nb::module_& m) {
             nb::arg("gridpoints") = nb::none(), nb::arg("intervals") = d.intervals,
             nb::arg("enforcement").sig("LimitEnforcementOptions()") = d.enforcement,
             nb::arg("toppra3").sig("TOPPRA3Options()") = d.toppra3,
+            nb::arg("timeopt").sig("TimeOptOptions()") = d.timeopt,
             nb::arg("duration") = d.duration, nb::arg("cycle_time") = d.cycle_time,
             nb::arg("output").sig("OutputType.Default") = d.output)
         .def(nb::init<const PlanOptions&>(), nb::arg("other"))
         .def_rw("algorithm", &PlanOptions::algorithm,
                 "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
-                "else TOPPRA), TOPPRA, or TOPPRA3.")
+                "else TOPPRA), TOPPRA, TOPPRA3, or TimeOpt.")
         .def_rw("gridpoints", &PlanOptions::gridpoints, nb::for_getter(nb::rv_policy::copy),
                 "Explicit gridpoints; empty uses `intervals` or auto-proposed gridpoints.")
         .def_rw(
@@ -269,6 +318,8 @@ void bindOptions(nb::module_& m) {
                 "Limit enforcement options (LimitEnforcementOptions).")
         .def_rw("toppra3", &PlanOptions::toppra3,
                 "TOPPRA3 jerk-refinement options (TOPPRA3Options).")
+        .def_rw("timeopt", &PlanOptions::timeopt,
+                "TimeOpt B-spline timing optimization options (TimeOptOptions).")
         .def_rw("duration", &PlanOptions::duration,
                 "Target duration in seconds (0 = time-optimal).")
         .def_rw("cycle_time", &PlanOptions::cycle_time,
@@ -277,7 +328,7 @@ void bindOptions(nb::module_& m) {
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const PlanOptions& o) {
-          static const char* algNames[] = {"Auto", "TOPPRA", "TOPPRA3"};
+          static const char* algNames[] = {"Auto", "TOPPRA", "TOPPRA3", "TimeOpt"};
           static const char* outNames[] = {"Default", "ConstAccel", "QuinticSpline"};
           std::ostringstream os;
           os << "PlanOptions(algorithm=" << algNames[static_cast<int>(o.algorithm)]
@@ -334,6 +385,11 @@ void bindSolversAndPlanner(nb::module_& m) {
            nb::arg("options").sig("PlanOptions()") = PlanOptions());
 
   nb::class_<algorithm::TOPPRA3, PathParameterizationAlgorithm>(m, "TOPPRA3")
+      .def(nb::init<const GeometricPathPtr&, LinearConstraintPtrs, const PlanOptions&>(),
+           nb::arg("path"), nb::arg("constraints"),
+           nb::arg("options").sig("PlanOptions()") = PlanOptions());
+
+  nb::class_<algorithm::TimeOpt, PathParameterizationAlgorithm>(m, "TimeOpt")
       .def(nb::init<const GeometricPathPtr&, LinearConstraintPtrs, const PlanOptions&>(),
            nb::arg("path"), nb::arg("constraints"),
            nb::arg("options").sig("PlanOptions()") = PlanOptions());

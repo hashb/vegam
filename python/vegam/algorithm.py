@@ -1,4 +1,4 @@
-"""Path parameterization algorithms (TOPPRA and TOPPRA3)."""
+"""Path parameterization algorithms (TOPPRA, TOPPRA3, and TimeOpt)."""
 
 import warnings
 from collections.abc import Sequence
@@ -26,12 +26,16 @@ from ._vegam import (
 from ._vegam import (
     PathParameterizationAlgorithm as _CoreAlgorithm,
 )
+from ._vegam import (
+    TimeOpt as _CoreTimeOpt,
+)
 from .constraint import _constraint_tuple
 
 __all__ = [
     "PathParameterizationAlgorithm",
     "TOPPRA",
     "TOPPRA3",
+    "TimeOpt",
 ]
 
 ParameterizerName = Literal["Default", "ConstAccel", "QuinticSpline", "const_accel", "quintic_spline"]
@@ -57,7 +61,7 @@ def _parse_output_type(value: ParameterizerOption) -> OutputType:
 
 
 class PathParameterizationAlgorithm:
-    """Base class for :class:`TOPPRA` and :class:`TOPPRA3`.
+    """Base class for :class:`TOPPRA`, :class:`TOPPRA3`, and :class:`TimeOpt`.
 
     Configured once with :class:`vegam.PlanOptions` (``options.algorithm`` is ignored: the
     class is the algorithm). Reuse a solver with a fixed path,
@@ -65,7 +69,7 @@ class PathParameterizationAlgorithm:
     change the options, or if a constraint or its callback data changes.
     """
 
-    _core_class: ClassVar[type[_CoreTOPPRA] | type[_CoreTOPPRA3]]
+    _core_class: ClassVar[type[_CoreTOPPRA] | type[_CoreTOPPRA3] | type[_CoreTimeOpt]]
     _third_order: ClassVar[bool]
 
     def __init__(
@@ -175,4 +179,11 @@ class TOPPRA3(PathParameterizationAlgorithm):
     """Jerk-limited time-optimal path parameterization (default output: ``QuinticSpline``)."""
 
     _core_class = _CoreTOPPRA3
+    _third_order = True
+
+
+class TimeOpt(PathParameterizationAlgorithm):
+    """B-spline squared-speed primal-dual timing optimizer (default output: ``QuinticSpline``)."""
+
+    _core_class = _CoreTimeOpt
     _third_order = True

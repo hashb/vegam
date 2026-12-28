@@ -26,7 +26,9 @@ use std::fmt;
 
 pub use constraints::Constraint;
 pub use cxx::Exception as Error;
-pub use ffi::{LimitEnforcementOptions, PathSmoothingOptions, Sample, Toppra3Options};
+pub use ffi::{
+    LimitEnforcementOptions, PathSmoothingOptions, Sample, TimeOptOptions, Toppra3Options,
+};
 
 /// Boundary condition applied at both ends of a cubic spline.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub enum Algorithm {
     Toppra,
     /// Third-order jerk-limited TOPPRA3 solver.
     Toppra3,
+    /// B-spline squared-speed primal-dual TimeOpt solver.
+    TimeOpt,
 }
 
 impl From<Algorithm> for ffi::Algorithm {
@@ -68,6 +72,7 @@ impl From<Algorithm> for ffi::Algorithm {
             Algorithm::Auto => Self::Auto,
             Algorithm::Toppra => Self::Toppra,
             Algorithm::Toppra3 => Self::Toppra3,
+            Algorithm::TimeOpt => Self::TimeOpt,
         }
     }
 }
@@ -78,6 +83,7 @@ impl From<ffi::Algorithm> for Algorithm {
             ffi::Algorithm::Auto => Self::Auto,
             ffi::Algorithm::Toppra => Self::Toppra,
             ffi::Algorithm::Toppra3 => Self::Toppra3,
+            ffi::Algorithm::TimeOpt => Self::TimeOpt,
             _ => Self::Auto,
         }
     }
@@ -86,7 +92,7 @@ impl From<ffi::Algorithm> for Algorithm {
 /// Output trajectory parameterization type.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub enum OutputType {
-    /// Constant path acceleration for TOPPRA, quintic spline for TOPPRA3.
+    /// Constant path acceleration for TOPPRA, quintic spline for TOPPRA3 and TimeOpt.
     #[default]
     Default,
     /// Constant path acceleration per grid interval.
@@ -172,6 +178,7 @@ pub struct PlanOptions {
     pub intervals: i32,
     pub enforcement: LimitEnforcementOptions,
     pub toppra3: Toppra3Options,
+    pub timeopt: TimeOptOptions,
     /// Target duration in seconds. Zero requests the fastest trajectory.
     pub duration: f64,
     /// Round duration up to a multiple of this period in seconds (zero disables).
@@ -225,6 +232,12 @@ impl PlanOptions {
     }
 
     #[must_use]
+    pub fn with_timeopt(mut self, timeopt: TimeOptOptions) -> Self {
+        self.timeopt = timeopt;
+        self
+    }
+
+    #[must_use]
     pub fn with_duration(mut self, duration: f64) -> Self {
         self.duration = duration;
         self
@@ -249,6 +262,7 @@ impl PlanOptions {
             intervals: self.intervals,
             enforcement: self.enforcement.clone(),
             toppra3: self.toppra3.clone(),
+            timeopt: self.timeopt.clone(),
             duration: self.duration,
             cycle_time: self.cycle_time,
             output: self.output.into(),
@@ -264,6 +278,7 @@ impl From<ffi::RawPlanOptions> for PlanOptions {
             intervals: raw.intervals,
             enforcement: raw.enforcement,
             toppra3: raw.toppra3,
+            timeopt: raw.timeopt,
             duration: raw.duration,
             cycle_time: raw.cycle_time,
             output: raw.output.into(),
@@ -459,6 +474,12 @@ impl Default for PathSmoothingOptions {
 impl Default for Toppra3Options {
     fn default() -> Self {
         ffi::default_options().toppra3
+    }
+}
+
+impl Default for TimeOptOptions {
+    fn default() -> Self {
+        ffi::default_options().timeopt
     }
 }
 

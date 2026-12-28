@@ -16,6 +16,7 @@ using namespace vegam;
 static_assert(std::is_aggregate_v<PlanOptions>);
 static_assert(std::is_aggregate_v<LimitEnforcementOptions>);
 static_assert(std::is_aggregate_v<algorithm::TOPPRA3Options>);
+static_assert(std::is_aggregate_v<algorithm::TimeOptOptions>);
 static_assert(std::is_aggregate_v<PathSmoothingOptions>);
 static_assert(std::is_aggregate_v<BlendedWaypointsOptions>);
 
@@ -37,17 +38,20 @@ LinearConstraintPtrs limits(bool jerk) {
 }  // namespace
 
 TEST(DesignatedInit, MatchesFieldAssignment) {
-  const PlanOptions named{.algorithm = PlanOptions::Algorithm::TOPPRA3,
+  const PlanOptions named{.algorithm = PlanOptions::Algorithm::TimeOpt,
                           .intervals = 80,
                           .enforcement = {.tolerance = 1e-3, .samples_per_segment = 32},
                           .toppra3 = {.max_iterations = 20},
+                          .timeopt = {.max_iterations = 35, .num_control_points = 40},
                           .cycle_time = 0.004};
   PlanOptions assigned;
-  assigned.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  assigned.algorithm = PlanOptions::Algorithm::TimeOpt;
   assigned.intervals = 80;
   assigned.enforcement.tolerance = 1e-3;
   assigned.enforcement.samples_per_segment = 32;
   assigned.toppra3.max_iterations = 20;
+  assigned.timeopt.max_iterations = 35;
+  assigned.timeopt.num_control_points = 40;
   assigned.cycle_time = 0.004;
   EXPECT_EQ(named, assigned);
   EXPECT_EQ(PlanOptions{}, PlanOptions());
@@ -65,6 +69,11 @@ TEST(DesignatedInit, ConfiguresSolversAndPlan) {
   EXPECT_EQ(solver.options().intervals, 60);
   EXPECT_EQ(solver.computePathParameterization(), ReturnCode::OK);
   EXPECT_GE(solver.parameterizationData().gridpoints.size(), 61);  // plus refinements
+
+  algorithm::TimeOpt toSolver(path, limits(true),
+                              {.intervals = 40, .timeopt = {.max_iterations = 40}});
+  EXPECT_EQ(toSolver.options().intervals, 40);
+  EXPECT_EQ(toSolver.computePathParameterization(), ReturnCode::OK);
 
   const PlanResult result = plan(path, limits(false), {.output = OutputType::ConstAccel});
   ASSERT_EQ(result.status(), ReturnCode::OK);

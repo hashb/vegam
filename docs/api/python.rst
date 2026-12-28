@@ -43,6 +43,9 @@ Algorithms
 .. autoclass:: vegam.algorithm.TOPPRA3
    :show-inheritance:
 
+.. autoclass:: vegam.algorithm.TimeOpt
+   :show-inheritance:
+
 .. autoclass:: vegam.algorithm.PathParameterizationAlgorithm
 
 Options and results
@@ -51,6 +54,8 @@ Options and results
 .. autoclass:: vegam.LimitEnforcementOptions
 
 .. autoclass:: vegam.TOPPRA3Options
+
+.. autoclass:: vegam.TimeOptOptions
 
 .. autoclass:: vegam.ParameterizationData
 

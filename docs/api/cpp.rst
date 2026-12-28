@@ -42,6 +42,10 @@ Algorithms
    :members:
    :undoc-members:
 
+.. doxygenclass:: vegam::algorithm::TimeOpt
+   :members:
+   :undoc-members:
+
 .. doxygenclass:: vegam::algorithm::WaypointSolver
    :members:
    :undoc-members:
@@ -68,6 +72,10 @@ Options and results
    :undoc-members:
 
 .. doxygenstruct:: vegam::algorithm::TOPPRA3Options
+   :members:
+   :undoc-members:
+
+.. doxygenstruct:: vegam::algorithm::TimeOptOptions
    :members:
    :undoc-members:
 

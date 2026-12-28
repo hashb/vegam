@@ -22,6 +22,7 @@
 #include <vegam/algorithm.hpp>
 #include <vegam/algorithm/toppra.hpp>
 #include <vegam/algorithm/toppra3.hpp>
+#include <vegam/algorithm/timeopt.hpp>
 #include <vegam/algorithm/waypoint_solver.hpp>
 #include <vegam/planner.hpp>
 #include <vegam/parameterizer.hpp>

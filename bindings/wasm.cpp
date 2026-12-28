@@ -521,6 +521,8 @@ em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::v
       opt.algorithm = PlanOptions::Algorithm::TOPPRA;
     else if (a == "toppra3")
       opt.algorithm = PlanOptions::Algorithm::TOPPRA3;
+    else if (a == "timeopt")
+      opt.algorithm = PlanOptions::Algorithm::TimeOpt;
   }
   if (has("intervals")) opt.intervals = options["intervals"].as<int>();
   if (has("gridpoints")) opt.gridpoints = toVector(options["gridpoints"]);

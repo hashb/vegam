@@ -3,10 +3,12 @@
 
 #include <utility>
 #include <vegam/algorithm.hpp>
+#include <vegam/algorithm/timeopt.hpp>
 #include <vegam/algorithm/toppra.hpp>
 #include <vegam/algorithm/toppra3.hpp>
 
 #include "algorithm/core.hpp"
+#include "algorithm/timeopt_core.hpp"
 #include "algorithm/toppra3_core.hpp"
 #include "algorithm/toppra_core.hpp"
 
@@ -68,6 +70,10 @@ TOPPRA::TOPPRA(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
 TOPPRA3::TOPPRA3(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
                  const PlanOptions& options)
     : PathParameterizationAlgorithm(makeCore<Toppra3Core>(path, std::move(constraints), options)) {}
+
+TimeOpt::TimeOpt(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
+                 const PlanOptions& options)
+    : PathParameterizationAlgorithm(makeCore<TimeOptCore>(path, std::move(constraints), options)) {}
 
 }  // namespace algorithm
 }  // namespace vegam
