@@ -12,9 +12,9 @@ Forthcoming
   B-spline squared-speed primal-dual interior-point formulation from
   Sundaralingam et al. (arXiv:2611.06913) across all vegam second- and
   third-order constraints with exact 2D/3D row pruning, flat 64-row SIMD SoA
-  assembly, forward-backward / coarse-to-fine warm starting, same-grid retry
-  row caching, banded width-4 Cholesky solves, and ``TimeOptOptions``
-  (including ``coarse_grid``).
+  assembly, forward-backward warm starting, same-grid retry row caching,
+  banded width-4 Cholesky solves, and ``TimeOptOptions`` (including
+  ``intervals_per_segment``).
 * Add an explicit ``fast_mode`` option on ``PlanOptions`` (``withFastMode()``
   in C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` /
   ``fast_plan_options()`` / ``strict_plan_options()`` in Python,

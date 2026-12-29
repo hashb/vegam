@@ -74,6 +74,7 @@ add_library(vegam
   src/constraint/tool_jerk_norm.cpp
   src/solver/lp2d.cpp
   src/solver/banded_lp.cpp
+  src/solver/banded_ipm.cpp
   src/algorithm.cpp
   src/algorithm/public_api.cpp
   src/algorithm/reachability.cpp
@@ -88,6 +89,10 @@ add_library(vegam
   src/algorithm/toppra3_model.cpp
   src/algorithm/toppra3_tool_rows.cpp
   src/algorithm/timeopt.cpp
+  src/algorithm/timeopt_grid.cpp
+  src/algorithm/timeopt_model_2nd.cpp
+  src/algorithm/timeopt_model_3rd.cpp
+  src/algorithm/timeopt_init.cpp
   src/algorithm/waypoint_solver.cpp
   src/planner.cpp
   src/log.cpp

@@ -82,14 +82,9 @@ path-varying limits; and custom `LinearConstraint` subclasses.
   discard joints certified to stay strictly inside their jerk bounds whenever
   the tighter joints are feasible. On 14-DOF paths this cuts the row count by
   roughly 3.5–4.5× without changing the feasible set.
-- **Curve interpolation and fast-mode acceleration polish.** When
-  `PlanOptions.fast_mode = True` (the default of `vegam.plan` /
-  `fastPlanOptions()`), `TimeOpt` shares the same torque and tool curve
-  interpolation as `TOPPRA3`. Before constructing `QuinticSpline` in fast mode,
-  a constrained local Gauss–Seidel pass nudges interior knot accelerations $a_k$
-  within exact second-order and monotonicity bounds to reduce artificial knot
-  jerk jumps created when projecting the cubic-in-$s$ B-spline onto a
-  quartic-in-$t$ `QuinticSpline`.
+- **Curve interpolation.** When `PlanOptions.fast_mode = True` (the default of
+  `vegam.plan` / `fastPlanOptions()`), `TimeOpt` shares the same torque and
+  tool curve interpolation as `TOPPRA3`.
 
 ## Banded primal-dual interior-point solver
 
@@ -103,20 +98,19 @@ H(r, \lambda) = \nabla^2 f(r)
 $$
 
 is symmetric positive definite with half-bandwidth 3 (4 entries per column) and
-is factored in $O(L)$ time by a specialized width-4 $LDL^\top$ solver
-(`BandedCholesky4`).
+is factored in $O(L)$ time inside `BandedIPM` by a specialized width-4 $LDL^\top$
+solver (`BandedCholesky4`).
 
 Each solve proceeds as follows:
 
 1. **Warm-started interior initialization and Phase-I fallback.** On the first
    solve, a two-pass forward-backward kinematic sweep over the exact 2D
-   velocity/acceleration envelopes seeds the profile; when third-order jerk
-   heavily caps that sweep, a coarse-grid TimeOpt solve is projected into the
-   fine B-spline space via exact Boehm knot refinement. Subsequent enforcement
-   retries warm-start from the previous solution and reuse unchanged
-   per-node/per-interval constraint rows and path derivatives. If no positive
-   scale satisfies all constraints (for example under tight asymmetric gravity
-   torque or coupling limits), a banded Phase-I slack-minimization IPM finds a
+   velocity/acceleration envelopes (followed by smooth local capping for
+   third-order constraints) seeds the profile. Subsequent enforcement retries
+   warm-start from the previous solution and reuse unchanged per-node and
+   per-interval constraint rows and path derivatives. If no positive scale
+   satisfies all constraints (for example under tight asymmetric gravity torque
+   or coupling limits), a banded Phase-I slack-minimization IPM finds a
    strictly feasible starting point or diagnoses infeasibility.
 2. **Flat SIMD SoA assembly and predictor-corrector steps.** Linear, nonlinear,
    and endpoint rows are packed into unified flat paired/one-sided
@@ -148,17 +142,21 @@ Each solve proceeds as follows:
 - **`zero_end_acceleration`** (default `True`): enforces zero path
   acceleration at rest endpoints when third-order constraints are present
   (left free where $\|q'\| \approx 0$).
-- **`coarse_grid`** (default `False`): proposes a coarser automatic grid
-  (`5` intervals per path segment and at least `20` in total, instead of `10`
-  and `40`) when neither `gridpoints` nor `intervals` is set. Faster to solve,
-  at the cost of slightly longer motions (typically ~0.5–2%).
+- **`intervals_per_segment`** (default `0` = auto: `10` in fast mode, `14` in
+  strict mode; `>= 1`): target intervals per path segment when proposing the
+  automatic grid (ignored when `gridpoints` or `intervals` is set). When set,
+  the minimum total interval count also scales to `4 * intervals_per_segment`
+  (unless continuous path-varying limits require a denser floor). Lowering it
+  (for example `intervals_per_segment=5`) speeds up planning at the cost of
+  slightly longer motions (typically ~0.5–2%).
 
 Leaving `num_control_points=0` and `samples_per_span=0` is recommended for
 almost all workloads. Because the banded Cholesky solve is $O(L)$ and exact row
 pruning already removes redundant rows, capping `num_control_points` below the
 grid size saves little factorization time while reducing corner flexibility
 (typically adding 2–9% to motion duration on multi-waypoint paths); when you
-want faster planning at a small duration trade-off, prefer `coarse_grid=True`.
+want faster planning at a small duration trade-off, prefer setting a smaller
+`intervals_per_segment` (such as `5`).
 
 ### Fast mode vs. strict mode
 
@@ -167,11 +165,10 @@ Fast mode is controlled explicitly by `PlanOptions.fast_mode` (`True` in
 
 | Internal setting | Fast mode (`fast_mode = True`) | Strict mode (`fast_mode = False`) |
 |---|---:|---:|
-| Auto grid `intervalsPerSegment` (`coarse_grid = False` / `True`) | `10` / `5` | `14` / `5` |
-| Auto grid minimum intervals (`coarse_grid = False` / `True`) | `40` / `20` | `40` / `20` |
+| Auto grid `intervals_per_segment` (when `0`) | `10` | `14` |
+| Auto grid minimum intervals (when `intervals_per_segment = 0`) | `40` (3rd-order) / `50` (2nd-order) | `40` (3rd-order) / `50` (2nd-order) |
 | Endpoint grid refinement levels (3rd-order) | `5` | `6` |
 | Initial limit margins (vel / 2nd-acc / 3rd-acc / jerk) | `0.15%` / `0.6%` / `2.2%` / `1.4%` | `0%` |
-| Interior knot acceleration polish (`QuinticSpline`) | enabled | disabled |
 | Torque & tool curve interpolation | enabled | exact callback calls |
 
 ## Choosing between `TOPPRA3` and `TimeOpt`

@@ -526,8 +526,8 @@ fn plan_options_fast_differs_from_struct_defaults() {
     assert_eq!(built.timeopt, vegam::TimeOptOptions::default());
 
     let mut coarse_to = vegam::TimeOptOptions::default();
-    assert!(!coarse_to.coarse_grid);
-    coarse_to.coarse_grid = true;
+    assert_eq!(coarse_to.intervals_per_segment, 0);
+    coarse_to.intervals_per_segment = 5;
     let timeopt_result = plan_with(
         &line(),
         &limits(),

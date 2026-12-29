@@ -46,7 +46,7 @@ To optionsFrom(const From& from) {
   const auto& topt = from.timeopt;
   to.timeopt = {topt.max_iterations,        topt.tolerance,
                 topt.num_control_points,    topt.samples_per_span,
-                topt.zero_end_acceleration, topt.coarse_grid};
+                topt.zero_end_acceleration, topt.intervals_per_segment};
   return to;
 }
 

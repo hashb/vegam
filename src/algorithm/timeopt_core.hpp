@@ -8,7 +8,7 @@
 
 #include "algorithm/bspline_basis.hpp"
 #include "algorithm/core.hpp"
-#include "solver/banded_cholesky.hpp"
+#include "solver/banded_ipm.hpp"
 
 namespace vegam {
 namespace algorithm {
@@ -23,9 +23,6 @@ class TimeOptCore : public detail::AlgorithmCore {
 
   ParameterizerPtr makeParameterizer() const override;
   value_type currentDuration() const override;
-
-  /// Number of primal-dual Newton iterations performed in the last direct solve.
-  int lastIterations() const { return m_lastIterations; }
 
  protected:
   bool usesReachability() const override { return false; }
@@ -47,6 +44,10 @@ class TimeOptCore : public detail::AlgorithmCore {
   void initLimitScale(std::size_t cid, Vector& scale) const override;
 
  private:
+  using ObjSample = solver::BandedIPM::ObjSample;
+  using EndpointSample = solver::BandedIPM::EndpointSample;
+  using EndpointRow = solver::BandedIPM::EndpointRow;
+
   bool hasThirdOrderConstraints() const {
     return !m_jointJerkConstraints.empty() || !m_generalThirdOrderConstraints.empty();
   }
@@ -57,13 +58,6 @@ class TimeOptCore : public detail::AlgorithmCore {
   struct ThirdOrderParams {
     std::size_t cid;
     Vectors Fa, Fb, Fc, Fe, Fd, G;
-  };
-
-  // Sample point for the TimeOpt objective f(r) = sum w_q / sqrt(x(s_q)).
-  struct ObjSample {
-    Eigen::Index span;
-    std::array<value_type, 4> b;  // basis weights on free controls (0 if control is fixed)
-    value_type w;
   };
 
   // One-sided linear inequality: sum_{d=0}^3 a[d] * r[colStart + d] <= rhs.
@@ -105,103 +99,26 @@ class TimeOptCore : public detail::AlgorithmCore {
     value_type sign = 1.0;
   };
 
-  // Shared endpoint QuinticSpline evaluation point (isStart, theta) grouping multiple rows.
-  struct EndpointSample {
-    bool isStart = true;  // true: [g_0, g_1] using (x_1, a_1); false: [g_{N-1}, g_N]
-    bool zeroA0 = true;   // true: a0 = 0 at rest end; false: a0 = x / (2 D) at rest end
-    Eigen::Index colStart = 0;
-    std::array<value_type, 4> bx{};  // x_end = bx^T r
-    std::array<value_type, 4> ba{};  // a_signed = ba^T r (>= 0)
-    value_type D = 0.0;              // interval length
-    value_type theta = 0.0;          // time fraction in [0, 1] (0 = rest end, 1 = interior knot)
-    std::size_t rowBegin = 0;
-    std::size_t rowEnd = 0;
-  };
-
-  // Scalar 2nd- or 3rd-order row evaluated at its owning EndpointSample.
-  struct EndpointRow {
-    bool isSecondOrder = false;  // true: Fa*sdd + Fb*sd^2 <= rhs; false: 3rd-order
-    value_type Fa = 0.0, Fb = 0.0, Fc = 0.0, Fe = 0.0;
-    value_type rhs = infty;
-  };
-
-  // Precomputed problem data for one TimeOpt solve (in scaled r coordinates).
-  struct Problem {
-    Eigen::Index nFree = 0;
+  // Precomputed problem data for one TimeOpt solve (in scaled r coordinates), extending
+  // solver::BandedIPM::Problem with spline metadata and initial-guess sweep profile.
+  struct Problem : solver::BandedIPM::Problem {
     value_type xRef = 1.0;   // physical x = xRef * scaled_x
     value_type sSpan = 1.0;  // physical s_1 - s_0
     bool zeroEndA0 = false;
     bool zeroEndAN = false;
     detail::ClampedCubicBSpline spline;
-    std::vector<ObjSample> obj;
-
-    // Paired linear rows (-rhsLo <= a^T r <= rhsHi) sorted by colStart in SoA layout.
-    std::vector<Eigen::Index> linPGroupBegin;
-    std::vector<int32_t> linPCol;
-    std::vector<value_type> linPA[4];
-    std::vector<value_type> linPRhsHi;
-    std::vector<value_type> linPRhsLo;
-    Eigen::Index nLinP = 0;
-
-    // One-sided linear rows (a^T r <= rhs) sorted by colStart in SoA layout.
-    std::vector<Eigen::Index> lin1GroupBegin;
-    std::vector<int32_t> lin1Col;
-    std::vector<value_type> lin1A[4];
-    std::vector<value_type> lin1Rhs;
-    Eigen::Index nLin1 = 0;
-
-    // Nonlinear 3rd-order samples sorted by colStart in SoA layout.
-    std::vector<Eigen::Index> nlSmpGroupBegin;
-    std::vector<int32_t> nlSmpCol;
-    std::vector<value_type> nlSmpB[4];
-    std::vector<Eigen::Index> nlSmpPBegin;
-    std::vector<Eigen::Index> nlSmpPEnd;
-    std::vector<Eigen::Index> nlSmp1Begin;
-    std::vector<Eigen::Index> nlSmp1End;
-    Eigen::Index nNlSmp = 0;
-
-    // Paired nonlinear rows (-rhsLo <= sqrt(x) * (p^T r + e) <= rhsHi) in colStart SoA layout.
-    std::vector<Eigen::Index> nlPGroupBegin;
-    std::vector<int32_t> nlPCol;
-    std::vector<int32_t> nlPSmp;
-    std::vector<value_type> nlPB[4];
-    std::vector<value_type> nlPP[4];
-    std::vector<value_type> nlPE;
-    std::vector<value_type> nlPRhsHi;
-    std::vector<value_type> nlPRhsLo;
-    Eigen::Index nNlP = 0;
-
-    // One-sided nonlinear rows (sign * sqrt(x) * (p^T r + e) <= rhs) in colStart SoA layout.
-    std::vector<Eigen::Index> nl1GroupBegin;
-    std::vector<int32_t> nl1Col;
-    std::vector<int32_t> nl1Smp;
-    std::vector<value_type> nl1B[4];
-    std::vector<value_type> nl1P[4];
-    std::vector<value_type> nl1E;
-    std::vector<value_type> nl1Rhs;
-    std::vector<value_type> nl1Sign;
-    Eigen::Index nNl1 = 0;
-
-    // Endpoint QuinticSpline samples & rows (2nd- and 3rd-order).
-    std::vector<EndpointSample> epSamples;
-    std::vector<EndpointRow> epRows;
-    Eigen::Index nEp = 0;
-
-    // Variable upper bounds, static speed envelope, and 2nd-order forward-backward sweep seed
-    // on free controls (scaled by xRef).
-    Vector rUpper;
-    Vector rEnv;
     Vector rSweep;
   };
 
   struct BuildContext;
   struct RetryCache;
 
-  ReturnCode buildProblem(Problem& prob, bool& staticInfeasible, value_type& failPos);
+  ReturnCode buildProblem(Problem& prob, value_type& failPos);
   ReturnCode initSplineAndObjective(BuildContext& ctx);
   ReturnCode addGridSecondOrderConstraints(BuildContext& ctx);
-  void buildLocalSpeedEnvelope(BuildContext& ctx) const;
+  void buildForwardBackwardSweep(BuildContext& ctx) const;
   void collectInteriorSamples(BuildContext& ctx);
+  value_type interpParamXHi(const ConstraintParams& p, Eigen::Index k, value_type lam) const;
   ReturnCode addQuarterPointVelocityRows(BuildContext& ctx);
   bool addBuiltInSecondOrderRows(BuildContext& ctx, bool useLeftKnots);
   void addEndpointMonotonicityRows(BuildContext& ctx);
@@ -215,13 +132,15 @@ class TimeOptCore : public detail::AlgorithmCore {
   static void packNonlinearRows(BuildContext& ctx);
   bool addEndpointQuinticConstraints(BuildContext& ctx, bool isStart);
 
-  bool findInitialFeasible(const Problem& prob, Vector& r, bool& infeasible, value_type& failPos,
-                           bool& closeStart, bool allowCoarse = true);
-  bool tryCoarseWarmStart(const Problem& fineProb, Vector& rRefined);
-  ReturnCode solveIPM(const Problem& prob, Vector& r, bool closeStart, value_type tolOverride = 0.0,
-                      int maxIterOverride = 0);
+  static bool hasNonPositiveRhs(const Problem& prob);
+  static value_type quickObjective(const Problem& prob, const Vector& rc);
+  static value_type maxFeasibleScale(const Problem& prob, const Vector& seed);
+  static void applyLocalCapping(const Problem& prob, Vector& prof, int maxPasses, int smoothPasses);
+  bool solvePhaseIFeasible(const Problem& prob, const Vector& rSeed, Vector& r,
+                           value_type& failPos);
+  bool findInitialFeasible(const Problem& prob, Vector& r, value_type& failPos, bool& closeStart);
+  ReturnCode solveIPM(const Problem& prob, Vector& r, bool closeStart);
   bool extractGridProfile(const Problem& prob, const Vector& r);
-  void polishQuinticAccelerations(const Vector& xOut, Vector& aOut) const;
 
   // Map a B-spline span + 4 basis values onto free-control column window [colStart, colStart+4).
   static void mapToFreeControls(Eigen::Index span, Eigen::Index nFree,
@@ -233,8 +152,6 @@ class TimeOptCore : public detail::AlgorithmCore {
   std::vector<std::size_t> m_generalThirdOrderConstraints;
   std::vector<ThirdOrderParams> m_thirdOrderParams;
   Vectors m_dddqStart, m_dddqEnd;
-  bool m_hasCurveConstraints = false;
-  int m_lastIterations = 0;
 
   // Extra violation fractions added by handleViolation for subsequent enforcement passes.
   std::vector<std::vector<value_type>> m_extraFractions;
@@ -250,7 +167,7 @@ class TimeOptCore : public detail::AlgorithmCore {
   // Cached geometry and per-node/per-interval constraint rows reused across same-grid retries.
   std::unique_ptr<RetryCache> m_retryCache;
 
-  solver::BandedCholesky4 m_chol;
+  solver::BandedIPM m_ipm;
 };
 
 }  // namespace algorithm

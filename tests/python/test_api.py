@@ -761,17 +761,17 @@ def test_options_keyword_constructors_equality_and_repr():
     to1 = ta.TimeOptOptions(max_iterations=40, tolerance=2e-4, num_control_points=24, samples_per_span=2)
     to2 = ta.TimeOptOptions(max_iterations=40, tolerance=2e-4, num_control_points=24, samples_per_span=2)
     assert to1 == to2 and to1 != ta.TimeOptOptions()
-    assert to1.coarse_grid is False
+    assert to1.intervals_per_segment == 0
     to3 = ta.TimeOptOptions(to1)
-    to3.coarse_grid = True
+    to3.intervals_per_segment = 5
     assert to3 != to1 and to3 == ta.TimeOptOptions(
         max_iterations=40,
         tolerance=2e-4,
         num_control_points=24,
         samples_per_span=2,
-        coarse_grid=True,
+        intervals_per_segment=5,
     )
-    assert "coarse_grid=True" in repr(to3)
+    assert "intervals_per_segment=5" in repr(to3)
 
     s1 = ta.PathSmoothingOptions(samples=80, lower_bound=[-1.0, -1.0], upper_bound=[1.0, 1.0])
     s2 = ta.PathSmoothingOptions(samples=80, lower_bound=[-1.0, -1.0], upper_bound=[1.0, 1.0])

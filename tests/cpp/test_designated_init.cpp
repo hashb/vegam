@@ -43,7 +43,7 @@ TEST(DesignatedInit, MatchesFieldAssignment) {
       .intervals = 80,
       .enforcement = {.tolerance = 1e-3, .samples_per_segment = 32},
       .toppra3 = {.max_iterations = 20},
-      .timeopt = {.max_iterations = 35, .num_control_points = 40, .coarse_grid = true},
+      .timeopt = {.max_iterations = 35, .num_control_points = 40, .intervals_per_segment = 5},
       .cycle_time = 0.004,
       .fast_mode = true};
   PlanOptions assigned;
@@ -54,7 +54,7 @@ TEST(DesignatedInit, MatchesFieldAssignment) {
   assigned.toppra3.max_iterations = 20;
   assigned.timeopt.max_iterations = 35;
   assigned.timeopt.num_control_points = 40;
-  assigned.timeopt.coarse_grid = true;
+  assigned.timeopt.intervals_per_segment = 5;
   assigned.cycle_time = 0.004;
   assigned.fast_mode = true;
   EXPECT_EQ(named, assigned);

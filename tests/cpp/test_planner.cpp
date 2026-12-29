@@ -360,7 +360,7 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.num_control_points = 20; });
     checkField([](auto& o) { o.samples_per_span = 3; });
     checkField([](auto& o) { o.zero_end_acceleration = !o.zero_end_acceleration; });
-    checkField([](auto& o) { o.coarse_grid = !o.coarse_grid; });
+    checkField([](auto& o) { o.intervals_per_segment = 5; });
   }
   {
     auto checkField = checkFields(PathSmoothingOptions{});

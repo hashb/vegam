@@ -83,7 +83,7 @@ pub mod ffi {
         num_control_points: i32,
         samples_per_span: i32,
         zero_end_acceleration: bool,
-        coarse_grid: bool,
+        intervals_per_segment: i32,
     }
 
     /// Optional position bounds and solver settings for path smoothing.

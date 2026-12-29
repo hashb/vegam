@@ -122,54 +122,6 @@ class ClampedCubicBSpline {
 
   CubicBSplineSample eval(value_type s) const { return evalInSpan(findSpan(s), s); }
 
-  // Exact knot refinement (Piegl & Tiller, The NURBS Book, Algorithm A5.4, p = 3).
-  // Inserts strictly increasing knots `newKnots` (in (breaks[0], breaks[M])) into this spline
-  // and returns the refined full control vector representing the identical spline curve.
-  Vector refineControls(const Vector& fullCtrl, const std::vector<value_type>& newKnots) const {
-    if (newKnots.empty()) return fullCtrl;
-    constexpr Eigen::Index p = 3;
-    const Eigen::Index n = m_numControls - 1;
-    const Eigen::Index r = static_cast<Eigen::Index>(newKnots.size()) - 1;
-    const Eigen::Index a = findSpan(newKnots.front()) + p;
-    const Eigen::Index b = findSpan(newKnots.back()) + p + 1;
-    const value_type* U = m_knots.data();
-
-    Vector Q(m_numControls + r + 1);
-    std::vector<value_type> Ubar(m_knots.size() + newKnots.size());
-
-    for (Eigen::Index j = 0; j <= a - p; ++j) Q[j] = fullCtrl[j];
-    for (Eigen::Index j = b - 1; j <= n; ++j) Q[j + r + 1] = fullCtrl[j];
-    for (Eigen::Index j = 0; j <= a; ++j) Ubar[static_cast<std::size_t>(j)] = U[j];
-    for (Eigen::Index j = b + p; j <= n + p + 1; ++j)
-      Ubar[static_cast<std::size_t>(j + r + 1)] = U[j];
-
-    Eigen::Index i = b + p - 1;
-    Eigen::Index k = b + p + r;
-    for (Eigen::Index j = r; j >= 0; --j) {
-      const value_type x = newKnots[static_cast<std::size_t>(j)];
-      while (x <= U[i] && i > a) {
-        Q[k - p - 1] = fullCtrl[i - p - 1];
-        Ubar[static_cast<std::size_t>(k)] = U[i];
-        --k;
-        --i;
-      }
-      Q[k - p - 1] = Q[k - p];
-      for (Eigen::Index l = 1; l <= p; ++l) {
-        const Eigen::Index ind = k - p + l;
-        value_type alfa = Ubar[static_cast<std::size_t>(k + l)] - x;
-        if (alfa == 0.0) {
-          Q[ind - 1] = Q[ind];
-        } else {
-          alfa /= (Ubar[static_cast<std::size_t>(k + l)] - U[i - p + l]);
-          Q[ind - 1] = alfa * Q[ind - 1] + (1.0 - alfa) * Q[ind];
-        }
-      }
-      Ubar[static_cast<std::size_t>(k)] = x;
-      --k;
-    }
-    return Q;
-  }
-
  private:
   Eigen::Index m_spans = 0;
   Eigen::Index m_numControls = 0;

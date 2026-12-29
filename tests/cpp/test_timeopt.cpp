@@ -633,6 +633,11 @@ TEST(TimeOpt, StationaryInfeasibleAndInvalidInputs) {
     bad.timeopt.samples_per_span = -1;
     EXPECT_EQ(plan(path, lims, bad).status(), ReturnCode::ERR_INVALID_INPUT);
   }
+  {
+    PlanOptions bad = PlanOptions{}.withAlgorithm(PlanOptions::Algorithm::TimeOpt);
+    bad.timeopt.intervals_per_segment = -1;
+    EXPECT_EQ(plan(path, lims, bad).status(), ReturnCode::ERR_INVALID_INPUT);
+  }
 }
 
 TEST(TimeOpt, PlanApiDurationCycleTimeControlsAndOutputs) {
@@ -691,11 +696,11 @@ TEST(TimeOpt, PlanApiDurationCycleTimeControlsAndOutputs) {
     EXPECT_LE(m.j, 1.0 + 1e-4);
   }
 
-  // Coarser auto-proposed grid uses fewer gridpoints while still satisfying limits.
+  // Smaller intervals_per_segment proposes fewer gridpoints while still satisfying limits.
   {
     PlanOptions fineOpts = fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TimeOpt);
     PlanOptions coarseOpts = fineOpts;
-    coarseOpts.timeopt.coarse_grid = true;
+    coarseOpts.timeopt.intervals_per_segment = 5;
     const PlanResult rFine = plan(path, lims, fineOpts);
     const PlanResult rCoarse = plan(path, lims, coarseOpts);
     ASSERT_TRUE(rFine.ok()) << rFine.data.message;

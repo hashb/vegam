@@ -3,6 +3,7 @@
 #include <functional>
 #include <iostream>
 #include <random>
+#include "solver/banded_ipm.hpp"
 #include "solver/banded_lp.hpp"
 #include "solver/lp2d.hpp"
 #include <Eigen/Dense>
@@ -792,4 +793,101 @@ TEST(Solvers, BandedLPQuadraticCostMatchesExactOptimum) {
     EXPECT_THROW(qp.addQuadraticCost(0, &one, 0.0, -1.0, 1), std::invalid_argument);
     EXPECT_THROW(qp.addQuadraticCost(0, &one, infty, 1.0, 1), std::invalid_argument);
   }
+}
+
+TEST(Solvers, BandedIPMSolvesLinearNonlinearAndPhaseI) {
+  solver::BandedIPM::Problem prob;
+  prob.nFree = 4;
+  prob.rUpper = Vector::Constant(4, 10.0);
+  for (int j = 0; j < 4; ++j) {
+    solver::BandedIPM::ObjSample os;
+    os.span = 0;
+    os.b[static_cast<std::size_t>(j)] = 1.0;
+    os.w = 1.0;
+    prob.obj.push_back(os);
+  }
+
+  // Paired linear row: -1.0 <= r0 + r1 + r2 + r3 <= 4.0 (unique optimum at r = [1, 1, 1, 1]).
+  prob.nLinP = 1;
+  prob.linPCol = {0};
+  for (int d = 0; d < 4; ++d) prob.linPA[d] = {1.0};
+  prob.linPRhsHi = {4.0};
+  prob.linPRhsLo = {1.0};
+
+  // One-sided linear row: r0 - r1 <= 0.5 (inactive at optimum).
+  prob.nLin1 = 1;
+  prob.lin1Col = {0};
+  prob.lin1A[0] = {1.0};
+  prob.lin1A[1] = {-1.0};
+  prob.lin1A[2] = {0.0};
+  prob.lin1A[3] = {0.0};
+  prob.lin1Rhs = {0.5};
+
+  solver::BandedIPM ipm;
+  solver::BandedIPM::Options opts;
+  opts.tolerance = 1e-8;
+  opts.max_iterations = 80;
+  opts.initial_mu_scale = 1.0;
+
+  // Rejects an infeasible initial iterate.
+  Vector rBad = Vector::Constant(4, 2.0);
+  EXPECT_EQ(ipm.solve(prob, rBad, opts), solver::BandedIPM::Status::InitialInfeasible);
+
+  // Solves the linear-constrained convex problem to the analytic optimum.
+  Vector r = Vector::Constant(4, 0.5);
+  EXPECT_EQ(ipm.solve(prob, r, opts), solver::BandedIPM::Status::Optimal);
+  EXPECT_GT(ipm.iterations(), 0);
+  EXPECT_TRUE(r.isApprox(Vector::Constant(4, 1.0), 1e-5)) << r.transpose();
+
+  // Add paired 3rd-order nonlinear constraint: |sqrt(r0) * r0| <= 0.512 => r0 <= 0.64.
+  // Remaining sum 3.36 splits evenly across r1 = r2 = r3 = 1.12.
+  prob.nNlSmp = 1;
+  prob.nlSmpCol = {0};
+  prob.nlSmpB[0] = {1.0};
+  prob.nlSmpB[1] = {0.0};
+  prob.nlSmpB[2] = {0.0};
+  prob.nlSmpB[3] = {0.0};
+  prob.nNlP = 1;
+  prob.nlPCol = {0};
+  prob.nlPSmp = {0};
+  prob.nlPB[0] = {1.0};
+  prob.nlPB[1] = {0.0};
+  prob.nlPB[2] = {0.0};
+  prob.nlPB[3] = {0.0};
+  prob.nlPP[0] = {1.0};
+  prob.nlPP[1] = {0.0};
+  prob.nlPP[2] = {0.0};
+  prob.nlPP[3] = {0.0};
+  prob.nlPE = {0.0};
+  prob.nlPRhsHi = {0.512};
+  prob.nlPRhsLo = {0.512};
+
+  Vector rNl = Vector::Constant(4, 0.2);
+  EXPECT_EQ(ipm.solve(prob, rNl, opts), solver::BandedIPM::Status::Optimal);
+  Vector rExpected(4);
+  rExpected << 0.64, 1.12, 1.12, 1.12;
+  EXPECT_TRUE(rNl.isApprox(rExpected, 1e-4)) << rNl.transpose();
+
+  // Phase-I finds a strictly feasible point when rest-like scaling fails (r0 >= 0.3).
+  prob.nLin1 = 2;
+  prob.lin1Col.push_back(0);
+  prob.lin1A[0].push_back(-1.0);
+  prob.lin1A[1].push_back(0.0);
+  prob.lin1A[2].push_back(0.0);
+  prob.lin1A[3].push_back(0.0);
+  prob.lin1Rhs.push_back(-0.3);
+
+  Vector rPhaseI;
+  solver::BandedIPM::PhaseIInfo info;
+  ASSERT_TRUE(ipm.solvePhaseI(prob, Vector::Constant(4, 0.05), rPhaseI, &info));
+  EXPECT_GT(rPhaseI[0], 0.3);
+  EXPECT_LT(rPhaseI.sum(), 4.0);
+  EXPECT_EQ(ipm.solve(prob, rPhaseI, opts), solver::BandedIPM::Status::Optimal);
+  EXPECT_TRUE(rPhaseI.isApprox(rExpected, 1e-4)) << rPhaseI.transpose();
+
+  // Phase-I reports infeasibility when constraints conflict (r0 >= 5.0 while sum <= 4.0).
+  prob.lin1Rhs.back() = -5.0;
+  Vector rInf;
+  EXPECT_FALSE(ipm.solvePhaseI(prob, Vector::Constant(4, 0.2), rInf, &info));
+  EXPECT_EQ(info.worstGroup, 0);
 }

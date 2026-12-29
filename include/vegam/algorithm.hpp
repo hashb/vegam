@@ -153,16 +153,18 @@ struct TimeOptOptions {
   /// Drive path acceleration to zero at rest endpoints when third-order constraints are present
   /// (left free where ||q'|| ~ 0, since joint acceleration vanishes at rest regardless).
   bool zero_end_acceleration = true;
-  /// Use a coarser auto-proposed grid (5 intervals per path segment and at least 20 in total,
-  /// instead of 10 and 40) when neither `gridpoints` nor `intervals` is set. Faster to compute,
-  /// but the motion can be slightly longer.
-  bool coarse_grid = false;
+  /// Target intervals per path segment when proposing the automatic grid (0 = auto: 10 in fast
+  /// mode, 14 in strict mode; >= 1). When set, the minimum total interval count also scales to
+  /// `4 * intervals_per_segment` (unless continuous path-varying limits require a denser floor).
+  /// Ignored when `gridpoints` or `intervals` is set.
+  int intervals_per_segment = 0;
 
   bool operator==(const TimeOptOptions& other) const {
     return max_iterations == other.max_iterations && tolerance == other.tolerance &&
            num_control_points == other.num_control_points &&
            samples_per_span == other.samples_per_span &&
-           zero_end_acceleration == other.zero_end_acceleration && coarse_grid == other.coarse_grid;
+           zero_end_acceleration == other.zero_end_acceleration &&
+           intervals_per_segment == other.intervals_per_segment;
   }
   bool operator!=(const TimeOptOptions& other) const { return !(*this == other); }
 };
