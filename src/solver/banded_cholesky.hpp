@@ -20,6 +20,7 @@ class BandedCholesky4 {
     m_n = n;
     m_L.assign(static_cast<std::size_t>(n) * kBand, 0.0);
     m_invD.assign(static_cast<std::size_t>(n), 0.0);
+    m_scale.assign(static_cast<std::size_t>(n), 1.0);
   }
 
   void setZero() { std::fill(m_L.begin(), m_L.end(), 0.0); }
@@ -42,6 +43,49 @@ class BandedCholesky4 {
     if (reg > 0.0) {
       value_type* d = m_L.data();
       for (Eigen::Index i = 0; i < m_n; ++i) d[i * kBand] += reg;
+    }
+  }
+
+  // Compute symmetric Jacobi diagonal scaling s_i = 1 / sqrt(H_{ii}) from the diagonal of `src`.
+  // When `allowZeroDiag` is true (e.g., unconstrained rows in Phase-I), zero diagonals receive
+  // s_i = 0 and map to identity rows in `loadScaled`. Returns false if any diagonal entry is
+  // non-finite, negative, or unexpectedly zero.
+  bool computeScaling(const std::vector<value_type>& src, bool allowZeroDiag = false) {
+    const value_type* s = src.data();
+    value_type* sc = m_scale.data();
+    for (Eigen::Index i = 0; i < m_n; ++i) {
+      const value_type d = s[i * kBand];
+      if (!std::isfinite(d) || d < 0.0) return false;
+      if (d > 0.0) {
+        const value_type invSqrt = 1.0 / std::sqrt(d);
+        if (!std::isfinite(invSqrt)) return false;
+        sc[i] = invSqrt;
+      } else if (allowZeroDiag) {
+        sc[i] = 0.0;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Copy `src` into m_L as the equilibrated matrix S * H * S (unit diagonal wherever H_{ii} > 0)
+  // plus relative diagonal damping `relReg` (equivalent to per-variable damping relReg * H_{ii}).
+  void loadScaled(const std::vector<value_type>& src, value_type relReg = 0.0) {
+    const value_type* s = src.data();
+    const value_type* sc = m_scale.data();
+    value_type* dst = m_L.data();
+    const value_type diagVal = 1.0 + relReg;
+    for (Eigen::Index i = 0; i < m_n; ++i) {
+      const value_type si = sc[i];
+      const value_type* srcRow = s + i * kBand;
+      value_type* dstRow = dst + i * kBand;
+      dstRow[0] = (si > 0.0) ? diagVal : 1.0;
+      // Multiply (H_{i,j} * s_i) * s_j so the intermediate stays bounded by sqrt(H_{jj})
+      // and never overflows/underflows even across huge diagonal dynamic ranges.
+      dstRow[1] = (i >= 1) ? ((srcRow[1] * si) * sc[i - 1]) : 0.0;
+      dstRow[2] = (i >= 2) ? ((srcRow[2] * si) * sc[i - 2]) : 0.0;
+      dstRow[3] = (i >= 3) ? ((srcRow[3] * si) * sc[i - 3]) : 0.0;
     }
   }
 
@@ -108,10 +152,21 @@ class BandedCholesky4 {
 
   void solveInPlace(Vector& x) const { solveInPlace(x.data()); }
 
+  // Solve (S^{-1} L D L^T S^{-1}) x = b in-place using the Jacobi scaling from `computeScaling`.
+  void solveScaledInPlace(value_type* x) const {
+    const value_type* sc = m_scale.data();
+    for (Eigen::Index i = 0; i < m_n; ++i) x[i] *= sc[i];
+    solveInPlace(x);
+    for (Eigen::Index i = 0; i < m_n; ++i) x[i] *= sc[i];
+  }
+
+  void solveScaledInPlace(Vector& x) const { solveScaledInPlace(x.data()); }
+
  private:
   Eigen::Index m_n = 0;
   std::vector<value_type> m_L;
   std::vector<value_type> m_invD;
+  std::vector<value_type> m_scale;
 };
 
 }  // namespace solver

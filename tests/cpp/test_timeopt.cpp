@@ -775,4 +775,31 @@ TEST(TimeOpt, ExtremeEndpointSpanRatio) {
     EXPECT_LE(m.a, 1.0 + preset.enforcement.tolerance + 1e-4);
     EXPECT_LE(m.j, 1.0 + preset.enforcement.tolerance + 1e-4);
   }
+
+  // Extreme 1e-5 endpoint knot spacing next to 0.5 interior spans: Hessian diagonals differ by
+  // many orders of magnitude; TimeOpt must not stall and should match TOPPRA3 duration closely.
+  Vector ss(7);
+  ss << 0.0, 1e-5, 2e-5, 0.5, 0.99998, 0.99999, 1.0;
+  Vectors spWps(7);
+  for (int i = 0; i < 7; ++i)
+    spWps[i] = (Vector(2) << ss[i], 0.2 * std::sin(3.0 * ss[i])).finished();
+  const GeometricPathPtr skewPath =
+      PiecewisePolyPath::cubicSpline(spWps, ss, {BoundaryCond::Clamped, BoundaryCond::Clamped});
+  const Vector v2 = Vector::Constant(2, 1.0), a2 = Vector::Constant(2, 2.0),
+               j2 = Vector::Constant(2, 10.0);
+  LinearConstraintPtrs lims2 = {
+      std::make_shared<constraint::JointVelocity>(v2),
+      std::make_shared<constraint::JointAcceleration>(a2),
+      std::make_shared<constraint::JointJerk>(j2),
+  };
+  for (const PlanOptions& preset : {fastPlanOptions(), strictPlanOptions()}) {
+    const PlanResult to =
+        plan(skewPath, lims2, preset.withAlgorithm(PlanOptions::Algorithm::TimeOpt));
+    const PlanResult t3 =
+        plan(skewPath, lims2, preset.withAlgorithm(PlanOptions::Algorithm::TOPPRA3));
+    ASSERT_TRUE(to.ok()) << to.data.message;
+    ASSERT_TRUE(t3.ok()) << t3.data.message;
+    EXPECT_TRUE(to.data.limits_satisfied);
+    EXPECT_LE(to.trajectory->duration(), t3.trajectory->duration() * 1.05);
+  }
 }

@@ -654,7 +654,7 @@ struct BandedIPM::Workspace {
     }
 
     dr = rhs;
-    chol.solveInPlace(dr);
+    chol.solveScaledInPlace(dr);
     if (!dr.allFinite()) return false;
 
     value_type invAp = kTau;
@@ -843,21 +843,23 @@ BandedIPM::Status BandedIPM::solve(const Problem& prob, Vector& r, const Options
     }
     prevF = fCur;
 
-    // 2. Banded Cholesky factorization of SPD Gauss-Newton Hessian (reused for predictor +
-    // corrector).
-    value_type diagScale = 0.0;
-    for (Eigen::Index j = 0; j < n; ++j)
-      diagScale = std::max(diagScale, std::abs(ws.Hgn[static_cast<std::size_t>(j) * 4]));
-    diagScale = std::max<value_type>(diagScale, 1e-300);
+    // 2. Equilibrated banded LDL^T factorization of SPD Gauss-Newton Hessian (reused for predictor
+    // + corrector). Symmetric Jacobi scaling S * H * S makes every diagonal unit so regularization
+    // and pivot checks are strictly relative to each variable's own curvature, preventing large
+    // diagonals at tight jumps from stalling well-scaled controls elsewhere on the path.
+    if (!m_chol.computeScaling(ws.Hgn)) {
+      status = Status::NumericalFailure;
+      break;
+    }
     bool factored = false;
-    value_type reg = 1e-12 * diagScale;
-    for (int tries = 0; tries < 8; ++tries) {
-      m_chol.loadFrom(ws.Hgn, reg);
-      if (m_chol.factorize(1e-18 * diagScale)) {
+    value_type relReg = 0.0;
+    for (int tries = 0; tries < 13; ++tries) {
+      m_chol.loadScaled(ws.Hgn, relReg);
+      if (m_chol.factorize(1e-14)) {
         factored = true;
         break;
       }
-      reg = std::max(reg * 100.0, 1e-10 * diagScale);
+      relReg = (relReg == 0.0) ? value_type(1e-12) : (relReg * 10.0);
     }
     if (!factored) {
       status = Status::NumericalFailure;
@@ -867,7 +869,7 @@ BandedIPM::Status BandedIPM::solve(const Problem& prob, Vector& r, const Options
     // 3. Predictor (affine-scaling direction targeting m_j * lam_j = 0).
     // Exact algebraic cancellation for strictly feasible iterates gives H * drAff = -gradF.
     ws.drAff = -ws.gradF;
-    m_chol.solveInPlace(ws.drAff);
+    m_chol.solveScaledInPlace(ws.drAff);
     if (!ws.drAff.allFinite()) {
       status = Status::NumericalFailure;
       break;
@@ -1105,19 +1107,21 @@ bool BandedIPM::solvePhaseI(const Problem& prob, const Vector& rSeed, Vector& r,
     if (info) info->worstGroup = worstGrp;
     if (maxC < -1e-9) return true;
 
-    value_type reg = 1e-6;
+    if (!m_chol.computeScaling(Hbuf, /*allowZeroDiag=*/true)) break;
+    value_type relReg = 1e-6;
     bool factored = false;
     for (int tries = 0; tries < 8; ++tries) {
-      m_chol.loadFrom(Hbuf, reg);
-      if (m_chol.factorize(1e-16)) {
+      m_chol.loadScaled(Hbuf, relReg);
+      if (m_chol.factorize(1e-14)) {
         factored = true;
         break;
       }
-      reg *= 10.0;
+      relReg *= 10.0;
     }
     if (!factored) break;
     dr = -grad;
-    m_chol.solveInPlace(dr);
+    m_chol.solveScaledInPlace(dr);
+    if (!dr.allFinite()) break;
 
     value_type alpha = 1.0;
     for (Eigen::Index j = 0; j < nFree; ++j)

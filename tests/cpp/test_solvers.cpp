@@ -891,3 +891,39 @@ TEST(Solvers, BandedIPMSolvesLinearNonlinearAndPhaseI) {
   EXPECT_FALSE(ipm.solvePhaseI(prob, Vector::Constant(4, 0.2), rInf, &info));
   EXPECT_EQ(info.worstGroup, 0);
 }
+
+TEST(Solvers, BandedIPMHandlesBadlyScaledDiagonals) {
+  // First 4 controls are capped at 1e-6 while the remaining 16 can reach 1e4.
+  // Near optimality the Hessian diagonals span >1e16; global max-diagonal damping would stall
+  // the large-bound controls completely, whereas Jacobi-equilibrated relative damping moves all
+  // variables cleanly to their bounds.
+  const int n = 20;
+  solver::BandedIPM::Problem prob;
+  prob.nFree = n;
+  prob.rUpper = Vector::Constant(n, 1e6);
+  for (int j = 0; j < n; ++j) {
+    solver::BandedIPM::ObjSample os;
+    const int c = std::clamp(j - 1, 0, n - 4);
+    os.span = c;
+    os.b[static_cast<std::size_t>(j - c)] = 1.0;
+    os.w = 1.0;
+    prob.obj.push_back(os);
+
+    prob.lin1Col.push_back(c);
+    for (int d = 0; d < 4; ++d) prob.lin1A[d].push_back(d == (j - c) ? 1.0 : 0.0);
+    prob.lin1Rhs.push_back(j < 4 ? 1e-6 : 1e4);
+  }
+  prob.nLin1 = n;
+
+  solver::BandedIPM ipm;
+  solver::BandedIPM::Options opts;
+  opts.tolerance = 1e-6;
+  opts.max_iterations = 80;
+  opts.initial_mu_scale = 1.0;
+
+  Vector r(n);
+  for (int j = 0; j < n; ++j) r[j] = (j < 4) ? 1e-7 : 1.0;
+  EXPECT_EQ(ipm.solve(prob, r, opts), solver::BandedIPM::Status::Optimal);
+  for (int j = 0; j < 4; ++j) EXPECT_NEAR(r[j], 1e-6, 1e-9);
+  for (int j = 4; j < n; ++j) EXPECT_NEAR(r[j], 1e4, 50.0);
+}
