@@ -447,36 +447,40 @@ TEST(TimeOpt, ToolConstraintsAxisAndNorm) {
   const Vector ta = Vector::Constant(2, 3.0);
   const Vector tj = Vector::Constant(2, 15.0);
 
-  // Per-axis tool velocity, acceleration, jerk.
-  {
-    LinearConstraintPtrs lims = {
-        std::make_shared<constraint::JointVelocity>(jv),
-        std::make_shared<constraint::JointAcceleration>(ja),
-        std::make_shared<constraint::ToolVelocity>(planar2LinkToolVel, tv),
-        std::make_shared<constraint::ToolAcceleration>(planar2LinkToolAcc, ta),
-        std::make_shared<constraint::ToolJerk>(planar2LinkToolJerk, tj),
-    };
-    PlanResult res = plan(path, lims, PlanOptions{}.withAlgorithm(PlanOptions::Algorithm::TimeOpt));
-    ASSERT_TRUE(res.ok()) << res.data.message;
-    EXPECT_TRUE(res.data.limits_satisfied);
-    ASSERT_TRUE(res.data.max_limit_ratio.has_value());
-    EXPECT_LE(*res.data.max_limit_ratio, 1.0 + 1e-4);
-  }
-
-  // Norm tool velocity, acceleration, jerk.
-  {
-    LinearConstraintPtrs lims = {
-        std::make_shared<constraint::JointVelocity>(jv),
-        std::make_shared<constraint::JointAcceleration>(ja),
-        std::make_shared<constraint::ToolVelocityNorm>(planar2LinkToolVel, 0.8),
-        std::make_shared<constraint::ToolAccelerationNorm>(planar2LinkToolAcc, 2.5),
-        std::make_shared<constraint::ToolJerkNorm>(planar2LinkToolJerk, 12.0),
-    };
-    PlanResult res = plan(path, lims, PlanOptions{}.withAlgorithm(PlanOptions::Algorithm::TimeOpt));
-    ASSERT_TRUE(res.ok()) << res.data.message;
-    EXPECT_TRUE(res.data.limits_satisfied);
-    ASSERT_TRUE(res.data.max_limit_ratio.has_value());
-    EXPECT_LE(*res.data.max_limit_ratio, 1.0 + 1e-4);
+  // Per-axis and norm tool limits under strictPlanOptions() (both 2nd-order and 3rd-order)
+  // must converge without falling back to large uniform slowdown.
+  for (bool thirdOrder : {false, true}) {
+    for (bool useNorm : {false, true}) {
+      LinearConstraintPtrs lims = {
+          std::make_shared<constraint::JointVelocity>(jv),
+          std::make_shared<constraint::JointAcceleration>(ja),
+      };
+      if (useNorm) {
+        lims.push_back(std::make_shared<constraint::ToolVelocityNorm>(planar2LinkToolVel, 0.8));
+        lims.push_back(std::make_shared<constraint::ToolAccelerationNorm>(planar2LinkToolAcc, 2.5));
+        if (thirdOrder) {
+          lims.push_back(std::make_shared<constraint::ToolJerkNorm>(planar2LinkToolJerk, 12.0));
+        }
+      } else {
+        lims.push_back(std::make_shared<constraint::ToolVelocity>(planar2LinkToolVel, tv));
+        lims.push_back(std::make_shared<constraint::ToolAcceleration>(planar2LinkToolAcc, ta));
+        if (thirdOrder) {
+          lims.push_back(std::make_shared<constraint::ToolJerk>(planar2LinkToolJerk, tj));
+        }
+      }
+      const PlanOptions refOpts = strictPlanOptions();
+      const PlanOptions toOpts = refOpts.withAlgorithm(PlanOptions::Algorithm::TimeOpt);
+      const PlanResult res = plan(path, lims, toOpts);
+      const PlanResult ref = plan(path, lims, refOpts);
+      ASSERT_TRUE(res.ok()) << "3rd=" << thirdOrder << " norm=" << useNorm << " "
+                            << res.data.message;
+      ASSERT_TRUE(ref.ok()) << ref.data.message;
+      EXPECT_TRUE(res.data.limits_satisfied);
+      ASSERT_TRUE(res.data.max_limit_ratio.has_value());
+      EXPECT_LE(*res.data.max_limit_ratio, 1.0 + toOpts.enforcement.tolerance);
+      EXPECT_LE(res.data.time_scaling, 1.005);
+      EXPECT_LE(res.trajectory->duration(), ref.trajectory->duration() * 1.06);
+    }
   }
 }
 

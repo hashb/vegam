@@ -53,6 +53,65 @@ constexpr value_type kFast2ndAccMargin = 6.0e-3;
 constexpr int kEndpointRefinement = 6;
 constexpr int kFastEndpointRefinement = 5;
 
+// Interpolate squared velocity upper bound xHi = v_max^2 by linearly interpolating 1 / sqrt(xHi)
+// (= ||dq/ds|| / v_lim). Exact for linear speed gain, conservative (HM <= AM) for linear limit
+// ramps, and remains finite even when one endpoint has an infinite bound.
+inline value_type interpXHi(value_type xHi0, value_type xHi1, value_type w0, value_type w1) {
+  const bool f0 = std::isfinite(xHi0), f1 = std::isfinite(xHi1);
+  if (!f0 && !f1) return infty;
+  if (f0 && !(xHi0 > 0.0)) return xHi0;
+  if (f1 && !(xHi1 > 0.0)) return xHi1;
+  const value_type inv0 = f0 ? (1.0 / std::sqrt(xHi0)) : 0.0;
+  const value_type inv1 = f1 ? (1.0 / std::sqrt(xHi1)) : 0.0;
+  const value_type inv = w0 * inv0 + w1 * inv1;
+  return inv > 0.0 ? (1.0 / (inv * inv)) : infty;
+}
+
+// O(h^3) concave-corrected harmonic interpolation of xHi = v_max^2 on [g_k, g_{k+1}].
+// When f(s) = 1 / sqrt(xHi(s)) = ||J q'|| / v_lim is concave (local tool-speed peak inside the
+// interval), adds the exact quadratic sagitta 0.5 * lam * (1 - lam) * h^2 * max(0, -f'').
+template <typename InvVAt, typename StepsAt>
+inline value_type interpXHiCurved(Eigen::Index k, Eigen::Index N, value_type lam,
+                                  const Vector& deltas, InvVAt&& invVAt, StepsAt&& stepsAt) {
+  bool ok0 = false, ok1 = false;
+  value_type f0 = 0.0, f1 = 0.0;
+  const value_type raw0 = invVAt(k, ok0, f0);
+  if (!ok0) return raw0;
+  const value_type raw1 = invVAt(k + 1, ok1, f1);
+  if (!ok1) return raw1;
+  const value_type w0 = 1.0 - lam, w1 = lam;
+  const value_type fLin = w0 * f0 + w1 * f1;
+  if (!(fLin > 0.0)) return infty;
+  const value_type h = deltas[k];
+  bool haveL = false, haveR = false;
+  value_type d2L = 0.0, d2R = 0.0;
+  if (k > 0 && !stepsAt(k)) {
+    bool okM = false;
+    value_type fM = 0.0;
+    invVAt(k - 1, okM, fM);
+    if (okM) {
+      const value_type hL = deltas[k - 1];
+      d2L = 2.0 * ((f1 - f0) / h - (f0 - fM) / hL) / (hL + h);
+      haveL = std::isfinite(d2L);
+    }
+  }
+  if (k + 1 < N && !stepsAt(k + 1)) {
+    bool okP = false;
+    value_type fP = 0.0;
+    invVAt(k + 2, okP, fP);
+    if (okP) {
+      const value_type hR = deltas[k + 1];
+      d2R = 2.0 * ((fP - f1) / hR - (f1 - f0) / h) / (h + hR);
+      haveR = std::isfinite(d2R);
+    }
+  }
+  const value_type d2 = (haveL && haveR) ? (w0 * d2L + w1 * d2R) : haveL ? d2L : haveR ? d2R : 0.0;
+  const value_type sagitta =
+      d2 < 0.0 ? std::min<value_type>(0.5 * lam * (1.0 - lam) * h * h * (-d2), 0.25 * fLin) : 0.0;
+  const value_type fCorr = fLin + sagitta;
+  return 1.0 / (fCorr * fCorr);
+}
+
 #if defined(__GNUC__) || defined(__clang__)
 #define VEGAM_TO_RESTRICT __restrict__
 #elif defined(_MSC_VER)
@@ -1173,8 +1232,8 @@ bool TimeOptCore::handleViolation(std::size_t c, Eigen::Index k, value_type thet
   // Endpoint intervals [g_0, g_1] and [g_{N-1}, g_N] with QuinticSpline use time fraction directly;
   // interior intervals sample in path position s, so convert time fraction theta to exact sFrac.
   value_type frac = theta;
-  const bool isEndpointQuintic = hasThirdOrderConstraints() && !constantAccelerationOutput() &&
-                                 m_N >= 2 && (k == 0 || k == m_N - 1);
+  const bool isEndpointQuintic =
+      !constantAccelerationOutput() && m_N >= 2 && (k == 0 || k == m_N - 1);
   if (!isEndpointQuintic && !constantAccelerationOutput() &&
       m_data.path_velocities_squared.size() == m_N + 1 &&
       m_data.path_accelerations.size() == m_N + 1) {
@@ -1270,6 +1329,7 @@ struct TimeOptCore::BuildContext {
     value_type s;
     Eigen::Index cs;
     std::array<value_type, 4> b, db, ddb;
+    bool isExtra = false;
   };
 
   Problem& prob;
@@ -1488,8 +1548,8 @@ ReturnCode TimeOptCore::initSplineAndObjective(BuildContext& ctx) {
   prob.sSpan = ctx.S;
   ctx.thirdOrder = hasThirdOrderConstraints();
   ctx.useQuintic = !constantAccelerationOutput();
-  ctx.epQuintic0 = ctx.thirdOrder && ctx.useQuintic && N >= 2;
-  ctx.epQuinticN = ctx.thirdOrder && ctx.useQuintic && N >= 2;
+  ctx.epQuintic0 = ctx.useQuintic && N >= 2;
+  ctx.epQuinticN = ctx.useQuintic && N >= 2;
   ctx.modelTight = limitsEnforced() ? (1.0 - kModelMargin) : 1.0;
   ctx.absXTol = detail::kAbsTol * prob.xRef;
   prob.zeroEndA0 =
@@ -1662,7 +1722,7 @@ ReturnCode TimeOptCore::addGridSecondOrderConstraints(BuildContext& ctx) {
     const auto& b = ctx.gridB[ui];
     const auto& db = ctx.gridDb[ui];
     const bool isEnd = (i == 0 || i == N);
-    const bool skipEndpointU = ctx.thirdOrder && ctx.useQuintic && N >= 2 && isEnd;
+    const bool skipEndpointU = (i == 0 && ctx.epQuintic0) || (i == N && ctx.epQuinticN);
 
     pruner.reset(0.0, m_xCap);
     value_type xLo = 0.0, xHi = m_xCap;
@@ -1786,13 +1846,13 @@ ReturnCode TimeOptCore::addGridSecondOrderConstraints(BuildContext& ctx) {
         return ReturnCode::ERR_FAIL_CONTROLLABLE;
       }
     }
+    if (uLo > uHi + detail::kAbsTol * std::max<value_type>(1.0, std::abs(uHi))) {
+      staticInfeasible = true;
+      failPos = g[i];
+      m_messages << "Empty path acceleration bounds at gridpoint " << i << ".\n";
+      return ReturnCode::ERR_FAIL_CONTROLLABLE;
+    }
     if (!skipEndpointU) {
-      if (uLo > uHi + detail::kAbsTol * std::max<value_type>(1.0, std::abs(uHi))) {
-        staticInfeasible = true;
-        failPos = g[i];
-        m_messages << "Empty path acceleration bounds at gridpoint " << i << ".\n";
-        return ReturnCode::ERR_FAIL_CONTROLLABLE;
-      }
       const bool hasUHi = uHi < kUBoundInactive;
       const bool hasULo = uLo > -kUBoundInactive;
       if (hasUHi || hasULo) {
@@ -1918,6 +1978,7 @@ void TimeOptCore::collectInteriorSamples(BuildContext& ctx) {
       BuildContext::MidSample ms;
       ms.k = k;
       ms.s = sA + frac * h;
+      ms.isExtra = true;
       ctx.evalBasis(ms.s, ms.cs, ms.b, ms.db, ms.ddb);
       ctx.midSamples.push_back(ms);
       m_sampledFractions[uk].push_back(frac);
@@ -1927,6 +1988,7 @@ void TimeOptCore::collectInteriorSamples(BuildContext& ctx) {
       BuildContext::MidSample ms;
       ms.k = k;
       ms.s = sA + frac * h;
+      ms.isExtra = true;
       ctx.evalBasis(ms.s, ms.cs, ms.b, ms.db, ms.ddb);
       ctx.midSamples.push_back(ms);
       if (!((k == 0 && ctx.epQuintic0) || (k == N - 1 && ctx.epQuinticN)))
@@ -2037,16 +2099,27 @@ void TimeOptCore::collectInteriorSamples(BuildContext& ctx) {
 }
 
 ReturnCode TimeOptCore::addQuarterPointVelocityRows(BuildContext& ctx) {
-  // Cheap quarter-point {0.25, 0.75} samples for JointVelocity (1 scalar row per sample) in auto
-  // mode so velocity bounds never overshoot between gridpoints and midpoints.
+  // Cheap quarter-point {0.25, 0.75} samples for velocity bounds (at most 1 scalar row per
+  // sample) in auto mode so velocity limits never overshoot between gridpoints and midpoints.
   if (!(m_options.samples_per_span == 0 && ctx.subSamples == 2)) return ReturnCode::OK;
-  bool hasJointVel = false;
-  for (const LinearConstraintPtr& lc : m_constraints)
-    if (lc && detail::exactCast<constraint::JointVelocity>(*lc)) {
+  bool hasJointVel = false, hasOtherVel = false;
+  for (std::size_t c = 0; c < m_constraints.size(); ++c) {
+    const LinearConstraint* lc = m_constraints[c].get();
+    if (!lc || lc->order() != 2) continue;
+    if (detail::exactCast<constraint::JointVelocity>(*lc))
       hasJointVel = true;
-      break;
-    }
-  if (!hasJointVel) return ReturnCode::OK;
+    else if (m_toolCurves && m_toolCurves->find(c) &&
+             m_toolCurves->quantity(c) == detail::ToolCurve::kVelocity)
+      hasOtherVel = true;
+  }
+  for (const ConstraintParams& p : m_params) {
+    if (!p.hasXbounds) continue;
+    if (detail::exactCast<constraint::JointVelocity>(*m_constraints[p.cid])) continue;
+    if (m_toolCurves && m_toolCurves->find(p.cid)) continue;
+    hasOtherVel = true;
+    break;
+  }
+  if (!hasJointVel && !hasOtherVel) return ReturnCode::OK;
 
   const Vector& g = m_data.gridpoints;
   const Eigen::Index N = m_N;
@@ -2055,31 +2128,107 @@ ReturnCode TimeOptCore::addQuarterPointVelocityRows(BuildContext& ctx) {
     sVel[2 * k] = g[k] + 0.25 * m_deltas[k];
     sVel[2 * k + 1] = g[k] + 0.75 * m_deltas[k];
   }
-  const Vectors dqsVel = m_path->eval(sVel, 1);
+  const Vectors dqsVel = hasJointVel ? m_path->eval(sVel, 1) : Vectors();
   const Eigen::Index dof = m_path->dof();
   Vector lo(dof), hi(dof);
-  for (std::size_t c = 0; c < m_constraints.size(); ++c) {
-    const auto* vel = detail::exactCast<constraint::JointVelocity>(*m_constraints[c]);
-    if (!vel) continue;
-    for (Eigen::Index q = 0; q < 2 * N; ++q) {
-      const Eigen::Index k = q / 2;
-      const value_type sp = sVel[q];
-      const value_type kappa = std::min(limitScale(c, k), limitScale(c, k + 1));
-      vel->limitsInto(sp, lo, hi);
-      const Bound xb =
-          detail::ConstraintAccess::velocityBound(dqsVel[static_cast<std::size_t>(q)], lo, hi);
-      if (std::isfinite(xb[1]) || xb[0] > 0.0) {
-        const value_type u = std::clamp((sp - ctx.s0) * ctx.invS, value_type(0.0), value_type(1.0));
-        const detail::CubicBSplineSample smp = ctx.prob.spline.eval(u);
-        Eigen::Index cs = 0;
-        std::array<value_type, 4> b;
-        mapToFreeControls(smp.span, ctx.nFree, smp.b, cs, b);
-        for (int d = 0; d < 4; ++d) b[static_cast<std::size_t>(d)] *= ctx.prob.xRef;
-        if (!ctx.pushLinearPair(cs, b, kappa * kappa * xb[1], std::isfinite(xb[1]),
-                                -kappa * kappa * xb[0], xb[0] > 0.0, sp)) {
-          m_messages << "Infeasible velocity constraint inside interval.\n";
-          return ReturnCode::ERR_FAIL_CONTROLLABLE;
+  for (Eigen::Index q = 0; q < 2 * N; ++q) {
+    const Eigen::Index k = q / 2;
+    const std::size_t uk = static_cast<std::size_t>(k), uk1 = uk + 1;
+    const value_type sp = sVel[q];
+    const value_type lam = (q % 2 == 0) ? value_type(0.25) : value_type(0.75);
+    const value_type w0 = 1.0 - lam, w1 = lam;
+    value_type xLo = 0.0, xHi = infty;
+    for (std::size_t c = 0; c < m_constraints.size(); ++c) {
+      const LinearConstraint& lc = *m_constraints[c];
+      if (lc.order() != 2) continue;
+      if (const auto* vel = detail::exactCast<constraint::JointVelocity>(lc)) {
+        const value_type kappa = std::min(limitScale(c, k), limitScale(c, k + 1));
+        vel->limitsInto(sp, lo, hi);
+        const Bound xb =
+            detail::ConstraintAccess::velocityBound(dqsVel[static_cast<std::size_t>(q)], lo, hi);
+        xLo = std::max(xLo, kappa * kappa * xb[0]);
+        if (std::isfinite(xb[1])) xHi = std::min(xHi, kappa * kappa * xb[1]);
+      } else if (m_toolCurves && m_toolCurves->find(c) &&
+                 m_toolCurves->quantity(c) == detail::ToolCurve::kVelocity) {
+        const value_type kappa = std::min(limitScale(c, k), limitScale(c, k + 1));
+        const detail::ToolCurve& curve = *m_toolCurves->find(c);
+        detail::ToolCurve::Point pt;
+        curve.eval(k, sp - g[k], pt);
+        if (m_toolCurves->isBox(c)) {
+          const auto* box = curve.box(detail::ToolCurve::kVelocity);
+          Eigen::Vector3d lo3, hi3;
+          const Eigen::Index mc = box->count();
+          box->limitsInto(sp, lo3.head(mc), hi3.head(mc));
+          for (Eigen::Index j = 0; j < mc; ++j) {
+            const value_type v = pt.d1[j];
+            if (v > 0.0 && std::isfinite(hi3[j])) {
+              const value_type lim = hi3[j] > 0.0 ? kappa * hi3[j] : hi3[j];
+              if (lim <= 0.0) {
+                ctx.staticInfeasible = true;
+                ctx.failPos = sp;
+                m_messages << "Infeasible velocity constraint inside interval.\n";
+                return ReturnCode::ERR_FAIL_CONTROLLABLE;
+              }
+              const value_type ratio = lim / v;
+              xHi = std::min(xHi, ratio * ratio);
+            } else if (v < 0.0 && std::isfinite(lo3[j])) {
+              const value_type lim = lo3[j] < 0.0 ? kappa * (-lo3[j]) : -lo3[j];
+              if (lim <= 0.0) {
+                ctx.staticInfeasible = true;
+                ctx.failPos = sp;
+                m_messages << "Infeasible velocity constraint inside interval.\n";
+                return ReturnCode::ERR_FAIL_CONTROLLABLE;
+              }
+              const value_type ratio = lim / (-v);
+              xHi = std::min(xHi, ratio * ratio);
+            }
+          }
+        } else if (curve.velocity()) {
+          const value_type lim = kappa * curve.velocity()->limitAt(sp);
+          const value_type nrm2 = pt.d1.squaredNorm();
+          if (std::isfinite(lim) && nrm2 > 0.0) xHi = std::min(xHi, (lim * lim) / nrm2);
         }
+      }
+    }
+    for (const ConstraintParams& p : m_params) {
+      if (!p.hasXbounds) continue;
+      if (detail::exactCast<constraint::JointVelocity>(*m_constraints[p.cid])) continue;
+      if (m_toolCurves && m_toolCurves->find(p.cid)) continue;
+      const value_type ks0 = limitScale(p.cid, k), ks1 = limitScale(p.cid, k + 1);
+      const value_type xLoP = w0 * ks0 * ks0 * p.xbound[uk][0] + w1 * ks1 * ks1 * p.xbound[uk1][0];
+      xLo = std::max(xLo, xLoP);
+      const value_type xHiP = interpXHiCurved(
+          k, N, lam, m_deltas,
+          [&](Eigen::Index idx, bool& ok, value_type& invV) -> value_type {
+            const value_type raw = p.xbound[static_cast<std::size_t>(idx)][1];
+            if (!std::isfinite(raw)) {
+              ok = true;
+              invV = 0.0;
+              return infty;
+            }
+            const value_type ks = limitScale(p.cid, idx);
+            const value_type xh = ks * ks * raw;
+            if (!(xh > 0.0)) {
+              ok = false;
+              return xh;
+            }
+            ok = true;
+            invV = 1.0 / std::sqrt(xh);
+            return xh;
+          },
+          [&](Eigen::Index idx) { return m_limitSteps->stepsAt(idx); });
+      if (std::isfinite(xHiP)) xHi = std::min(xHi, xHiP);
+    }
+    if (std::isfinite(xHi) || xLo > 0.0) {
+      const value_type u = std::clamp((sp - ctx.s0) * ctx.invS, value_type(0.0), value_type(1.0));
+      const detail::CubicBSplineSample smp = ctx.prob.spline.eval(u);
+      Eigen::Index cs = 0;
+      std::array<value_type, 4> b;
+      mapToFreeControls(smp.span, ctx.nFree, smp.b, cs, b);
+      for (int d = 0; d < 4; ++d) b[static_cast<std::size_t>(d)] *= ctx.prob.xRef;
+      if (!ctx.pushLinearPair(cs, b, xHi, std::isfinite(xHi), -xLo, xLo > 0.0, sp)) {
+        m_messages << "Infeasible velocity constraint inside interval.\n";
+        return ReturnCode::ERR_FAIL_CONTROLLABLE;
       }
     }
   }
@@ -2116,8 +2265,9 @@ bool TimeOptCore::addBuiltInSecondOrderRows(BuildContext& ctx, bool useLeftKnots
   const Eigen::Index dof = m_path->dof();
   Vector lo(dof), hi(dof);
 
-  // Pre-classify built-in 2nd-order constraints once.
-  enum class BuiltInKind { kVel, kAcc, kTorque, kToolVel, kToolAcc };
+  // Pre-classify 2nd-order constraints once: exact built-in/curve evaluators plus
+  // linear-interpolation fallback for non-curve m_params (strict-mode tool/torque/custom).
+  enum class BuiltInKind { kVel, kAcc, kTorque, kToolVel, kToolAcc, kGeneralParam };
   struct BuiltInEntry {
     BuiltInKind kind;
     std::size_t cid;
@@ -2125,6 +2275,9 @@ bool TimeOptCore::addBuiltInSecondOrderRows(BuildContext& ctx, bool useLeftKnots
     const constraint::JointAcceleration* acc = nullptr;
     const detail::ToolCurve* tool = nullptr;
     bool toolBox = false;
+    const ConstraintParams* param = nullptr;
+    bool splitPaired = false;
+    bool adjPaired = false;
   };
   std::vector<BuiltInEntry> entries;
   entries.reserve(m_constraints.size());
@@ -2132,19 +2285,56 @@ bool TimeOptCore::addBuiltInSecondOrderRows(BuildContext& ctx, bool useLeftKnots
     const LinearConstraint& lc = *m_constraints[c];
     if (lc.order() != 2) continue;
     if (const auto* vel = detail::exactCast<constraint::JointVelocity>(lc)) {
-      entries.push_back({BuiltInKind::kVel, c, vel, nullptr, nullptr, false});
+      entries.push_back(
+          {BuiltInKind::kVel, c, vel, nullptr, nullptr, false, nullptr, false, false});
     } else if (const auto* acc = detail::exactCast<constraint::JointAcceleration>(lc)) {
-      entries.push_back({BuiltInKind::kAcc, c, nullptr, acc, nullptr, false});
+      entries.push_back(
+          {BuiltInKind::kAcc, c, nullptr, acc, nullptr, false, nullptr, false, false});
     } else if (m_torqueCurve && m_torqueCurve->ready() && m_torqueCurve->constraintId() == c) {
-      entries.push_back({BuiltInKind::kTorque, c, nullptr, nullptr, nullptr, false});
+      entries.push_back(
+          {BuiltInKind::kTorque, c, nullptr, nullptr, nullptr, false, nullptr, false, false});
     } else if (m_toolCurves && m_toolCurves->find(c)) {
       const auto qty = m_toolCurves->quantity(c);
       if (qty == detail::ToolCurve::kVelocity)
         entries.push_back({BuiltInKind::kToolVel, c, nullptr, nullptr, m_toolCurves->find(c),
-                           m_toolCurves->isBox(c)});
+                           m_toolCurves->isBox(c), nullptr, false, false});
       else if (qty == detail::ToolCurve::kAcceleration)
         entries.push_back({BuiltInKind::kToolAcc, c, nullptr, nullptr, m_toolCurves->find(c),
-                           m_toolCurves->isBox(c)});
+                           m_toolCurves->isBox(c), nullptr, false, false});
+    } else if (!useLeftKnots) {
+      for (const ConstraintParams& p : m_params) {
+        if (p.cid != c) continue;
+        bool splitPaired = false, adjPaired = false;
+        if (p.hasLinear()) {
+          const Eigen::Index nr = p.G.rows(), half = nr / 2;
+          if (nr >= 2 && (nr % 2 == 0)) {
+            splitPaired = true;
+            for (Eigen::Index col = 0; col <= N && splitPaired; ++col) {
+              const value_type* fa = p.Fa.col(col).data();
+              const value_type* fb = p.Fb.col(col).data();
+              for (Eigen::Index r = 0; r < half; ++r)
+                if (fa[r] != -fa[r + half] || fb[r] != -fb[r + half]) {
+                  splitPaired = false;
+                  break;
+                }
+            }
+            if (!splitPaired) {
+              adjPaired = true;
+              for (Eigen::Index col = 0; col <= N && adjPaired; ++col) {
+                const value_type* fa = p.Fa.col(col).data();
+                const value_type* fb = p.Fb.col(col).data();
+                for (Eigen::Index r = 0; r < nr; r += 2)
+                  if (fa[r] != -fa[r + 1] || fb[r] != -fb[r + 1]) {
+                    adjPaired = false;
+                    break;
+                  }
+              }
+            }
+          }
+        }
+        entries.push_back({BuiltInKind::kGeneralParam, c, nullptr, nullptr, nullptr, false, &p,
+                           splitPaired, adjPaired});
+      }
     }
   }
   if (entries.empty()) return true;
@@ -2238,7 +2428,7 @@ bool TimeOptCore::addBuiltInSecondOrderRows(BuildContext& ctx, bool useLeftKnots
           if (std::isfinite(lim) && nrm2 > 0.0) xHi = (lim * lim) / nrm2;
         }
         if (std::isfinite(xHi)) pruner.tightenX(0.0, false, xHi, true);
-      } else {
+      } else if (e.kind == BuiltInKind::kToolAcc) {
         if (skipU) continue;
         const detail::ToolCurve& curve = *e.tool;
         detail::ToolCurve::Point pt;
@@ -2291,6 +2481,114 @@ bool TimeOptCore::addBuiltInSecondOrderRows(BuildContext& ctx, bool useLeftKnots
                     return false;
                   }
                 }
+              }
+            }
+          }
+        }
+      } else {
+        const ConstraintParams& p = *e.param;
+        const Eigen::Index k = ms.k;
+        const std::size_t uk = static_cast<std::size_t>(k), uk1 = uk + 1;
+        const value_type lam =
+            std::clamp((ms.s - g[k]) / m_deltas[k], value_type(0.0), value_type(1.0));
+        const value_type w0 = 1.0 - lam, w1 = lam;
+        const value_type ks0 = limitScale(e.cid, k), ks1 = limitScale(e.cid, k + 1);
+        if (p.hasXbounds) {
+          const value_type xLo0 = ks0 * ks0 * p.xbound[uk][0];
+          const value_type xLo1 = ks1 * ks1 * p.xbound[uk1][0];
+          const value_type xLo = w0 * xLo0 + w1 * xLo1;
+          const value_type xHi = interpXHiCurved(
+              k, N, lam, m_deltas,
+              [&](Eigen::Index idx, bool& ok, value_type& invV) -> value_type {
+                const value_type raw = p.xbound[static_cast<std::size_t>(idx)][1];
+                if (!std::isfinite(raw)) {
+                  ok = true;
+                  invV = 0.0;
+                  return infty;
+                }
+                const value_type ks = limitScale(e.cid, idx);
+                const value_type xh = ks * ks * raw;
+                if (!(xh > 0.0)) {
+                  ok = false;
+                  return xh;
+                }
+                ok = true;
+                invV = 1.0 / std::sqrt(xh);
+                return xh;
+              },
+              [&](Eigen::Index idx) { return m_limitSteps->stepsAt(idx); });
+          pruner.tightenX(xLo, xLo > 0.0, xHi, std::isfinite(xHi));
+        }
+        if (skipU) continue;
+        const value_type k0 = ks0 * modelTight, k1 = ks1 * modelTight;
+        if (p.hasUbounds) {
+          const value_type uHi0 = k0 * p.ubound[uk][1], uHi1 = k1 * p.ubound[uk1][1];
+          const value_type uLo0 = k0 * p.ubound[uk][0], uLo1 = k1 * p.ubound[uk1][0];
+          const bool hasUHi = uHi0 < kUBoundInactive && uHi1 < kUBoundInactive;
+          const bool hasULo = uLo0 > -kUBoundInactive && uLo1 > -kUBoundInactive;
+          if (hasUHi || hasULo) {
+            const value_type uHi = hasUHi ? (w0 * uHi0 + w1 * uHi1) : infty;
+            const value_type uLo = hasULo ? (w0 * uLo0 + w1 * uLo1) : -infty;
+            if (!pruner.addPair(1.0, 0.0, uHi, hasUHi, -uLo, hasULo)) {
+              staticInfeasible = true;
+              failPos = ms.s;
+              return false;
+            }
+          }
+        }
+        if (p.hasLinear()) {
+          const Eigen::Index nr = p.G.rows();
+          const value_type *fa0 = p.Fa.col(k).data(), *fa1 = p.Fa.col(k + 1).data();
+          const value_type *fb0 = p.Fb.col(k).data(), *fb1 = p.Fb.col(k + 1).data();
+          const value_type* fc0 = p.hasStaticFc() ? p.Fc.col(k).data() : nullptr;
+          const value_type* fc1 = p.hasStaticFc() ? p.Fc.col(k + 1).data() : nullptr;
+          const value_type *g0 = p.G.col(k).data(), *g1 = p.G.col(k + 1).data();
+          auto interpRhs = [&](Eigen::Index r, bool& finiteOut, value_type& rhsOut) -> bool {
+            if (!std::isfinite(g0[r]) || !std::isfinite(g1[r])) {
+              if (g0[r] < 0.0 || g1[r] < 0.0) {
+                staticInfeasible = true;
+                failPos = ms.s;
+                return false;
+              }
+              finiteOut = false;
+              rhsOut = infty;
+              return true;
+            }
+            const value_type r0 = scaledHeadroom(k0, g0[r], fc0 ? fc0[r] : 0.0);
+            const value_type r1 = scaledHeadroom(k1, g1[r], fc1 ? fc1[r] : 0.0);
+            finiteOut = true;
+            rhsOut = w0 * r0 + w1 * r1;
+            return true;
+          };
+          if (e.splitPaired || e.adjPaired) {
+            const Eigen::Index half = nr / 2;
+            for (Eigen::Index j = 0; j < half; ++j) {
+              const Eigen::Index r1 = e.splitPaired ? j : (2 * j);
+              const Eigen::Index r2 = e.splitPaired ? (j + half) : (2 * j + 1);
+              bool hasHi = false, hasLo = false;
+              value_type rhsHi = infty, rhsLo = infty;
+              if (!interpRhs(r1, hasHi, rhsHi) || !interpRhs(r2, hasLo, rhsLo)) return false;
+              if (!hasHi && !hasLo) continue;
+              const value_type fa = w0 * fa0[r1] + w1 * fa1[r1];
+              const value_type fb = w0 * fb0[r1] + w1 * fb1[r1];
+              if (!pruner.addPair(fa, fb, rhsHi, hasHi, rhsLo, hasLo)) {
+                staticInfeasible = true;
+                failPos = ms.s;
+                return false;
+              }
+            }
+          } else {
+            for (Eigen::Index r = 0; r < nr; ++r) {
+              bool hasHi = false;
+              value_type rhs = infty;
+              if (!interpRhs(r, hasHi, rhs)) return false;
+              if (!hasHi) continue;
+              const value_type fa = w0 * fa0[r] + w1 * fa1[r];
+              const value_type fb = w0 * fb0[r] + w1 * fb1[r];
+              if (!pruner.addOne(fa, fb, rhs)) {
+                staticInfeasible = true;
+                failPos = ms.s;
+                return false;
               }
             }
           }
@@ -2588,59 +2886,122 @@ bool TimeOptCore::addThirdOrderAtPoint(BuildContext& ctx, Eigen::Index k, value_
     }
   }
 
-  // 3. Non-curve general third-order constraints evaluated at interval endpoints.
-  if (sideFlag == 0 || sideFlag == 1) {
+  // 3. Non-curve general third-order constraints (exact at interval ends, linearly interpolated
+  // between 2*k and 2*k+1 at extra/near-end interior samples, skipping default midpoints).
+  if (!m_thirdOrderParams.empty() && sideFlag >= -1) {
+    const bool atEnd = (sideFlag == 0 || sideFlag == 1);
+    const std::size_t i0 = static_cast<std::size_t>(2 * k), i1 = i0 + 1;
+    const value_type lam =
+        atEnd ? static_cast<value_type>(sideFlag)
+              : std::clamp((s - g[k]) / m_deltas[k], value_type(0.0), value_type(1.0));
+    const value_type w0 = 1.0 - lam, w1 = lam;
     for (const ThirdOrderParams& tp : m_thirdOrderParams) {
-      const value_type kappa =
-          (sideFlag == 0 ? limitScale(tp.cid, k) : limitScale(tp.cid, k + 1)) * modelTight;
-      const std::size_t idx = static_cast<std::size_t>(2 * k + sideFlag);
-      const Vector &Fa = tp.Fa[idx], &Fb = tp.Fb[idx], &Fc = tp.Fc[idx], &Fe = tp.Fe[idx],
-                   &Fd = tp.Fd[idx], &G = tp.G[idx];
-      const Eigen::Index nr = G.size();
+      const value_type k0 = limitScale(tp.cid, k) * modelTight;
+      const value_type k1 = limitScale(tp.cid, k + 1) * modelTight;
+      const Vector &Fa0 = tp.Fa[i0], &Fb0 = tp.Fb[i0], &Fc0 = tp.Fc[i0], &Fe0 = tp.Fe[i0],
+                   &Fd0 = tp.Fd[i0], &G0 = tp.G[i0];
+      const Vector &Fa1 = tp.Fa[i1], &Fb1 = tp.Fb[i1], &Fc1 = tp.Fc[i1], &Fe1 = tp.Fe[i1],
+                   &Fd1 = tp.Fd[i1], &G1 = tp.G[i1];
+      const Eigen::Index nr = G0.size();
       const Eigen::Index half = nr / 2;
       bool splitPaired = (nr >= 2 && (nr % 2 == 0));
       if (splitPaired) {
-        for (Eigen::Index r = 0; r < half; ++r)
-          if (Fa[r] != -Fa[r + half] || Fb[r] != -Fb[r + half] || Fc[r] != -Fc[r + half] ||
-              Fe[r] != -Fe[r + half]) {
-            splitPaired = false;
-            break;
-          }
-      }
-      if (splitPaired) {
-        for (Eigen::Index r = 0; r < half; ++r) {
-          const value_type rhsHi = scaledHeadroom(kappa, G[r], Fd[r]);
-          const value_type rhsLo = scaledHeadroom(kappa, G[r + half], Fd[r + half]);
-          const value_type cA = 0.5 * Fa[r] * xRef32;
-          const value_type cB = 0.5 * Fb[r] * xRef32;
-          const value_type cC = Fc[r] * xRef32;
-          std::array<value_type, 4> p;
-          for (int d = 0; d < 4; ++d) {
-            const std::size_t ud = static_cast<std::size_t>(d);
-            p[ud] = cA * ddb[ud] + cB * db[ud] + cC * b[ud];
-          }
-          if (!addNlPair(p, Fe[r] * xRef12, rhsHi, true, rhsLo, true, s)) return false;
+        auto checkHalf = [&](const Vector& Fa, const Vector& Fb, const Vector& Fc,
+                             const Vector& Fe) {
+          for (Eigen::Index r = 0; r < half; ++r)
+            if (Fa[r] != -Fa[r + half] || Fb[r] != -Fb[r + half] || Fc[r] != -Fc[r + half] ||
+                Fe[r] != -Fe[r + half])
+              return false;
+          return true;
+        };
+        if (atEnd) {
+          const std::size_t idx = sideFlag == 0 ? i0 : i1;
+          splitPaired = checkHalf(tp.Fa[idx], tp.Fb[idx], tp.Fc[idx], tp.Fe[idx]);
+        } else {
+          splitPaired = checkHalf(Fa0, Fb0, Fc0, Fe0) && checkHalf(Fa1, Fb1, Fc1, Fe1);
         }
-      } else {
-        for (Eigen::Index r = 0; r < nr; ++r) {
-          if (!std::isfinite(G[r])) {
-            if (G[r] < 0.0) {
+      }
+      auto evalRow = [&](Eigen::Index r, value_type& fa, value_type& fb, value_type& fc,
+                         value_type& fe, value_type& rhs, bool& finiteOut) -> bool {
+        if (atEnd) {
+          const std::size_t idx = sideFlag == 0 ? i0 : i1;
+          const value_type gv = tp.G[idx][r];
+          if (!std::isfinite(gv)) {
+            if (gv < 0.0) {
               staticInfeasible = true;
               failPos = s;
               return false;
             }
-            continue;
+            finiteOut = false;
+            rhs = infty;
+            return true;
           }
-          const value_type rhs = scaledHeadroom(kappa, G[r], Fd[r]);
-          const value_type cA = 0.5 * Fa[r] * xRef32;
-          const value_type cB = 0.5 * Fb[r] * xRef32;
-          const value_type cC = Fc[r] * xRef32;
+          fa = tp.Fa[idx][r];
+          fb = tp.Fb[idx][r];
+          fc = tp.Fc[idx][r];
+          fe = tp.Fe[idx][r];
+          rhs = scaledHeadroom(sideFlag == 0 ? k0 : k1, gv, tp.Fd[idx][r]);
+          finiteOut = true;
+          return true;
+        }
+        if (!std::isfinite(G0[r]) || !std::isfinite(G1[r])) {
+          if (G0[r] < 0.0 || G1[r] < 0.0) {
+            staticInfeasible = true;
+            failPos = s;
+            return false;
+          }
+          finiteOut = false;
+          rhs = infty;
+          return true;
+        }
+        fa = w0 * Fa0[r] + w1 * Fa1[r];
+        fb = w0 * Fb0[r] + w1 * Fb1[r];
+        fc = w0 * Fc0[r] + w1 * Fc1[r];
+        fe = w0 * Fe0[r] + w1 * Fe1[r];
+        rhs = w0 * scaledHeadroom(k0, G0[r], Fd0[r]) + w1 * scaledHeadroom(k1, G1[r], Fd1[r]);
+        finiteOut = true;
+        return true;
+      };
+      if (splitPaired) {
+        for (Eigen::Index r = 0; r < half; ++r) {
+          value_type fa = 0, fb = 0, fc = 0, fe = 0, rhsHi = infty, rhsLo = infty;
+          value_type faDummy = 0, fbDummy = 0, fcDummy = 0, feDummy = 0;
+          bool hasHi = false, hasLo = false;
+          if (!evalRow(r, fa, fb, fc, fe, rhsHi, hasHi) ||
+              !evalRow(r + half, faDummy, fbDummy, fcDummy, feDummy, rhsLo, hasLo))
+            return false;
+          if (!hasHi && !hasLo) continue;
+          if (!hasHi) {
+            fa = -faDummy;
+            fb = -fbDummy;
+            fc = -fcDummy;
+            fe = -feDummy;
+          }
+          const value_type cA = 0.5 * fa * xRef32;
+          const value_type cB = 0.5 * fb * xRef32;
+          const value_type cC = fc * xRef32;
           std::array<value_type, 4> p;
           for (int d = 0; d < 4; ++d) {
             const std::size_t ud = static_cast<std::size_t>(d);
             p[ud] = cA * ddb[ud] + cB * db[ud] + cC * b[ud];
           }
-          if (!addNlPair(p, Fe[r] * xRef12, rhs, true, infty, false, s)) return false;
+          if (!addNlPair(p, fe * xRef12, rhsHi, hasHi, rhsLo, hasLo, s)) return false;
+        }
+      } else {
+        for (Eigen::Index r = 0; r < nr; ++r) {
+          value_type fa = 0, fb = 0, fc = 0, fe = 0, rhs = infty;
+          bool hasHi = false;
+          if (!evalRow(r, fa, fb, fc, fe, rhs, hasHi)) return false;
+          if (!hasHi) continue;
+          const value_type cA = 0.5 * fa * xRef32;
+          const value_type cB = 0.5 * fb * xRef32;
+          const value_type cC = fc * xRef32;
+          std::array<value_type, 4> p;
+          for (int d = 0; d < 4; ++d) {
+            const std::size_t ud = static_cast<std::size_t>(d);
+            p[ud] = cA * ddb[ud] + cB * db[ud] + cC * b[ud];
+          }
+          if (!addNlPair(p, fe * xRef12, rhs, true, infty, false, s)) return false;
         }
       }
     }
@@ -2750,7 +3111,9 @@ bool TimeOptCore::addEndpointQuinticConstraints(BuildContext& ctx, bool isStart)
 
   // Time fractions theta from the rest end (0 = rest end, 1 = interior knot), plus any
   // violation fractions reported by limit enforcement on interval k.
-  std::vector<value_type> thetas = {0.0, 0.35, 0.5, 0.675, 1.0};
+  std::vector<value_type> thetas = ctx.thirdOrder
+                                       ? std::vector<value_type>{0.0, 0.35, 0.5, 0.675, 1.0}
+                                       : std::vector<value_type>{0.0, 0.5};
   const std::size_t uk = static_cast<std::size_t>(k);
   for (value_type frac : m_extraFractions[uk]) {
     const value_type th = isStart ? frac : (1.0 - frac);
@@ -2776,7 +3139,7 @@ bool TimeOptCore::addEndpointQuinticConstraints(BuildContext& ctx, bool isStart)
   }
   const Vectors dqs = m_path->eval(sV, 1);
   const Vectors ddqs = m_path->eval(sV, 2);
-  const Vectors dddqs = m_path->eval(sV, 3);
+  const Vectors dddqs = ctx.thirdOrder ? m_path->eval(sV, 3) : Vectors();
   const value_type sddSign = isStart ? 1.0 : -1.0;
 
   auto pushEp2nd = [&](value_type Fa, value_type Fb, value_type rhs, value_type pos) -> bool {
@@ -2838,14 +3201,28 @@ bool TimeOptCore::addEndpointQuinticConstraints(BuildContext& ctx, bool isStart)
     const value_type sp = sV[static_cast<Eigen::Index>(ti)];
     const std::size_t rowBegin = prob.epRows.size();
 
+    const value_type lam = std::clamp((sp - g[k]) / D, value_type(0.0), value_type(1.0));
+    const value_type w0 = 1.0 - lam, w1 = lam;
+
     // 2nd-order QuinticSpline constraints at interior time fractions (and at th == 0 when
     // !zeroA0 so a_0 = x/(2D) respects acceleration/torque/tool limits at the rest end).
     if ((th > 0.0 && th < 1.0) || (!zeroA0 && th == 0.0)) {
+      value_type epXHi = infty;
       for (std::size_t c = 0; c < m_constraints.size(); ++c) {
         const LinearConstraint& lc = *m_constraints[c];
         if (lc.order() != 2) continue;
-        const value_type kappa = std::min(limitScale(c, k), limitScale(c, k + 1)) * modelTight;
-        if (const auto* acc = detail::exactCast<constraint::JointAcceleration>(lc)) {
+        const value_type ks0 = limitScale(c, k), ks1 = limitScale(c, k + 1);
+        const value_type kappa = std::min(ks0, ks1) * modelTight;
+        if (const auto* vel = detail::exactCast<constraint::JointVelocity>(lc)) {
+          if (th > 0.0 && th < 1.0) {
+            vel->limitsInto(sp, tLo, tHi);
+            const Bound xb = detail::ConstraintAccess::velocityBound(dqs[ti], tLo, tHi);
+            if (std::isfinite(xb[1])) {
+              const value_type ks = std::min(ks0, ks1);
+              epXHi = std::min(epXHi, ks * ks * xb[1]);
+            }
+          }
+        } else if (const auto* acc = detail::exactCast<constraint::JointAcceleration>(lc)) {
           acc->limitsInto(sp, tLo, tHi);
           for (Eigen::Index j = 0; j < dof; ++j) {
             const value_type fa = dqs[ti][j], fb = ddqs[ti][j];
@@ -2872,6 +3249,46 @@ bool TimeOptCore::addEndpointQuinticConstraints(BuildContext& ctx, bool isStart)
                 const value_type rhs = scaledHeadroom(kappa, -lim.lower[j], -coef.c[j]);
                 if (!pushEp2nd(-coef.a[j], -coef.b[j], rhs, sp)) return false;
               }
+            }
+          }
+        } else if (m_toolCurves && m_toolCurves->find(c) &&
+                   m_toolCurves->quantity(c) == detail::ToolCurve::kVelocity) {
+          if (th > 0.0 && th < 1.0) {
+            const detail::ToolCurve& curve = *m_toolCurves->find(c);
+            detail::ToolCurve::Point pt;
+            curve.eval(k, sp - g[k], pt);
+            const value_type ks = std::min(ks0, ks1);
+            if (m_toolCurves->isBox(c)) {
+              const auto* box = curve.box(detail::ToolCurve::kVelocity);
+              Eigen::Vector3d lo3, hi3;
+              const Eigen::Index mc = box->count();
+              box->limitsInto(sp, lo3.head(mc), hi3.head(mc));
+              for (Eigen::Index j = 0; j < mc; ++j) {
+                const value_type v = pt.d1[j];
+                if (v > 0.0 && std::isfinite(hi3[j])) {
+                  const value_type lim = hi3[j] > 0.0 ? ks * hi3[j] : hi3[j];
+                  if (lim <= 0.0) {
+                    staticInfeasible = true;
+                    failPos = sp;
+                    return false;
+                  }
+                  const value_type ratio = lim / v;
+                  epXHi = std::min(epXHi, ratio * ratio);
+                } else if (v < 0.0 && std::isfinite(lo3[j])) {
+                  const value_type lim = lo3[j] < 0.0 ? ks * (-lo3[j]) : -lo3[j];
+                  if (lim <= 0.0) {
+                    staticInfeasible = true;
+                    failPos = sp;
+                    return false;
+                  }
+                  const value_type ratio = lim / (-v);
+                  epXHi = std::min(epXHi, ratio * ratio);
+                }
+              }
+            } else if (curve.velocity()) {
+              const value_type lim = ks * curve.velocity()->limitAt(sp);
+              const value_type nrm2 = pt.d1.squaredNorm();
+              if (std::isfinite(lim) && nrm2 > 0.0) epXHi = std::min(epXHi, (lim * lim) / nrm2);
             }
           }
         } else if (m_toolCurves && m_toolCurves->find(c) &&
@@ -2925,21 +3342,65 @@ bool TimeOptCore::addEndpointQuinticConstraints(BuildContext& ctx, bool isStart)
             }
           }
         } else {
-          // Fallback for general/custom 2nd-order linear constraints (or non-curve torque/tool).
+          // Linearly interpolated fallback for general/custom 2nd-order constraints (and
+          // non-curve torque/tool constraints in strict mode).
+          const std::size_t uk0 = static_cast<std::size_t>(k), uk1 = uk0 + 1;
+          const value_type k0 = ks0 * modelTight, k1 = ks1 * modelTight;
           for (const ConstraintParams& p : m_params) {
-            if (p.cid != c || !p.hasLinear()) continue;
-            const Eigen::Index node = (th < 0.5) ? (isStart ? 0 : N) : knotIdx;
+            if (p.cid != c) continue;
+            if (p.hasXbounds && th > 0.0 && th < 1.0) {
+              const value_type xHi0 =
+                  std::isfinite(p.xbound[uk0][1]) ? (ks0 * ks0 * p.xbound[uk0][1]) : infty;
+              const value_type xHi1 =
+                  std::isfinite(p.xbound[uk1][1]) ? (ks1 * ks1 * p.xbound[uk1][1]) : infty;
+              const value_type xHi = interpXHi(xHi0, xHi1, w0, w1);
+              if (std::isfinite(xHi)) epXHi = std::min(epXHi, xHi);
+            }
+            if (p.hasUbounds) {
+              const value_type uHi0 = k0 * p.ubound[uk0][1], uHi1 = k1 * p.ubound[uk1][1];
+              const value_type uLo0 = k0 * p.ubound[uk0][0], uLo1 = k1 * p.ubound[uk1][0];
+              if (uHi0 < kUBoundInactive && uHi1 < kUBoundInactive)
+                if (!pushEp2nd(1.0, 0.0, w0 * uHi0 + w1 * uHi1, sp)) return false;
+              if (uLo0 > -kUBoundInactive && uLo1 > -kUBoundInactive)
+                if (!pushEp2nd(-1.0, 0.0, -(w0 * uLo0 + w1 * uLo1), sp)) return false;
+            }
+            if (!p.hasLinear()) continue;
             const Eigen::Index nr = p.G.rows();
-            const value_type* fa = p.Fa.col(node).data();
-            const value_type* fb = p.Fb.col(node).data();
-            const value_type* fc = p.hasStaticFc() ? p.Fc.col(node).data() : nullptr;
-            const value_type* gv = p.G.col(node).data();
+            const value_type *fa0 = p.Fa.col(k).data(), *fa1 = p.Fa.col(k + 1).data();
+            const value_type *fb0 = p.Fb.col(k).data(), *fb1 = p.Fb.col(k + 1).data();
+            const value_type* fc0 = p.hasStaticFc() ? p.Fc.col(k).data() : nullptr;
+            const value_type* fc1 = p.hasStaticFc() ? p.Fc.col(k + 1).data() : nullptr;
+            const value_type *g0 = p.G.col(k).data(), *g1 = p.G.col(k + 1).data();
             for (Eigen::Index r = 0; r < nr; ++r) {
-              const value_type rhs = scaledHeadroom(kappa, gv[r], fc ? fc[r] : 0.0);
-              if (!pushEp2nd(fa[r], fb[r], rhs, sp)) return false;
+              if (!std::isfinite(g0[r]) || !std::isfinite(g1[r])) {
+                if (g0[r] < 0.0 || g1[r] < 0.0) {
+                  staticInfeasible = true;
+                  failPos = sp;
+                  return false;
+                }
+                if (th == 0.0) {
+                  const Eigen::Index endNode = isStart ? 0 : N;
+                  const value_type ge = p.G(r, endNode);
+                  if (std::isfinite(ge)) {
+                    const value_type ke = limitScale(c, endNode) * modelTight;
+                    const value_type rhs =
+                        scaledHeadroom(ke, ge, p.hasStaticFc() ? p.Fc(r, endNode) : 0.0);
+                    if (!pushEp2nd(p.Fa(r, endNode), p.Fb(r, endNode), rhs, sp)) return false;
+                  }
+                }
+                continue;
+              }
+              const value_type rhs0 = scaledHeadroom(k0, g0[r], fc0 ? fc0[r] : 0.0);
+              const value_type rhs1 = scaledHeadroom(k1, g1[r], fc1 ? fc1[r] : 0.0);
+              if (!pushEp2nd(w0 * fa0[r] + w1 * fa1[r], w0 * fb0[r] + w1 * fb1[r],
+                             w0 * rhs0 + w1 * rhs1, sp))
+                return false;
             }
           }
         }
+      }
+      if (th > 0.0 && th < 1.0 && std::isfinite(epXHi)) {
+        if (!pushEp2nd(0.0, 1.0, epXHi, sp)) return false;
       }
     }
 
@@ -3019,18 +3480,43 @@ bool TimeOptCore::addEndpointQuinticConstraints(BuildContext& ctx, bool isStart)
         }
       }
     }
-    // Non-curve general 3rd-order constraints at interval ends.
-    if (th == 0.0 || th == 1.0) {
-      const int side = (isStart ? (th == 0.0 ? 0 : 1) : (th == 0.0 ? 1 : 0));
-      const std::size_t idx = static_cast<std::size_t>(2 * k + side);
+    // Non-curve general 3rd-order constraints (exact at interval ends, linearly interpolated
+    // between 2*k and 2*k+1 at every interior endpoint fraction, capturing the jerk peak near
+    // theta ~ 0.675 from rest in strict mode).
+    if (!m_thirdOrderParams.empty()) {
+      const std::size_t i0 = static_cast<std::size_t>(2 * k), i1 = i0 + 1;
       for (const ThirdOrderParams& tp : m_thirdOrderParams) {
-        const value_type kappa =
-            std::min(limitScale(tp.cid, k), limitScale(tp.cid, k + 1)) * modelTight;
-        const Vector &Fa = tp.Fa[idx], &Fb = tp.Fb[idx], &Fc = tp.Fc[idx], &Fe = tp.Fe[idx],
-                     &Fd = tp.Fd[idx], &G = tp.G[idx];
-        for (Eigen::Index r = 0; r < G.size(); ++r) {
-          const value_type rhs = scaledHeadroom(kappa, G[r], Fd[r]);
-          if (!pushEp3rd(Fa[r], Fb[r], Fc[r], Fe[r], rhs, sp)) return false;
+        const value_type k0 = limitScale(tp.cid, k) * modelTight;
+        const value_type k1 = limitScale(tp.cid, k + 1) * modelTight;
+        const Vector &Fa0 = tp.Fa[i0], &Fb0 = tp.Fb[i0], &Fc0 = tp.Fc[i0], &Fe0 = tp.Fe[i0],
+                     &Fd0 = tp.Fd[i0], &G0 = tp.G[i0];
+        const Vector &Fa1 = tp.Fa[i1], &Fb1 = tp.Fb[i1], &Fc1 = tp.Fc[i1], &Fe1 = tp.Fe[i1],
+                     &Fd1 = tp.Fd[i1], &G1 = tp.G[i1];
+        for (Eigen::Index r = 0; r < G0.size(); ++r) {
+          if (!std::isfinite(G0[r]) || !std::isfinite(G1[r])) {
+            if (G0[r] < 0.0 || G1[r] < 0.0) {
+              staticInfeasible = true;
+              failPos = sp;
+              return false;
+            }
+            if (th == 0.0 || th == 1.0) {
+              const int side = (isStart ? (th == 0.0 ? 0 : 1) : (th == 0.0 ? 1 : 0));
+              const std::size_t idx = side == 0 ? i0 : i1;
+              if (std::isfinite(tp.G[idx][r])) {
+                const value_type rhs =
+                    scaledHeadroom(side == 0 ? k0 : k1, tp.G[idx][r], tp.Fd[idx][r]);
+                if (!pushEp3rd(tp.Fa[idx][r], tp.Fb[idx][r], tp.Fc[idx][r], tp.Fe[idx][r], rhs, sp))
+                  return false;
+              }
+            }
+            continue;
+          }
+          const value_type rhs0 = scaledHeadroom(k0, G0[r], Fd0[r]);
+          const value_type rhs1 = scaledHeadroom(k1, G1[r], Fd1[r]);
+          if (!pushEp3rd(w0 * Fa0[r] + w1 * Fa1[r], w0 * Fb0[r] + w1 * Fb1[r],
+                         w0 * Fc0[r] + w1 * Fc1[r], w0 * Fe0[r] + w1 * Fe1[r],
+                         w0 * rhs0 + w1 * rhs1, sp))
+            return false;
         }
       }
     }
@@ -3056,122 +3542,148 @@ ReturnCode TimeOptCore::addThirdOrderConstraints(BuildContext& ctx) {
   prob.epRows.clear();
   prob.nEp = 0;
 
-  if (!ctx.thirdOrder) return ReturnCode::OK;
-
-  const Eigen::Index dof = m_path->dof();
   ctx.xRef32 = prob.xRef * std::sqrt(prob.xRef);
   ctx.xRef12 = std::sqrt(prob.xRef);
 
-  // Check JointJerk static feasibility (lo <= hi and moving joint with zero jerk limit).
-  if (!m_jointJerkConstraints.empty()) {
-    Vector lo(dof), hi(dof);
-    for (std::size_t c : m_jointJerkConstraints) {
-      const auto& jc = static_cast<const constraint::JointJerk&>(*m_constraints[c]);
-      for (Eigen::Index k = 0; k < N; ++k) {
-        jc.limitsInto(g[k] + 0.5 * m_deltas[k], lo, hi);
-        if ((lo.array() > hi.array()).any()) {
-          ctx.staticInfeasible = true;
-          ctx.failPos = g[k];
-          m_messages << "TimeOpt: infeasible joint jerk limits.\n";
-          return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-        }
-        for (Eigen::Index j = 0; j < dof; ++j)
-          if (lo[j] == 0.0 && hi[j] == 0.0 &&
-              (m_dq[static_cast<std::size_t>(k)][j] != 0.0 ||
-               m_dq[static_cast<std::size_t>(k + 1)][j] != 0.0)) {
+  if (ctx.thirdOrder) {
+    const Eigen::Index dof = m_path->dof();
+
+    // Check JointJerk static feasibility (lo <= hi and moving joint with zero jerk limit).
+    if (!m_jointJerkConstraints.empty()) {
+      Vector lo(dof), hi(dof);
+      for (std::size_t c : m_jointJerkConstraints) {
+        const auto& jc = static_cast<const constraint::JointJerk&>(*m_constraints[c]);
+        for (Eigen::Index k = 0; k < N; ++k) {
+          jc.limitsInto(g[k] + 0.5 * m_deltas[k], lo, hi);
+          if ((lo.array() > hi.array()).any()) {
             ctx.staticInfeasible = true;
             ctx.failPos = g[k];
-            m_messages << "Joint " << j << " moves but its jerk limit is zero.\n";
+            m_messages << "TimeOpt: infeasible joint jerk limits.\n";
             return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
           }
-      }
-    }
-  }
-
-  ctx.stagedSamples.reserve(static_cast<std::size_t>(N) * 3);
-  ctx.stagedPairs.reserve(static_cast<std::size_t>(N) * static_cast<std::size_t>(dof) * 2);
-  ctx.jLo.resize(dof);
-  ctx.jHi.resize(dof);
-  ctx.jtLo.resize(dof);
-  ctx.jtHi.resize(dof);
-  ctx.jerkOrder.reserve(static_cast<std::size_t>(dof));
-  ctx.jerkCerts.reserve(static_cast<std::size_t>(dof));
-  ctx.jerkScore.assign(static_cast<std::size_t>(dof), 0.0);
-
-  // Add third-order constraints at gridpoints. Always emit g_k+ (k > 0); only also emit
-  // g_{k+1}- when q''' jumps across g_{k+1}, a limit step occurs there, or non-curve
-  // third-order interval params are present (avoids duplicating identical interior rows).
-  const bool hasNonCurve3rd = !m_thirdOrderParams.empty();
-  for (Eigen::Index k = 0; k < N; ++k) {
-    const std::size_t uk = static_cast<std::size_t>(k);
-    if (k > 0) {
-      if (!addThirdOrderAtPoint(ctx, k, g[k] + detail::kOneSidedOffset * m_deltas[k],
-                                ctx.gridCol[uk], ctx.gridB[uk], ctx.gridDb[uk], ctx.gridDdb[uk],
-                                m_dq[uk], m_ddq[uk], m_dddqStart[uk], uk, false, 0)) {
-        m_messages << "TimeOpt: infeasible third-order constraint at s = " << g[k] << ".\n";
-        return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-      }
-    }
-    if (k + 1 < N && !(k == 0 && ctx.epQuintic0)) {
-      const std::size_t uk1 = static_cast<std::size_t>(k + 1);
-      const value_type dddRef =
-          std::max({m_dddqEnd[uk].cwiseAbs().maxCoeff(), m_dddqStart[uk1].cwiseAbs().maxCoeff(),
-                    value_type(1e-300)});
-      const bool dddJumps =
-          (m_dddqEnd[uk] - m_dddqStart[uk1]).cwiseAbs().maxCoeff() > 1e-10 * dddRef;
-      const bool needLeftSide = hasNonCurve3rd || dddJumps || m_limitSteps->stepsAt(k + 1);
-      if (needLeftSide) {
-        if (!addThirdOrderAtPoint(ctx, k, g[k + 1] - detail::kOneSidedOffset * m_deltas[k],
-                                  ctx.gridCol[uk1], ctx.gridB[uk1], ctx.gridDb[uk1],
-                                  ctx.gridDdb[uk1], m_dq[uk1], m_ddq[uk1], m_dddqEnd[uk], uk1,
-                                  false, 1)) {
-          m_messages << "TimeOpt: infeasible third-order constraint at s = " << g[k + 1] << ".\n";
-          return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+          for (Eigen::Index j = 0; j < dof; ++j)
+            if (lo[j] == 0.0 && hi[j] == 0.0 &&
+                (m_dq[static_cast<std::size_t>(k)][j] != 0.0 ||
+                 m_dq[static_cast<std::size_t>(k + 1)][j] != 0.0)) {
+              ctx.staticInfeasible = true;
+              ctx.failPos = g[k];
+              m_messages << "Joint " << j << " moves but its jerk limit is zero.\n";
+              return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+            }
         }
       }
     }
-  }
 
-  // Add interior midSamples for third-order constraints (skip end intervals handled by epQuintic).
-  if (!ctx.midSamples.empty()) {
-    std::vector<std::size_t> activeIdx;
-    activeIdx.reserve(ctx.midSamples.size());
-    for (std::size_t m = 0; m < ctx.midSamples.size(); ++m) {
-      const Eigen::Index k = ctx.midSamples[m].k;
-      if ((k == 0 && ctx.epQuintic0) || (k == N - 1 && ctx.epQuinticN)) continue;
-      activeIdx.push_back(m);
-    }
-    if (!activeIdx.empty()) {
-      const Eigen::Index M = static_cast<Eigen::Index>(activeIdx.size());
-      Vector sVec(M);
-      for (Eigen::Index i = 0; i < M; ++i)
-        sVec[i] = ctx.midSamples[activeIdx[static_cast<std::size_t>(i)]].s;
-      const Vectors dqs = m_path->eval(sVec, 1);
-      const Vectors ddqs = m_path->eval(sVec, 2);
-      const Vectors dddqs = m_path->eval(sVec, 3);
-      for (Eigen::Index i = 0; i < M; ++i) {
-        const std::size_t midIdx = activeIdx[static_cast<std::size_t>(i)];
-        const BuildContext::MidSample& ms = ctx.midSamples[midIdx];
-        const std::size_t ui = static_cast<std::size_t>(i);
-        if (!addThirdOrderAtPoint(ctx, ms.k, ms.s, ms.cs, ms.b, ms.db, ms.ddb, dqs[ui], ddqs[ui],
-                                  dddqs[ui], midIdx, true, -1)) {
-          m_messages << "TimeOpt: infeasible third-order constraint inside interval " << ms.k
-                     << ".\n";
+    ctx.stagedSamples.reserve(static_cast<std::size_t>(N) * 3);
+    ctx.stagedPairs.reserve(static_cast<std::size_t>(N) * static_cast<std::size_t>(dof) * 2);
+    ctx.jLo.resize(dof);
+    ctx.jHi.resize(dof);
+    ctx.jtLo.resize(dof);
+    ctx.jtHi.resize(dof);
+    ctx.jerkOrder.reserve(static_cast<std::size_t>(dof));
+    ctx.jerkCerts.reserve(static_cast<std::size_t>(dof));
+    ctx.jerkScore.assign(static_cast<std::size_t>(dof), 0.0);
+
+    // Add third-order constraints at gridpoints. Always emit g_k+ (k > 0); only also emit
+    // g_{k+1}- when q''' jumps across g_{k+1}, a limit step occurs there, or non-curve
+    // third-order interval params are present (avoids duplicating identical interior rows).
+    const bool hasNonCurve3rd = !m_thirdOrderParams.empty();
+    for (Eigen::Index k = 0; k < N; ++k) {
+      const std::size_t uk = static_cast<std::size_t>(k);
+      if (k > 0) {
+        if (!addThirdOrderAtPoint(ctx, k, g[k] + detail::kOneSidedOffset * m_deltas[k],
+                                  ctx.gridCol[uk], ctx.gridB[uk], ctx.gridDb[uk], ctx.gridDdb[uk],
+                                  m_dq[uk], m_ddq[uk], m_dddqStart[uk], uk, false, 0)) {
+          m_messages << "TimeOpt: infeasible third-order constraint at s = " << g[k] << ".\n";
           return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
         }
       }
+      if (k + 1 < N && !(k == 0 && ctx.epQuintic0)) {
+        const std::size_t uk1 = static_cast<std::size_t>(k + 1);
+        const value_type dddRef =
+            std::max({m_dddqEnd[uk].cwiseAbs().maxCoeff(), m_dddqStart[uk1].cwiseAbs().maxCoeff(),
+                      value_type(1e-300)});
+        const bool dddJumps =
+            (m_dddqEnd[uk] - m_dddqStart[uk1]).cwiseAbs().maxCoeff() > 1e-10 * dddRef;
+        bool nonCurveDiffers = false;
+        if (hasNonCurve3rd && !dddJumps && !m_limitSteps->stepsAt(k + 1)) {
+          const std::size_t iL = static_cast<std::size_t>(2 * k + 1);
+          const std::size_t iR = iL + 1;
+          auto vecDiffers = [](const Vector& a, const Vector& b) {
+            if (a.size() != b.size()) return true;
+            for (Eigen::Index r = 0; r < a.size(); ++r) {
+              if (a[r] == b[r]) continue;
+              if (!std::isfinite(a[r]) || !std::isfinite(b[r])) return true;
+              const value_type scale = std::max({std::abs(a[r]), std::abs(b[r]), value_type(1.0)});
+              if (std::abs(a[r] - b[r]) > 1e-10 * scale) return true;
+            }
+            return false;
+          };
+          for (const ThirdOrderParams& tp : m_thirdOrderParams) {
+            if (vecDiffers(tp.G[iL], tp.G[iR]) || vecDiffers(tp.Fa[iL], tp.Fa[iR]) ||
+                vecDiffers(tp.Fb[iL], tp.Fb[iR]) || vecDiffers(tp.Fc[iL], tp.Fc[iR]) ||
+                vecDiffers(tp.Fe[iL], tp.Fe[iR]) || vecDiffers(tp.Fd[iL], tp.Fd[iR])) {
+              nonCurveDiffers = true;
+              break;
+            }
+          }
+        }
+        const bool needLeftSide = nonCurveDiffers || dddJumps || m_limitSteps->stepsAt(k + 1);
+        if (needLeftSide) {
+          if (!addThirdOrderAtPoint(ctx, k, g[k + 1] - detail::kOneSidedOffset * m_deltas[k],
+                                    ctx.gridCol[uk1], ctx.gridB[uk1], ctx.gridDb[uk1],
+                                    ctx.gridDdb[uk1], m_dq[uk1], m_ddq[uk1], m_dddqEnd[uk], uk1,
+                                    false, 1)) {
+            m_messages << "TimeOpt: infeasible third-order constraint at s = " << g[k + 1] << ".\n";
+            return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+          }
+        }
+      }
     }
+
+    // Add interior midSamples for third-order constraints (skip end intervals handled by epQuintic).
+    if (!ctx.midSamples.empty()) {
+      std::vector<std::size_t> activeIdx;
+      activeIdx.reserve(ctx.midSamples.size());
+      for (std::size_t m = 0; m < ctx.midSamples.size(); ++m) {
+        const Eigen::Index k = ctx.midSamples[m].k;
+        if ((k == 0 && ctx.epQuintic0) || (k == N - 1 && ctx.epQuinticN)) continue;
+        activeIdx.push_back(m);
+      }
+      if (!activeIdx.empty()) {
+        const Eigen::Index M = static_cast<Eigen::Index>(activeIdx.size());
+        Vector sVec(M);
+        for (Eigen::Index i = 0; i < M; ++i)
+          sVec[i] = ctx.midSamples[activeIdx[static_cast<std::size_t>(i)]].s;
+        const Vectors dqs = m_path->eval(sVec, 1);
+        const Vectors ddqs = m_path->eval(sVec, 2);
+        const Vectors dddqs = m_path->eval(sVec, 3);
+        for (Eigen::Index i = 0; i < M; ++i) {
+          const std::size_t midIdx = activeIdx[static_cast<std::size_t>(i)];
+          const BuildContext::MidSample& ms = ctx.midSamples[midIdx];
+          const std::size_t ui = static_cast<std::size_t>(i);
+          if (!addThirdOrderAtPoint(ctx, ms.k, ms.s, ms.cs, ms.b, ms.db, ms.ddb, dqs[ui], ddqs[ui],
+                                    dddqs[ui], midIdx, true, ms.isExtra ? -1 : -2)) {
+            m_messages << "TimeOpt: infeasible third-order constraint inside interval " << ms.k
+                       << ".\n";
+            return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+          }
+        }
+      }
+    }
+
+    packNonlinearRows(ctx);
   }
 
-  packNonlinearRows(ctx);
-
+  const ReturnCode epFail =
+      ctx.thirdOrder ? ReturnCode::ERR_FAIL_JERK_REFINEMENT : ReturnCode::ERR_FAIL_CONTROLLABLE;
   if (ctx.epQuintic0 && !addEndpointQuinticConstraints(ctx, true)) {
-    m_messages << "TimeOpt: infeasible third-order constraint at start interval.\n";
-    return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+    m_messages << "TimeOpt: infeasible endpoint constraint at start interval.\n";
+    return epFail;
   }
   if (ctx.epQuinticN && !addEndpointQuinticConstraints(ctx, false)) {
-    m_messages << "TimeOpt: infeasible third-order constraint at end interval.\n";
-    return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+    m_messages << "TimeOpt: infeasible endpoint constraint at end interval.\n";
+    return epFail;
   }
   return ReturnCode::OK;
 }
