@@ -988,15 +988,10 @@ void TimeOptCore::setTimeOptOptions(const TimeOptOptions& options) {
     throw std::invalid_argument("TimeOpt: num_control_points must be 0 (auto) or at least 4.");
   if (options.samples_per_span < 0)
     throw std::invalid_argument("TimeOpt: samples_per_span must be nonnegative.");
-  const bool oldFast = fastMode(), newFast = options.tolerance >= 5e-4;
   if (options != m_options) {
     m_options = options;
-    if (oldFast != newFast)
-      invalidateGrid();
-    else {
-      m_initialized = false;
-      invalidateResult();
-    }
+    m_initialized = false;
+    invalidateResult();
   }
 }
 

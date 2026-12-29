@@ -221,12 +221,14 @@ works internally.
 
 ### Fast mode vs. strict mode
 
-Setting `toppra3.tolerance >= 5e-4` enables **fast mode** automatically (used
-by `plan()` / `fastPlanOptions()`), while `tolerance < 5e-4` selects
-**strict mode** (used by `strictPlanOptions()` and direct
-`TOPPRA3Options()` struct defaults). There is no separate API flag.
+Setting `PlanOptions.fast_mode = True` (C++: `PlanOptions::fast_mode = true`,
+used by `plan()` / `fastPlanOptions()`) enables **fast mode** across
+`TOPPRA`, `TOPPRA3`, and `TimeOpt`, while `fast_mode = False` (used by
+`strictPlanOptions()` and direct `PlanOptions()` struct defaults) selects
+**strict mode**. Fast mode is controlled explicitly by `fast_mode` rather than
+inferred from solver or enforcement tolerances.
 
-| Internal setting | Fast mode (`tolerance >= 5e-4`) | Strict mode (`tolerance < 5e-4`) |
+| Internal setting | Fast mode (`fast_mode = True`) | Strict mode (`fast_mode = False`) |
 |---|---:|---:|
 | Auto grid `intervalsPerSegment` | `10` | `15` |
 | Endpoint grid refinement levels | `6` | `8` |
@@ -237,11 +239,11 @@ by `plan()` / `fastPlanOptions()`), while `tolerance < 5e-4` selects
 | Jerk-jump regularization (width-6 cost) | `3e-4` (6-wide Cholesky) | `3e-4` (6-wide Cholesky) |
 | Local re-solve window (gridpoints) | `6` | `2` |
 | Endpoint jerk collocation samples | `3` (flat) | `17` (geometric decay) |
-| Tool norm limits (with `enforcement.tolerance >= 5e-4`) | interpolated tool motion | functions called at every sample |
-| `JointTorque` limits (with `enforcement.tolerance >= 5e-4`) | interpolated torques | inverse dynamics called at every sample |
-| `JointTorqueRate` limits (with `enforcement.tolerance >= 5e-4`) | from the interpolated torques | torque rate called at every sample |
+| Tool limits (`ToolCurve`) | interpolated tool motion | functions called at every sample |
+| `JointTorque` limits (`TorqueCurve`) | interpolated torques | inverse dynamics called at every sample |
+| `JointTorqueRate` limits (`TorqueCurve`) | from the interpolated torques | torque rate called at every sample |
 
-With tool norm, `JointTorque` or `JointTorqueRate` limits, fast mode also uses
+With tool, `JointTorque`, or `JointTorqueRate` limits, fast mode also uses
 looser first solves; see [Solver settings with interpolated constraints](../design.md#solver-settings-with-interpolated-constraints).
 
 Fast mode trades a small duration margin (typically ~0.2–0.4% from the `0.99`
@@ -250,13 +252,11 @@ initial scaling on acceleration and jerk limits, while velocity limits stay at
 `limits_satisfied=True` through continuous output verification. If a
 fast-mode solve fails to converge on a difficult path, it automatically retries
 that solve with strict SLP settings before falling back to grid bisection or
-slowdown. Use `strictPlanOptions()` (or set `toppra3.tolerance=1e-4` and
-`enforcement.tolerance=1e-4`) when you want the tightest minimum duration and
-densest verification.
+slowdown. Use `strictPlanOptions()` (or pass `fast_mode=False`) when you want
+the tightest minimum duration and exact per-sample callbacks.
 
 ```python
-toppra3 = vegam.TOPPRA3Options(max_iterations=30, tolerance=5e-4)
-result = vegam.plan(path, limits, toppra3=toppra3)
+result = vegam.plan(path, limits, fast_mode=False)
 ```
 
 ## Capturing solver logs

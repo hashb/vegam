@@ -184,6 +184,7 @@ void detail::AlgorithmCore::configureOrRecordError(const PlanOptions& options) {
 
 void detail::AlgorithmCore::configure(const PlanOptions& options) {
   if (!m_inputError.empty()) throw std::invalid_argument(m_inputError);
+  setFastMode(options.fast_mode);
   configureAlgorithm(options);
   if (options.gridpoints.size() > 0 && options.intervals != 0)
     throw std::invalid_argument("Specify either gridpoints or intervals, not both.");

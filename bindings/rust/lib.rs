@@ -184,6 +184,9 @@ pub struct PlanOptions {
     /// Round duration up to a multiple of this period in seconds (zero disables).
     pub cycle_time: f64,
     pub output: OutputType,
+    /// Enable fast-mode solver heuristics and torque/tool curve interpolation
+    /// (`true` in [`PlanOptions::fast`], `false` in [`PlanOptions::default`] and [`PlanOptions::strict`]).
+    pub fast_mode: bool,
 }
 
 impl PlanOptions {
@@ -255,6 +258,12 @@ impl PlanOptions {
         self
     }
 
+    #[must_use]
+    pub fn with_fast_mode(mut self, fast_mode: bool) -> Self {
+        self.fast_mode = fast_mode;
+        self
+    }
+
     fn to_raw(&self) -> ffi::RawPlanOptions {
         ffi::RawPlanOptions {
             algorithm: self.algorithm.into(),
@@ -266,6 +275,7 @@ impl PlanOptions {
             duration: self.duration,
             cycle_time: self.cycle_time,
             output: self.output.into(),
+            fast_mode: self.fast_mode,
         }
     }
 }
@@ -282,6 +292,7 @@ impl From<ffi::RawPlanOptions> for PlanOptions {
             duration: raw.duration,
             cycle_time: raw.cycle_time,
             output: raw.output.into(),
+            fast_mode: raw.fast_mode,
         }
     }
 }

@@ -83,12 +83,13 @@ path-varying limits; and custom `LinearConstraint` subclasses.
   the tighter joints are feasible. On 14-DOF paths this cuts the row count by
   roughly 3.5–4.5× without changing the feasible set.
 - **Curve interpolation and fast-mode acceleration polish.** When
-  `timeopt.tolerance >= 5e-4` and `enforcement.tolerance >= 5e-4`, `TimeOpt`
-  shares the same torque and tool curve interpolation as `TOPPRA3`. Before
-  constructing `QuinticSpline` in fast mode, a constrained local Gauss–Seidel
-  pass nudges interior knot accelerations $a_k$ within exact second-order and
-  monotonicity bounds to reduce artificial knot jerk jumps created when
-  projecting the cubic-in-$s$ B-spline onto a quartic-in-$t$ `QuinticSpline`.
+  `PlanOptions.fast_mode = True` (the default of `vegam.plan` /
+  `fastPlanOptions()`), `TimeOpt` shares the same torque and tool curve
+  interpolation as `TOPPRA3`. Before constructing `QuinticSpline` in fast mode,
+  a constrained local Gauss–Seidel pass nudges interior knot accelerations $a_k$
+  within exact second-order and monotonicity bounds to reduce artificial knot
+  jerk jumps created when projecting the cubic-in-$s$ B-spline onto a
+  quartic-in-$t$ `QuinticSpline`.
 
 ## Banded primal-dual interior-point solver
 
@@ -131,7 +132,7 @@ Each solve proceeds as follows:
   iterations per solve.
 - **`tolerance`** (`5e-4` in `fastPlanOptions()`, struct default `1e-4`,
   `1e-4` in `strictPlanOptions()`): relative convergence tolerance on the
-  duality gap. Setting `tolerance >= 5e-4` enables fast mode automatically.
+  duality gap.
 - **`num_control_points`** (default `0` = auto from the gridpoints; `>= 4`):
   number of clamped cubic B-spline controls $L$. When set explicitly, knots are
   resampled from the geometry-adapted grid by gridpoint index so endpoint
@@ -151,13 +152,16 @@ grid size saves little factorization time while reducing corner flexibility
 
 ### Fast mode vs. strict mode
 
-| Internal setting | Fast mode (`tolerance >= 5e-4`) | Strict mode (`tolerance < 5e-4`) |
+Fast mode is controlled explicitly by `PlanOptions.fast_mode` (`True` in
+`fastPlanOptions()`, `False` in `PlanOptions()` and `strictPlanOptions()`):
+
+| Internal setting | Fast mode (`fast_mode = True`) | Strict mode (`fast_mode = False`) |
 |---|---:|---:|
 | Auto grid `intervalsPerSegment` | `10` | `14` |
 | Endpoint grid refinement levels (3rd-order) | `5` | `6` |
 | Initial limit margins (vel / 2nd-acc / 3rd-acc / jerk) | `0.15%` / `0.6%` / `2.2%` / `1.4%` | `0%` |
 | Interior knot acceleration polish (`QuinticSpline`) | enabled | disabled |
-| Torque & tool curve interpolation (`enforcement.tolerance >= 5e-4`) | enabled | exact callback calls |
+| Torque & tool curve interpolation | enabled | exact callback calls |
 
 ## Choosing between `TOPPRA3` and `TimeOpt`
 
@@ -190,8 +194,9 @@ traj = result.trajectory
 strict_opts = vegam.strict_plan_options(algorithm="timeopt")
 strict_result = vegam.plan(path, limits, options=strict_opts)
 
-# Direct algorithm instance with custom TimeOptOptions:
+# Direct algorithm instance with explicit fast_mode and TimeOptOptions:
 opts = vegam.PlanOptions(
+    fast_mode=True,
     timeopt=vegam.TimeOptOptions(max_iterations=100, tolerance=5e-4),
 )
 instance = algo.TimeOpt(path, limits, opts)

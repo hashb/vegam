@@ -451,6 +451,7 @@ fn enforcement_remedies_refine_and_slow_down() {
 #[test]
 fn plan_options_fast_differs_from_struct_defaults() {
     let raw = PlanOptions::default();
+    assert!(!raw.fast_mode);
     assert_eq!(raw.enforcement.max_iterations, 10);
     close(raw.enforcement.tolerance, 1e-4);
     assert_eq!(raw.enforcement.grid_refinements, 3);
@@ -459,6 +460,7 @@ fn plan_options_fast_differs_from_struct_defaults() {
     close(raw.toppra3.tolerance, 1e-4);
 
     let preset = PlanOptions::fast();
+    assert!(preset.fast_mode);
     assert_eq!(preset.enforcement.max_iterations, 5);
     close(preset.enforcement.tolerance, 5e-4);
     assert_eq!(preset.enforcement.grid_refinements, 2);
@@ -467,6 +469,7 @@ fn plan_options_fast_differs_from_struct_defaults() {
     close(preset.toppra3.tolerance, 5e-4);
 
     let strict = PlanOptions::strict();
+    assert!(!strict.fast_mode);
     assert_eq!(strict.enforcement.max_iterations, 15);
     close(strict.enforcement.tolerance, 1e-4);
     assert_eq!(strict.enforcement.grid_refinements, 5);
@@ -493,17 +496,22 @@ fn plan_options_fast_differs_from_struct_defaults() {
         .with_intervals(80)
         .with_duration(2.0)
         .with_algorithm(Algorithm::Toppra3)
-        .with_output(OutputType::QuinticSpline);
+        .with_output(OutputType::QuinticSpline)
+        .with_fast_mode(false);
     close(chained.cycle_time, 0.004);
     assert_eq!(chained.intervals, 80);
     close(chained.duration, 2.0);
     assert_eq!(chained.algorithm, Algorithm::Toppra3);
     assert_eq!(chained.output, OutputType::QuinticSpline);
+    assert!(!chained.fast_mode);
     assert_eq!(chained.enforcement.max_iterations, 5);
     assert_eq!(chained.toppra3.max_iterations, 30);
 
-    let strict_chained = PlanOptions::strict().with_cycle_time(0.004);
+    let strict_chained = PlanOptions::strict()
+        .with_cycle_time(0.004)
+        .with_fast_mode(true);
     close(strict_chained.cycle_time, 0.004);
+    assert!(strict_chained.fast_mode);
     assert_eq!(strict_chained.enforcement.samples_per_segment, 32);
     assert_eq!(strict_chained.toppra3.max_iterations, 80);
 

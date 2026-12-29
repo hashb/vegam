@@ -453,6 +453,7 @@ def test_paths_and_trajectories_round_trip(method):
 def test_fast_plan_options_and_recovery():
     # Struct defaults remain unchanged.
     raw = ta.PlanOptions()
+    assert raw.fast_mode is False
     assert raw.enforcement.max_iterations == 10
     assert raw.enforcement.tolerance == pytest.approx(1e-4)
     assert raw.enforcement.grid_refinements == 3
@@ -461,6 +462,7 @@ def test_fast_plan_options_and_recovery():
 
     # fast_plan_options() returns a fresh fast-balanced copy each call.
     p = ta.fast_plan_options()
+    assert p.fast_mode is True
     assert p.enforcement.max_iterations == 5
     assert p.enforcement.tolerance == pytest.approx(5e-4)
     assert p.enforcement.grid_refinements == 2
@@ -476,12 +478,14 @@ def test_fast_plan_options_and_recovery():
         algorithm="toppra3",
         output="QuinticSpline",
         duration=2.0,
+        fast_mode=False,
     )
     assert custom.cycle_time == pytest.approx(0.004)
     assert custom.intervals == 80
     assert custom.algorithm == ta.PlanOptions.Algorithm.TOPPRA3
     assert custom.output == ta.OutputType.QuinticSpline
     assert custom.duration == pytest.approx(2.0)
+    assert custom.fast_mode is False
     assert custom.enforcement.max_iterations == 5
     assert custom.toppra3.max_iterations == 30
     with pytest.raises(ValueError, match="gridpoints or intervals"):
@@ -543,6 +547,7 @@ def test_strict_plan_options():
 
     # strict_plan_options() returns a fresh copy with higher budgets and denser verification.
     c = ta.strict_plan_options()
+    assert c.fast_mode is False
     assert c.enforcement.enabled is True
     assert c.enforcement.max_iterations == 15
     assert c.enforcement.tolerance == pytest.approx(1e-4)
@@ -562,20 +567,29 @@ def test_strict_plan_options():
         algorithm="toppra3",
         output="QuinticSpline",
         duration=2.0,
+        fast_mode=True,
     )
     assert custom.cycle_time == pytest.approx(0.004)
     assert custom.intervals == 80
     assert custom.algorithm == ta.PlanOptions.Algorithm.TOPPRA3
     assert custom.output == ta.OutputType.QuinticSpline
     assert custom.duration == pytest.approx(2.0)
+    assert custom.fast_mode is True
     assert custom.enforcement.max_iterations == 15
     assert custom.enforcement.samples_per_segment == 32
     assert custom.toppra3.max_iterations == 80
     with pytest.raises(ValueError, match="gridpoints or intervals"):
         ta.strict_plan_options(gridpoints=[0.0, 1.0], intervals=10)
 
+    # fast_mode kwarg overrides the preset on vegam.plan() for both TOPPRA3 and TimeOpt.
+    path = random_path(dof=3, n=6, seed=7)
+    for algorithm_name in ("toppra3", "timeopt"):
+        r_fast = ta.plan(path, joint_limits(3, True), algorithm=algorithm_name, fast_mode=True)
+        r_strict = ta.plan(path, joint_limits(3, True), algorithm=algorithm_name, fast_mode=False)
+        assert r_fast.ok and r_strict.ok
+        assert len(r_fast.data.gridpoints) < len(r_strict.data.gridpoints)
+
     # Validation rejects non-positive samples_per_segment.
-    path = random_path(dof=3, n=4, seed=7)
     bad = ta.plan(path, joint_limits(3, True), enforcement=ta.LimitEnforcementOptions(samples_per_segment=0))
     assert bad.status == ta.ReturnCode.ERR_INVALID_INPUT
 

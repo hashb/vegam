@@ -65,9 +65,9 @@ constraint rows, `kCostWidth = 6` for L1 cost terms):
 - **Vectorized joint-jerk screening.** `addJointJerkRows` uses a fixed 8-wide
   SoA layout for `dof <= 8` to screen upper and lower jerk rows together before
   emitting only active constraints.
-- **Adaptive LP tolerances.** Strict mode (`tolerance < 5e-4`) runs
+- **Adaptive LP tolerances.** Strict mode (`fast_mode = false`) runs
   continuation at `1e-5` and tightens to `1e-8` near convergence; fast mode
-  (`tolerance >= 5e-4`, used by `plan()`) starts continuation at `1e-2`/`1e-3`,
+  (`fast_mode = true`, used by `plan()`) starts continuation at `1e-2`/`1e-3`,
   scales initial enforced second- and third-order limits to `0.99` (leaving
   velocity limits at `1.0`), and widens the local re-solve window to `6`
   gridpoints.
@@ -106,8 +106,8 @@ one test on the norm skips samples whose trust region stays inside the limit.
   highest-order function inside it, with a tolerance of `1e-4`. Intervals are
   split at path breakpoints, and in halves where the comparison fails.
 - **Scope.** Constraints with the same `axes` share a curve. Limits may vary
-  along the path. It is used in fast mode and by the output verification of
-  `TOPPRA`, for `enforcement.tolerance >= 5e-4` and `PiecewisePolyPath`.
+  along the path. It is used when `PlanOptions::fast_mode` is `true` and the
+  path is a `PiecewisePolyPath`.
 - **Fallback.** Constraints call their functions at every sample, as in strict
   mode, when the functions do not describe one point in a fixed frame (such as
   an acceleration that includes gravity, or a velocity in the tool frame), when
@@ -128,8 +128,8 @@ output verification take their samples from it.
   of the torque limits. Intervals are split at path breakpoints, where $b$ can
   jump with $q''$, and in halves where the comparison fails.
 - **Scope.** One `JointTorque` with limits on both sides of zero that are
-  constant between gridpoints, on at most `8` joints. Like tool curves, it is used in fast mode and by the
-  output verification of `TOPPRA`, for `enforcement.tolerance >= 5e-4` and
+  constant between gridpoints, on at most `8` joints. Like tool curves, it is
+  used when `PlanOptions::fast_mode` is `true` and the path is a
   `PiecewisePolyPath`.
 - **Fallback.** The inverse dynamics are called at every sample, as in strict
   mode, for other torque constraints and their subclasses, and when the

@@ -87,7 +87,6 @@ class Toppra3Core : public ToppraCore {
   void evaluateThirdOrderConstraints(const detail::PathDerivativeCache& pathData) override;
   void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst) override;
   value_type stationaryRowRatio(std::size_t cid, Eigen::Index i) const override;
-  bool fastMode() const { return m_options.tolerance >= 5e-4; }
   bool fastSolve() const { return fastMode() && !m_strictFallback; }
   bool curveMode() const {
     return interpolatesConstraints() && m_hasCurveConstraints &&
@@ -135,9 +134,6 @@ class Toppra3Core : public ToppraCore {
   }
   ReturnCode refine() override;
   ReturnCode refineImpl(bool allowLocal);
-  bool interpolatesConstraints() const override {
-    return fastMode() && m_enforcement.tolerance >= 5e-4;
-  }
   bool recheckCurveGrid() override {
     if (!curveMode() || torqueCurve() || !toolCurves().empty()) return false;
     m_hasCurveConstraints = false;

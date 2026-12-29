@@ -176,7 +176,14 @@ class AlgorithmCore {
   void resetDiagnostics();
   void preparePathAndGrid();
   void evaluateSecondOrderConstraints();
-  virtual bool interpolatesConstraints() const { return m_enforcement.tolerance >= 5e-4; }
+  bool fastMode() const { return m_fastMode; }
+  void setFastMode(bool fast) {
+    if (fast != m_fastMode) {
+      m_fastMode = fast;
+      invalidateGrid();
+    }
+  }
+  bool interpolatesConstraints() const { return m_fastMode; }
   virtual bool recheckCurveGrid() { return false; }
   void prepareCurves();
   struct ConstraintParams;
@@ -330,6 +337,7 @@ class AlgorithmCore {
   Vector m_xUpperAtGridpoints;
 
   OutputType m_outputType = OutputType::Default;
+  bool m_fastMode = false;
   std::unique_ptr<detail::OutputSamples> m_samples;
   std::unique_ptr<detail::LimitSteps> m_limitSteps;
   std::unique_ptr<detail::ToolCurves> m_toolCurves;

@@ -187,6 +187,9 @@ struct PlanOptions {
   value_type duration = 0;    ///< Target duration [s] (0 = minimum time).
   value_type cycle_time = 0;  ///< Controller period [s] to quantize duration up to (0 = none).
   OutputType output = OutputType::Default;  ///< Output parameterizer type.
+  /// Enable fast-mode solver heuristics and torque/tool curve interpolation
+  /// (true in fastPlanOptions(), false in PlanOptions() struct defaults and strictPlanOptions()).
+  bool fast_mode = false;
 
   [[nodiscard]] PlanOptions withAlgorithm(Algorithm value) const& {
     PlanOptions copy(*this);
@@ -269,13 +272,22 @@ struct PlanOptions {
     output = value;
     return std::move(*this);
   }
+  [[nodiscard]] PlanOptions withFastMode(bool value) const& {
+    PlanOptions copy(*this);
+    copy.fast_mode = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withFastMode(bool value) && {
+    fast_mode = value;
+    return std::move(*this);
+  }
 
   bool operator==(const PlanOptions& other) const {
     return algorithm == other.algorithm && gridpoints.size() == other.gridpoints.size() &&
            (gridpoints.size() == 0 || gridpoints == other.gridpoints) &&
            intervals == other.intervals && enforcement == other.enforcement &&
            toppra3 == other.toppra3 && timeopt == other.timeopt && duration == other.duration &&
-           cycle_time == other.cycle_time && output == other.output;
+           cycle_time == other.cycle_time && output == other.output && fast_mode == other.fast_mode;
   }
   bool operator!=(const PlanOptions& other) const { return !(*this == other); }
 };

@@ -63,6 +63,7 @@ def _apply_plan_overrides(
     duration: float | None = None,
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
+    fast_mode: bool | None = None,
 ) -> PlanOptions:
     if algorithm is not None:
         opts.algorithm = _parse_algorithm(algorithm)
@@ -87,6 +88,8 @@ def _apply_plan_overrides(
         opts.duration = float(duration)
     if cycle_time is not None:
         opts.cycle_time = float(cycle_time)
+    if fast_mode is not None:
+        opts.fast_mode = bool(fast_mode)
     return opts
 
 
@@ -101,12 +104,14 @@ def fast_plan_options(
     duration: float | None = None,
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
+    fast_mode: bool | None = None,
 ) -> PlanOptions:
     """Return a fresh :class:`PlanOptions` populated with :func:`vegam.plan`'s fast preset.
 
-    Uses ``LimitEnforcementOptions(max_iterations=5, tolerance=5e-4, grid_refinements=2)``
-    for ``enforcement`` and ``TOPPRA3Options(max_iterations=30, tolerance=5e-4)`` for
-    ``toppra3``; struct defaults on ``PlanOptions()`` remain unchanged.
+    Sets ``fast_mode=True``, ``LimitEnforcementOptions(max_iterations=5, tolerance=5e-4,
+    grid_refinements=2)`` for ``enforcement``, ``TOPPRA3Options(max_iterations=30,
+    tolerance=5e-4)`` for ``toppra3``, and ``TimeOptOptions(max_iterations=100,
+    tolerance=5e-4)`` for ``timeopt``; struct defaults on ``PlanOptions()`` remain unchanged.
 
     Keyword arguments match :class:`PlanOptions` field names—specifically ``output``
     (unlike :func:`vegam.plan`'s ``parameterizer``)—with the same parsing and
@@ -123,6 +128,7 @@ def fast_plan_options(
         duration=duration,
         cycle_time=cycle_time,
         output=output,
+        fast_mode=fast_mode,
     )
 
 
@@ -137,13 +143,16 @@ def strict_plan_options(
     duration: float | None = None,
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
+    fast_mode: bool | None = None,
 ) -> PlanOptions:
     """Return a fresh :class:`PlanOptions` prioritizing tightest limit adherence and convergence.
 
-    Uses ``LimitEnforcementOptions(max_iterations=15, tolerance=1e-4, grid_refinements=5,
-    samples_per_segment=32)`` for ``enforcement`` and ``TOPPRA3Options(max_iterations=80,
-    tolerance=1e-4)`` for ``toppra3``; trades extra verification and solver work for tighter
-    continuous-output bounds and higher robustness on challenging paths.
+    Sets ``fast_mode=False``, ``LimitEnforcementOptions(max_iterations=15, tolerance=1e-4,
+    grid_refinements=5, samples_per_segment=32)`` for ``enforcement``,
+    ``TOPPRA3Options(max_iterations=80, tolerance=1e-4)`` for ``toppra3``, and
+    ``TimeOptOptions(max_iterations=150, tolerance=1e-4)`` for ``timeopt``; trades extra
+    verification and solver work for tighter continuous-output bounds and higher robustness
+    on challenging paths.
 
     Keyword arguments match :class:`PlanOptions` field names—specifically ``output``
     (unlike :func:`vegam.plan`'s ``parameterizer``)—with the same parsing and
@@ -160,6 +169,7 @@ def strict_plan_options(
         duration=duration,
         cycle_time=cycle_time,
         output=output,
+        fast_mode=fast_mode,
     )
 
 
@@ -177,6 +187,7 @@ def plan(
     duration: float | None = None,
     cycle_time: float | None = None,
     parameterizer: ParameterizerOption | None = None,
+    fast_mode: bool | None = None,
 ) -> PlanResult:
     """Plan a rest-to-rest time parameterization of ``path`` subject to ``constraints``.
 
@@ -203,6 +214,7 @@ def plan(
     :param parameterizer: Output parameterizer (``"ConstAccel"`` default for ``TOPPRA``;
         ``"QuinticSpline"`` default for ``TOPPRA3`` and ``TimeOpt`` for continuous joint
         acceleration on C2 paths). ``"ConstAccel"`` can jump in acceleration across gridpoints.
+    :param fast_mode: Enable fast-mode solver heuristics and torque/tool curve interpolation.
     :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
         and the trajectory. Nothing is raised for invalid input or a failed solve: check
         ``result.ok`` before executing ``result.trajectory``, which is the best attempt
@@ -226,6 +238,7 @@ def plan(
             duration=duration,
             cycle_time=cycle_time,
             output=parameterizer,
+            fast_mode=fast_mode,
         )
         result, cause = _plan_with_cause(path, _constraint_tuple(constraints), opts)
     except (ValueError, TypeError) as exc:

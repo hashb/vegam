@@ -286,7 +286,7 @@ void bindOptions(nb::module_& m) {
                std::optional<Vector> gridpoints, int intervals,
                const LimitEnforcementOptions& enforcement, const algorithm::TOPPRA3Options& toppra3,
                const algorithm::TimeOptOptions& timeopt, value_type duration, value_type cycle_time,
-               OutputType output) {
+               OutputType output, bool fast_mode) {
               new (self) PlanOptions();
               self->algorithm = algorithm;
               if (gridpoints) self->gridpoints = std::move(*gridpoints);
@@ -297,6 +297,7 @@ void bindOptions(nb::module_& m) {
               self->duration = duration;
               self->cycle_time = cycle_time;
               self->output = output;
+              self->fast_mode = fast_mode;
             },
             nb::arg("algorithm").sig("PlanOptions.Algorithm.Auto") = d.algorithm,
             nb::arg("gridpoints") = nb::none(), nb::arg("intervals") = d.intervals,
@@ -304,7 +305,8 @@ void bindOptions(nb::module_& m) {
             nb::arg("toppra3").sig("TOPPRA3Options()") = d.toppra3,
             nb::arg("timeopt").sig("TimeOptOptions()") = d.timeopt,
             nb::arg("duration") = d.duration, nb::arg("cycle_time") = d.cycle_time,
-            nb::arg("output").sig("OutputType.Default") = d.output)
+            nb::arg("output").sig("OutputType.Default") = d.output,
+            nb::arg("fast_mode") = d.fast_mode)
         .def(nb::init<const PlanOptions&>(), nb::arg("other"))
         .def_rw("algorithm", &PlanOptions::algorithm,
                 "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
@@ -325,6 +327,9 @@ void bindOptions(nb::module_& m) {
         .def_rw("cycle_time", &PlanOptions::cycle_time,
                 "Controller period to round duration up to (0 = none).")
         .def_rw("output", &PlanOptions::output, "Output trajectory type (OutputType).")
+        .def_rw("fast_mode", &PlanOptions::fast_mode,
+                "Enable fast-mode solver heuristics and torque/tool curve interpolation "
+                "(True in fast_plan_options(), False in PlanOptions() and strict_plan_options()).")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const PlanOptions& o) {
@@ -334,7 +339,8 @@ void bindOptions(nb::module_& m) {
           os << "PlanOptions(algorithm=" << algNames[static_cast<int>(o.algorithm)]
              << ", intervals=" << o.intervals << ", duration=" << o.duration
              << ", cycle_time=" << o.cycle_time
-             << ", output=" << outNames[static_cast<int>(o.output)];
+             << ", output=" << outNames[static_cast<int>(o.output)]
+             << ", fast_mode=" << boolStr(o.fast_mode);
           if (o.gridpoints.size() > 0) os << ", gridpoints=" << o.gridpoints.size();
           os << ")";
           return os.str();

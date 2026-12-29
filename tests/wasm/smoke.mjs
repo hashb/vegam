@@ -38,7 +38,9 @@ const ones = (v) => new Array(dof).fill(v);
   console.log(`joint limits: ${r.duration.toFixed(3)} s, ${n} samples, ${(r.computeTime * 1e3).toFixed(1)} ms`);
   const rc = vegam.plan(path, c, { strict: true });
   assert.ok(rc.ok, `${rc.status}: ${rc.message}`);
-  rc.trajectory.delete();
+  const rto = vegam.plan(path, c, { algorithm: 'timeopt', fastMode: false });
+  assert.ok(rto.ok, `${rto.status}: ${rto.message}`);
+  rc.trajectory.delete(); rto.trajectory.delete();
   path.delete(); c.delete(); r.trajectory.delete();
 }
 

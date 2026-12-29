@@ -13,6 +13,14 @@ Forthcoming
   Sundaralingam et al. (arXiv:2611.06913) across all vegam second- and
   third-order constraints with exact 2D/3D row pruning, vectorized SoA
   assembly, banded width-4 Cholesky solves, and ``TimeOptOptions``.
+* Add an explicit ``fast_mode`` option on ``PlanOptions`` (``withFastMode()``
+  in C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` /
+  ``fast_plan_options()`` / ``strict_plan_options()`` in Python,
+  ``fast_mode`` / ``with_fast_mode()`` in Rust, and ``fastMode`` in
+  WebAssembly; ``true`` in fast presets, ``false`` in struct defaults and
+  strict presets) to control fast-mode heuristics and torque/tool curve
+  interpolation across ``TOPPRA``, ``TOPPRA3``, and ``TimeOpt`` instead of
+  inferring fast mode from ``tolerance >= 5e-4``.
 
 0.0.6 (2026-12-26)
 ------------------

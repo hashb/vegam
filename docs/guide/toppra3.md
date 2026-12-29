@@ -156,8 +156,8 @@ traj = instance.compute_trajectory()  # returns parameterizer.QuinticSpline, or 
 
 instance.problem_data.path_accelerations  # optimized path accelerations a_k at gridpoints
 
-# Adjust SLP iteration budget or convergence tolerance (fixed at construction):
-fast = vegam.PlanOptions(toppra3=vegam.TOPPRA3Options(max_iterations=25, tolerance=5e-4))
+# Adjust SLP iteration budget or enable fast mode explicitly (fixed at construction):
+fast = vegam.PlanOptions(fast_mode=True, toppra3=vegam.TOPPRA3Options(max_iterations=25, tolerance=5e-4))
 instance = algo.TOPPRA3(path, constraints, fast)
 ```
 

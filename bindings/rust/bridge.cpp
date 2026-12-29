@@ -36,6 +36,7 @@ To optionsFrom(const From& from) {
   to.duration = from.duration;
   to.cycle_time = from.cycle_time;
   to.output = from.output;
+  to.fast_mode = from.fast_mode;
 
   const auto& e = from.enforcement;
   to.enforcement = {e.enabled,          e.max_iterations,   e.tolerance,

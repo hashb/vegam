@@ -368,9 +368,11 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.intervals = 20; });
     checkField([](auto& o) { o.enforcement.enabled = false; });
     checkField([](auto& o) { o.toppra3.max_iterations = 25; });
+    checkField([](auto& o) { o.timeopt.max_iterations = 25; });
     checkField([](auto& o) { o.duration = 2.0; });
     checkField([](auto& o) { o.cycle_time = 0.004; });
     checkField([](auto& o) { o.output = OutputType::QuinticSpline; });
+    checkField([](auto& o) { o.fast_mode = true; });
   }
   {
     auto checkField = checkFields(BlendedWaypointsOptions{});
@@ -384,6 +386,7 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
 TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   // Struct defaults remain untouched for direct TOPPRA / TOPPRA3 users.
   const PlanOptions raw;
+  EXPECT_FALSE(raw.fast_mode);
   EXPECT_EQ(raw.enforcement.max_iterations, 10);
   EXPECT_DOUBLE_EQ(raw.enforcement.tolerance, 1e-4);
   EXPECT_EQ(raw.enforcement.grid_refinements, 3);
@@ -394,6 +397,7 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
 
   // plan()-specific factory returns the fast-balanced preset.
   const PlanOptions def = fastPlanOptions();
+  EXPECT_TRUE(def.fast_mode);
   EXPECT_EQ(def.enforcement.max_iterations, 5);
   EXPECT_DOUBLE_EQ(def.enforcement.tolerance, 5e-4);
   EXPECT_EQ(def.enforcement.grid_refinements, 2);
@@ -406,20 +410,25 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
                                   .withDuration(2.0)
                                   .withIntervals(80)
                                   .withAlgorithm(PlanOptions::Algorithm::TOPPRA3)
-                                  .withOutput(OutputType::QuinticSpline);
+                                  .withOutput(OutputType::QuinticSpline)
+                                  .withFastMode(false);
   EXPECT_DOUBLE_EQ(chained.cycle_time, 0.004);
   EXPECT_DOUBLE_EQ(chained.duration, 2.0);
   EXPECT_EQ(chained.intervals, 80);
   EXPECT_EQ(chained.algorithm, PlanOptions::Algorithm::TOPPRA3);
   EXPECT_EQ(chained.output, OutputType::QuinticSpline);
+  EXPECT_FALSE(chained.fast_mode);
   EXPECT_EQ(chained.enforcement.max_iterations, 5);
   EXPECT_EQ(chained.toppra3.max_iterations, 30);
   const PlanOptions copy = def.withCycleTime(0.004)
                                .withGridpoints(Vector::LinSpaced(5, 0.0, 1.0))
                                .withEnforcement(LimitEnforcementOptions{})
-                               .withToppra3(algorithm::TOPPRA3Options{});
+                               .withToppra3(algorithm::TOPPRA3Options{})
+                               .withFastMode(false);
   EXPECT_DOUBLE_EQ(def.cycle_time, 0.0);
+  EXPECT_TRUE(def.fast_mode);
   EXPECT_DOUBLE_EQ(copy.cycle_time, 0.004);
+  EXPECT_FALSE(copy.fast_mode);
   EXPECT_EQ(copy.gridpoints.size(), 5);
   EXPECT_EQ(copy.enforcement, LimitEnforcementOptions{});
   EXPECT_EQ(copy.toppra3, algorithm::TOPPRA3Options{});
@@ -529,6 +538,7 @@ TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
 
   // strictPlanOptions() returns the higher-budget, denser-verification preset.
   const PlanOptions cons = strictPlanOptions();
+  EXPECT_FALSE(cons.fast_mode);
   EXPECT_TRUE(cons.enforcement.enabled);
   EXPECT_EQ(cons.enforcement.max_iterations, 15);
   EXPECT_DOUBLE_EQ(cons.enforcement.tolerance, 1e-4);
@@ -544,8 +554,22 @@ TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
       strictPlanOptions().withCycleTime(0.004).withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
   EXPECT_DOUBLE_EQ(chained.cycle_time, 0.004);
   EXPECT_EQ(chained.algorithm, PlanOptions::Algorithm::TOPPRA3);
+  EXPECT_FALSE(chained.fast_mode);
   EXPECT_EQ(chained.enforcement.samples_per_segment, 32);
   EXPECT_EQ(chained.toppra3.max_iterations, 80);
+
+  // fast_mode controls fast solver heuristics independently of tolerance for TOPPRA3 and TimeOpt.
+  const GeometricPathPtr modePath = spline(4, 6, 19);
+  for (const PlanOptions::Algorithm alg :
+       {PlanOptions::Algorithm::TOPPRA3, PlanOptions::Algorithm::TimeOpt}) {
+    const PlanOptions fastOpts = PlanOptions{}.withAlgorithm(alg).withFastMode(true);
+    const PlanOptions strictOpts = fastPlanOptions().withAlgorithm(alg).withFastMode(false);
+    const PlanResult rFast = plan(modePath, jointLimits(4, true), fastOpts);
+    const PlanResult rStrict = plan(modePath, jointLimits(4, true), strictOpts);
+    ASSERT_TRUE(rFast.ok()) << rFast.data.message;
+    ASSERT_TRUE(rStrict.ok()) << rStrict.data.message;
+    EXPECT_LT(rFast.data.gridpoints.size(), rStrict.data.gridpoints.size());
+  }
 
   // Sharp path-varying slowdown ramp: strictPlanOptions() catches the cusp
   // between gridpoints and stays tightly within limits on dense verification.

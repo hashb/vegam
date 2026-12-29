@@ -105,6 +105,7 @@ pub mod ffi {
         duration: f64,
         cycle_time: f64,
         output: OutputType,
+        fast_mode: bool,
     }
 
     enum Kind {

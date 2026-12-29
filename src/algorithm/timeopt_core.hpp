@@ -42,9 +42,6 @@ class TimeOptCore : public detail::AlgorithmCore {
     return m_outputType == OutputType::ConstAccel;
   }
   int requiredPathContinuity() const override { return hasThirdOrderConstraints() ? 2 : 1; }
-  bool interpolatesConstraints() const override {
-    return m_options.tolerance >= 5e-4 && m_enforcement.tolerance >= 5e-4;
-  }
   bool handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) override;
   void initLimitScale(std::size_t cid, Vector& scale) const override;
 
@@ -53,7 +50,6 @@ class TimeOptCore : public detail::AlgorithmCore {
     return !m_jointJerkConstraints.empty() || !m_generalThirdOrderConstraints.empty();
   }
   bool zeroDerivativeEnd(Eigen::Index e) const;
-  bool fastMode() const { return m_options.tolerance >= 5e-4; }
   bool onToolCurve(std::size_t cid) const;
   bool onTorqueRate(std::size_t cid) const;
 

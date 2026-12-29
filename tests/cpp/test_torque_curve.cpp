@@ -521,6 +521,32 @@ TEST(TorqueCurve, StrictOptionsCallTheFunction) {
   }
 }
 
+TEST(TorqueCurve, FastModeFlagDecoupledFromTolerance) {
+  const auto path = spline(4);
+  // Looser tolerances (5e-4) with fast_mode = false must still evaluate callbacks directly.
+  {
+    const Arm arm, directArm;
+    const PlanOptions opts = fastPlanOptions().withFastMode(false);
+    const PlanResult a = plan(path, jointLimits(true) + torqueLimit(arm), opts);
+    const PlanResult b = plan(path, jointLimits(true) + torqueLimit<DirectTorque>(directArm), opts);
+    ASSERT_TRUE(a.ok() && b.ok());
+    EXPECT_EQ(*arm.calls, *directArm.calls);
+  }
+  // Tighter tolerances (1e-4) with fast_mode = true must still interpolate curves and certify 1e-4.
+  {
+    const Arm arm, directArm;
+    const PlanOptions opts = strictPlanOptions().withFastMode(true);
+    const PlanResult a = plan(path, jointLimits(true) + torqueLimit(arm), opts);
+    const PlanResult b = plan(path, jointLimits(true) + torqueLimit<DirectTorque>(directArm), opts);
+    ASSERT_TRUE(a.ok() && b.ok());
+    EXPECT_LT(2 * *arm.calls, *directArm.calls);
+    const auto limits = jointLimits(true) + torqueLimit(arm);
+    expectValid(a, limits);
+    EXPECT_LE(a.data.max_limit_ratio, 1 + opts.enforcement.tolerance);
+    EXPECT_LE(worstRatio(a, limits), 1 + 3 * opts.enforcement.tolerance);
+  }
+}
+
 TEST(TorqueCurve, RepeatedSolvesAgree) {
   const Arm arm;
   const auto path = blend(6);
