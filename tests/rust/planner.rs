@@ -525,10 +525,15 @@ fn plan_options_fast_differs_from_struct_defaults() {
     assert_eq!(built.toppra3, vegam::Toppra3Options::default());
     assert_eq!(built.timeopt, vegam::TimeOptOptions::default());
 
+    let mut coarse_to = vegam::TimeOptOptions::default();
+    assert!(!coarse_to.coarse_grid);
+    coarse_to.coarse_grid = true;
     let timeopt_result = plan_with(
         &line(),
         &limits(),
-        &PlanOptions::fast().with_algorithm(Algorithm::TimeOpt),
+        &PlanOptions::fast()
+            .with_algorithm(Algorithm::TimeOpt)
+            .with_timeopt(coarse_to),
     )
     .unwrap();
     assert!(timeopt_result.data.limits_satisfied);

@@ -354,6 +354,15 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.stop_at_first_valid = !o.stop_at_first_valid; });
   }
   {
+    auto checkField = checkFields(algorithm::TimeOptOptions{});
+    checkField([](auto& o) { o.max_iterations += 1; });
+    checkField([](auto& o) { o.tolerance *= 2; });
+    checkField([](auto& o) { o.num_control_points = 20; });
+    checkField([](auto& o) { o.samples_per_span = 3; });
+    checkField([](auto& o) { o.zero_end_acceleration = !o.zero_end_acceleration; });
+    checkField([](auto& o) { o.coarse_grid = !o.coarse_grid; });
+  }
+  {
     auto checkField = checkFields(PathSmoothingOptions{});
     checkField([](auto& o) { o.samples = 50; });
     checkField([](auto& o) { o.max_iterations += 1; });

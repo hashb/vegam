@@ -38,13 +38,14 @@ LinearConstraintPtrs limits(bool jerk) {
 }  // namespace
 
 TEST(DesignatedInit, MatchesFieldAssignment) {
-  const PlanOptions named{.algorithm = PlanOptions::Algorithm::TimeOpt,
-                          .intervals = 80,
-                          .enforcement = {.tolerance = 1e-3, .samples_per_segment = 32},
-                          .toppra3 = {.max_iterations = 20},
-                          .timeopt = {.max_iterations = 35, .num_control_points = 40},
-                          .cycle_time = 0.004,
-                          .fast_mode = true};
+  const PlanOptions named{
+      .algorithm = PlanOptions::Algorithm::TimeOpt,
+      .intervals = 80,
+      .enforcement = {.tolerance = 1e-3, .samples_per_segment = 32},
+      .toppra3 = {.max_iterations = 20},
+      .timeopt = {.max_iterations = 35, .num_control_points = 40, .coarse_grid = true},
+      .cycle_time = 0.004,
+      .fast_mode = true};
   PlanOptions assigned;
   assigned.algorithm = PlanOptions::Algorithm::TimeOpt;
   assigned.intervals = 80;
@@ -53,6 +54,7 @@ TEST(DesignatedInit, MatchesFieldAssignment) {
   assigned.toppra3.max_iterations = 20;
   assigned.timeopt.max_iterations = 35;
   assigned.timeopt.num_control_points = 40;
+  assigned.timeopt.coarse_grid = true;
   assigned.cycle_time = 0.004;
   assigned.fast_mode = true;
   EXPECT_EQ(named, assigned);

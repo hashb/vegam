@@ -758,6 +758,21 @@ def test_options_keyword_constructors_equality_and_repr():
     )
     assert "stop_at_first_valid=True" in repr(t3)
 
+    to1 = ta.TimeOptOptions(max_iterations=40, tolerance=2e-4, num_control_points=24, samples_per_span=2)
+    to2 = ta.TimeOptOptions(max_iterations=40, tolerance=2e-4, num_control_points=24, samples_per_span=2)
+    assert to1 == to2 and to1 != ta.TimeOptOptions()
+    assert to1.coarse_grid is False
+    to3 = ta.TimeOptOptions(to1)
+    to3.coarse_grid = True
+    assert to3 != to1 and to3 == ta.TimeOptOptions(
+        max_iterations=40,
+        tolerance=2e-4,
+        num_control_points=24,
+        samples_per_span=2,
+        coarse_grid=True,
+    )
+    assert "coarse_grid=True" in repr(to3)
+
     s1 = ta.PathSmoothingOptions(samples=80, lower_bound=[-1.0, -1.0], upper_bound=[1.0, 1.0])
     s2 = ta.PathSmoothingOptions(samples=80, lower_bound=[-1.0, -1.0], upper_bound=[1.0, 1.0])
     assert s1 == s2 and s1 != ta.PathSmoothingOptions()

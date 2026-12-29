@@ -44,8 +44,9 @@ To optionsFrom(const From& from) {
   const auto& t = from.toppra3;
   to.toppra3 = {t.max_iterations, t.tolerance, t.zero_end_acceleration, t.stop_at_first_valid};
   const auto& topt = from.timeopt;
-  to.timeopt = {topt.max_iterations, topt.tolerance, topt.num_control_points, topt.samples_per_span,
-                topt.zero_end_acceleration};
+  to.timeopt = {topt.max_iterations,        topt.tolerance,
+                topt.num_control_points,    topt.samples_per_span,
+                topt.zero_end_acceleration, topt.coarse_grid};
   return to;
 }
 

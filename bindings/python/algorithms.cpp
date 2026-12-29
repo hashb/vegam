@@ -228,18 +228,21 @@ void bindOptions(nb::module_& m) {
         .def(
             "__init__",
             [](algorithm::TimeOptOptions* self, int max_iterations, value_type tolerance,
-               int num_control_points, int samples_per_span, bool zero_end_acceleration) {
+               int num_control_points, int samples_per_span, bool zero_end_acceleration,
+               bool coarse_grid) {
               new (self) algorithm::TimeOptOptions();
               self->max_iterations = max_iterations;
               self->tolerance = tolerance;
               self->num_control_points = num_control_points;
               self->samples_per_span = samples_per_span;
               self->zero_end_acceleration = zero_end_acceleration;
+              self->coarse_grid = coarse_grid;
             },
             nb::arg("max_iterations") = d.max_iterations, nb::arg("tolerance") = d.tolerance,
             nb::arg("num_control_points") = d.num_control_points,
             nb::arg("samples_per_span") = d.samples_per_span,
-            nb::arg("zero_end_acceleration") = d.zero_end_acceleration)
+            nb::arg("zero_end_acceleration") = d.zero_end_acceleration,
+            nb::arg("coarse_grid") = d.coarse_grid)
         .def(nb::init<const algorithm::TimeOptOptions&>(), nb::arg("other"))
         .def_rw("max_iterations", &algorithm::TimeOptOptions::max_iterations,
                 "Maximum primal-dual interior-point iterations.")
@@ -252,6 +255,9 @@ void bindOptions(nb::module_& m) {
         .def_rw("zero_end_acceleration", &algorithm::TimeOptOptions::zero_end_acceleration,
                 "Drive path acceleration to zero at rest endpoints when third-order constraints "
                 "are present (left free where the endpoint path tangent is effectively zero).")
+        .def_rw("coarse_grid", &algorithm::TimeOptOptions::coarse_grid,
+                "Use a coarser auto-proposed grid (5 intervals per segment and at least 20 in "
+                "total, instead of 10 and 40) when neither gridpoints nor intervals is set.")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const algorithm::TimeOptOptions& o) {
@@ -259,7 +265,8 @@ void bindOptions(nb::module_& m) {
           os << "TimeOptOptions(max_iterations=" << o.max_iterations
              << ", tolerance=" << o.tolerance << ", num_control_points=" << o.num_control_points
              << ", samples_per_span=" << o.samples_per_span
-             << ", zero_end_acceleration=" << boolStr(o.zero_end_acceleration) << ")";
+             << ", zero_end_acceleration=" << boolStr(o.zero_end_acceleration)
+             << ", coarse_grid=" << boolStr(o.coarse_grid) << ")";
           return os.str();
         });
   }

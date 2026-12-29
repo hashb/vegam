@@ -691,6 +691,24 @@ TEST(TimeOpt, PlanApiDurationCycleTimeControlsAndOutputs) {
     EXPECT_LE(m.j, 1.0 + 1e-4);
   }
 
+  // Coarser auto-proposed grid uses fewer gridpoints while still satisfying limits.
+  {
+    PlanOptions fineOpts = fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TimeOpt);
+    PlanOptions coarseOpts = fineOpts;
+    coarseOpts.timeopt.coarse_grid = true;
+    const PlanResult rFine = plan(path, lims, fineOpts);
+    const PlanResult rCoarse = plan(path, lims, coarseOpts);
+    ASSERT_TRUE(rFine.ok()) << rFine.data.message;
+    ASSERT_TRUE(rCoarse.ok()) << rCoarse.data.message;
+    EXPECT_TRUE(rCoarse.data.limits_satisfied);
+    EXPECT_LT(rCoarse.data.gridpoints.size(), rFine.data.gridpoints.size());
+    const Ratios m = sampleJointRatios(*rCoarse.trajectory, vlim, alim, jlim);
+    EXPECT_LE(m.v, 1.0 + coarseOpts.enforcement.tolerance + 1e-4);
+    EXPECT_LE(m.a, 1.0 + coarseOpts.enforcement.tolerance + 1e-4);
+    EXPECT_LE(m.j, 1.0 + coarseOpts.enforcement.tolerance + 1e-4);
+    EXPECT_LE(rCoarse.trajectory->duration(), rFine.trajectory->duration() * 1.1);
+  }
+
   // ConstAccel output on 2nd-order problem + computeFeasibleSets().
   {
     LinearConstraintPtrs lims2 = {

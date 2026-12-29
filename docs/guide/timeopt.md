@@ -108,16 +108,21 @@ is factored in $O(L)$ time by a specialized width-4 $LDL^\top$ solver
 
 Each solve proceeds as follows:
 
-1. **Interior initialization and Phase-I fallback.** An analytic scaled
-   interior point is derived from the local second- and third-order speed
-   envelope; if no positive scale satisfies all constraints (for example under
-   tight asymmetric gravity torque or coupling limits), a banded Phase-I
-   slack-minimization IPM finds a strictly feasible starting point or diagnoses
-   infeasibility.
-2. **Vectorized SoA assembly and predictor-corrector steps.** Both linear and
-   nonlinear rows are packed into structure-of-arrays (SoA) paired/one-sided
-   buffers sorted by starting column `colStart`, enabling SIMD accumulation of
-   residuals, Gauss–Newton Hessian blocks, and affine/corrector steps.
+1. **Warm-started interior initialization and Phase-I fallback.** On the first
+   solve, a two-pass forward-backward kinematic sweep over the exact 2D
+   velocity/acceleration envelopes seeds the profile; when third-order jerk
+   heavily caps that sweep, a coarse-grid TimeOpt solve is projected into the
+   fine B-spline space via exact Boehm knot refinement. Subsequent enforcement
+   retries warm-start from the previous solution and reuse unchanged
+   per-node/per-interval constraint rows and path derivatives. If no positive
+   scale satisfies all constraints (for example under tight asymmetric gravity
+   torque or coupling limits), a banded Phase-I slack-minimization IPM finds a
+   strictly feasible starting point or diagnoses infeasibility.
+2. **Flat SIMD SoA assembly and predictor-corrector steps.** Linear, nonlinear,
+   and endpoint rows are packed into unified flat paired/one-sided
+   structure-of-arrays (SoA) buffers sorted by starting column `colStart` and
+   processed in 64-row L1-resident SIMD blocks for residuals, Gauss–Newton
+   Hessian blocks, and affine/corrector steps.
 3. **Barrier initialization and dual-lag guard.** Dual multipliers initialize
    from a scale-invariant per-variable barrier target, and the centering
    parameter enforces $\sigma \ge 0.5$ whenever complementarity drops ahead of
@@ -143,12 +148,17 @@ Each solve proceeds as follows:
 - **`zero_end_acceleration`** (default `True`): enforces zero path
   acceleration at rest endpoints when third-order constraints are present
   (left free where $\|q'\| \approx 0$).
+- **`coarse_grid`** (default `False`): proposes a coarser automatic grid
+  (`5` intervals per path segment and at least `20` in total, instead of `10`
+  and `40`) when neither `gridpoints` nor `intervals` is set. Faster to solve,
+  at the cost of slightly longer motions (typically ~0.5–2%).
 
 Leaving `num_control_points=0` and `samples_per_span=0` is recommended for
 almost all workloads. Because the banded Cholesky solve is $O(L)$ and exact row
 pruning already removes redundant rows, capping `num_control_points` below the
 grid size saves little factorization time while reducing corner flexibility
-(typically adding 2–9% to motion duration on multi-waypoint paths).
+(typically adding 2–9% to motion duration on multi-waypoint paths); when you
+want faster planning at a small duration trade-off, prefer `coarse_grid=True`.
 
 ### Fast mode vs. strict mode
 
@@ -157,7 +167,8 @@ Fast mode is controlled explicitly by `PlanOptions.fast_mode` (`True` in
 
 | Internal setting | Fast mode (`fast_mode = True`) | Strict mode (`fast_mode = False`) |
 |---|---:|---:|
-| Auto grid `intervalsPerSegment` | `10` | `14` |
+| Auto grid `intervalsPerSegment` (`coarse_grid = False` / `True`) | `10` / `5` | `14` / `5` |
+| Auto grid minimum intervals (`coarse_grid = False` / `True`) | `40` / `20` | `40` / `20` |
 | Endpoint grid refinement levels (3rd-order) | `5` | `6` |
 | Initial limit margins (vel / 2nd-acc / 3rd-acc / jerk) | `0.15%` / `0.6%` / `2.2%` / `1.4%` | `0%` |
 | Interior knot acceleration polish (`QuinticSpline`) | enabled | disabled |

@@ -2,6 +2,7 @@
 #define VEGAM_SRC_ALGORITHM_TIMEOPT_CORE_HPP
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -136,6 +137,7 @@ class TimeOptCore : public detail::AlgorithmCore {
 
     // Paired linear rows (-rhsLo <= a^T r <= rhsHi) sorted by colStart in SoA layout.
     std::vector<Eigen::Index> linPGroupBegin;
+    std::vector<int32_t> linPCol;
     std::vector<value_type> linPA[4];
     std::vector<value_type> linPRhsHi;
     std::vector<value_type> linPRhsLo;
@@ -143,12 +145,14 @@ class TimeOptCore : public detail::AlgorithmCore {
 
     // One-sided linear rows (a^T r <= rhs) sorted by colStart in SoA layout.
     std::vector<Eigen::Index> lin1GroupBegin;
+    std::vector<int32_t> lin1Col;
     std::vector<value_type> lin1A[4];
     std::vector<value_type> lin1Rhs;
     Eigen::Index nLin1 = 0;
 
     // Nonlinear 3rd-order samples sorted by colStart in SoA layout.
     std::vector<Eigen::Index> nlSmpGroupBegin;
+    std::vector<int32_t> nlSmpCol;
     std::vector<value_type> nlSmpB[4];
     std::vector<Eigen::Index> nlSmpPBegin;
     std::vector<Eigen::Index> nlSmpPEnd;
@@ -158,6 +162,9 @@ class TimeOptCore : public detail::AlgorithmCore {
 
     // Paired nonlinear rows (-rhsLo <= sqrt(x) * (p^T r + e) <= rhsHi) in colStart SoA layout.
     std::vector<Eigen::Index> nlPGroupBegin;
+    std::vector<int32_t> nlPCol;
+    std::vector<int32_t> nlPSmp;
+    std::vector<value_type> nlPB[4];
     std::vector<value_type> nlPP[4];
     std::vector<value_type> nlPE;
     std::vector<value_type> nlPRhsHi;
@@ -166,6 +173,9 @@ class TimeOptCore : public detail::AlgorithmCore {
 
     // One-sided nonlinear rows (sign * sqrt(x) * (p^T r + e) <= rhs) in colStart SoA layout.
     std::vector<Eigen::Index> nl1GroupBegin;
+    std::vector<int32_t> nl1Col;
+    std::vector<int32_t> nl1Smp;
+    std::vector<value_type> nl1B[4];
     std::vector<value_type> nl1P[4];
     std::vector<value_type> nl1E;
     std::vector<value_type> nl1Rhs;
@@ -177,12 +187,15 @@ class TimeOptCore : public detail::AlgorithmCore {
     std::vector<EndpointRow> epRows;
     Eigen::Index nEp = 0;
 
-    // Variable upper bounds and local static speed envelope on free controls (scaled by xRef).
+    // Variable upper bounds, static speed envelope, and 2nd-order forward-backward sweep seed
+    // on free controls (scaled by xRef).
     Vector rUpper;
     Vector rEnv;
+    Vector rSweep;
   };
 
   struct BuildContext;
+  struct RetryCache;
 
   ReturnCode buildProblem(Problem& prob, bool& staticInfeasible, value_type& failPos);
   ReturnCode initSplineAndObjective(BuildContext& ctx);
@@ -202,8 +215,11 @@ class TimeOptCore : public detail::AlgorithmCore {
   static void packNonlinearRows(BuildContext& ctx);
   bool addEndpointQuinticConstraints(BuildContext& ctx, bool isStart);
 
-  bool findInitialFeasible(const Problem& prob, Vector& r, bool& infeasible, value_type& failPos);
-  ReturnCode solveIPM(const Problem& prob, Vector& r);
+  bool findInitialFeasible(const Problem& prob, Vector& r, bool& infeasible, value_type& failPos,
+                           bool& closeStart, bool allowCoarse = true);
+  bool tryCoarseWarmStart(const Problem& fineProb, Vector& rRefined);
+  ReturnCode solveIPM(const Problem& prob, Vector& r, bool closeStart, value_type tolOverride = 0.0,
+                      int maxIterOverride = 0);
   bool extractGridProfile(const Problem& prob, const Vector& r);
   void polishQuinticAccelerations(const Vector& xOut, Vector& aOut) const;
 
@@ -230,6 +246,9 @@ class TimeOptCore : public detail::AlgorithmCore {
   Vector m_prevR;
   Eigen::Index m_prevNFree = 0;
   value_type m_prevXRef = 1.0;
+
+  // Cached geometry and per-node/per-interval constraint rows reused across same-grid retries.
+  std::unique_ptr<RetryCache> m_retryCache;
 
   solver::BandedCholesky4 m_chol;
 };
