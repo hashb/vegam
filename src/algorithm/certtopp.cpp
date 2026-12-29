@@ -59,6 +59,26 @@ bool thirdOrderVectorsDiffer(const Vector& a, const Vector& b) {
   return false;
 }
 
+// Scalar velocity bound for 1..3-axis tool box constraints without constructing
+// temporary Eigen::VectorXd objects from Eigen::Vector3d::head(mc) (avoids
+// heap allocations and GCC 15 AVX -Werror=array-bounds on 24-byte Vector3d).
+Bound boxVelocityBound(const Eigen::Vector3d& w, const Eigen::Vector3d& lower,
+                       const Eigen::Vector3d& upper, Eigen::Index count) {
+  value_type sdmin = -infty, sdmax = infty;
+  for (Eigen::Index k = 0; k < count; ++k) {
+    if (w[k] > 0) {
+      sdmax = std::min(upper[k] / w[k], sdmax);
+      sdmin = std::max(lower[k] / w[k], sdmin);
+    } else if (w[k] < 0) {
+      sdmax = std::min(lower[k] / w[k], sdmax);
+      sdmin = std::max(upper[k] / w[k], sdmin);
+    } else if (upper[k] < 0 || lower[k] > 0) {
+      return Bound(infty, 0);
+    }
+  }
+  return Bound(sdmin > 0 ? sdmin * sdmin : 0, sdmax > 0 ? sdmax * sdmax : 0);
+}
+
 void detectPairedColumn(const value_type* fa, const value_type* fb, Eigen::Index nr,
                         bool& splitPaired, bool& adjPaired) {
   splitPaired = (nr >= 2 && (nr % 2 == 0));
@@ -666,7 +686,7 @@ bool CertTOPPCore::handleViolation(std::size_t c, Eigen::Index k, value_type the
         hasDir = true;
       }
       if (static_cast<Eigen::Index>(m_extraHead.size()) != m_N + 1)
-        m_extraHead.assign(static_cast<std::size_t>(m_N + 1), -1);
+        m_extraHead.assign(static_cast<std::size_t>(m_N) + 1, -1);
       int existing = 0;
       for (int32_t idx = m_extraHead[static_cast<std::size_t>(kNode)]; idx >= 0;
            idx = m_extraSamples[static_cast<std::size_t>(idx)].next) {
@@ -728,7 +748,7 @@ bool CertTOPPCore::handleViolation(std::size_t c, Eigen::Index k, value_type the
   }
 
   if (static_cast<Eigen::Index>(m_extraHead.size()) != m_N + 1)
-    m_extraHead.assign(static_cast<std::size_t>(m_N + 1), -1);
+    m_extraHead.assign(static_cast<std::size_t>(m_N) + 1, -1);
   int countHere = 0;
   int32_t sameSolveIdx = -1;
   for (int32_t idx = m_extraHead[static_cast<std::size_t>(k)]; idx >= 0;
@@ -1404,8 +1424,7 @@ bool CertTOPPCore::addExtraViolationConstraints(Problem& prob, value_type& failP
           Eigen::Vector3d lo3, hi3;
           const Eigen::Index mc = box->count();
           box->limitsInto(sEval, lo3.head(mc), hi3.head(mc));
-          const Bound xb =
-              detail::ConstraintAccess::velocityBound(pt.d1.head(mc), lo3.head(mc), hi3.head(mc));
+          const Bound xb = boxVelocityBound(pt.d1, lo3, hi3, mc);
           if (std::isfinite(xb[1])) xHi = ks * ks * xb[1];
         } else if (curve.velocity()) {
           const value_type lim = ks * curve.velocity()->limitAt(sEval);
@@ -1638,8 +1657,7 @@ bool CertTOPPCore::addExtraViolationConstraints(Problem& prob, value_type& failP
           Eigen::Vector3d lo3, hi3;
           const Eigen::Index mc = box->count();
           box->limitsInto(sEval, lo3.head(mc), hi3.head(mc));
-          const Bound xb =
-              detail::ConstraintAccess::velocityBound(pt.d1.head(mc), lo3.head(mc), hi3.head(mc));
+          const Bound xb = boxVelocityBound(pt.d1, lo3, hi3, mc);
           if (std::isfinite(xb[1])) xHi = ks * ks * xb[1];
         } else if (curve.velocity()) {
           const value_type lim = ks * curve.velocity()->limitAt(sEval);
@@ -2146,8 +2164,7 @@ ReturnCode CertTOPPCore::buildProblem(Problem& prob, value_type& failPos) {
                 Eigen::Vector3d lo3, hi3;
                 const Eigen::Index mc = box->count();
                 box->limitsInto(sm, lo3.head(mc), hi3.head(mc));
-                const Bound xb = detail::ConstraintAccess::velocityBound(
-                    pt.d1.head(mc), lo3.head(mc), hi3.head(mc));
+                const Bound xb = boxVelocityBound(pt.d1, lo3, hi3, mc);
                 if (std::isfinite(xb[1])) xMidHi = std::min(xMidHi, ks * ks * xb[1]);
               } else if (curve.velocity()) {
                 const value_type lim = ks * curve.velocity()->limitAt(sm);
@@ -3872,7 +3889,7 @@ ReturnCode CertTOPPCore::solveDirect() {
 
   if (m_solveIndex == 0) {
     m_extraSamples.clear();
-    m_extraHead.assign(static_cast<std::size_t>(m_N + 1), -1);
+    m_extraHead.assign(static_cast<std::size_t>(m_N) + 1, -1);
     m_appliedExtraSamples = 0;
     m_extraEpThetas[0].clear();
     m_extraEpThetas[1].clear();

@@ -1225,9 +1225,7 @@ struct PentadiagonalIPM::Workspace {
             const value_type bStar = std::pow((nui * w[i]) / (2.0 * etai), 2.0 / 3.0);
             if (li > 0.0 && bStar <= li) {
               phi = nui * w[i] / std::sqrt(li) + etai * li;
-            } else if (bStar < ui) {
-              phi = 3.0 * etai * bStar;
-            } else if (std::isfinite(ui)) {
+            } else if (std::isfinite(ui) && !(bStar < ui)) {
               phi = nui * w[i] / std::sqrt(ui) + etai * ui;
             } else {
               phi = 3.0 * etai * bStar;
@@ -2189,8 +2187,9 @@ bool PentadiagonalIPM::extractWindowProblems(
   for (Eigen::Index r = 0; r < full.nLinP; ++r) {
     const std::size_t ur = static_cast<std::size_t>(r);
     const int32_t i = full.linPIdx[ur];
-    const int32_t w0 = winOf[static_cast<std::size_t>(i)];
-    const int32_t w1 = winOf[static_cast<std::size_t>(i + 1)];
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const int32_t w0 = winOf[ui];
+    const int32_t w1 = winOf[ui + 1];
     if (w0 >= 0 && w1 == w0) {
       Problem& sub = subs[static_cast<std::size_t>(w0)];
       const Eigen::Index L = wins[static_cast<std::size_t>(w0)].first;
@@ -2219,8 +2218,9 @@ bool PentadiagonalIPM::extractWindowProblems(
   for (Eigen::Index r = 0; r < full.nLin1; ++r) {
     const std::size_t ur = static_cast<std::size_t>(r);
     const int32_t i = full.lin1Idx[ur];
-    const int32_t w0 = winOf[static_cast<std::size_t>(i)];
-    const int32_t w1 = winOf[static_cast<std::size_t>(i + 1)];
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const int32_t w0 = winOf[ui];
+    const int32_t w1 = winOf[ui + 1];
     if (w0 >= 0 && w1 == w0) {
       Problem& sub = subs[static_cast<std::size_t>(w0)];
       const Eigen::Index L = wins[static_cast<std::size_t>(w0)].first;
@@ -2244,7 +2244,10 @@ bool PentadiagonalIPM::extractWindowProblems(
   for (Eigen::Index r = 0; r < full.nLin3; ++r) {
     const std::size_t ur = static_cast<std::size_t>(r);
     const int32_t i = full.lin3Idx[ur];
-    const int32_t w = winOf[static_cast<std::size_t>(i)];
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const int32_t w = winOf[ui];
+    const int32_t wNext = (i + 1 < n) ? winOf[ui + 1] : -1;
+    const int32_t wPrev = (i > 0) ? winOf[ui - 1] : -1;
     if (w >= 0) {
       Problem& sub = subs[static_cast<std::size_t>(w)];
       const Eigen::Index L = wins[static_cast<std::size_t>(w)].first;
@@ -2255,13 +2258,13 @@ bool PentadiagonalIPM::extractWindowProblems(
       sub.lin3Rhs.push_back(full.lin3Rhs[ur]);
       sub.lin3Inv.push_back(full.lin3Inv[ur]);
       ++sub.nLin3;
-    } else if (i + 1 < n && winOf[static_cast<std::size_t>(i + 1)] >= 0) {
-      Problem& sub = subs[static_cast<std::size_t>(winOf[static_cast<std::size_t>(i + 1)])];
+    } else if (wNext >= 0) {
+      Problem& sub = subs[static_cast<std::size_t>(wNext)];
       const value_type xM = (i > 0) ? xFixed[i - 1] : 0.0;
       const value_type off = full.lin3Am[ur] * xM + full.lin3A0[ur] * xFixed[i];
       if (!applyLin1D(sub, 0, full.lin3Ap[ur], full.lin3Rhs[ur] - off)) return false;
-    } else if (i > 0 && winOf[static_cast<std::size_t>(i - 1)] >= 0) {
-      Problem& sub = subs[static_cast<std::size_t>(winOf[static_cast<std::size_t>(i - 1)])];
+    } else if (wPrev >= 0) {
+      Problem& sub = subs[static_cast<std::size_t>(wPrev)];
       const value_type xP = (i + 1 < n) ? xFixed[i + 1] : 0.0;
       const value_type off = full.lin3A0[ur] * xFixed[i] + full.lin3Ap[ur] * xP;
       if (!applyLin1D(sub, sub.n - 1, full.lin3Am[ur], full.lin3Rhs[ur] - off)) return false;
@@ -2270,8 +2273,9 @@ bool PentadiagonalIPM::extractWindowProblems(
   for (Eigen::Index r = 0; r < full.nQuad2; ++r) {
     const std::size_t ur = static_cast<std::size_t>(r);
     const int32_t i = full.quad2Idx[ur];
-    const int32_t w0 = winOf[static_cast<std::size_t>(i)];
-    const int32_t w1 = winOf[static_cast<std::size_t>(i + 1)];
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const int32_t w0 = winOf[ui];
+    const int32_t w1 = winOf[ui + 1];
     if (w0 >= 0 && w1 == w0) {
       Problem& sub = subs[static_cast<std::size_t>(w0)];
       const Eigen::Index L = wins[static_cast<std::size_t>(w0)].first;
@@ -2297,7 +2301,10 @@ bool PentadiagonalIPM::extractWindowProblems(
   for (Eigen::Index r = 0; r < full.nNlP; ++r) {
     const std::size_t ur = static_cast<std::size_t>(r);
     const int32_t i = full.nlPIdx[ur];
-    const int32_t w = winOf[static_cast<std::size_t>(i)];
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const int32_t w = winOf[ui];
+    const int32_t wNext = (i + 1 < n) ? winOf[ui + 1] : -1;
+    const int32_t wPrev = (i > 0) ? winOf[ui - 1] : -1;
     if (w >= 0) {
       Problem& sub = subs[static_cast<std::size_t>(w)];
       const Eigen::Index L = wins[static_cast<std::size_t>(w)].first;
@@ -2311,22 +2318,22 @@ bool PentadiagonalIPM::extractWindowProblems(
       sub.nlPInvHi.push_back(full.nlPInvHi[ur]);
       sub.nlPInvLo.push_back(full.nlPInvLo[ur]);
       ++sub.nNlP;
-    } else if (i + 1 < n && winOf[static_cast<std::size_t>(i + 1)] >= 0) {
+    } else if (wNext >= 0) {
       const value_type xL1 = xFixed[i];
       if (!(xL1 > 0.0)) return false;
       const value_type sqL1 = std::sqrt(xL1);
       const value_type xL2 = (i > 0) ? xFixed[i - 1] : 0.0;
-      Problem& sub = subs[static_cast<std::size_t>(winOf[static_cast<std::size_t>(i + 1)])];
+      Problem& sub = subs[static_cast<std::size_t>(wNext)];
       const value_type off = full.nlPCm[ur] * xL2 + full.nlPC0[ur] * xL1 + full.nlPE[ur];
       if (!applyLin1D(sub, 0, full.nlPCp[ur], full.nlPRhsHi[ur] / sqL1 - off) ||
           !applyLin1D(sub, 0, -full.nlPCp[ur], full.nlPRhsLo[ur] / sqL1 + off))
         return false;
-    } else if (i > 0 && winOf[static_cast<std::size_t>(i - 1)] >= 0) {
+    } else if (wPrev >= 0) {
       const value_type xR1 = xFixed[i];
       if (!(xR1 > 0.0)) return false;
       const value_type sqR1 = std::sqrt(xR1);
       const value_type xR2 = (i + 1 < n) ? xFixed[i + 1] : 0.0;
-      Problem& sub = subs[static_cast<std::size_t>(winOf[static_cast<std::size_t>(i - 1)])];
+      Problem& sub = subs[static_cast<std::size_t>(wPrev)];
       const value_type off = full.nlPC0[ur] * xR1 + full.nlPCp[ur] * xR2 + full.nlPE[ur];
       if (!applyLin1D(sub, sub.n - 1, full.nlPCm[ur], full.nlPRhsHi[ur] / sqR1 - off) ||
           !applyLin1D(sub, sub.n - 1, -full.nlPCm[ur], full.nlPRhsLo[ur] / sqR1 + off))
@@ -2336,7 +2343,10 @@ bool PentadiagonalIPM::extractWindowProblems(
   for (Eigen::Index r = 0; r < full.nNl1; ++r) {
     const std::size_t ur = static_cast<std::size_t>(r);
     const int32_t i = full.nl1Idx[ur];
-    const int32_t w = winOf[static_cast<std::size_t>(i)];
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const int32_t w = winOf[ui];
+    const int32_t wNext = (i + 1 < n) ? winOf[ui + 1] : -1;
+    const int32_t wPrev = (i > 0) ? winOf[ui - 1] : -1;
     if (w >= 0) {
       Problem& sub = subs[static_cast<std::size_t>(w)];
       const Eigen::Index L = wins[static_cast<std::size_t>(w)].first;
@@ -2349,22 +2359,22 @@ bool PentadiagonalIPM::extractWindowProblems(
       sub.nl1Inv.push_back(full.nl1Inv[ur]);
       sub.nl1Sign.push_back(full.nl1Sign[ur]);
       ++sub.nNl1;
-    } else if (i + 1 < n && winOf[static_cast<std::size_t>(i + 1)] >= 0) {
+    } else if (wNext >= 0) {
       const value_type xL1 = xFixed[i];
       if (!(xL1 > 0.0)) return false;
       const value_type sqL1 = std::sqrt(xL1);
       const value_type xL2 = (i > 0) ? xFixed[i - 1] : 0.0;
       const value_type sg = full.nl1Sign[ur];
-      Problem& sub = subs[static_cast<std::size_t>(winOf[static_cast<std::size_t>(i + 1)])];
+      Problem& sub = subs[static_cast<std::size_t>(wNext)];
       const value_type off = sg * (full.nl1Cm[ur] * xL2 + full.nl1C0[ur] * xL1 + full.nl1E[ur]);
       if (!applyLin1D(sub, 0, sg * full.nl1Cp[ur], full.nl1Rhs[ur] / sqL1 - off)) return false;
-    } else if (i > 0 && winOf[static_cast<std::size_t>(i - 1)] >= 0) {
+    } else if (wPrev >= 0) {
       const value_type xR1 = xFixed[i];
       if (!(xR1 > 0.0)) return false;
       const value_type sqR1 = std::sqrt(xR1);
       const value_type xR2 = (i + 1 < n) ? xFixed[i + 1] : 0.0;
       const value_type sg = full.nl1Sign[ur];
-      Problem& sub = subs[static_cast<std::size_t>(winOf[static_cast<std::size_t>(i - 1)])];
+      Problem& sub = subs[static_cast<std::size_t>(wPrev)];
       const value_type off = sg * (full.nl1C0[ur] * xR1 + full.nl1Cp[ur] * xR2 + full.nl1E[ur]);
       if (!applyLin1D(sub, sub.n - 1, sg * full.nl1Cm[ur], full.nl1Rhs[ur] / sqR1 - off))
         return false;
@@ -2373,7 +2383,10 @@ bool PentadiagonalIPM::extractWindowProblems(
   for (Eigen::Index r = 0; r < full.nQuad3; ++r) {
     const std::size_t ur = static_cast<std::size_t>(r);
     const int32_t i = full.quad3Idx[ur];
-    const int32_t w = winOf[static_cast<std::size_t>(i)];
+    const std::size_t ui = static_cast<std::size_t>(i);
+    const int32_t w = winOf[ui];
+    const int32_t wNext = (i + 1 < n) ? winOf[ui + 1] : -1;
+    const int32_t wPrev = (i > 0) ? winOf[ui - 1] : -1;
     if (w >= 0) {
       Problem& sub = subs[static_cast<std::size_t>(w)];
       const Eigen::Index L = wins[static_cast<std::size_t>(w)].first;
@@ -2385,21 +2398,21 @@ bool PentadiagonalIPM::extractWindowProblems(
       sub.quad3Qmp.push_back(full.quad3Qmp[ur]);
       sub.quad3Q0p.push_back(full.quad3Q0p[ur]);
       ++sub.nQuad3;
-    } else if (i + 1 < n && winOf[static_cast<std::size_t>(i + 1)] >= 0) {
+    } else if (wNext >= 0) {
       const value_type xL1 = xFixed[i];
       if (!(xL1 > 0.0)) return false;
       const value_type xL2 = (i > 0) ? xFixed[i - 1] : 0.0;
-      Problem& sub = subs[static_cast<std::size_t>(winOf[static_cast<std::size_t>(i + 1)])];
+      Problem& sub = subs[static_cast<std::size_t>(wNext)];
       const value_type A = full.quad3Qpp[ur];
       const value_type B = 2.0 * (full.quad3Qmp[ur] * xL2 + full.quad3Q0p[ur] * xL1);
       const value_type C = full.quad3Qmm[ur] * xL2 * xL2 + 2.0 * full.quad3Qm0[ur] * xL2 * xL1 +
                            full.quad3Q00[ur] * xL1 * xL1 - 1.0 / xL1;
       if (!applyQuad1D(sub, 0, A, B, C)) return false;
-    } else if (i > 0 && winOf[static_cast<std::size_t>(i - 1)] >= 0) {
+    } else if (wPrev >= 0) {
       const value_type xR1 = xFixed[i];
       if (!(xR1 > 0.0)) return false;
       const value_type xR2 = (i + 1 < n) ? xFixed[i + 1] : 0.0;
-      Problem& sub = subs[static_cast<std::size_t>(winOf[static_cast<std::size_t>(i - 1)])];
+      Problem& sub = subs[static_cast<std::size_t>(wPrev)];
       const value_type A = full.quad3Qmm[ur];
       const value_type B = 2.0 * (full.quad3Qm0[ur] * xR1 + full.quad3Qmp[ur] * xR2);
       const value_type C = full.quad3Q00[ur] * xR1 * xR1 + 2.0 * full.quad3Q0p[ur] * xR1 * xR2 +
