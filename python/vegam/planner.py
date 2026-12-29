@@ -59,11 +59,11 @@ def _apply_plan_overrides(
     intervals: int | None = None,
     enforcement: LimitEnforcementOptions | None = None,
     toppra3: TOPPRA3Options | None = None,
-    timeopt: TimeOptOptions | None = None,
     duration: float | None = None,
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
     fast_mode: bool | None = None,
+    timeopt: TimeOptOptions | None = None,
 ) -> PlanOptions:
     if algorithm is not None:
         opts.algorithm = _parse_algorithm(algorithm)
@@ -82,14 +82,14 @@ def _apply_plan_overrides(
         opts.enforcement = enforcement
     if toppra3 is not None:
         opts.toppra3 = toppra3
-    if timeopt is not None:
-        opts.timeopt = timeopt
     if duration is not None:
         opts.duration = float(duration)
     if cycle_time is not None:
         opts.cycle_time = float(cycle_time)
     if fast_mode is not None:
         opts.fast_mode = bool(fast_mode)
+    if timeopt is not None:
+        opts.timeopt = timeopt
     return opts
 
 
@@ -100,11 +100,11 @@ def fast_plan_options(
     intervals: int | None = None,
     enforcement: LimitEnforcementOptions | None = None,
     toppra3: TOPPRA3Options | None = None,
-    timeopt: TimeOptOptions | None = None,
     duration: float | None = None,
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
     fast_mode: bool | None = None,
+    timeopt: TimeOptOptions | None = None,
 ) -> PlanOptions:
     """Return a fresh :class:`PlanOptions` populated with :func:`vegam.plan`'s fast preset.
 
@@ -124,11 +124,11 @@ def fast_plan_options(
         intervals=intervals,
         enforcement=enforcement,
         toppra3=toppra3,
-        timeopt=timeopt,
         duration=duration,
         cycle_time=cycle_time,
         output=output,
         fast_mode=fast_mode,
+        timeopt=timeopt,
     )
 
 
@@ -139,11 +139,11 @@ def strict_plan_options(
     intervals: int | None = None,
     enforcement: LimitEnforcementOptions | None = None,
     toppra3: TOPPRA3Options | None = None,
-    timeopt: TimeOptOptions | None = None,
     duration: float | None = None,
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
     fast_mode: bool | None = None,
+    timeopt: TimeOptOptions | None = None,
 ) -> PlanOptions:
     """Return a fresh :class:`PlanOptions` prioritizing tightest limit adherence and convergence.
 
@@ -165,11 +165,11 @@ def strict_plan_options(
         intervals=intervals,
         enforcement=enforcement,
         toppra3=toppra3,
-        timeopt=timeopt,
         duration=duration,
         cycle_time=cycle_time,
         output=output,
         fast_mode=fast_mode,
+        timeopt=timeopt,
     )
 
 
@@ -183,11 +183,11 @@ def plan(
     intervals: int | None = None,
     enforcement: LimitEnforcementOptions | None = None,
     toppra3: TOPPRA3Options | None = None,
-    timeopt: TimeOptOptions | None = None,
     duration: float | None = None,
     cycle_time: float | None = None,
     parameterizer: ParameterizerOption | None = None,
     fast_mode: bool | None = None,
+    timeopt: TimeOptOptions | None = None,
 ) -> PlanResult:
     """Plan a rest-to-rest time parameterization of ``path`` subject to ``constraints``.
 
@@ -208,13 +208,13 @@ def plan(
     :param enforcement: Continuous-output verification and tightening options. Because
         verification is sample-based, narrow peaks can fall between samples.
     :param toppra3: Third-order SLP refinement options for ``TOPPRA3``.
-    :param timeopt: B-spline timing optimization options for ``TimeOpt``.
     :param duration: Target duration [s] (``0`` for minimum time).
     :param cycle_time: Controller cycle period [s] to quantize duration up to (``0`` disables).
     :param parameterizer: Output parameterizer (``"ConstAccel"`` default for ``TOPPRA``;
         ``"QuinticSpline"`` default for ``TOPPRA3`` and ``TimeOpt`` for continuous joint
         acceleration on C2 paths). ``"ConstAccel"`` can jump in acceleration across gridpoints.
     :param fast_mode: Enable fast-mode solver heuristics and torque/tool curve interpolation.
+    :param timeopt: B-spline timing optimization options for ``TimeOpt``.
     :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
         and the trajectory. Nothing is raised for invalid input or a failed solve: check
         ``result.ok`` before executing ``result.trajectory``, which is the best attempt
@@ -234,11 +234,11 @@ def plan(
             intervals=intervals,
             enforcement=enforcement,
             toppra3=toppra3,
-            timeopt=timeopt,
             duration=duration,
             cycle_time=cycle_time,
             output=parameterizer,
             fast_mode=fast_mode,
+            timeopt=timeopt,
         )
         result, cause = _plan_with_cause(path, _constraint_tuple(constraints), opts)
     except (ValueError, TypeError) as exc:

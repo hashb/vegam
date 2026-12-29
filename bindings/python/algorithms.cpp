@@ -292,28 +292,28 @@ void bindOptions(nb::module_& m) {
             [](PlanOptions* self, PlanOptions::Algorithm algorithm,
                std::optional<Vector> gridpoints, int intervals,
                const LimitEnforcementOptions& enforcement, const algorithm::TOPPRA3Options& toppra3,
-               const algorithm::TimeOptOptions& timeopt, value_type duration, value_type cycle_time,
-               OutputType output, bool fast_mode) {
+               value_type duration, value_type cycle_time, OutputType output, bool fast_mode,
+               const algorithm::TimeOptOptions& timeopt) {
               new (self) PlanOptions();
               self->algorithm = algorithm;
               if (gridpoints) self->gridpoints = std::move(*gridpoints);
               self->intervals = intervals;
               self->enforcement = enforcement;
               self->toppra3 = toppra3;
-              self->timeopt = timeopt;
               self->duration = duration;
               self->cycle_time = cycle_time;
               self->output = output;
               self->fast_mode = fast_mode;
+              self->timeopt = timeopt;
             },
             nb::arg("algorithm").sig("PlanOptions.Algorithm.Auto") = d.algorithm,
             nb::arg("gridpoints") = nb::none(), nb::arg("intervals") = d.intervals,
             nb::arg("enforcement").sig("LimitEnforcementOptions()") = d.enforcement,
             nb::arg("toppra3").sig("TOPPRA3Options()") = d.toppra3,
-            nb::arg("timeopt").sig("TimeOptOptions()") = d.timeopt,
             nb::arg("duration") = d.duration, nb::arg("cycle_time") = d.cycle_time,
             nb::arg("output").sig("OutputType.Default") = d.output,
-            nb::arg("fast_mode") = d.fast_mode)
+            nb::arg("fast_mode") = d.fast_mode,
+            nb::arg("timeopt").sig("TimeOptOptions()") = d.timeopt)
         .def(nb::init<const PlanOptions&>(), nb::arg("other"))
         .def_rw("algorithm", &PlanOptions::algorithm,
                 "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
@@ -327,8 +327,6 @@ void bindOptions(nb::module_& m) {
                 "Limit enforcement options (LimitEnforcementOptions).")
         .def_rw("toppra3", &PlanOptions::toppra3,
                 "TOPPRA3 jerk-refinement options (TOPPRA3Options).")
-        .def_rw("timeopt", &PlanOptions::timeopt,
-                "TimeOpt B-spline timing optimization options (TimeOptOptions).")
         .def_rw("duration", &PlanOptions::duration,
                 "Target duration in seconds (0 = time-optimal).")
         .def_rw("cycle_time", &PlanOptions::cycle_time,
@@ -337,6 +335,8 @@ void bindOptions(nb::module_& m) {
         .def_rw("fast_mode", &PlanOptions::fast_mode,
                 "Enable fast-mode solver heuristics and torque/tool curve interpolation "
                 "(True in fast_plan_options(), False in PlanOptions() and strict_plan_options()).")
+        .def_rw("timeopt", &PlanOptions::timeopt,
+                "TimeOpt B-spline timing optimization options (TimeOptOptions).")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const PlanOptions& o) {

@@ -102,11 +102,11 @@ pub mod ffi {
         intervals: i32,
         enforcement: LimitEnforcementOptions,
         toppra3: Toppra3Options,
-        timeopt: TimeOptOptions,
         duration: f64,
         cycle_time: f64,
         output: OutputType,
         fast_mode: bool,
+        timeopt: TimeOptOptions,
     }
 
     enum Kind {

@@ -97,9 +97,10 @@ H(r, \lambda) = \nabla^2 f(r)
   + \sum_i \frac{\lambda_i}{m_i}\,\nabla c_i(r)\,\nabla c_i(r)^\top
 $$
 
-is symmetric positive definite with half-bandwidth 3 (4 entries per column) and
-is factored in $O(L)$ time inside `BandedIPM` by a specialized width-4 $LDL^\top$
-solver (`BandedCholesky4`).
+is symmetric positive definite with half-bandwidth 3 (4 entries per column),
+symmetrically Jacobi-equilibrated across its diagonal (`BandedCholesky4`) with
+per-variable relative damping, and factored in $O(L)$ time inside `BandedIPM`
+by a specialized width-4 $LDL^\top$ solver.
 
 Each solve proceeds as follows:
 
@@ -168,7 +169,7 @@ Fast mode is controlled explicitly by `PlanOptions.fast_mode` (`True` in
 | Auto grid `intervals_per_segment` (when `0`) | `10` | `14` |
 | Auto grid minimum intervals (when `intervals_per_segment = 0`) | `40` (3rd-order) / `50` (2nd-order) | `40` (3rd-order) / `50` (2nd-order) |
 | Endpoint grid refinement levels (3rd-order) | `5` | `6` |
-| Initial limit margins (vel / 2nd-acc / 3rd-acc / jerk) | `0.15%` / `0.6%` / `2.2%` / `1.4%` | `0%` |
+| Initial limit margins (vel / 2nd-acc / 3rd-acc / jerk) | `0.3%` / `0.6%` / `2.2%` / `1.4%` | `0%` |
 | Torque & tool curve interpolation | enabled | exact callback calls |
 
 ## Choosing between `TOPPRA3` and `TimeOpt`

@@ -178,7 +178,6 @@ pub struct PlanOptions {
     pub intervals: i32,
     pub enforcement: LimitEnforcementOptions,
     pub toppra3: Toppra3Options,
-    pub timeopt: TimeOptOptions,
     /// Target duration in seconds. Zero requests the fastest trajectory.
     pub duration: f64,
     /// Round duration up to a multiple of this period in seconds (zero disables).
@@ -187,6 +186,7 @@ pub struct PlanOptions {
     /// Enable fast-mode solver heuristics and torque/tool curve interpolation
     /// (`true` in [`PlanOptions::fast`], `false` in [`PlanOptions::default`] and [`PlanOptions::strict`]).
     pub fast_mode: bool,
+    pub timeopt: TimeOptOptions,
 }
 
 impl PlanOptions {
@@ -235,12 +235,6 @@ impl PlanOptions {
     }
 
     #[must_use]
-    pub fn with_timeopt(mut self, timeopt: TimeOptOptions) -> Self {
-        self.timeopt = timeopt;
-        self
-    }
-
-    #[must_use]
     pub fn with_duration(mut self, duration: f64) -> Self {
         self.duration = duration;
         self
@@ -264,6 +258,12 @@ impl PlanOptions {
         self
     }
 
+    #[must_use]
+    pub fn with_timeopt(mut self, timeopt: TimeOptOptions) -> Self {
+        self.timeopt = timeopt;
+        self
+    }
+
     fn to_raw(&self) -> ffi::RawPlanOptions {
         ffi::RawPlanOptions {
             algorithm: self.algorithm.into(),
@@ -271,11 +271,11 @@ impl PlanOptions {
             intervals: self.intervals,
             enforcement: self.enforcement.clone(),
             toppra3: self.toppra3.clone(),
-            timeopt: self.timeopt.clone(),
             duration: self.duration,
             cycle_time: self.cycle_time,
             output: self.output.into(),
             fast_mode: self.fast_mode,
+            timeopt: self.timeopt.clone(),
         }
     }
 }
@@ -288,11 +288,11 @@ impl From<ffi::RawPlanOptions> for PlanOptions {
             intervals: raw.intervals,
             enforcement: raw.enforcement,
             toppra3: raw.toppra3,
-            timeopt: raw.timeopt,
             duration: raw.duration,
             cycle_time: raw.cycle_time,
             output: raw.output.into(),
             fast_mode: raw.fast_mode,
+            timeopt: raw.timeopt,
         }
     }
 }

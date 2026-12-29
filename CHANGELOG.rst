@@ -13,16 +13,20 @@ Forthcoming
   Sundaralingam et al. (arXiv:2611.06913) across all vegam second- and
   third-order constraints with exact 2D/3D row pruning, flat 64-row SIMD SoA
   assembly, forward-backward warm starting, same-grid retry row caching,
-  banded width-4 Cholesky solves, and ``TimeOptOptions`` (including
-  ``intervals_per_segment``).
-* Add an explicit ``fast_mode`` option on ``PlanOptions`` (``withFastMode()``
-  in C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` /
-  ``fast_plan_options()`` / ``strict_plan_options()`` in Python,
-  ``fast_mode`` / ``with_fast_mode()`` in Rust, and ``fastMode`` in
-  WebAssembly; ``true`` in fast presets, ``false`` in struct defaults and
-  strict presets) to control fast-mode heuristics and torque/tool curve
-  interpolation across ``TOPPRA``, ``TOPPRA3``, and ``TimeOpt`` instead of
-  inferring fast mode from ``tolerance >= 5e-4``.
+  Jacobi-equilibrated banded width-4 Cholesky solves, and ``TimeOptOptions``
+  (including ``intervals_per_segment``). Both ``fast_mode`` and ``timeopt`` are
+  appended at the end of ``PlanOptions`` so existing positional fields do not
+  shift.
+* **Breaking:** Control fast-mode heuristics and torque/tool curve interpolation
+  via an explicit ``fast_mode`` flag on ``PlanOptions`` (``withFastMode()`` in
+  C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` / ``fast_plan_options()`` /
+  ``strict_plan_options()`` in Python, ``fast_mode`` / ``with_fast_mode()`` in
+  Rust, and ``fastMode`` in WebAssembly; ``true`` in fast presets, ``false`` in
+  struct defaults and strict presets) instead of inferring fast mode from
+  ``tolerance >= 5e-4``. Callers constructing ``PlanOptions`` by hand with
+  ``tolerance >= 5e-4`` must now set ``fast_mode = true`` (or start from
+  ``fastPlanOptions()`` / ``fast_plan_options()`` / ``PlanOptions::fast()``) to
+  enable fast mode.
 
 0.0.6 (2026-12-26)
 ------------------

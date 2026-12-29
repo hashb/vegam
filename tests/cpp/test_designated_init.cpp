@@ -43,20 +43,20 @@ TEST(DesignatedInit, MatchesFieldAssignment) {
       .intervals = 80,
       .enforcement = {.tolerance = 1e-3, .samples_per_segment = 32},
       .toppra3 = {.max_iterations = 20},
-      .timeopt = {.max_iterations = 35, .num_control_points = 40, .intervals_per_segment = 5},
       .cycle_time = 0.004,
-      .fast_mode = true};
+      .fast_mode = true,
+      .timeopt = {.max_iterations = 35, .num_control_points = 40, .intervals_per_segment = 5}};
   PlanOptions assigned;
   assigned.algorithm = PlanOptions::Algorithm::TimeOpt;
   assigned.intervals = 80;
   assigned.enforcement.tolerance = 1e-3;
   assigned.enforcement.samples_per_segment = 32;
   assigned.toppra3.max_iterations = 20;
+  assigned.cycle_time = 0.004;
+  assigned.fast_mode = true;
   assigned.timeopt.max_iterations = 35;
   assigned.timeopt.num_control_points = 40;
   assigned.timeopt.intervals_per_segment = 5;
-  assigned.cycle_time = 0.004;
-  assigned.fast_mode = true;
   EXPECT_EQ(named, assigned);
   EXPECT_EQ(PlanOptions{}, PlanOptions());
 }

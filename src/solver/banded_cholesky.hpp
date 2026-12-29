@@ -37,15 +37,6 @@ class BandedCholesky4 {
     return m_L[static_cast<std::size_t>(row) * kBand + static_cast<std::size_t>(row - col)];
   }
 
-  // Copy lower-triangular band from `src` (length n * 4) and add diagonal damping `reg`.
-  void loadFrom(const std::vector<value_type>& src, value_type reg = 0.0) {
-    m_L = src;
-    if (reg > 0.0) {
-      value_type* d = m_L.data();
-      for (Eigen::Index i = 0; i < m_n; ++i) d[i * kBand] += reg;
-    }
-  }
-
   // Compute symmetric Jacobi diagonal scaling s_i = 1 / sqrt(H_{ii}) from the diagonal of `src`.
   // When `allowZeroDiag` is true (e.g., unconstrained rows in Phase-I), zero diagonals receive
   // s_i = 0 and map to identity rows in `loadScaled`. Returns false if any diagonal entry is

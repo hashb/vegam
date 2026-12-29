@@ -188,14 +188,14 @@ struct PlanOptions {
   LimitEnforcementOptions enforcement{};  ///< Limit enforcement on the continuous output.
   /// Third-order SLP options (TOPPRA3; ignored by TOPPRA and TimeOpt).
   algorithm::TOPPRA3Options toppra3{};
-  /// B-spline timing optimization options (TimeOpt; ignored by TOPPRA and TOPPRA3).
-  algorithm::TimeOptOptions timeopt{};
   value_type duration = 0;    ///< Target duration [s] (0 = minimum time).
   value_type cycle_time = 0;  ///< Controller period [s] to quantize duration up to (0 = none).
   OutputType output = OutputType::Default;  ///< Output parameterizer type.
   /// Enable fast-mode solver heuristics and torque/tool curve interpolation
   /// (true in fastPlanOptions(), false in PlanOptions() struct defaults and strictPlanOptions()).
   bool fast_mode = false;
+  /// B-spline timing optimization options (TimeOpt; ignored by TOPPRA and TOPPRA3).
+  algorithm::TimeOptOptions timeopt{};
 
   [[nodiscard]] PlanOptions withAlgorithm(Algorithm value) const& {
     PlanOptions copy(*this);
@@ -242,15 +242,6 @@ struct PlanOptions {
     toppra3 = value;
     return std::move(*this);
   }
-  [[nodiscard]] PlanOptions withTimeOpt(algorithm::TimeOptOptions value) const& {
-    PlanOptions copy(*this);
-    copy.timeopt = value;
-    return copy;
-  }
-  [[nodiscard]] PlanOptions withTimeOpt(algorithm::TimeOptOptions value) && {
-    timeopt = value;
-    return std::move(*this);
-  }
   [[nodiscard]] PlanOptions withDuration(value_type value) const& {
     PlanOptions copy(*this);
     copy.duration = value;
@@ -287,13 +278,23 @@ struct PlanOptions {
     fast_mode = value;
     return std::move(*this);
   }
+  [[nodiscard]] PlanOptions withTimeOpt(algorithm::TimeOptOptions value) const& {
+    PlanOptions copy(*this);
+    copy.timeopt = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withTimeOpt(algorithm::TimeOptOptions value) && {
+    timeopt = value;
+    return std::move(*this);
+  }
 
   bool operator==(const PlanOptions& other) const {
     return algorithm == other.algorithm && gridpoints.size() == other.gridpoints.size() &&
            (gridpoints.size() == 0 || gridpoints == other.gridpoints) &&
            intervals == other.intervals && enforcement == other.enforcement &&
-           toppra3 == other.toppra3 && timeopt == other.timeopt && duration == other.duration &&
-           cycle_time == other.cycle_time && output == other.output && fast_mode == other.fast_mode;
+           toppra3 == other.toppra3 && duration == other.duration &&
+           cycle_time == other.cycle_time && output == other.output &&
+           fast_mode == other.fast_mode && timeopt == other.timeopt;
   }
   bool operator!=(const PlanOptions& other) const { return !(*this == other); }
 };
