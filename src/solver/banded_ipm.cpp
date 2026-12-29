@@ -50,24 +50,46 @@ struct BandedIPM::Workspace {
   std::vector<value_type> objW;
   std::vector<value_type> objB[4];
 
-  // Margins, cached inverse margins, dual multipliers, and per-iteration scratch.
-  Vector mPHi, mPLo, invMPHi, invMPLo, lamPHi, lamPLo;
+  // Double-buffered primal evaluation state (margins + cached nonlinear/endpoint evaluations).
+  // Flipping `curIdx` on step acceptance swaps current and trial buffers in O(1) without calling
+  // Eigen::VectorXd::swap on adjacent struct members.
+  struct EvalState {
+    Vector mPHi, mPLo, m1;
+    Vector smpSi, smpInv2s;
+    Vector psiP, psi1;
+    std::vector<EndpointKinematics> epKin;
+
+    EvalState(Eigen::Index nP, Eigen::Index n1, Eigen::Index nNlSmp, Eigen::Index nNlP,
+              Eigen::Index nNl1, std::size_t nEpSamples)
+        : mPHi(nP),
+          mPLo(nP),
+          m1(n1),
+          smpSi(nNlSmp),
+          smpInv2s(nNlSmp),
+          psiP(nNlP),
+          psi1(nNl1),
+          epKin(nEpSamples) {}
+  };
+
+  // Cached inverse margins, dual multipliers, and per-iteration scratch.
+  Vector invMPHi, invMPLo, lamPHi, lamPLo;
   Vector crossPHi, crossPLo, dlamPHi, dlamPLo;
   Vector gdrP, wDualP, wHP, wRhsP;
 
-  Vector m1, invM1, lam1, cross1, dlam1;
+  Vector invM1, lam1, cross1, dlam1;
   Vector gdr1, wDual1, wH1, wRhs1;
 
   Vector zLo, zHi, invR, invVHi;
-  Vector gradF, rDual, rhs, drAff, dr;
+  Vector gradF, rDual, rhs, drAff, dr, rTrial;
   Vector crossZLo, crossZHi, dzLo, dzHi;
   std::vector<value_type> Hgn;
 
-  // Trial buffers (swapped on accept so Jacobian evaluation never recomputes sqrt/quintic).
-  Vector rTrial, mPHiT, mPLoT, m1T;
-  Vector smpSi, smpInv2s, smpSiT, smpInv2sT;
-  Vector psiP, psiPT, psi1, psi1T;
-  std::vector<EndpointKinematics> epKin, epKinT;
+  EvalState states[2];
+  int curIdx = 0;
+
+  EvalState& curState() { return states[curIdx]; }
+  const EvalState& curState() const { return states[curIdx]; }
+  EvalState& trialState() { return states[1 - curIdx]; }
 
   explicit Workspace(const Problem& p)
       : prob(p),
@@ -86,8 +108,6 @@ struct BandedIPM::Workspace {
         col1(static_cast<std::size_t>(n1)),
         objSpan(static_cast<std::size_t>(nObj)),
         objW(static_cast<std::size_t>(nObj)),
-        mPHi(nP),
-        mPLo(nP),
         invMPHi(nP),
         invMPLo(nP),
         lamPHi(nP),
@@ -100,7 +120,6 @@ struct BandedIPM::Workspace {
         wDualP(nP),
         wHP(nP),
         wRhsP(nP),
-        m1(n1),
         invM1(n1),
         lam1(n1),
         cross1(n1),
@@ -118,25 +137,14 @@ struct BandedIPM::Workspace {
         rhs(n),
         drAff(n),
         dr(n),
+        rTrial(n),
         crossZLo(n),
         crossZHi(n),
         dzLo(n),
         dzHi(n),
         Hgn(static_cast<std::size_t>(n) * 4),
-        rTrial(n),
-        mPHiT(nP),
-        mPLoT(nP),
-        m1T(n1),
-        smpSi(nNlSmp),
-        smpInv2s(nNlSmp),
-        smpSiT(nNlSmp),
-        smpInv2sT(nNlSmp),
-        psiP(nNlP),
-        psiPT(nNlP),
-        psi1(nNl1),
-        psi1T(nNl1),
-        epKin(p.epSamples.size()),
-        epKinT(p.epSamples.size()) {
+        states{{nP, n1, nNlSmp, nNlP, nNl1, p.epSamples.size()},
+               {nP, n1, nNlSmp, nNlP, nNl1, p.epSamples.size()}} {
     if (nLinP > 0) std::copy_n(prob.linPCol.data(), nLinP, colP.data());
     if (nNlP > 0) std::copy_n(prob.nlPCol.data(), nNlP, colP.data() + nLinP);
     if (nLin1 > 0) std::copy_n(prob.lin1Col.data(), nLin1, col1.data());
@@ -229,8 +237,7 @@ struct BandedIPM::Workspace {
   }
 
   // Flat 64-row SIMD linear margin evaluation; returns false if any margin <= minMargin.
-  bool evalLinearMargins(const Vector& rc, Vector& mPHiOut, Vector& mPLoOut, Vector& m1Out,
-                         value_type minMargin) const {
+  bool evalLinearMargins(const Vector& rc, EvalState& st, value_type minMargin) const {
     if (!rc.allFinite()) return false;
     const value_type* VEGAM_IPM_RESTRICT rv = rc.data();
     alignas(32) value_type minB[kSimdBlock];
@@ -242,8 +249,8 @@ struct BandedIPM::Workspace {
       const value_type *VEGAM_IPM_RESTRICT rHi = prob.linPRhsHi.data(),
                                            *VEGAM_IPM_RESTRICT rLo = prob.linPRhsLo.data();
       const int32_t* VEGAM_IPM_RESTRICT cols = prob.linPCol.data();
-      value_type *VEGAM_IPM_RESTRICT outHi = mPHiOut.data(),
-                                     *VEGAM_IPM_RESTRICT outLo = mPLoOut.data();
+      value_type *VEGAM_IPM_RESTRICT outHi = st.mPHi.data(),
+                                     *VEGAM_IPM_RESTRICT outLo = st.mPLo.data();
       for (Eigen::Index base = 0; base < nLinP; base += kSimdBlock) {
         const Eigen::Index len = std::min(kSimdBlock, nLinP - base);
 #pragma omp simd
@@ -268,7 +275,7 @@ struct BandedIPM::Workspace {
                                            *VEGAM_IPM_RESTRICT a3 = prob.lin1A[3].data();
       const value_type* VEGAM_IPM_RESTRICT rhsV = prob.lin1Rhs.data();
       const int32_t* VEGAM_IPM_RESTRICT cols = prob.lin1Col.data();
-      value_type* VEGAM_IPM_RESTRICT out = m1Out.data();
+      value_type* VEGAM_IPM_RESTRICT out = st.m1.data();
       for (Eigen::Index base = 0; base < nLin1; base += kSimdBlock) {
         const Eigen::Index len = std::min(kSimdBlock, nLin1 - base);
 #pragma omp simd
@@ -288,9 +295,7 @@ struct BandedIPM::Workspace {
 
   // Flat 64-row SIMD nonlinear (interior 3rd-order + endpoint QuinticSpline) margin eval, also
   // caching sample sqrt(x), 0.5/sqrt(x), row psi = p^T r + e, and endpoint kinematics.
-  bool evalNonlinearMargins(const Vector& rc, Vector& mPHiOut, Vector& mPLoOut, Vector& m1Out,
-                            Vector& siOut, Vector& inv2sOut, Vector& psiPOut, Vector& psi1Out,
-                            std::vector<EndpointKinematics>& epKinOut, value_type minMargin) const {
+  bool evalNonlinearMargins(const Vector& rc, EvalState& st, value_type minMargin) const {
     if (!rc.allFinite()) return false;
     const value_type* VEGAM_IPM_RESTRICT rv = rc.data();
     alignas(32) value_type minB[kSimdBlock];
@@ -300,7 +305,8 @@ struct BandedIPM::Workspace {
                                            *VEGAM_IPM_RESTRICT sb2 = prob.nlSmpB[2].data(),
                                            *VEGAM_IPM_RESTRICT sb3 = prob.nlSmpB[3].data();
       const int32_t* VEGAM_IPM_RESTRICT sCols = prob.nlSmpCol.data();
-      value_type *VEGAM_IPM_RESTRICT ssi = siOut.data(), *VEGAM_IPM_RESTRICT si2 = inv2sOut.data();
+      value_type *VEGAM_IPM_RESTRICT ssi = st.smpSi.data(),
+                                     *VEGAM_IPM_RESTRICT si2 = st.smpInv2s.data();
       for (Eigen::Index base = 0; base < nNlSmp; base += kSimdBlock) {
         const Eigen::Index len = std::min(kSimdBlock, nNlSmp - base);
 #pragma omp simd
@@ -327,9 +333,9 @@ struct BandedIPM::Workspace {
                                              *VEGAM_IPM_RESTRICT rLo = prob.nlPRhsLo.data();
         const int32_t *VEGAM_IPM_RESTRICT cols = prob.nlPCol.data(),
                                           *VEGAM_IPM_RESTRICT smps = prob.nlPSmp.data();
-        value_type *VEGAM_IPM_RESTRICT outHi = mPHiOut.data() + nLinP,
-                                       *VEGAM_IPM_RESTRICT outLo = mPLoOut.data() + nLinP,
-                                       *VEGAM_IPM_RESTRICT pOut = psiPOut.data();
+        value_type *VEGAM_IPM_RESTRICT outHi = st.mPHi.data() + nLinP,
+                                       *VEGAM_IPM_RESTRICT outLo = st.mPLo.data() + nLinP,
+                                       *VEGAM_IPM_RESTRICT pOut = st.psiP.data();
         for (Eigen::Index base = 0; base < nNlP; base += kSimdBlock) {
           const Eigen::Index len = std::min(kSimdBlock, nNlP - base);
 #pragma omp simd
@@ -360,8 +366,8 @@ struct BandedIPM::Workspace {
                                              *VEGAM_IPM_RESTRICT o1Sign = prob.nl1Sign.data();
         const int32_t *VEGAM_IPM_RESTRICT cols = prob.nl1Col.data(),
                                           *VEGAM_IPM_RESTRICT smps = prob.nl1Smp.data();
-        value_type *VEGAM_IPM_RESTRICT out = m1Out.data() + nLin1,
-                                       *VEGAM_IPM_RESTRICT pOut = psi1Out.data();
+        value_type *VEGAM_IPM_RESTRICT out = st.m1.data() + nLin1,
+                                       *VEGAM_IPM_RESTRICT pOut = st.psi1.data();
         for (Eigen::Index base = 0; base < nNl1; base += kSimdBlock) {
           const Eigen::Index len = std::min(kSimdBlock, nNl1 - base);
 #pragma omp simd
@@ -388,12 +394,12 @@ struct BandedIPM::Workspace {
       const value_type a = dot4(es.ba.data(), rs);
       const EndpointKinematics ek = evalEndpointQuintic(es.D, es.theta, x, a, es.zeroA0);
       if (!ek.valid) return false;
-      epKinOut[esIdx] = ek;
+      st.epKin[esIdx] = ek;
       for (std::size_t idx = es.rowBegin; idx < es.rowEnd; ++idx) {
         const EndpointRow& ep = prob.epRows[idx];
         const value_type m = ep.rhs - evalEndpointRowValue(ep, ek);
         if (!(m > minMargin)) return false;
-        m1Out[epOff++] = m;
+        st.m1[epOff++] = m;
       }
     }
     return true;
@@ -409,11 +415,12 @@ struct BandedIPM::Workspace {
     // Clamp the denominator so a near-zero homogeneous/endpoint margin on a warm start never
     // creates a dual spike that destroys stationarity.
     constexpr value_type kInitMarginFloor = 1e-2;
+    const EvalState& st = curState();
     for (Eigen::Index i = 0; i < nP; ++i) {
-      lamPHi[i] = mu0 / std::max(mPHi[i], kInitMarginFloor);
-      lamPLo[i] = mu0 / std::max(mPLo[i], kInitMarginFloor);
+      lamPHi[i] = mu0 / std::max(st.mPHi[i], kInitMarginFloor);
+      lamPLo[i] = mu0 / std::max(st.mPLo[i], kInitMarginFloor);
     }
-    for (Eigen::Index i = 0; i < n1; ++i) lam1[i] = mu0 / std::max(m1[i], kInitMarginFloor);
+    for (Eigen::Index i = 0; i < n1; ++i) lam1[i] = mu0 / std::max(st.m1[i], kInitMarginFloor);
     for (Eigen::Index j = 0; j < n; ++j) {
       zLo[j] = mu0 / std::max(r[j], kInitMarginFloor * std::max<value_type>(1.0, r[j]));
       const value_type vHi = prob.rUpper[j] - r[j];
@@ -423,6 +430,7 @@ struct BandedIPM::Workspace {
 
   // Assemble Gauss-Newton Hessian Hgn, dual residual rDual, cached invM, and complementarity sum.
   void assembleSystem(const Vector& r, value_type& compSum) {
+    const EvalState& st = curState();
     compSum = 0.0;
     rDual = gradF;
     for (Eigen::Index j = 0; j < n; ++j) {
@@ -449,7 +457,8 @@ struct BandedIPM::Workspace {
     if (nP > 0) {
       const value_type *VEGAM_IPM_RESTRICT lh = lamPHi.data(),
                                            *VEGAM_IPM_RESTRICT ll = lamPLo.data();
-      const value_type *VEGAM_IPM_RESTRICT mh = mPHi.data(), *VEGAM_IPM_RESTRICT ml = mPLo.data();
+      const value_type *VEGAM_IPM_RESTRICT mh = st.mPHi.data(),
+                                           *VEGAM_IPM_RESTRICT ml = st.mPLo.data();
       value_type *VEGAM_IPM_RESTRICT imh = invMPHi.data(), *VEGAM_IPM_RESTRICT iml = invMPLo.data();
       value_type *VEGAM_IPM_RESTRICT wd = wDualP.data(), *VEGAM_IPM_RESTRICT wh = wHP.data();
       value_type compP = 0.0;
@@ -466,7 +475,7 @@ struct BandedIPM::Workspace {
       compSum += compP;
     }
     if (n1 > 0) {
-      const value_type *VEGAM_IPM_RESTRICT lr = lam1.data(), *VEGAM_IPM_RESTRICT mr = m1.data();
+      const value_type *VEGAM_IPM_RESTRICT lr = lam1.data(), *VEGAM_IPM_RESTRICT mr = st.m1.data();
       value_type *VEGAM_IPM_RESTRICT im = invM1.data(), *VEGAM_IPM_RESTRICT wd = wDual1.data(),
                                      *VEGAM_IPM_RESTRICT wh = wH1.data();
       value_type comp1 = 0.0;
@@ -492,8 +501,9 @@ struct BandedIPM::Workspace {
                                            *VEGAM_IPM_RESTRICT pb1 = prob.nlPB[1].data(),
                                            *VEGAM_IPM_RESTRICT pb2 = prob.nlPB[2].data(),
                                            *VEGAM_IPM_RESTRICT pb3 = prob.nlPB[3].data();
-      const value_type *VEGAM_IPM_RESTRICT ps = psiP.data(), *VEGAM_IPM_RESTRICT ssi = smpSi.data(),
-                                           *VEGAM_IPM_RESTRICT si2 = smpInv2s.data();
+      const value_type *VEGAM_IPM_RESTRICT ps = st.psiP.data(),
+                                           *VEGAM_IPM_RESTRICT ssi = st.smpSi.data(),
+                                           *VEGAM_IPM_RESTRICT si2 = st.smpInv2s.data();
       const int32_t* VEGAM_IPM_RESTRICT smps = prob.nlPSmp.data();
       value_type *VEGAM_IPM_RESTRICT g0 = PG[0].data() + nLinP,
                                      *VEGAM_IPM_RESTRICT g1 = PG[1].data() + nLinP,
@@ -520,9 +530,9 @@ struct BandedIPM::Workspace {
                                            *VEGAM_IPM_RESTRICT b2 = prob.nl1B[2].data(),
                                            *VEGAM_IPM_RESTRICT b3 = prob.nl1B[3].data();
       const value_type *VEGAM_IPM_RESTRICT sgn = prob.nl1Sign.data(),
-                                           *VEGAM_IPM_RESTRICT ps = psi1.data(),
-                                           *VEGAM_IPM_RESTRICT ssi = smpSi.data(),
-                                           *VEGAM_IPM_RESTRICT si2 = smpInv2s.data();
+                                           *VEGAM_IPM_RESTRICT ps = st.psi1.data(),
+                                           *VEGAM_IPM_RESTRICT ssi = st.smpSi.data(),
+                                           *VEGAM_IPM_RESTRICT si2 = st.smpInv2s.data();
       const int32_t* VEGAM_IPM_RESTRICT smps = prob.nl1Smp.data();
       value_type *VEGAM_IPM_RESTRICT g0 = OG[0].data() + nLin1,
                                      *VEGAM_IPM_RESTRICT g1 = OG[1].data() + nLin1,
@@ -544,7 +554,7 @@ struct BandedIPM::Workspace {
       Eigen::Index epOff = nLin1 + nNl1;
       for (std::size_t esIdx = 0; esIdx < prob.epSamples.size(); ++esIdx) {
         const EndpointSample& es = prob.epSamples[esIdx];
-        const EndpointKinematics& ek = epKin[esIdx];
+        const EndpointKinematics& ek = st.epKin[esIdx];
         for (std::size_t idx = es.rowBegin; idx < es.rowEnd; ++idx) {
           const std::size_t dst = static_cast<std::size_t>(epOff++);
           value_type dcdx = 0.0, dcda = 0.0;
@@ -682,13 +692,12 @@ struct BandedIPM::Workspace {
     const value_type adMax = invAd > kTau ? kTau / invAd : 1.0;
     if (!std::isfinite(apMax) || !std::isfinite(adMax)) return false;
 
+    EvalState& tri = trialState();
     value_type ap = apMax;
     for (int bt = 0; bt < 24; ++bt) {
       rTrial = r + ap * dr;
       value_type fTrial = 0.0;
-      if (checkVarBounds(rTrial, 0.0) &&
-          evalNonlinearMargins(rTrial, mPHiT, mPLoT, m1T, smpSiT, smpInv2sT, psiPT, psi1T, epKinT,
-                               0.0) &&
+      if (checkVarBounds(rTrial, 0.0) && evalNonlinearMargins(rTrial, tri, 0.0) &&
           evalObjective(rTrial, fTrial, false)) {
         if (updateTrialLinearMargins(ap, refreshLinExact)) {
           apOut = ap;
@@ -703,12 +712,16 @@ struct BandedIPM::Workspace {
 
   bool updateTrialLinearMargins(value_type ap, bool refreshLinExact) {
     if (nLinP + nLin1 == 0) return true;
-    if (refreshLinExact) return evalLinearMargins(rTrial, mPHiT, mPLoT, m1T, 0.0);
+    EvalState& tri = trialState();
+    if (refreshLinExact) return evalLinearMargins(rTrial, tri, 0.0);
+    const EvalState& cur = curState();
     alignas(32) value_type minB[kSimdBlock];
     bool fastOk = true;
-    const value_type *VEGAM_IPM_RESTRICT gp = gdrP.data(), *VEGAM_IPM_RESTRICT mhSrc = mPHi.data(),
-                                         *VEGAM_IPM_RESTRICT mlSrc = mPLo.data();
-    value_type *VEGAM_IPM_RESTRICT mhDst = mPHiT.data(), *VEGAM_IPM_RESTRICT mlDst = mPLoT.data();
+    const value_type *VEGAM_IPM_RESTRICT gp = gdrP.data(),
+                                         *VEGAM_IPM_RESTRICT mhSrc = cur.mPHi.data(),
+                                         *VEGAM_IPM_RESTRICT mlSrc = cur.mPLo.data();
+    value_type *VEGAM_IPM_RESTRICT mhDst = tri.mPHi.data(),
+                                   *VEGAM_IPM_RESTRICT mlDst = tri.mPLo.data();
     for (Eigen::Index base = 0; base < nLinP && fastOk; base += kSimdBlock) {
       const Eigen::Index len = std::min(kSimdBlock, nLinP - base);
 #pragma omp simd
@@ -723,8 +736,9 @@ struct BandedIPM::Workspace {
       }
       if (!(minBlock(minB, len, infty) > 0.0)) fastOk = false;
     }
-    const value_type *VEGAM_IPM_RESTRICT g1v = gdr1.data(), *VEGAM_IPM_RESTRICT m1Src = m1.data();
-    value_type* VEGAM_IPM_RESTRICT m1Dst = m1T.data();
+    const value_type *VEGAM_IPM_RESTRICT g1v = gdr1.data(),
+                                         *VEGAM_IPM_RESTRICT m1Src = cur.m1.data();
+    value_type* VEGAM_IPM_RESTRICT m1Dst = tri.m1.data();
     for (Eigen::Index base = 0; base < nLin1 && fastOk; base += kSimdBlock) {
       const Eigen::Index len = std::min(kSimdBlock, nLin1 - base);
 #pragma omp simd
@@ -736,19 +750,12 @@ struct BandedIPM::Workspace {
       }
       if (!(minBlock(minB, len, infty) > 0.0)) fastOk = false;
     }
-    return fastOk ? true : evalLinearMargins(rTrial, mPHiT, mPLoT, m1T, 0.0);
+    return fastOk ? true : evalLinearMargins(rTrial, tri, 0.0);
   }
 
   void acceptStep(Vector& r, value_type ad, value_type lamFloor) {
-    r.swap(rTrial);
-    mPHi.swap(mPHiT);
-    mPLo.swap(mPLoT);
-    m1.swap(m1T);
-    smpSi.swap(smpSiT);
-    smpInv2s.swap(smpInv2sT);
-    psiP.swap(psiPT);
-    psi1.swap(psi1T);
-    epKin.swap(epKinT);
+    r = rTrial;
+    curIdx ^= 1;
 
     auto updateDual = [&](Vector& lam, const Vector& dlam) {
       const Eigen::Index sz = lam.size();
@@ -774,10 +781,9 @@ BandedIPM::Status BandedIPM::solve(const Problem& prob, Vector& r, const Options
 
   // Initialize margins & scale-invariant centered dual multipliers.
   value_type fCur = 0.0;
+  Workspace::EvalState& initSt = ws.curState();
   if (!ws.evalObjective(r, fCur, false) || !ws.checkVarBounds(r, 0.0) ||
-      !ws.evalLinearMargins(r, ws.mPHi, ws.mPLo, ws.m1, 0.0) ||
-      !ws.evalNonlinearMargins(r, ws.mPHi, ws.mPLo, ws.m1, ws.smpSi, ws.smpInv2s, ws.psiP, ws.psi1,
-                               ws.epKin, 0.0)) {
+      !ws.evalLinearMargins(r, initSt, 0.0) || !ws.evalNonlinearMargins(r, initSt, 0.0)) {
     return Status::InitialInfeasible;
   }
   const value_type mu0 = std::max<value_type>(
