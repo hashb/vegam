@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any, Literal, SupportsFloat, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -71,7 +71,7 @@ __all__ = [
 
 ToolAxisName = Literal["x", "y", "z", "rx", "ry", "rz", "wx", "wy", "wz"]
 ToolAxesInput = int | str | Sequence[int | ToolAxisName | str] | None
-ScalarLimitFn = Callable[[float], float]
+ScalarLimitFn = Callable[[float], SupportsFloat]
 ScaleSpec = ScalarLimitFn | tuple[ArrayLike, ArrayLike] | ArrayLike
 VectorLimitFn = Callable[[float], ArrayLike | tuple[ArrayLike, ArrayLike]]
 VectorLimitSpec = ArrayLike | VectorLimitFn

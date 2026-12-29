@@ -36,12 +36,16 @@ To optionsFrom(const From& from) {
   to.duration = from.duration;
   to.cycle_time = from.cycle_time;
   to.output = from.output;
+  to.fast_mode = from.fast_mode;
 
   const auto& e = from.enforcement;
   to.enforcement = {e.enabled,          e.max_iterations,   e.tolerance,
                     e.grid_refinements, e.uniform_slowdown, e.samples_per_segment};
   const auto& t = from.toppra3;
   to.toppra3 = {t.max_iterations, t.tolerance, t.zero_end_acceleration, t.stop_at_first_valid};
+  const auto& ctopp = from.certtopp;
+  to.certtopp = {ctopp.max_iterations, ctopp.tolerance, ctopp.zero_end_acceleration,
+                 ctopp.intervals_per_segment};
   return to;
 }
 

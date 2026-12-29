@@ -42,6 +42,10 @@ Algorithms
    :members:
    :undoc-members:
 
+.. doxygenclass:: vegam::algorithm::CertTOPP
+   :members:
+   :undoc-members:
+
 .. doxygenclass:: vegam::algorithm::WaypointSolver
    :members:
    :undoc-members:
@@ -68,6 +72,14 @@ Options and results
    :undoc-members:
 
 .. doxygenstruct:: vegam::algorithm::TOPPRA3Options
+   :members:
+   :undoc-members:
+
+.. doxygenstruct:: vegam::algorithm::CertTOPPOptions
+   :members:
+   :undoc-members:
+
+.. doxygenstruct:: vegam::algorithm::OptimalityCertificate
    :members:
    :undoc-members:
 

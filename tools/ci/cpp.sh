@@ -92,7 +92,7 @@ cmd_fuzz() {
   run cmake --build build-fuzz --target vegam_fuzz_1m
   run build-fuzz/tests/fuzz/vegam_fuzz_1m \
     --total "$total" --seed "$seed" --threads "$threads" \
-    "$preset" --skip-narrow-drops --output-dir "$out" "$@"
+    "$preset" --skip-narrow-drops --output-dir "$out" ${1+"$@"}
 }
 
 cmd_asan_fuzz() {
@@ -101,7 +101,7 @@ cmd_asan_fuzz() {
   sanitizer_build build-asan-fuzz "-fsanitize=address,undefined -fno-sanitize-recover=undefined" vegam_fuzz_1m
   run build-asan-fuzz/tests/fuzz/vegam_fuzz_1m \
     --total "$total" --seed "$seed" --threads "$threads" \
-    --strict --skip-narrow-drops --output-dir "$out"
+    --strict --skip-narrow-drops --output-dir "$out" ${1+"$@"}
 }
 
 cmd_libfuzzer() {

@@ -60,7 +60,7 @@ const char* toString(ReturnCode code);
 struct ParameterizationData {
   Vector gridpoints;               ///< Discretization gridpoints used (size N + 1).
   Vector path_velocities_squared;  ///< Squared path velocities x_k = sd_k^2 at each gridpoint.
-  Vector path_accelerations;  ///< Gridpoint path accelerations sdd_k (TOPPRA3; empty otherwise).
+  Vector path_accelerations;  ///< Gridpoint path accelerations sdd_k (when QuinticSpline is used).
   Matrix controllable_sets;   ///< (N + 1, 2): [lower, upper] controllable squared path velocities.
   Matrix feasible_sets;  ///< (N + 1, 2): feasible squared path velocities (computeFeasibleSets).
   ReturnCode status = ReturnCode::ERR_UNINITIALIZED;  ///< Outcome of the computation.
@@ -88,7 +88,7 @@ struct ParameterizationData {
 
 /// Output trajectory parameterization type.
 enum class OutputType {
-  Default,        ///< ConstAccel for TOPPRA, QuinticSpline for TOPPRA3.
+  Default,        ///< ConstAccel for TOPPRA, QuinticSpline for TOPPRA3 and CertTOPP.
   ConstAccel,     ///< Constant path acceleration per grid interval (may jump at gridpoints).
   QuinticSpline,  ///< C2 quintic time parameterization with continuous joint accelerations.
 };
@@ -141,27 +141,53 @@ struct TOPPRA3Options {
   bool operator!=(const TOPPRA3Options& other) const { return !(*this == other); }
 };
 
+/// Options for the CertTOPP direct pentadiagonal primal-dual interior-point solver
+/// with global optimality certificates (Chen & Ding, arXiv:2612.21150).
+struct CertTOPPOptions {
+  int max_iterations = 80;      ///< Maximum primal-dual interior-point iterations.
+  value_type tolerance = 1e-6;  ///< Relative stopping tolerance on barrier gap and decrement.
+  /// Drive path acceleration to zero at rest endpoints when third-order constraints are present
+  /// (left free where ||q'|| ~ 0, since joint acceleration vanishes at rest regardless).
+  bool zero_end_acceleration = true;
+  /// Target intervals per path segment when proposing the automatic grid (0 = auto: 10 in fast
+  /// mode, 14 in strict mode; >= 1). Ignored when `gridpoints` or `intervals` is set.
+  int intervals_per_segment = 0;
+
+  bool operator==(const CertTOPPOptions& other) const {
+    return max_iterations == other.max_iterations && tolerance == other.tolerance &&
+           zero_end_acceleration == other.zero_end_acceleration &&
+           intervals_per_segment == other.intervals_per_segment;
+  }
+  bool operator!=(const CertTOPPOptions& other) const { return !(*this == other); }
+};
+
 }  // namespace algorithm
 
-/// Configuration of a solve: the options of plan() and of the TOPPRA and TOPPRA3
-/// constructors. A solver keeps the options it was constructed with; construct a new
-/// solver to change them.
+/// Configuration of a solve: the options of plan() and of the TOPPRA, TOPPRA3, and CertTOPP
+/// constructors. A solver keeps the options it was constructed with; construct a new solver to
+/// change them.
 struct PlanOptions {
-  /// Solver selection by plan(). The TOPPRA and TOPPRA3 classes ignore it.
+  /// Solver selection by plan(). The TOPPRA, TOPPRA3, and CertTOPP classes ignore it.
   enum class Algorithm {
-    Auto,     ///< TOPPRA3 if any third-order constraint is present, TOPPRA otherwise.
-    TOPPRA,   ///< algorithm::TOPPRA (second-order constraints only).
-    TOPPRA3,  ///< algorithm::TOPPRA3 (second- and third-order constraints).
+    Auto,      ///< TOPPRA3 if any third-order constraint is present, TOPPRA otherwise.
+    TOPPRA,    ///< algorithm::TOPPRA (second-order constraints only).
+    TOPPRA3,   ///< algorithm::TOPPRA3 (second- and third-order constraints).
+    CertTOPP,  ///< algorithm::CertTOPP (direct pentadiagonal IPM with optimality certificates).
   };
   Algorithm algorithm = Algorithm::Auto;  ///< Solver selection policy of plan().
   Vector gridpoints{};  ///< Explicit gridpoints; empty uses `intervals` or auto-proposed grid.
   int intervals = 0;    ///< Uniform intervals when `gridpoints` is empty (0 = auto-proposed).
   LimitEnforcementOptions enforcement{};  ///< Limit enforcement on the continuous output.
-  /// Third-order SLP options (TOPPRA3; ignored by TOPPRA).
+  /// Third-order SLP options (TOPPRA3; ignored by TOPPRA and CertTOPP).
   algorithm::TOPPRA3Options toppra3{};
   value_type duration = 0;    ///< Target duration [s] (0 = minimum time).
   value_type cycle_time = 0;  ///< Controller period [s] to quantize duration up to (0 = none).
   OutputType output = OutputType::Default;  ///< Output parameterizer type.
+  /// Enable fast-mode solver heuristics and torque/tool curve interpolation
+  /// (true in fastPlanOptions(), false in PlanOptions() struct defaults and strictPlanOptions()).
+  bool fast_mode = false;
+  /// Direct pentadiagonal IPM options (CertTOPP; ignored by TOPPRA and TOPPRA3).
+  algorithm::CertTOPPOptions certtopp{};
 
   [[nodiscard]] PlanOptions withAlgorithm(Algorithm value) const& {
     PlanOptions copy(*this);
@@ -235,18 +261,38 @@ struct PlanOptions {
     output = value;
     return std::move(*this);
   }
+  [[nodiscard]] PlanOptions withFastMode(bool value) const& {
+    PlanOptions copy(*this);
+    copy.fast_mode = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withFastMode(bool value) && {
+    fast_mode = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PlanOptions withCertTOPP(algorithm::CertTOPPOptions value) const& {
+    PlanOptions copy(*this);
+    copy.certtopp = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withCertTOPP(algorithm::CertTOPPOptions value) && {
+    certtopp = value;
+    return std::move(*this);
+  }
 
   bool operator==(const PlanOptions& other) const {
     return algorithm == other.algorithm && gridpoints.size() == other.gridpoints.size() &&
            (gridpoints.size() == 0 || gridpoints == other.gridpoints) &&
            intervals == other.intervals && enforcement == other.enforcement &&
            toppra3 == other.toppra3 && duration == other.duration &&
-           cycle_time == other.cycle_time && output == other.output;
+           cycle_time == other.cycle_time && output == other.output &&
+           fast_mode == other.fast_mode && certtopp == other.certtopp;
   }
   bool operator!=(const PlanOptions& other) const { return !(*this == other); }
 };
 
-/// Base class for time parameterization algorithms (algorithm::TOPPRA and algorithm::TOPPRA3).
+/// Base class for time parameterization algorithms (algorithm::TOPPRA, algorithm::TOPPRA3,
+/// and algorithm::CertTOPP).
 /// Configured once at construction with PlanOptions. Reuse the solver with the same path,
 /// constraints and options. Limits can vary with path position. Create a new solver if the
 /// options, constraints or callback data change.
@@ -288,6 +334,7 @@ class PathParameterizationAlgorithm {
 
  protected:
   explicit PathParameterizationAlgorithm(std::unique_ptr<detail::AlgorithmCore> core);
+  const detail::AlgorithmCore* core() const { return m_core.get(); }
 
  private:
   friend std::exception_ptr detail::lastException(const PathParameterizationAlgorithm&);

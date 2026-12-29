@@ -125,14 +125,15 @@ inputs and solver failures throw a JavaScript `Error`.
 ## Options and error handling
 
 `plan()` accepts `{ algorithm, intervals, gridpoints, duration, cycleTime,
-enforcement, strict }`:
+enforcement, strict, fastMode }`:
 
-- `algorithm`: `"auto"`, `"toppra"`, or `"toppra3"`.
+- `algorithm`: `"auto"`, `"toppra"`, `"toppra3"`, or `"certtopp"`.
 - `intervals` / `gridpoints`: uniform interval count or explicit array.
 - `duration` / `cycleTime`: fixed duration or controller tick period [s].
 - `enforcement`: boolean enabling continuous-output limit enforcement.
 - `strict`: boolean selecting `strictPlanOptions()` instead of
   `fastPlanOptions()`.
+- `fastMode`: boolean overriding `PlanOptions::fast_mode` explicitly.
 
 Invalid arguments to the bindings (wrong array lengths, negative limits) throw
 a JavaScript `Error` with vegam's message. `plan()` reports planning failures

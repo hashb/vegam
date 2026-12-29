@@ -260,7 +260,7 @@ jobs:
         run: tools/ci/cpp.sh asan
 
   fuzz:
-    name: Fuzz (6,000 cases, strict + fast)
+    name: Fuzz (6,000 cases, strict + fast + certtopp)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -278,6 +278,10 @@ jobs:
         run: FUZZ_PRESET=--strict FUZZ_OUT=build-fuzz/out-strict tools/ci/cpp.sh fuzz
       - name: Run PR fuzz suite (fast preset)
         run: FUZZ_PRESET=--fast FUZZ_OUT=build-fuzz/out-fast tools/ci/cpp.sh fuzz
+      - name: Run PR fuzz suite (CertTOPP, strict preset)
+        run: FUZZ_PRESET=--strict FUZZ_OUT=build-fuzz/out-certtopp-strict tools/ci/cpp.sh fuzz --certtopp
+      - name: Run PR fuzz suite (CertTOPP, fast preset)
+        run: FUZZ_PRESET=--fast FUZZ_OUT=build-fuzz/out-certtopp-fast tools/ci/cpp.sh fuzz --certtopp
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: failure()
         with:

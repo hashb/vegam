@@ -2,6 +2,32 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* Add the ``CertTOPP`` direct pentadiagonal primal-dual interior-point timing
+  optimizer with global optimality certificates (``algorithm::CertTOPP``,
+  ``algorithm::OptimalityCertificate``, and ``PlanOptions::Algorithm::CertTOPP``
+  in C++, ``vegam.algorithm.CertTOPP`` and ``algorithm="certtopp"`` in Python,
+  ``Algorithm::CertTopp`` in Rust, and ``algorithm: "certtopp"`` in
+  WebAssembly), implementing Chen & Ding (arXiv:2612.21150v1) across all vegam
+  second- and third-order constraints with lattice-based warm starting,
+  ``O(N)`` pentadiagonal ``LDL^T`` solves, incremental retry caching, local-window
+  enforcement retries, ``CertTOPPOptions`` (including ``intervals_per_segment``),
+  and lazy ``O(Nm)`` dual optimality certificates. Both ``fast_mode`` and
+  ``certtopp`` are appended at the end of ``PlanOptions`` so existing
+  positional fields do not shift.
+* **Breaking:** Control fast-mode heuristics and torque/tool curve interpolation
+  via an explicit ``fast_mode`` flag on ``PlanOptions`` (``withFastMode()`` in
+  C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` / ``fast_plan_options()`` /
+  ``strict_plan_options()`` in Python, ``fast_mode`` / ``with_fast_mode()`` in
+  Rust, and ``fastMode`` in WebAssembly; ``true`` in fast presets, ``false`` in
+  struct defaults and strict presets) instead of inferring fast mode from
+  ``tolerance >= 5e-4``. Callers constructing ``PlanOptions`` by hand with
+  ``tolerance >= 5e-4`` must now set ``fast_mode = true`` (or start from
+  ``fastPlanOptions()`` / ``fast_plan_options()`` / ``PlanOptions::fast()``) to
+  enable fast mode.
+
 0.0.6 (2026-12-26)
 ------------------
 

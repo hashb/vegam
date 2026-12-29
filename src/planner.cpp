@@ -5,6 +5,7 @@
 
 #include <exception>
 #include <memory>
+#include <vegam/algorithm/certtopp.hpp>
 #include <vegam/algorithm/toppra.hpp>
 #include <vegam/algorithm/toppra3.hpp>
 
@@ -24,6 +25,8 @@ std::unique_ptr<PathParameterizationAlgorithm> makeSolver(const GeometricPathPtr
       return std::make_unique<algorithm::TOPPRA>(path, constraints, options);
     case PlanOptions::Algorithm::TOPPRA3:
       return std::make_unique<algorithm::TOPPRA3>(path, constraints, options);
+    case PlanOptions::Algorithm::CertTOPP:
+      return std::make_unique<algorithm::CertTOPP>(path, constraints, options);
   }
   return nullptr;
 }
@@ -32,22 +35,28 @@ std::unique_ptr<PathParameterizationAlgorithm> makeSolver(const GeometricPathPtr
 
 PlanOptions fastPlanOptions() {
   PlanOptions options;
+  options.fast_mode = true;
   options.enforcement.max_iterations = 5;
   options.enforcement.tolerance = 5e-4;
   options.enforcement.grid_refinements = 2;
   options.toppra3.max_iterations = 30;
   options.toppra3.tolerance = 5e-4;
+  options.certtopp.max_iterations = 80;
+  options.certtopp.tolerance = 5e-4;
   return options;
 }
 
 PlanOptions strictPlanOptions() {
   PlanOptions options;
+  options.fast_mode = false;
   options.enforcement.max_iterations = 15;
   options.enforcement.tolerance = 1e-4;
   options.enforcement.grid_refinements = 5;
   options.enforcement.samples_per_segment = 32;
   options.toppra3.max_iterations = 80;
   options.toppra3.tolerance = 1e-4;
+  options.certtopp.max_iterations = 150;
+  options.certtopp.tolerance = 1e-6;
   return options;
 }
 

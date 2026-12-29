@@ -74,6 +74,7 @@ add_library(vegam
   src/constraint/tool_jerk_norm.cpp
   src/solver/lp2d.cpp
   src/solver/banded_lp.cpp
+  src/solver/pentadiagonal_ipm.cpp
   src/algorithm.cpp
   src/algorithm/public_api.cpp
   src/algorithm/reachability.cpp
@@ -87,6 +88,8 @@ add_library(vegam
   src/algorithm/toppra3_grid.cpp
   src/algorithm/toppra3_model.cpp
   src/algorithm/toppra3_tool_rows.cpp
+  src/algorithm/certtopp.cpp
+  src/algorithm/certtopp_init.cpp
   src/algorithm/waypoint_solver.cpp
   src/planner.cpp
   src/log.cpp

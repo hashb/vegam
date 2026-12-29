@@ -26,7 +26,7 @@ def check_motion(path, velocity, acceleration, jerk=None, **options):
     np.testing.assert_allclose(traj(ends, 1), 0, atol=1e-7)
     if jerk is not None:
         np.testing.assert_allclose(traj(ends, 2), 0, atol=1e-7)
-    times = np.linspace(*ends, 10001)
+    times = np.linspace(0.0, traj.duration, 10001)
     assert np.isfinite(traj(times)).all()
     scale = 1.0 + vg.fast_plan_options().enforcement.tolerance + 1e-4
     for order, limit in enumerate((velocity, acceleration, jerk), 1):
@@ -211,7 +211,7 @@ def test_toppra_grid(start, end):
         path.propose_gridpoints(max_iteration=2),
     ):
         np.testing.assert_array_equal(grid[[0, -1]], [start, end])
-        assert len(grid) >= 100 and np.all(np.diff(grid) > 0) and max(np.diff(grid)) < 0.05
+        assert len(grid) >= 100 and np.all(np.diff(grid) > 0) and float(np.max(np.diff(grid))) < 0.05
 
 
 def test_toppra_polynomial():

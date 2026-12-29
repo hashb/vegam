@@ -89,25 +89,20 @@ void Toppra3Core::setTOPPRA3Options(const TOPPRA3Options& options) {
     throw std::invalid_argument("TOPPRA3: max_iterations must be nonnegative.");
   if (!std::isfinite(options.tolerance) || options.tolerance < 0)
     throw std::invalid_argument("TOPPRA3: tolerance must be finite and nonnegative.");
-  const bool oldFast = fastMode(), fast = options.tolerance >= 5e-4;
   const value_type targetJerk = m_customRegularization ? m_jerkRegularization : kJerkRegularization;
   const value_type targetAccel =
       m_customRegularization ? m_accelerationRegularization : kAccelerationRegularization;
   const int targetEndpoint = m_customEndpointRefinement
                                  ? m_endpointRefinement
-                                 : (fast ? kFastEndpointRefinement : kEndpointRefinement);
+                                 : (fastMode() ? kFastEndpointRefinement : kEndpointRefinement);
   if (options != m_options || targetJerk != m_jerkRegularization ||
       targetAccel != m_accelerationRegularization || targetEndpoint != m_endpointRefinement) {
     m_options = options;
     m_jerkRegularization = targetJerk;
     m_accelerationRegularization = targetAccel;
     m_endpointRefinement = targetEndpoint;
-    if (oldFast != fast)
-      invalidateGrid();
-    else {
-      m_initialized = false;
-      invalidateResult();
-    }
+    m_initialized = false;
+    invalidateResult();
   }
 }
 

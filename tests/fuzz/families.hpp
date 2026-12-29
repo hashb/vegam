@@ -118,12 +118,18 @@ inline bool& skipNarrowDrops() {
   static bool v = false;
   return v;
 }
+inline bool& forceCertTOPP() {
+  static bool v = false;
+  return v;
+}
 
 inline vegam::PlanOptions makeOpts(const std::string& algo, int intervals = 0,
                                    double duration = 0.0, double cycle_time = 0.0) {
   vegam::PlanOptions opts =
       useStrictOptions() ? vegam::strictPlanOptions() : vegam::fastPlanOptions();
-  if (algo == "toppra")
+  if (forceCertTOPP() || algo == "certtopp")
+    opts.algorithm = vegam::PlanOptions::Algorithm::CertTOPP;
+  else if (algo == "toppra")
     opts.algorithm = vegam::PlanOptions::Algorithm::TOPPRA;
   else if (algo == "toppra3")
     opts.algorithm = vegam::PlanOptions::Algorithm::TOPPRA3;
@@ -1779,33 +1785,42 @@ inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData*
   CaseReport r;
   try {
     vegam::PlanResult res;
+    const vegam::PlanOptions baseOpts = makeOpts("auto");
     if (mode == 0) {
       vegam::Vector v = vegam::Vector::Ones(dof);
       v[randint(rng, 0, dof)] = -uni(rng, 0.1, 5.0);
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
       res = vegam::plan(
-          path, {std::make_shared<vegam::constraint::JointVelocity>(v),
-                 std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))});
+          path,
+          {std::make_shared<vegam::constraint::JointVelocity>(v),
+           std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))},
+          baseOpts);
     } else if (mode == 1) {
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
       vegam::constraint::Limits bad(vegam::Vector::Constant(dof, 2.0),
                                     vegam::Vector::Constant(dof, -2.0));
       res = vegam::plan(
-          path, {std::make_shared<vegam::constraint::JointVelocity>(bad),
-                 std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))});
+          path,
+          {std::make_shared<vegam::constraint::JointVelocity>(bad),
+           std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))},
+          baseOpts);
     } else if (mode == 2) {
       vegam::Vector v = vegam::Vector::Ones(dof);
       v[0] = std::numeric_limits<double>::quiet_NaN();
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
       res = vegam::plan(
-          path, {std::make_shared<vegam::constraint::JointVelocity>(v),
-                 std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))});
+          path,
+          {std::make_shared<vegam::constraint::JointVelocity>(v),
+           std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))},
+          baseOpts);
     } else if (mode == 3) {
       wps[1][0] = std::numeric_limits<double>::infinity();
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
       res = vegam::plan(
-          path, {std::make_shared<vegam::constraint::JointVelocity>(vegam::Vector::Ones(dof)),
-                 std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))});
+          path,
+          {std::make_shared<vegam::constraint::JointVelocity>(vegam::Vector::Ones(dof)),
+           std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))},
+          baseOpts);
     } else if (mode == 4) {
       wps[0][0] = 0.0;
       wps[1][0] = 0.5;
@@ -1815,13 +1830,17 @@ inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData*
       v[0] = 0.0;
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
       res = vegam::plan(
-          path, {std::make_shared<vegam::constraint::JointVelocity>(v),
-                 std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))});
+          path,
+          {std::make_shared<vegam::constraint::JointVelocity>(v),
+           std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))},
+          baseOpts);
     } else if (mode == 5) {
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
       res = vegam::plan(
-          path, {std::make_shared<vegam::constraint::JointVelocity>(vegam::Vector::Ones(dof + 1)),
-                 std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))});
+          path,
+          {std::make_shared<vegam::constraint::JointVelocity>(vegam::Vector::Ones(dof + 1)),
+           std::make_shared<vegam::constraint::JointAcceleration>(vegam::Vector::Ones(dof))},
+          baseOpts);
     } else if (mode == 6) {
       vegam::Matrices coeffs;
       for (int i = 0; i < 3; ++i) {
@@ -1832,13 +1851,15 @@ inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData*
       }
       auto path =
           std::make_shared<vegam::PiecewisePolyPath>(coeffs, std::vector<double>{0, 1, 2, 3});
-      res = vegam::plan(
-          path, {std::make_shared<vegam::constraint::JointVelocity>(vegam::Vector::Ones(dof)),
-                 std::make_shared<vegam::constraint::JointAcceleration>(
-                     vegam::Vector::Constant(dof, 5.0))});
+      res =
+          vegam::plan(path,
+                      {std::make_shared<vegam::constraint::JointVelocity>(vegam::Vector::Ones(dof)),
+                       std::make_shared<vegam::constraint::JointAcceleration>(
+                           vegam::Vector::Constant(dof, 5.0))},
+                      baseOpts);
     } else if (mode == 7) {
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
-      vegam::PlanOptions opts = vegam::fastPlanOptions();
+      vegam::PlanOptions opts = baseOpts;
       opts.gridpoints = (vegam::Vector(4) << 0.0, 0.5, 0.4, 1.0).finished();
       res = vegam::plan(
           path,
@@ -1847,7 +1868,7 @@ inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData*
           opts);
     } else if (mode == 8) {
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
-      vegam::PlanOptions opts = vegam::fastPlanOptions();
+      vegam::PlanOptions opts = baseOpts;
       opts.duration = -0.5;
       res = vegam::plan(
           path,
@@ -1856,7 +1877,7 @@ inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData*
           opts);
     } else {
       auto path = vegam::PiecewisePolyPath::cubicSpline(wps);
-      vegam::PlanOptions opts = vegam::fastPlanOptions();
+      vegam::PlanOptions opts = baseOpts;
       opts.cycle_time = -0.004;
       res = vegam::plan(
           path,
@@ -1929,13 +1950,15 @@ inline CaseReport genParity(uint64_t seed, bool force, SpecimenData* out_spec) {
   lims3.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
 
   double ms2 = 0.0, ms3 = 0.0;
-  auto r2 = planTimed(path, lims2, makeOpts("toppra"), ms2);
+  auto opts2 = makeOpts("toppra");
+  opts2.algorithm = vegam::PlanOptions::Algorithm::TOPPRA;
+  auto r2 = planTimed(path, lims2, opts2, ms2);
   auto r3 = planTimed(path, lims3, makeOpts("toppra3"), ms3);
 
   CaseSpec spec;
   spec.family = "toppra_vs_toppra3_parity";
   spec.seed = seed;
-  spec.algorithm = "toppra3";
+  spec.algorithm = forceCertTOPP() ? "certtopp" : "toppra3";
   spec.dof = dof;
   spec.n_waypoints = n_wp;
   setSymBounds(spec, vmax, &amax, &jmax);

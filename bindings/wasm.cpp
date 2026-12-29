@@ -498,13 +498,14 @@ std::string statusName(ReturnCode c) { return toString(c); }
 
 // plan(path, constraints, options): planning failures are reported in the returned
 // status rather than thrown (wrong JS option types still throw). `options` (all optional):
-//   algorithm: "auto" | "toppra" | "toppra3"
+//   algorithm: "auto" | "toppra" | "toppra3" | "certtopp"
 //   intervals: number of uniform grid intervals (0 = auto)
 //   gridpoints: explicit gridpoints
 //   duration: target duration (0 = time-optimal)
 //   cycleTime: controller period to round the duration up to
 //   enforcement: false disables the limit checks of the output
 //   strict: true starts from strictPlanOptions() instead of fastPlanOptions()
+//   fastMode: override PlanOptions::fast_mode explicitly
 // Returns { ok, status, message, duration, computeTime, trajectory | null,
 //           limitingConstraint, maxLimitRatio, timeScaling }. The trajectory is the best
 // attempt on ERR_LIMITS_NOT_SATISFIED and ERR_TARGET_DURATION: check ok first.
@@ -521,12 +522,15 @@ em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::v
       opt.algorithm = PlanOptions::Algorithm::TOPPRA;
     else if (a == "toppra3")
       opt.algorithm = PlanOptions::Algorithm::TOPPRA3;
+    else if (a == "certtopp")
+      opt.algorithm = PlanOptions::Algorithm::CertTOPP;
   }
   if (has("intervals")) opt.intervals = options["intervals"].as<int>();
   if (has("gridpoints")) opt.gridpoints = toVector(options["gridpoints"]);
   if (has("duration")) opt.duration = options["duration"].as<double>();
   if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
   if (has("enforcement")) opt.enforcement.enabled = options["enforcement"].as<bool>();
+  if (has("fastMode")) opt.fast_mode = options["fastMode"].as<bool>();
 
   const PlanResult r = plan(path.path, constraints.items, opt);
   em::val out = em::val::object();

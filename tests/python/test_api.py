@@ -758,6 +758,15 @@ def test_options_keyword_constructors_equality_and_repr():
     )
     assert "stop_at_first_valid=True" in repr(t3)
 
+    ct1 = ta.CertTOPPOptions(max_iterations=40, tolerance=2e-4)
+    ct2 = ta.CertTOPPOptions(max_iterations=40, tolerance=2e-4)
+    assert ct1 == ct2 and ct1 != ta.CertTOPPOptions()
+    assert ct1.intervals_per_segment == 0
+    ct3 = ta.CertTOPPOptions(ct1)
+    ct3.intervals_per_segment = 5
+    assert ct3 != ct1 and ct3 == ta.CertTOPPOptions(max_iterations=40, tolerance=2e-4, intervals_per_segment=5)
+    assert "intervals_per_segment=5" in repr(ct3)
+
     s1 = ta.PathSmoothingOptions(samples=80, lower_bound=[-1.0, -1.0], upper_bound=[1.0, 1.0])
     s2 = ta.PathSmoothingOptions(samples=80, lower_bound=[-1.0, -1.0], upper_bound=[1.0, 1.0])
     assert s1 == s2 and s1 != ta.PathSmoothingOptions()

@@ -93,6 +93,15 @@ constraints, and numerical solvers to primary research papers.
   constraints, motivating sequential linearization approaches such as
   [`TOPPRA3`](guide/toppra3.md).
 
+- **Chen, Y., & Ding, Y. (2026).** *Fast Jerk-Limited Time-Optimal Path
+  Parameterization with Global Optimality Certificates.* arXiv preprint.
+  [arXiv:2612.21150](https://arxiv.org/abs/2612.21150)
+
+  Introduces the direct pentadiagonal primal-dual interior-point formulation,
+  lattice-based warm starting, and $O(Nm)$ closed-form dual global optimality
+  certificates for third-order jerk-limited TOPP; implemented in vegam as
+  `CertTOPP`.
+
 ## Task-specific and manipulation constraints
 
 - **Lee, J.-E., Sun, R., Bylard, A., & Sentis, L. (2024).** *Grasp Failure

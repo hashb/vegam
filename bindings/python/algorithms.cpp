@@ -77,8 +77,9 @@ void bindDiagnostics(nb::module_& m) {
              }
              return nb::make_tuple(std::move(velocities), std::move(acceleration));
            })
-      .def_ro("path_accelerations", &ParameterizationData::path_accelerations,
-              "Path acceleration sdd at each gridpoint (TOPPRA3; empty otherwise).")
+      .def_ro(
+          "path_accelerations", &ParameterizationData::path_accelerations,
+          "Path acceleration sdd at each gridpoint (when QuinticSpline is used; empty otherwise).")
       .def_ro("controllable_sets", &ParameterizationData::controllable_sets,
               "(N + 1, 2): lower and upper controllable squared path velocity at each gridpoint.")
       .def_ro(
@@ -118,13 +119,36 @@ void bindDiagnostics(nb::module_& m) {
         os << ")";
         return os.str();
       });
+  nb::class_<algorithm::OptimalityCertificate>(
+      m, "OptimalityCertificate",
+      "A posteriori O(Nm) global optimality certificate for CertTOPP (arXiv:2612.21150).")
+      .def_ro("primal_time", &algorithm::OptimalityCertificate::primal_time,
+              "Discretized objective T(b) at the returned solution.")
+      .def_ro("dual_lower_bound", &algorithm::OptimalityCertificate::dual_lower_bound,
+              "Rigorous global lower bound q(y, lambda) <= val(P).")
+      .def_ro("relative_gap", &algorithm::OptimalityCertificate::relative_gap,
+              "Certified relative optimality gap (T(b) - q) / T(b).")
+      .def_ro("exactness_test_passed", &algorithm::OptimalityCertificate::exactness_test_passed,
+              "True if the Theorem 3 sign test nu_i >= 0 held everywhere.")
+      .def_ro("min_nu", &algorithm::OptimalityCertificate::min_nu,
+              "Minimum value of nu_i across all interior nodes.")
+      .def_ro("failing_nodes", &algorithm::OptimalityCertificate::failing_nodes,
+              "Count of interior nodes where raw nu_i < 0.")
+      .def("__repr__", [](const algorithm::OptimalityCertificate& c) {
+        std::ostringstream os;
+        os << "OptimalityCertificate(primal_time=" << c.primal_time
+           << ", dual_lower_bound=" << c.dual_lower_bound << ", relative_gap=" << c.relative_gap
+           << ", exactness_test_passed=" << boolStr(c.exactness_test_passed)
+           << ", failing_nodes=" << c.failing_nodes << ")";
+        return os.str();
+      });
 }
 
 void bindOptions(nb::module_& m) {
   withIntConversion(
       nb::enum_<OutputType>(m, "OutputType", "Type of the output trajectory.")
           .value("Default", OutputType::Default,
-                 "ConstAccel for TOPPRA, QuinticSpline for TOPPRA3.")
+                 "ConstAccel for TOPPRA, QuinticSpline for TOPPRA3 and CertTOPP.")
           .value("ConstAccel", OutputType::ConstAccel,
                  "Constant path acceleration per interval (acceleration jumps at gridpoints).")
           .value("QuinticSpline", OutputType::QuinticSpline,
@@ -220,17 +244,61 @@ void bindOptions(nb::module_& m) {
         });
   }
 
+  {
+    const algorithm::CertTOPPOptions d;
+    nb::class_<algorithm::CertTOPPOptions>(
+        m, "CertTOPPOptions",
+        "Options for the CertTOPP direct pentadiagonal IPM timing optimizer (arXiv:2612.21150).")
+        .def(
+            "__init__",
+            [](algorithm::CertTOPPOptions* self, int max_iterations, value_type tolerance,
+               bool zero_end_acceleration, int intervals_per_segment) {
+              new (self) algorithm::CertTOPPOptions();
+              self->max_iterations = max_iterations;
+              self->tolerance = tolerance;
+              self->zero_end_acceleration = zero_end_acceleration;
+              self->intervals_per_segment = intervals_per_segment;
+            },
+            nb::arg("max_iterations") = d.max_iterations, nb::arg("tolerance") = d.tolerance,
+            nb::arg("zero_end_acceleration") = d.zero_end_acceleration,
+            nb::arg("intervals_per_segment") = d.intervals_per_segment)
+        .def(nb::init<const algorithm::CertTOPPOptions&>(), nb::arg("other"))
+        .def_rw("max_iterations", &algorithm::CertTOPPOptions::max_iterations,
+                "Maximum primal-dual interior-point iterations.")
+        .def_rw("tolerance", &algorithm::CertTOPPOptions::tolerance,
+                "Relative stopping tolerance on barrier gap and decrement.")
+        .def_rw("zero_end_acceleration", &algorithm::CertTOPPOptions::zero_end_acceleration,
+                "Drive path acceleration to zero at rest endpoints when third-order constraints "
+                "are present (left free where the endpoint path tangent is effectively zero).")
+        .def_rw("intervals_per_segment", &algorithm::CertTOPPOptions::intervals_per_segment,
+                "Target intervals per path segment for the automatic grid (0 = auto: 10 in fast "
+                "mode, 14 in strict mode; >= 1). Ignored when gridpoints or intervals is set.")
+        .def(nb::self == nb::self)
+        .def(nb::self != nb::self)
+        .def("__repr__", [](const algorithm::CertTOPPOptions& o) {
+          std::ostringstream os;
+          os << "CertTOPPOptions(max_iterations=" << o.max_iterations
+             << ", tolerance=" << o.tolerance
+             << ", zero_end_acceleration=" << boolStr(o.zero_end_acceleration)
+             << ", intervals_per_segment=" << o.intervals_per_segment << ")";
+          return os.str();
+        });
+  }
+
   nb::class_<PlanOptions> planOptions(
       m, "PlanOptions",
-      "Configuration of a solve: the options of plan and of the TOPPRA and TOPPRA3 constructors. "
-      "The keyword arguments of vegam.plan override the same fields of its options.");
+      "Configuration of a solve: the options of plan and of the TOPPRA, TOPPRA3, and CertTOPP "
+      "constructors. The keyword arguments of vegam.plan override the same fields of its "
+      "options.");
   withIntConversion(
       nb::enum_<PlanOptions::Algorithm>(planOptions, "Algorithm", "Solver used by plan.")
           .value("Auto", PlanOptions::Algorithm::Auto,
                  "TOPPRA3 if any third-order constraint is present, TOPPRA otherwise.")
           .value("TOPPRA", PlanOptions::Algorithm::TOPPRA,
                  "TOPPRA (second-order constraints only).")
-          .value("TOPPRA3", PlanOptions::Algorithm::TOPPRA3, "TOPPRA3."));
+          .value("TOPPRA3", PlanOptions::Algorithm::TOPPRA3, "TOPPRA3.")
+          .value("CertTOPP", PlanOptions::Algorithm::CertTOPP,
+                 "CertTOPP direct pentadiagonal IPM solver with optimality certificates."));
   {
     const PlanOptions d;
     planOptions
@@ -239,7 +307,8 @@ void bindOptions(nb::module_& m) {
             [](PlanOptions* self, PlanOptions::Algorithm algorithm,
                std::optional<Vector> gridpoints, int intervals,
                const LimitEnforcementOptions& enforcement, const algorithm::TOPPRA3Options& toppra3,
-               value_type duration, value_type cycle_time, OutputType output) {
+               value_type duration, value_type cycle_time, OutputType output, bool fast_mode,
+               const algorithm::CertTOPPOptions& certtopp) {
               new (self) PlanOptions();
               self->algorithm = algorithm;
               if (gridpoints) self->gridpoints = std::move(*gridpoints);
@@ -249,17 +318,21 @@ void bindOptions(nb::module_& m) {
               self->duration = duration;
               self->cycle_time = cycle_time;
               self->output = output;
+              self->fast_mode = fast_mode;
+              self->certtopp = certtopp;
             },
             nb::arg("algorithm").sig("PlanOptions.Algorithm.Auto") = d.algorithm,
             nb::arg("gridpoints") = nb::none(), nb::arg("intervals") = d.intervals,
             nb::arg("enforcement").sig("LimitEnforcementOptions()") = d.enforcement,
             nb::arg("toppra3").sig("TOPPRA3Options()") = d.toppra3,
             nb::arg("duration") = d.duration, nb::arg("cycle_time") = d.cycle_time,
-            nb::arg("output").sig("OutputType.Default") = d.output)
+            nb::arg("output").sig("OutputType.Default") = d.output,
+            nb::arg("fast_mode") = d.fast_mode,
+            nb::arg("certtopp").sig("CertTOPPOptions()") = d.certtopp)
         .def(nb::init<const PlanOptions&>(), nb::arg("other"))
         .def_rw("algorithm", &PlanOptions::algorithm,
                 "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
-                "else TOPPRA), TOPPRA, or TOPPRA3.")
+                "else TOPPRA), TOPPRA, TOPPRA3, or CertTOPP.")
         .def_rw("gridpoints", &PlanOptions::gridpoints, nb::for_getter(nb::rv_policy::copy),
                 "Explicit gridpoints; empty uses `intervals` or auto-proposed gridpoints.")
         .def_rw(
@@ -274,16 +347,22 @@ void bindOptions(nb::module_& m) {
         .def_rw("cycle_time", &PlanOptions::cycle_time,
                 "Controller period to round duration up to (0 = none).")
         .def_rw("output", &PlanOptions::output, "Output trajectory type (OutputType).")
+        .def_rw("fast_mode", &PlanOptions::fast_mode,
+                "Enable fast-mode solver heuristics and torque/tool curve interpolation "
+                "(True in fast_plan_options(), False in PlanOptions() and strict_plan_options()).")
+        .def_rw("certtopp", &PlanOptions::certtopp,
+                "CertTOPP pentadiagonal IPM timing optimization options (CertTOPPOptions).")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const PlanOptions& o) {
-          static const char* algNames[] = {"Auto", "TOPPRA", "TOPPRA3"};
+          static const char* algNames[] = {"Auto", "TOPPRA", "TOPPRA3", "CertTOPP"};
           static const char* outNames[] = {"Default", "ConstAccel", "QuinticSpline"};
           std::ostringstream os;
           os << "PlanOptions(algorithm=" << algNames[static_cast<int>(o.algorithm)]
              << ", intervals=" << o.intervals << ", duration=" << o.duration
              << ", cycle_time=" << o.cycle_time
-             << ", output=" << outNames[static_cast<int>(o.output)];
+             << ", output=" << outNames[static_cast<int>(o.output)]
+             << ", fast_mode=" << boolStr(o.fast_mode);
           if (o.gridpoints.size() > 0) os << ", gridpoints=" << o.gridpoints.size();
           os << ")";
           return os.str();
@@ -337,6 +416,14 @@ void bindSolversAndPlanner(nb::module_& m) {
       .def(nb::init<const GeometricPathPtr&, LinearConstraintPtrs, const PlanOptions&>(),
            nb::arg("path"), nb::arg("constraints"),
            nb::arg("options").sig("PlanOptions()") = PlanOptions());
+
+  nb::class_<algorithm::CertTOPP, PathParameterizationAlgorithm>(m, "CertTOPP")
+      .def(nb::init<const GeometricPathPtr&, LinearConstraintPtrs, const PlanOptions&>(),
+           nb::arg("path"), nb::arg("constraints"),
+           nb::arg("options").sig("PlanOptions()") = PlanOptions())
+      .def_prop_ro("certificate", &algorithm::CertTOPP::certificate,
+                   "Global optimality certificate of the last discretized solve (None if "
+                   "unavailable).");
 
   // Internal: the gridpoints that TOPPRA (third_order false) or TOPPRA3 uses when
   // neither gridpoints nor intervals are set, before its adaptive refinement.

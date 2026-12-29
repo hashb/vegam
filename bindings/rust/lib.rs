@@ -26,7 +26,9 @@ use std::fmt;
 
 pub use constraints::Constraint;
 pub use cxx::Exception as Error;
-pub use ffi::{LimitEnforcementOptions, PathSmoothingOptions, Sample, Toppra3Options};
+pub use ffi::{
+    CertToppOptions, LimitEnforcementOptions, PathSmoothingOptions, Sample, Toppra3Options,
+};
 
 /// Boundary condition applied at both ends of a cubic spline.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub enum Algorithm {
     Toppra,
     /// Third-order jerk-limited TOPPRA3 solver.
     Toppra3,
+    /// Direct pentadiagonal IPM CertTOPP solver with global optimality certificates.
+    CertTopp,
 }
 
 impl From<Algorithm> for ffi::Algorithm {
@@ -68,6 +72,7 @@ impl From<Algorithm> for ffi::Algorithm {
             Algorithm::Auto => Self::Auto,
             Algorithm::Toppra => Self::Toppra,
             Algorithm::Toppra3 => Self::Toppra3,
+            Algorithm::CertTopp => Self::CertTopp,
         }
     }
 }
@@ -78,6 +83,7 @@ impl From<ffi::Algorithm> for Algorithm {
             ffi::Algorithm::Auto => Self::Auto,
             ffi::Algorithm::Toppra => Self::Toppra,
             ffi::Algorithm::Toppra3 => Self::Toppra3,
+            ffi::Algorithm::CertTopp => Self::CertTopp,
             _ => Self::Auto,
         }
     }
@@ -86,7 +92,7 @@ impl From<ffi::Algorithm> for Algorithm {
 /// Output trajectory parameterization type.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub enum OutputType {
-    /// Constant path acceleration for TOPPRA, quintic spline for TOPPRA3.
+    /// Constant path acceleration for TOPPRA, quintic spline for TOPPRA3 and CertTOPP.
     #[default]
     Default,
     /// Constant path acceleration per grid interval.
@@ -177,6 +183,10 @@ pub struct PlanOptions {
     /// Round duration up to a multiple of this period in seconds (zero disables).
     pub cycle_time: f64,
     pub output: OutputType,
+    /// Enable fast-mode solver heuristics and torque/tool curve interpolation
+    /// (`true` in [`PlanOptions::fast`], `false` in [`PlanOptions::default`] and [`PlanOptions::strict`]).
+    pub fast_mode: bool,
+    pub certtopp: CertToppOptions,
 }
 
 impl PlanOptions {
@@ -242,6 +252,18 @@ impl PlanOptions {
         self
     }
 
+    #[must_use]
+    pub fn with_fast_mode(mut self, fast_mode: bool) -> Self {
+        self.fast_mode = fast_mode;
+        self
+    }
+
+    #[must_use]
+    pub fn with_certtopp(mut self, certtopp: CertToppOptions) -> Self {
+        self.certtopp = certtopp;
+        self
+    }
+
     fn to_raw(&self) -> ffi::RawPlanOptions {
         ffi::RawPlanOptions {
             algorithm: self.algorithm.into(),
@@ -252,6 +274,8 @@ impl PlanOptions {
             duration: self.duration,
             cycle_time: self.cycle_time,
             output: self.output.into(),
+            fast_mode: self.fast_mode,
+            certtopp: self.certtopp.clone(),
         }
     }
 }
@@ -267,6 +291,8 @@ impl From<ffi::RawPlanOptions> for PlanOptions {
             duration: raw.duration,
             cycle_time: raw.cycle_time,
             output: raw.output.into(),
+            fast_mode: raw.fast_mode,
+            certtopp: raw.certtopp,
         }
     }
 }
@@ -459,6 +485,12 @@ impl Default for PathSmoothingOptions {
 impl Default for Toppra3Options {
     fn default() -> Self {
         ffi::default_options().toppra3
+    }
+}
+
+impl Default for CertToppOptions {
+    fn default() -> Self {
+        ffi::default_options().certtopp
     }
 }
 

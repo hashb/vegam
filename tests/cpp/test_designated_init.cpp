@@ -16,6 +16,7 @@ using namespace vegam;
 static_assert(std::is_aggregate_v<PlanOptions>);
 static_assert(std::is_aggregate_v<LimitEnforcementOptions>);
 static_assert(std::is_aggregate_v<algorithm::TOPPRA3Options>);
+static_assert(std::is_aggregate_v<algorithm::CertTOPPOptions>);
 static_assert(std::is_aggregate_v<PathSmoothingOptions>);
 static_assert(std::is_aggregate_v<BlendedWaypointsOptions>);
 
@@ -37,18 +38,25 @@ LinearConstraintPtrs limits(bool jerk) {
 }  // namespace
 
 TEST(DesignatedInit, MatchesFieldAssignment) {
-  const PlanOptions named{.algorithm = PlanOptions::Algorithm::TOPPRA3,
-                          .intervals = 80,
-                          .enforcement = {.tolerance = 1e-3, .samples_per_segment = 32},
-                          .toppra3 = {.max_iterations = 20},
-                          .cycle_time = 0.004};
+  const PlanOptions named{
+      .algorithm = PlanOptions::Algorithm::CertTOPP,
+      .intervals = 80,
+      .enforcement = {.tolerance = 1e-3, .samples_per_segment = 32},
+      .toppra3 = {.max_iterations = 20},
+      .cycle_time = 0.004,
+      .fast_mode = true,
+      .certtopp = {.max_iterations = 60, .tolerance = 1e-5, .intervals_per_segment = 8}};
   PlanOptions assigned;
-  assigned.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  assigned.algorithm = PlanOptions::Algorithm::CertTOPP;
   assigned.intervals = 80;
   assigned.enforcement.tolerance = 1e-3;
   assigned.enforcement.samples_per_segment = 32;
   assigned.toppra3.max_iterations = 20;
   assigned.cycle_time = 0.004;
+  assigned.fast_mode = true;
+  assigned.certtopp.max_iterations = 60;
+  assigned.certtopp.tolerance = 1e-5;
+  assigned.certtopp.intervals_per_segment = 8;
   EXPECT_EQ(named, assigned);
   EXPECT_EQ(PlanOptions{}, PlanOptions());
 }
@@ -65,6 +73,11 @@ TEST(DesignatedInit, ConfiguresSolversAndPlan) {
   EXPECT_EQ(solver.options().intervals, 60);
   EXPECT_EQ(solver.computePathParameterization(), ReturnCode::OK);
   EXPECT_GE(solver.parameterizationData().gridpoints.size(), 61);  // plus refinements
+
+  algorithm::CertTOPP ctSolver(path, limits(true),
+                               {.intervals = 40, .certtopp = {.max_iterations = 60}});
+  EXPECT_EQ(ctSolver.options().intervals, 40);
+  EXPECT_EQ(ctSolver.computePathParameterization(), ReturnCode::OK);
 
   const PlanResult result = plan(path, limits(false), {.output = OutputType::ConstAccel});
   ASSERT_EQ(result.status(), ReturnCode::OK);

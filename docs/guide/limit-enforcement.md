@@ -39,16 +39,16 @@ slowdown):
    bound by $1 / (r (1 + \text{margin}))$ (measured in headroom units when a
    static term is present), with a fixed margin of `3e-3`, at gridpoints up to
    1 (velocity), 2 (second-order), or 3 (third-order) gridpoints away.
-3. **Intermediate tolerance and local re-solves.** Under `TOPPRA3Options`
-   struct defaults (strict mode, `tolerance < 5e-4`), intermediate enforcement
-   iterations use a looser SLP tolerance (`3e-4` vs. `1e-4`) and freeze
-   variables farther than `2` gridpoints from any tightened limit, inserted
-   sample, warm-start drop, or nonzero model violation. Under fast mode
-   (`tolerance >= 5e-4`, used by `plan()`), intermediate solves use `5e-4`
-   throughout, initial second- and third-order limits start at `0.99` (keeping
-   velocity limits at `1.0`) to avoid extra re-solves, and the local re-solve
-   window widens to `6` gridpoints. In both modes, a local subproblem falls back
-   to a full-path solve if it fails or triggers early divergence abort.
+3. **Intermediate tolerance and local re-solves.** Under `PlanOptions`
+   struct defaults (`fast_mode = False`), intermediate enforcement iterations
+   use a looser SLP tolerance (`3e-4` vs. `1e-4`) and freeze variables farther
+   than `2` gridpoints from any tightened limit, inserted sample, warm-start
+   drop, or nonzero model violation. Under fast mode (`fast_mode = True`, used
+   by `plan()`), initial second- and third-order limits start at `0.99`
+   (keeping velocity limits at `1.0`) to avoid extra re-solves, and the local
+   re-solve window widens to `6` gridpoints. In both modes, a local subproblem
+   falls back to a full-path solve if it fails or triggers early divergence
+   abort.
 4. **Coarse-grid remedies (`LimitEnforcementOptions`).**
    - *Small uniform slowdown:* after 4 solves (before bisecting), if a uniform
      time scale $\le 1.001$ eliminates the residual overshoot, it is applied

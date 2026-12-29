@@ -225,13 +225,11 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
   const bool onToolGrid = m_toolCurves && m_toolCurves->onGrid(m_data.gridpoints);
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
     const LinearConstraint& lc = *m_constraints[c];
-    const value_type curveErr =
-        tol >= 5e-4 ? ((onTorqueGrid && m_torqueCurve->rateId() == c)         ? 5e-4
-                       : (onTorqueGrid && m_torqueCurve->constraintId() == c) ? 2.5e-4
-                       : (onToolGrid && m_toolCurves->find(c))                ? 2e-4
-                                                                              : 0.0)
-                    : 0.0;
-    const value_type cTol = curveErr > 0 ? std::max<value_type>(0, tol - curveErr) : tol;
+    const value_type curveErr = (onTorqueGrid && m_torqueCurve->rateId() == c)         ? 5e-4
+                                : (onTorqueGrid && m_torqueCurve->constraintId() == c) ? 2.5e-4
+                                : (onToolGrid && m_toolCurves->find(c))                ? 2e-4
+                                                                                       : 0.0;
+    const value_type cTol = tol - curveErr;
     const int window = lc.order() == 3   ? m_tuning.jerk_window
                        : isPureXBound(c) ? m_tuning.velocity_window
                                          : m_tuning.acceleration_window;
