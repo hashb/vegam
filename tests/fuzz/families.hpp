@@ -274,6 +274,9 @@ inline bool shouldCapture(const CaseReport& r, bool force) {
   const double mr = std::max({std::isfinite(r.v_ratio) ? r.v_ratio : 0.0,
                               std::isfinite(r.a_ratio) ? r.a_ratio : 0.0,
                               std::isfinite(r.j_ratio) ? r.j_ratio : 0.0});
+  if (r.rev_segs > 0) return true;
+  if (std::isfinite(r.duration_ref_ratio) && r.duration_ref_ratio > 2.5) return true;
+  if (std::isfinite(r.tv_speed_ratio) && r.tv_speed_ratio > 20.0) return true;
   return mr > 1.001;
 }
 
@@ -343,6 +346,8 @@ inline CaseReport genHairpinReversals(uint64_t seed, bool force, SpecimenData* o
   spec.dof = dof;
   spec.n_waypoints = static_cast<int>(wps.size());
   setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+  spec.polyline_length = polylineLength(wps);
+  spec.is_blended_path = use_blend;
   spec.check_jerk = (algo == "toppra3");
   spec.expected_zero_end_accel = (algo == "toppra3");
 
@@ -597,6 +602,8 @@ inline CaseReport genSingularityJumps(uint64_t seed, bool force, SpecimenData* o
   spec.dof = dof;
   spec.n_waypoints = static_cast<int>(wps.size());
   setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+  spec.polyline_length = polylineLength(wps);
+  spec.is_blended_path = use_blend;
   spec.check_jerk = (algo == "toppra3");
   spec.expected_zero_end_accel = (algo == "toppra3");
 
@@ -759,6 +766,7 @@ inline CaseReport genDenseSmoothKnots(uint64_t seed, bool force, SpecimenData* o
   }
   spec.check_jerk = (algo == "toppra3");
   spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.polyline_length = polylineLength(wps);
 
   NativeTrace tr;
   CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
@@ -1143,6 +1151,7 @@ inline CaseReport genPathVarying(uint64_t seed, bool force, SpecimenData* out_sp
   spec.j_scale = prof;
   spec.check_jerk = (algo == "toppra3");
   spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.polyline_length = polylineLength(wps);
 
   NativeTrace tr;
   CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
@@ -1589,6 +1598,8 @@ inline CaseReport genPositionBounded(uint64_t seed, bool force, SpecimenData* ou
   setSymBounds(spec, vmax, &amax, &jmax);
   spec.lower_bound = lb;
   spec.upper_bound = ub;
+  spec.polyline_length = polylineLength(wps);
+  spec.is_blended_path = has_blend;
   spec.check_jerk = true;
   spec.expected_zero_end_accel = true;
 
@@ -1610,7 +1621,7 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
   const int dof = randint(rng, 3, 8);
   const int n_wp = randint(rng, 4, 10);
   const vegam::Vectors wps = randWaypoints(rng, n_wp, dof, -1.5, 1.5);
-  const int mode = static_cast<int>(seed % 3);
+  const int mode = static_cast<int>(seed % 4);
   const std::string algo = (mode == 0 || bern(rng, 0.5)) ? "toppra3" : "toppra";
 
   const vegam::Vector vmax = randVec(rng, dof, 1.5, 3.5);
@@ -1634,6 +1645,7 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
   spec.dof = dof;
   spec.n_waypoints = n_wp;
   setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+  spec.polyline_length = polylineLength(wps);
   spec.check_jerk = (algo == "toppra3");
   spec.expected_zero_end_accel = (algo == "toppra3");
 
@@ -1643,6 +1655,7 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
   if (r.outcome == Outcome::PASS) {
     const double t_base = r.duration_s;
     if (mode == 0) {
+      r.subkind = "limit_monotonicity";
       note = "limit-halving monotonicity";
       vegam::LinearConstraintPtrs tight{
           std::make_shared<vegam::constraint::JointVelocity>(0.5 * vmax),
@@ -1660,6 +1673,7 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
         r.failed_checks.push_back("limit_monotonicity");
       }
     } else if (mode == 1) {
+      r.subkind = "s_reparam";
       const double alpha = std::pow(10.0, uni(rng, -3.0, 3.0));
       note = "s-reparam";
       vegam::Vector s_sc = path->waypointPositions() * alpha;
@@ -1679,7 +1693,8 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
         r.outcome = Outcome::ORACLE_FAIL;
         r.failed_checks.push_back("reparam_invariance");
       }
-    } else {
+    } else if (mode == 2) {
+      r.subkind = "output_type_parity";
       note = "ConstAccel vs QuinticSpline";
       vegam::LinearConstraintPtrs lims2{lims_base[0], lims_base[1]};
       double t_ref = t_base;
@@ -1715,6 +1730,50 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
         } else if (std::abs(r2.trajectory->duration() - t_ref) > std::max(5e-2 * t_ref, 5e-3)) {
           r.outcome = Outcome::ORACLE_FAIL;
           r.failed_checks.push_back("output_type_duration");
+        }
+      }
+    } else {
+      r.subkind = "curve_resampling_invariance";
+      const int n_dense = randint(rng, 40, 121);
+      note = "curve resampling N=" + std::to_string(n_dense);
+      const vegam::Bound iv = path->pathInterval();
+      vegam::Vectors wps_dense;
+      wps_dense.reserve(static_cast<std::size_t>(n_dense));
+      for (int i = 0; i < n_dense; ++i) {
+        const double s =
+            iv[0] + (iv[1] - iv[0]) * static_cast<double>(i) / static_cast<double>(n_dense - 1);
+        wps_dense.push_back(path->evalSingle(s, 0));
+      }
+      const vegam::Vector s_dense = vegam::Vector::LinSpaced(n_dense, iv[0], iv[1]);
+      auto path_dense = vegam::PiecewisePolyPath::cubicSpline(
+          wps_dense, s_dense, {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
+      double ms_d = 0.0;
+      auto r2 = planTimed(path_dense, lims_base, makeOpts(algo), ms_d);
+      if (!r2.ok() || !r2.trajectory) {
+        r.outcome = Outcome::SOLVER_FAIL;
+        r.status = vegam::toString(r2.status());
+        r.message = "Resampled solve failed: " + r2.data.message;
+      } else {
+        CaseSpec spec_d = spec;
+        spec_d.n_waypoints = n_dense;
+        spec_d.polyline_length = polylineLength(wps_dense);
+        const CaseReport rd = verifyPlanResult(path_dense, r2, spec_d, ms_d, false, nullptr);
+        const double t_dense = rd.duration_s;
+        const double tv_base = std::isfinite(r.tv_speed_ratio) ? r.tv_speed_ratio : 0.0;
+        const double tv_dense = std::isfinite(rd.tv_speed_ratio) ? rd.tv_speed_ratio : 0.0;
+        r.duration_ref_ratio = t_dense / std::max(t_base, 1e-9);
+        r.tv_speed_ratio = std::max(tv_base, tv_dense);
+        if (rd.outcome != Outcome::PASS) {
+          r.outcome = rd.outcome;
+          for (const auto& fc : rd.failed_checks) r.failed_checks.push_back("dense_" + fc);
+        }
+        if (std::abs(t_dense - t_base) > std::max(0.08 * t_base, 5e-3)) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("resampling_invariance");
+        }
+        if (tv_dense > std::max(2.5 * tv_base, 10.0)) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("resampling_chatter");
         }
       }
     }
@@ -1956,6 +2015,8 @@ inline CaseReport genParity(uint64_t seed, bool force, SpecimenData* out_spec) {
   spec.dof = dof;
   spec.n_waypoints = n_wp;
   setSymBounds(spec, vmax, &amax, &jmax);
+  spec.polyline_length = polylineLength(wps);
+  spec.is_blended_path = use_blend;
   spec.check_jerk = true;
   spec.expected_zero_end_accel = true;
 
@@ -1969,10 +2030,16 @@ inline CaseReport genParity(uint64_t seed, bool force, SpecimenData* out_spec) {
   } else if (r.outcome == Outcome::PASS) {
     const double t2 = r2.trajectory->duration();
     const double t3 = r.duration_s;
-    note = "T3/T2=" + std::to_string(t3 / std::max(t2, 1e-9)).substr(0, 5) + "x";
+    r.duration_ref_ratio = t3 / std::max(t2, 1e-9);
+    note = "T3/T2=" + std::to_string(r.duration_ref_ratio).substr(0, 5) + "x";
     if (t3 < t2 * (1.0 - 2e-3)) {
       r.outcome = Outcome::ORACLE_FAIL;
       r.failed_checks.push_back("toppra3_faster_than_toppra");
+    }
+    const double tau_j = (amax.cwiseQuotient(jmax)).maxCoeff();
+    if (t3 > 3.0 * t2 + static_cast<double>(n_wp) * tau_j + 0.5) {
+      r.outcome = Outcome::ORACLE_FAIL;
+      r.failed_checks.push_back("toppra3_slowdown");
     }
   }
   if (out_spec && shouldCapture(r, force)) {
@@ -1985,117 +2052,648 @@ inline CaseReport genParity(uint64_t seed, bool force, SpecimenData* out_spec) {
 // ---------------------------------------------------------------------------
 // 19. zuegig
 // ---------------------------------------------------------------------------
+inline vegam::Vectors resamplePolylineUniform(const vegam::Vectors& verts, int total_pts,
+                                              bool jitter, std::mt19937_64& rng) {
+  vegam::Vectors out;
+  if (verts.empty() || total_pts <= 0) return out;
+  if (verts.size() == 1 || total_pts == 1) {
+    out.assign(static_cast<std::size_t>(std::max(total_pts, 1)), verts.front());
+    return out;
+  }
+  std::vector<double> cum(verts.size(), 0.0);
+  for (std::size_t i = 1; i < verts.size(); ++i) {
+    cum[i] = cum[i - 1] + (verts[i] - verts[i - 1]).norm();
+  }
+  const double total_len = cum.back();
+  if (!(total_len > 1e-12)) {
+    out.assign(static_cast<std::size_t>(total_pts), verts.front());
+    return out;
+  }
+  std::vector<double> us(static_cast<std::size_t>(total_pts), 0.0);
+  for (int i = 0; i < total_pts; ++i) {
+    us[static_cast<std::size_t>(i)] = static_cast<double>(i) / static_cast<double>(total_pts - 1);
+  }
+  if (jitter && total_pts > 2) {
+    const double step = 1.0 / static_cast<double>(total_pts - 1);
+    for (int i = 1; i + 1 < total_pts; ++i) {
+      us[static_cast<std::size_t>(i)] += uni(rng, -0.35 * step, 0.35 * step);
+    }
+    std::sort(us.begin() + 1, us.end() - 1);
+    for (int i = 1; i + 1 < total_pts; ++i) {
+      const double lo = us[static_cast<std::size_t>(i - 1)] + 0.05 * step;
+      const double hi = 1.0 - 0.05 * step * static_cast<double>(total_pts - 1 - i);
+      us[static_cast<std::size_t>(i)] = std::clamp(us[static_cast<std::size_t>(i)], lo, hi);
+    }
+  }
+  out.reserve(static_cast<std::size_t>(total_pts));
+  std::size_t seg = 0;
+  for (double u : us) {
+    const double target = u * total_len;
+    while (seg + 2 < verts.size() && cum[seg + 1] < target) ++seg;
+    const double seg_len = cum[seg + 1] - cum[seg];
+    const double alpha = seg_len > 0.0 ? std::clamp((target - cum[seg]) / seg_len, 0.0, 1.0) : 0.0;
+    out.push_back(verts[seg] + alpha * (verts[seg + 1] - verts[seg]));
+  }
+  return out;
+}
+
+inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanResult& res,
+                                   const CaseSpec& spec, double solve_ms,
+                                   const vegam::ZuegigOptions& opts,
+                                   const std::vector<double>* seg_scales, bool check_stop_all,
+                                   bool capture_trace, NativeTrace* out_trace) {
+  CaseReport r;
+  r.family = spec.family;
+  r.seed = spec.seed;
+  r.algorithm = spec.algorithm;
+  r.dof = spec.dof;
+  r.n_waypoints = static_cast<int>(wps.size());
+  r.solve_ms = solve_ms;
+
+  if (!res.ok() || !res.trajectory) {
+    r.outcome = Outcome::SOLVER_FAIL;
+    r.status = vegam::toString(res.status());
+    r.message = res.data.message.substr(0, 220);
+    return r;
+  }
+  const auto& traj = *res.trajectory;
+  const int n_wp = static_cast<int>(wps.size());
+  r.status = "OK";
+  r.n_gridpoints = static_cast<int>(traj.times().size());
+  if (traj.waypointTimes().size() != n_wp) {
+    r.outcome = Outcome::ORACLE_FAIL;
+    r.failed_checks.push_back("waypoint_times_size");
+    return r;
+  }
+
+  const vegam::Vector wp_times = traj.waypointTimes();
+  const double T = traj.duration();
+  r.duration_s = T;
+  if (!std::isfinite(T) || T <= 0.0) {
+    r.outcome = Outcome::ORACLE_FAIL;
+    r.failed_checks.push_back("invalid_duration");
+    return r;
+  }
+
+  for (int i = 0; i < n_wp; ++i) {
+    const double ti = wp_times[i];
+    if (!std::isfinite(ti) || ti < -1e-9 || ti > T + 1e-9) {
+      r.failed_checks.push_back("waypoint_time_bounds");
+      break;
+    }
+    const vegam::Vector qi = traj.evalSingle(std::clamp(ti, 0.0, T), 0);
+    if ((qi - wps[static_cast<std::size_t>(i)]).cwiseAbs().maxCoeff() > 1e-6) {
+      r.failed_checks.push_back("waypoint_interpolation");
+      break;
+    }
+  }
+
+  const int n_eval = std::max(501, 4 * n_wp);
+  const vegam::Vector ts = vegam::Vector::LinSpaced(n_eval, 0.0, T);
+  vegam::Matrix q(spec.dof, n_eval), qd(spec.dof, n_eval), qdd(spec.dof, n_eval),
+      qddd(spec.dof, n_eval);
+  traj.evalDerivatives(ts, q, qd, qdd, qddd);
+  if (!allFinite(q) || !allFinite(qd) || !allFinite(qdd) || !allFinite(qddd)) {
+    r.outcome = Outcome::ORACLE_FAIL;
+    r.failed_checks.push_back("non_finite_eval");
+    return r;
+  }
+
+  double vr = 0.0, ar = 0.0, jr = 0.0;
+  int wj = 0;
+  if (seg_scales != nullptr && seg_scales->size() == static_cast<std::size_t>(n_wp - 1)) {
+    for (int i = 0; i < n_eval; ++i) {
+      const double t = ts[i];
+      const auto it = std::upper_bound(wp_times.data(), wp_times.data() + n_wp - 1, t);
+      const std::size_t seg = static_cast<std::size_t>(
+          std::clamp<std::ptrdiff_t>((it - wp_times.data()) - 1, 0, n_wp - 2));
+      const double sc = (*seg_scales)[seg];
+      for (int d = 0; d < spec.dof; ++d) {
+        const double v = qd(d, i);
+        const double a = qdd(d, i);
+        const double j = qddd(d, i);
+        const double vlo = spec.v_lo[d] * sc, vhi = spec.v_hi[d] * sc;
+        const double alo = spec.a_lo[d] * sc, ahi = spec.a_hi[d] * sc;
+        const double jlo = spec.j_lo[d] * sc, jhi = spec.j_hi[d] * sc;
+        if (v > 0.0) vr = std::max(vr, v / vhi);
+        if (v < 0.0) vr = std::max(vr, v / vlo);
+        if (a > 0.0) ar = std::max(ar, a / ahi);
+        if (a < 0.0) ar = std::max(ar, a / alo);
+        const double rj = j >= 0.0 ? (j / jhi) : (j / jlo);
+        if (rj > jr) {
+          jr = rj;
+          wj = d;
+        }
+      }
+    }
+  } else {
+    vr = maxBoundRatio(qd, spec.v_lo, spec.v_hi, nullptr, nullptr).first;
+    ar = maxBoundRatio(qdd, spec.a_lo, spec.a_hi, nullptr, nullptr).first;
+    auto pj = maxBoundRatio(qddd, spec.j_lo, spec.j_hi, nullptr, nullptr);
+    jr = pj.first;
+    wj = pj.second;
+  }
+  r.v_ratio = vr;
+  r.a_ratio = ar;
+  r.j_ratio = jr;
+  if (vr > 1.0 + spec.limit_tol) r.failed_checks.push_back("vel_limit");
+  if (ar > 1.0 + spec.limit_tol) r.failed_checks.push_back("acc_limit");
+  if (jr > 1.0 + spec.limit_tol) r.failed_checks.push_back("jerk_limit");
+
+  const double v_end =
+      std::max(qd.col(0).cwiseAbs().maxCoeff(), qd.col(n_eval - 1).cwiseAbs().maxCoeff());
+  if (v_end > 1e-4) r.failed_checks.push_back("boundary_vel");
+  const double a_end =
+      std::max(qdd.col(0).cwiseAbs().maxCoeff(), qdd.col(n_eval - 1).cwiseAbs().maxCoeff());
+  if (a_end > 1e-2) r.failed_checks.push_back("boundary_accel");
+
+  if (opts.lower_bound.size() == spec.dof && opts.upper_bound.size() == spec.dof) {
+    bool pos_fail = false;
+    for (int i = 0; i < n_eval && !pos_fail; ++i) {
+      for (int d = 0; d < spec.dof; ++d) {
+        if (q(d, i) < opts.lower_bound[d] - 1e-5 || q(d, i) > opts.upper_bound[d] + 1e-5) {
+          pos_fail = true;
+          break;
+        }
+      }
+    }
+    if (pos_fail) r.failed_checks.push_back("position_bound");
+  }
+
+  const WaypointQualityMetrics qm = measureWaypointQuality(traj, wps);
+  r.arc_ratio = qm.arc_ratio;
+  r.tv_speed_ratio = qm.tv_speed_ratio;
+  r.max_path_dev = qm.max_path_dev;
+  r.rev_segs = qm.rev_segs;
+
+  if (std::isfinite(opts.max_path_deviation) && r.max_path_dev > opts.max_path_deviation + 2e-3) {
+    r.failed_checks.push_back("path_deviation_limit");
+  }
+  if (opts.cycle_time > 0.0) {
+    const double ticks = T / opts.cycle_time;
+    if (std::abs(ticks - std::round(ticks)) > 1e-6) {
+      r.failed_checks.push_back("cycle_quantize");
+    }
+  }
+  if (opts.duration > 0.0 && opts.cycle_time == 0.0) {
+    if (std::abs(T - opts.duration) > std::max(1e-3 * opts.duration, 1e-4)) {
+      r.failed_checks.push_back("target_duration_mismatch");
+    }
+  }
+  if (check_stop_all && opts.duration == 0.0 && opts.cycle_time == 0.0 && seg_scales == nullptr) {
+    const double t_stop = stopAtEveryWaypointTime(wps, spec.v_hi, spec.a_hi, spec.j_hi);
+    if (T > 1.10 * t_stop + 1e-2) {
+      r.failed_checks.push_back("slower_than_stop_all");
+    }
+  }
+  if (capture_trace && out_trace) {
+    *out_trace = downsampleTrace(ts, q, qd, qdd, qddd, wj);
+  }
+  r.outcome = r.failed_checks.empty() ? Outcome::PASS : Outcome::ORACLE_FAIL;
+  return r;
+}
+
 inline CaseReport genZuegig(uint64_t seed, bool force, SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
-  const int dof = randint(rng, 2, 7);
-  const int n_wp = randint(rng, 3, 9);
-  vegam::Vectors wps = randWaypoints(rng, n_wp, dof, -1.2, 1.2);
-  for (int i = 1; i < n_wp; ++i) {
-    if ((wps[i] - wps[i - 1]).norm() < 0.05) wps[i][0] += 0.3;
-  }
-  const vegam::Vector vmax = randVec(rng, dof, 1.2, 3.0);
-  const vegam::Vector amax = randVec(rng, dof, 4.0, 12.0);
-  const vegam::Vector jmax = randVec(rng, dof, 30.0, 120.0);
-
+  const int mode = static_cast<int>(seed % 6);
   CaseSpec spec;
   spec.family = "zuegig";
   spec.seed = seed;
   spec.algorithm = "zuegig";
-  spec.dof = dof;
-  spec.n_waypoints = n_wp;
-  setSymBounds(spec, vmax, &amax, &jmax);
   spec.check_jerk = true;
   spec.expected_zero_end_accel = true;
 
+  vegam::Vectors wps;
+  vegam::ZuegigOptions opts;
+  std::string subkind;
+  std::string note;
+  bool asym = false;
+  bool has_seg_scales = false;
+  std::vector<double> seg_scales;
+  double t_opt_line = 0.0;
+  double line_len = 0.0;
+  double t_poly_corners = 0.0;
+  bool is_polygon = false;
+  double blend_tol = 0.0;
+  vegam::Vector vmax, amax, jmax, v_lo, v_hi, a_lo, a_hi;
+  int dof = 2;
+
+  auto makeLimits = [&]() {
+    vegam::LinearConstraintPtrs lims;
+    if (has_seg_scales) {
+      const vegam::Vector ks =
+          (vegam::Vector(6) << 0.0, 1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 1.0).finished();
+      const double lo_sc = uni(rng, 0.3, 0.6);
+      const vegam::Vector kv =
+          (vegam::Vector(6) << lo_sc, lo_sc, 1.0, 1.0, lo_sc, lo_sc).finished();
+      const std::size_t S = wps.size() - 1;
+      seg_scales.resize(S);
+      for (std::size_t k = 0; k < S; ++k) {
+        seg_scales[k] = (k >= S / 3 && k < (2 * S) / 3) ? 1.0 : lo_sc;
+      }
+      lims.push_back(std::make_shared<vegam::constraint::JointVelocity>(
+          vegam::constraint::Limits(vmax).scaled(ks, kv)));
+      lims.push_back(std::make_shared<vegam::constraint::JointAcceleration>(
+          vegam::constraint::Limits(amax).scaled(ks, kv)));
+      lims.push_back(std::make_shared<vegam::constraint::JointJerk>(
+          vegam::constraint::Limits(jmax).scaled(ks, kv)));
+    } else if (asym) {
+      lims.push_back(std::make_shared<vegam::constraint::JointVelocity>(
+          vegam::constraint::Limits(v_lo, v_hi)));
+      lims.push_back(std::make_shared<vegam::constraint::JointAcceleration>(
+          vegam::constraint::Limits(a_lo, a_hi)));
+      lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+    } else {
+      lims.push_back(std::make_shared<vegam::constraint::JointVelocity>(vmax));
+      lims.push_back(std::make_shared<vegam::constraint::JointAcceleration>(amax));
+      lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+    }
+    return lims;
+  };
+
+  if (mode == 0) {
+    subkind = "zuegig_sparse";
+    dof = randint(rng, 1, 11);
+    const int n_wp = randint(rng, 2, 11);
+    wps = randWaypoints(rng, n_wp, dof, -1.2, 1.2);
+    for (int i = 1; i < n_wp; ++i) {
+      if ((wps[static_cast<std::size_t>(i)] - wps[static_cast<std::size_t>(i - 1)]).norm() < 0.05) {
+        wps[static_cast<std::size_t>(i)][0] += 0.3;
+      }
+    }
+    asym = bern(rng, 0.35);
+    if (asym) {
+      v_lo = -randVec(rng, dof, 0.8, 3.0);
+      v_hi = randVec(rng, dof, 0.8, 3.0);
+      a_lo = -randVec(rng, dof, 3.0, 12.0);
+      a_hi = randVec(rng, dof, 3.0, 12.0);
+    } else {
+      vmax = randVec(rng, dof, 1.2, 3.0);
+      amax = randVec(rng, dof, 4.0, 12.0);
+    }
+    jmax = randVec(rng, dof, 30.0, 120.0);
+    if (bern(rng, 0.3)) {
+      opts.max_path_deviation = uni(rng, 0.02, 0.15);
+    } else if (bern(rng, 0.3)) {
+      vegam::Vector lb = wps[0], ub = wps[0];
+      for (const auto& q : wps) {
+        lb = lb.cwiseMin(q);
+        ub = ub.cwiseMax(q);
+      }
+      const double pad = uni(rng, 0.05, 0.3);
+      opts.lower_bound = lb - vegam::Vector::Constant(dof, pad);
+      opts.upper_bound = ub + vegam::Vector::Constant(dof, pad);
+    }
+    note = "Zuegig sparse";
+  } else if (mode == 1) {
+    subkind = "zuegig_dense_collinear";
+    dof = randint(rng, 1, 7);
+    const int n_wp = randint(rng, 20, 161);
+    const vegam::Vector start = randVec(rng, dof, -1.0, 1.0);
+    vegam::Vector delta = randVec(rng, dof, -1.5, 1.5);
+    if (delta.norm() < 0.8) delta[0] = bern(rng, 0.5) ? 2.5 : -2.5;
+    const vegam::Vector end = start + delta;
+    line_len = delta.norm();
+    const bool jitter = bern(rng, 0.5);
+    wps = resamplePolylineUniform({start, end}, n_wp, jitter, rng);
+    vmax = randVec(rng, dof, 0.8, 3.0);
+    amax = randVec(rng, dof, 2.0, 10.0);
+    jmax = randVec(rng, dof, 5.0, 80.0);
+    const vegam::Vector u = delta / line_len;
+    double v_s = std::numeric_limits<double>::infinity();
+    double a_s = std::numeric_limits<double>::infinity();
+    double j_s = std::numeric_limits<double>::infinity();
+    for (int d = 0; d < dof; ++d) {
+      const double au = std::abs(u[d]);
+      if (au > 1e-12) {
+        v_s = std::min(v_s, vmax[d] / au);
+        a_s = std::min(a_s, amax[d] / au);
+        j_s = std::min(j_s, jmax[d] / au);
+      }
+    }
+    t_opt_line = sCurveMinTime1D(line_len, v_s, a_s, j_s);
+    note = jitter ? "Zuegig dense collinear jittered" : "Zuegig dense collinear uniform";
+  } else if (mode == 2) {
+    subkind = "zuegig_dense_shapes";
+    const int shape = randint(rng, 0, 3);
+    const int n_wp = randint(rng, 40, 201);
+    if (shape == 0) {
+      dof = 2;
+      is_polygon = true;
+      const bool tri = bern(rng, 0.5);
+      vegam::Vectors verts;
+      if (tri) {
+        verts.resize(4, vegam::Vector(2));
+        const double sx = uni(rng, 0.6, 1.5), sy = uni(rng, 0.6, 1.5);
+        verts[0] << -sx, -0.5 * sy;
+        verts[1] << sx, -0.5 * sy;
+        verts[2] << 0.0, sy;
+        verts[3] << -sx, -0.5 * sy;
+      } else {
+        verts.resize(5, vegam::Vector(2));
+        const double sx = uni(rng, 0.7, 1.8), sy = uni(rng, 0.5, 1.4);
+        verts[0] << -sx, -sy;
+        verts[1] << sx, -sy;
+        verts[2] << sx, sy;
+        verts[3] << -sx, sy;
+        verts[4] << -sx, -sy;
+      }
+      wps = resamplePolylineUniform(verts, n_wp, bern(rng, 0.2), rng);
+      vmax = vegam::Vector::Constant(dof, uni(rng, 0.8, 2.5));
+      amax = vegam::Vector::Constant(dof, uni(rng, 2.0, 8.0));
+      jmax = vegam::Vector::Constant(dof, uni(rng, 5.0, 40.0));
+      t_poly_corners = stopAtEveryWaypointTime(verts, vmax, amax, jmax);
+      note = tri ? "Zuegig dense triangle" : "Zuegig dense rectangle";
+    } else if (shape == 1) {
+      dof = bern(rng, 0.5) ? 2 : 3;
+      const double turns = uni(rng, 1.5, 3.0);
+      constexpr int kDense = 1000;
+      constexpr double kTwoPi = 6.283185307179586476925286766559;
+      vegam::Vectors curve;
+      curve.reserve(kDense + 1);
+      for (int i = 0; i <= kDense; ++i) {
+        const double u = static_cast<double>(i) / static_cast<double>(kDense);
+        const double th = kTwoPi * turns * u;
+        vegam::Vector q(dof);
+        if (dof == 2) {
+          q << u * std::cos(th), u * std::sin(th);
+        } else {
+          q << 0.8 * std::cos(th), 0.8 * std::sin(th), 1.5 * u;
+        }
+        curve.push_back(q);
+      }
+      wps = resamplePolylineUniform(curve, n_wp, false, rng);
+      vmax = vegam::Vector::Constant(dof, uni(rng, 0.8, 2.5));
+      amax = vegam::Vector::Constant(dof, uni(rng, 2.0, 8.0));
+      jmax = vegam::Vector::Constant(dof, uni(rng, 5.0, 40.0));
+      note = (dof == 2) ? "Zuegig dense spiral" : "Zuegig dense helix";
+    } else {
+      dof = randint(rng, 2, 5);
+      const vegam::Vector amp = randVec(rng, dof, 0.4, 1.2);
+      const vegam::Vector freq = randVec(rng, dof, 0.5, 1.5);
+      const vegam::Vector ph = randVec(rng, dof, 0.0, 3.14);
+      wps.reserve(static_cast<std::size_t>(n_wp));
+      for (int i = 0; i < n_wp; ++i) {
+        const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+        vegam::Vector q(dof);
+        for (int d = 0; d < dof; ++d)
+          q[d] = amp[d] * std::sin(3.141592653589793 * u * freq[d] + ph[d]);
+        wps.push_back(q);
+      }
+      vmax = randVec(rng, dof, 1.0, 3.0);
+      amax = randVec(rng, dof, 2.0, 10.0);
+      jmax = randVec(rng, dof, 8.0, 60.0);
+      note = "Zuegig dense sinusoid";
+    }
+    if (bern(rng, 0.5)) opts.max_path_deviation = uni(rng, 0.02, 0.1);
+  } else if (mode == 3) {
+    subkind = "zuegig_metamorphic_resample";
+    dof = randint(rng, 2, 7);
+    const int n_sparse = randint(rng, 2, 7);
+    wps = randWaypoints(rng, n_sparse, dof, -1.2, 1.2);
+    for (int i = 1; i < n_sparse; ++i) {
+      if ((wps[static_cast<std::size_t>(i)] - wps[static_cast<std::size_t>(i - 1)]).norm() < 0.1) {
+        wps[static_cast<std::size_t>(i)][0] += 0.4;
+      }
+    }
+    vmax = randVec(rng, dof, 1.0, 3.0);
+    amax = randVec(rng, dof, 3.0, 10.0);
+    jmax = randVec(rng, dof, 20.0, 100.0);
+    note = "Zuegig metamorphic resample";
+  } else if (mode == 4) {
+    subkind = "zuegig_vs_toppra3";
+    dof = randint(rng, 2, 7);
+    const int n_wp = randint(rng, 30, 121);
+    blend_tol = uni(rng, 0.02, 0.1);
+    opts.max_path_deviation = blend_tol;
+    if (bern(rng, 0.5)) {
+      const int n_v = randint(rng, 4, 7);
+      vegam::Vectors verts = randWaypoints(rng, n_v, dof, -1.2, 1.2);
+      for (int i = 1; i < n_v; ++i) {
+        if ((verts[static_cast<std::size_t>(i)] - verts[static_cast<std::size_t>(i - 1)]).norm() <
+            0.25) {
+          verts[static_cast<std::size_t>(i)][0] += 0.5;
+        }
+      }
+      wps = resamplePolylineUniform(verts, n_wp, false, rng);
+    } else {
+      const vegam::Vector amp = randVec(rng, dof, 0.4, 1.2);
+      const vegam::Vector freq = randVec(rng, dof, 0.6, 1.6);
+      const vegam::Vector ph = randVec(rng, dof, 0.0, 3.14);
+      wps.reserve(static_cast<std::size_t>(n_wp));
+      for (int i = 0; i < n_wp; ++i) {
+        const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+        vegam::Vector q(dof);
+        for (int d = 0; d < dof; ++d)
+          q[d] = amp[d] * std::sin(3.141592653589793 * u * freq[d] + ph[d]);
+        wps.push_back(q);
+      }
+    }
+    vmax = randVec(rng, dof, 1.0, 3.0);
+    amax = randVec(rng, dof, 3.0, 10.0);
+    jmax = randVec(rng, dof, 15.0, 80.0);
+    note = "Zuegig vs TOPPRA3(BlendedPath)";
+  } else {
+    subkind = "zuegig_stepped_and_timed";
+    dof = randint(rng, 2, 7);
+    const bool stepped = bern(rng, 0.5);
+    const int n_segs = stepped ? (3 * randint(rng, 2, 13)) : randint(rng, 5, 39);
+    const int n_wp = n_segs + 1;
+    const vegam::Vector amp = randVec(rng, dof, 0.3, 1.1);
+    wps.reserve(static_cast<std::size_t>(n_wp));
+    for (int i = 0; i < n_wp; ++i) {
+      const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+      vegam::Vector q(dof);
+      for (int d = 0; d < dof; ++d) q[d] = amp[d] * std::sin(3.141592653589793 * u + 0.4 * d);
+      wps.push_back(q);
+    }
+    vmax = randVec(rng, dof, 1.0, 3.0);
+    amax = randVec(rng, dof, 3.0, 10.0);
+    jmax = randVec(rng, dof, 20.0, 100.0);
+    if (stepped) {
+      has_seg_scales = true;
+      note = "Zuegig stepped limits";
+    } else {
+      vegam::Vector lb = wps[0], ub = wps[0];
+      for (const auto& q : wps) {
+        lb = lb.cwiseMin(q);
+        ub = ub.cwiseMax(q);
+      }
+      opts.lower_bound = lb - vegam::Vector::Constant(dof, 0.25);
+      opts.upper_bound = ub + vegam::Vector::Constant(dof, 0.25);
+      opts.cycle_time = bern(rng, 0.5) ? 0.002 : 0.004;
+      note = "Zuegig timed + pos bounded";
+    }
+  }
+
+  spec.dof = dof;
+  spec.n_waypoints = static_cast<int>(wps.size());
+  if (asym) {
+    const vegam::Vector jlo = -jmax;
+    setAsymBounds(spec, v_lo, v_hi, a_lo, a_hi, &jlo, &jmax);
+  } else {
+    setSymBounds(spec, vmax, &amax, &jmax);
+  }
+
+  NativeTrace tr;
   CaseReport r;
   r.family = spec.family;
   r.seed = seed;
   r.algorithm = spec.algorithm;
   r.dof = dof;
-  r.n_waypoints = n_wp;
-  r.subkind = "zuegig";
+  r.n_waypoints = spec.n_waypoints;
+  r.subkind = subkind;
 
-  NativeTrace tr;
-  const auto t0 = std::chrono::steady_clock::now();
   try {
-    const vegam::LinearConstraintPtrs constraints{
-        std::make_shared<vegam::constraint::JointVelocity>(vmax),
-        std::make_shared<vegam::constraint::JointAcceleration>(amax),
-        std::make_shared<vegam::constraint::JointJerk>(jmax),
-    };
-    const vegam::PlanResult res = vegam::planWaypoints(wps, constraints);
-    r.solve_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    if (!res.ok() || !res.trajectory) {
-      r.outcome = Outcome::SOLVER_FAIL;
-      r.status = vegam::toString(res.status());
-      r.message = res.data.message.substr(0, 220);
-    } else if (res.trajectory->waypointTimes().size() != n_wp) {
-      r.outcome = Outcome::ORACLE_FAIL;
-      r.status = "OK";
-      r.failed_checks.push_back("waypoint_times_size");
-    } else {
-      const auto& traj = *res.trajectory;
-      const vegam::Vector wp_times = traj.waypointTimes();
-      const double T = traj.duration();
-      r.duration_s = T;
-      r.status = "OK";
-      r.n_gridpoints = static_cast<int>(traj.times().size());
-      if (!std::isfinite(T) || T <= 0.0) {
-        r.failed_checks.push_back("invalid_duration");
+    const vegam::LinearConstraintPtrs lims = makeLimits();
+    if (mode == 3) {
+      const auto t0 = std::chrono::steady_clock::now();
+      const vegam::PlanResult base_res = vegam::planWaypoints(wps, lims);
+      if (!base_res.ok() || !base_res.trajectory || !(base_res.trajectory->duration() > 0.0)) {
+        r.solve_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                .count();
+        r.outcome = Outcome::SOLVER_FAIL;
+        r.status = vegam::toString(base_res.status());
+        r.message = "Sparse base failed: " + base_res.data.message.substr(0, 200);
       } else {
-        for (int i = 0; i < n_wp; ++i) {
-          const double ti = wp_times[i];
-          if (!std::isfinite(ti) || ti < -1e-9 || ti > T + 1e-9) {
-            r.failed_checks.push_back("waypoint_time_bounds");
-            break;
+        const double t_base = base_res.trajectory->duration();
+        const int n_dense = randint(rng, 25, 101);
+        vegam::Vectors wps_dense;
+        wps_dense.reserve(static_cast<std::size_t>(n_dense));
+        for (int i = 0; i < n_dense; ++i) {
+          const double t = t_base * static_cast<double>(i) / static_cast<double>(n_dense - 1);
+          wps_dense.push_back(base_res.trajectory->evalSingle(t, 0));
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        const vegam::PlanResult res_d = vegam::planWaypoints(wps_dense, lims);
+        const double ms_d =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1)
+                .count();
+        spec.n_waypoints = n_dense;
+        r = verifyZuegigCase(wps_dense, res_d, spec, ms_d, opts, nullptr, false,
+                             out_spec != nullptr, &tr);
+        r.subkind = subkind;
+        if (r.outcome == Outcome::PASS || std::isfinite(r.duration_s)) {
+          r.duration_ref_ratio = r.duration_s / std::max(t_base, 1e-9);
+          if (r.duration_s > 1.30 * t_base + 2e-2) {
+            r.outcome = Outcome::ORACLE_FAIL;
+            r.failed_checks.push_back("zuegig_resample_slowdown");
           }
-          const vegam::Vector qi = traj.evalSingle(std::max(0.0, std::min(T, ti)), 0);
-          if ((qi - wps[i]).cwiseAbs().maxCoeff() > 1e-6) {
-            r.failed_checks.push_back("waypoint_interpolation");
-            break;
+          if (r.rev_segs > 0) {
+            r.outcome = Outcome::ORACLE_FAIL;
+            r.failed_checks.push_back("zuegig_resample_reversal");
+          }
+          if (std::isfinite(r.arc_ratio) && r.arc_ratio > 1.15) {
+            r.outcome = Outcome::ORACLE_FAIL;
+            r.failed_checks.push_back("arc_length_bloat");
           }
         }
-        const vegam::Vector ts = vegam::Vector::LinSpaced(501, 0.0, T);
-        vegam::Matrix q(dof, ts.size()), qd(dof, ts.size()), qdd(dof, ts.size()),
-            qddd(dof, ts.size());
-        traj.evalDerivatives(ts, q, qd, qdd, qddd);
-        if (!allFinite(q) || !allFinite(qd) || !allFinite(qdd) || !allFinite(qddd)) {
-          r.failed_checks.push_back("non_finite_eval");
-        } else {
-          auto [vr, wv] = maxBoundRatio(qd, -vmax, vmax, nullptr, nullptr);
-          auto [ar, wa] = maxBoundRatio(qdd, -amax, amax, nullptr, nullptr);
-          auto [jr, wj] = maxBoundRatio(qddd, -jmax, jmax, nullptr, nullptr);
-          (void)wv;
-          (void)wa;
-          r.v_ratio = vr;
-          r.a_ratio = ar;
-          r.j_ratio = jr;
-          if (vr > 1.0 + spec.limit_tol) r.failed_checks.push_back("vel_limit");
-          if (ar > 1.0 + spec.limit_tol) r.failed_checks.push_back("acc_limit");
-          if (jr > 1.0 + spec.limit_tol) r.failed_checks.push_back("jerk_limit");
-          const double v_end = std::max(qd.col(0).cwiseAbs().maxCoeff(),
-                                        qd.col(ts.size() - 1).cwiseAbs().maxCoeff());
-          if (v_end > 1e-4) r.failed_checks.push_back("boundary_vel");
-          const double a_end = std::max(qdd.col(0).cwiseAbs().maxCoeff(),
-                                        qdd.col(ts.size() - 1).cwiseAbs().maxCoeff());
-          if (a_end > 1e-2) r.failed_checks.push_back("boundary_accel");
-          if (out_spec != nullptr) tr = downsampleTrace(ts, q, qd, qdd, qddd, wj);
+        wps = std::move(wps_dense);
+      }
+    } else if (mode == 4) {
+      auto blended = vegam::PiecewisePolyPath::blendedWaypoints(wps, blend_tol);
+      const vegam::PlanResult t3_res = vegam::plan(blended, lims, makeOpts("toppra3"));
+      const auto t0 = std::chrono::steady_clock::now();
+      const vegam::PlanResult z_res = vegam::planWaypoints(wps, lims, opts);
+      const double ms_z =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      r = verifyZuegigCase(wps, z_res, spec, ms_z, opts, nullptr, false, out_spec != nullptr, &tr);
+      r.subkind = subkind;
+      if (!t3_res.ok() || !t3_res.trajectory || !(t3_res.trajectory->duration() > 0.0)) {
+        r.outcome = Outcome::SOLVER_FAIL;
+        r.status = std::string("TOPPRA3:") + vegam::toString(t3_res.status());
+        r.message = "TOPPRA3 baseline failed: " + t3_res.data.message.substr(0, 200);
+      } else if (std::isfinite(r.duration_s)) {
+        const double t3_dur = t3_res.trajectory->duration();
+        r.duration_ref_ratio = r.duration_s / std::max(t3_dur, 1e-9);
+        if (r.duration_s > 1.65 * t3_dur + 0.1) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("zuegig_vs_toppra3_slowdown");
+        }
+        if (r.rev_segs > 0) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("dense_reversal");
+        }
+        if (std::isfinite(r.arc_ratio) && r.arc_ratio > 1.25) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("arc_length_bloat");
         }
       }
-      r.outcome = r.failed_checks.empty() ? Outcome::PASS : Outcome::ORACLE_FAIL;
+    } else if (mode == 5 && !has_seg_scales) {
+      const vegam::PlanResult base_res = vegam::planWaypoints(wps, lims);
+      if (!base_res.ok() || !base_res.trajectory) {
+        r.outcome = Outcome::SOLVER_FAIL;
+        r.status = vegam::toString(base_res.status());
+        r.message = base_res.data.message.substr(0, 220);
+      } else {
+        opts.duration = base_res.trajectory->duration() * uni(rng, 1.15, 2.0);
+        const auto t0 = std::chrono::steady_clock::now();
+        const vegam::PlanResult res = vegam::planWaypoints(wps, lims, opts);
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                .count();
+        r = verifyZuegigCase(wps, res, spec, ms, opts, nullptr, false, out_spec != nullptr, &tr);
+        r.subkind = subkind;
+      }
+    } else {
+      const auto t0 = std::chrono::steady_clock::now();
+      const vegam::PlanResult res = vegam::planWaypoints(wps, lims, opts);
+      const double ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      const bool check_stop_all = !asym && !has_seg_scales;
+      r = verifyZuegigCase(wps, res, spec, ms, opts, has_seg_scales ? &seg_scales : nullptr,
+                           check_stop_all, out_spec != nullptr, &tr);
+      r.subkind = subkind;
+      if (mode == 1 && std::isfinite(r.duration_s) && t_opt_line > 0.0) {
+        r.duration_ref_ratio = r.duration_s / t_opt_line;
+        if (r.rev_segs > 0) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("collinear_reversal");
+        }
+        if (std::isfinite(r.arc_ratio) && r.arc_ratio > 1.02) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("arc_length_bloat");
+        }
+        if (std::isfinite(r.max_path_dev) && r.max_path_dev > 1e-3 * line_len + 1e-4) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("collinear_deviation");
+        }
+        if (std::isfinite(r.tv_speed_ratio) && r.tv_speed_ratio > 1.5) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("speed_chatter");
+        }
+        if (r.duration_s > 1.15 * t_opt_line + 5e-3) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("collinear_slowdown");
+        }
+      } else if (mode == 2 && std::isfinite(r.duration_s)) {
+        if (r.rev_segs > 0) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("dense_reversal");
+        }
+        if (std::isfinite(r.arc_ratio) && r.arc_ratio > 1.25) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("arc_length_bloat");
+        }
+        if (is_polygon && t_poly_corners > 0.0) {
+          r.duration_ref_ratio = r.duration_s / t_poly_corners;
+          if (r.duration_s > 1.30 * t_poly_corners + 0.05) {
+            r.outcome = Outcome::ORACLE_FAIL;
+            r.failed_checks.push_back("polygon_slowdown");
+          }
+        }
+      }
     }
   } catch (const std::exception& exc) {
-    r.solve_ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     r.outcome = Outcome::EXCEPTION;
     r.status = "std::exception";
     r.message = std::string(exc.what()).substr(0, 220);
     r.failed_checks.push_back("zuegig_exception");
   }
   if (out_spec && shouldCapture(r, force)) {
-    fillSpecimen(*out_spec, spec, r, false, true, "zuegig", wps, "", false, 0.0, nullptr, 0,
-                 "Zuegig exact interpolation", tr);
+    fillSpecimen(*out_spec, spec, r, false, true, "zuegig", wps, "", false, 0.0, nullptr, 0, note,
+                 tr);
   }
   return r;
 }
@@ -2174,8 +2772,9 @@ inline const std::vector<FamilyDef>& allFamilies() {
        "runtime overhead.",
        true, 60000, genParity},
       {18, "zuegig", "Zuegig",
-       "Exact waypoint interpolation and arrival-time optimization via zuegig.", false, 10000,
-       genZuegig},
+       "Exact waypoint interpolation, dense shapes, metamorphic resampling, and TOPPRA3 "
+       "differential checks via zuegig.",
+       false, 25000, genZuegig},
   };
   return kFams;
 }

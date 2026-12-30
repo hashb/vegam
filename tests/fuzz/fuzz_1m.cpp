@@ -334,6 +334,15 @@ void writeSpecimenJson(std::ostream& os, const SpecimenData& s) {
   writeNum(os, s.report.aux_ratio, 6);
   os << ",\"end_accel_ratio\":";
   writeNum(os, s.report.end_accel_ratio, 5);
+  os << ",\"arc_ratio\":";
+  writeNum(os, s.report.arc_ratio, 6);
+  os << ",\"tv_speed_ratio\":";
+  writeNum(os, s.report.tv_speed_ratio, 6);
+  os << ",\"max_path_dev\":";
+  writeNum(os, s.report.max_path_dev, 6);
+  os << ",\"duration_ref_ratio\":";
+  writeNum(os, s.report.duration_ref_ratio, 6);
+  os << ",\"rev_segs\":" << s.report.rev_segs;
   os << ",\"time_scaling\":";
   writeNum(os, s.report.time_scaling, 6);
   os << ",\"stationary\":" << (s.report.stationary ? "true" : "false") << '}';
@@ -372,7 +381,9 @@ struct FamilyStats {
   uint64_t cases = 0;
   uint64_t passed = 0, expected_reject = 0, solver_fail = 0, oracle_fail = 0, exception = 0;
   uint64_t slow_count = 0;
+  uint64_t rev_seg_cases = 0;
   double worst_v = 0, worst_a = 0, worst_j = 0, worst_aux = 0, max_ms = 0;
+  double worst_arc_ratio = 0, worst_tv_speed = 0, worst_ref_ratio = 0;
   double worst_time_scaling = 0;
   uint64_t worst_slow_seed = 0;
   LogHistogram ms_hist{1e-3, 1e5, 256};
@@ -395,6 +406,12 @@ struct FamilyStats {
     if (std::isfinite(r.a_ratio) && r.a_ratio > worst_a) worst_a = r.a_ratio;
     if (std::isfinite(r.j_ratio) && r.j_ratio > worst_j) worst_j = r.j_ratio;
     if (std::isfinite(r.aux_ratio) && r.aux_ratio > worst_aux) worst_aux = r.aux_ratio;
+    if (std::isfinite(r.arc_ratio) && r.arc_ratio > worst_arc_ratio) worst_arc_ratio = r.arc_ratio;
+    if (std::isfinite(r.tv_speed_ratio) && r.tv_speed_ratio > worst_tv_speed)
+      worst_tv_speed = r.tv_speed_ratio;
+    if (std::isfinite(r.duration_ref_ratio) && r.duration_ref_ratio > worst_ref_ratio)
+      worst_ref_ratio = r.duration_ref_ratio;
+    if (r.rev_segs > 0) ++rev_seg_cases;
     if (r.slow_trajectory) {
       ++slow_count;
       if (std::isfinite(r.time_scaling) && r.time_scaling > worst_time_scaling) {
@@ -429,10 +446,14 @@ struct FamilyStats {
     oracle_fail += o.oracle_fail;
     exception += o.exception;
     slow_count += o.slow_count;
+    rev_seg_cases += o.rev_seg_cases;
     worst_v = std::max(worst_v, o.worst_v);
     worst_a = std::max(worst_a, o.worst_a);
     worst_j = std::max(worst_j, o.worst_j);
     worst_aux = std::max(worst_aux, o.worst_aux);
+    worst_arc_ratio = std::max(worst_arc_ratio, o.worst_arc_ratio);
+    worst_tv_speed = std::max(worst_tv_speed, o.worst_tv_speed);
+    worst_ref_ratio = std::max(worst_ref_ratio, o.worst_ref_ratio);
     if (o.worst_time_scaling > worst_time_scaling) {
       worst_time_scaling = o.worst_time_scaling;
       worst_slow_seed = o.worst_slow_seed;
@@ -891,6 +912,15 @@ int main(int argc, char** argv) {
       writeNum(ff, r.fd_v_ratio, 6);
       ff << ",\"fd_a_ratio\":";
       writeNum(ff, r.fd_a_ratio, 6);
+      ff << ",\"arc_ratio\":";
+      writeNum(ff, r.arc_ratio, 6);
+      ff << ",\"tv_speed_ratio\":";
+      writeNum(ff, r.tv_speed_ratio, 6);
+      ff << ",\"max_path_dev\":";
+      writeNum(ff, r.max_path_dev, 6);
+      ff << ",\"duration_ref_ratio\":";
+      writeNum(ff, r.duration_ref_ratio, 6);
+      ff << ",\"rev_segs\":" << r.rev_segs;
       ff << ",\"failed_checks\":";
       writeStrArr(ff, r.failed_checks);
       ff << ",\"message\":\"" << jsonEscape(r.message) << "\"}\n";
@@ -921,8 +951,8 @@ int main(int argc, char** argv) {
   }
 
   // Global totals
-  uint64_t g_pass = 0, g_rej = 0, g_sf = 0, g_of = 0, g_ex = 0, g_slow = 0;
-  double g_worst_ts = 0.0;
+  uint64_t g_pass = 0, g_rej = 0, g_sf = 0, g_of = 0, g_ex = 0, g_slow = 0, g_rev = 0;
+  double g_worst_ts = 0.0, g_worst_arc = 0.0, g_worst_tv = 0.0, g_worst_ref = 0.0;
   uint64_t g_worst_slow_seed = 0;
   for (const auto& fs_ : total.fams) {
     g_pass += fs_.passed;
@@ -931,6 +961,10 @@ int main(int argc, char** argv) {
     g_of += fs_.oracle_fail;
     g_ex += fs_.exception;
     g_slow += fs_.slow_count;
+    g_rev += fs_.rev_seg_cases;
+    g_worst_arc = std::max(g_worst_arc, fs_.worst_arc_ratio);
+    g_worst_tv = std::max(g_worst_tv, fs_.worst_tv_speed);
+    g_worst_ref = std::max(g_worst_ref, fs_.worst_ref_ratio);
     if (fs_.worst_time_scaling > g_worst_ts) {
       g_worst_ts = fs_.worst_time_scaling;
       g_worst_slow_seed = fs_.worst_slow_seed;
@@ -974,6 +1008,13 @@ int main(int argc, char** argv) {
     writeNum(out, total.worst_j, 6);
     out << ",\"worst_fd_a_ratio\":";
     writeNum(out, total.worst_fda, 6);
+    out << ",\"worst_arc_ratio\":";
+    writeNum(out, g_worst_arc > 0 ? g_worst_arc : std::numeric_limits<double>::quiet_NaN(), 6);
+    out << ",\"worst_tv_speed\":";
+    writeNum(out, g_worst_tv > 0 ? g_worst_tv : std::numeric_limits<double>::quiet_NaN(), 6);
+    out << ",\"worst_ref_ratio\":";
+    writeNum(out, g_worst_ref > 0 ? g_worst_ref : std::numeric_limits<double>::quiet_NaN(), 6);
+    out << ",\"rev_seg_cases\":" << g_rev;
     out << ",\"slow_count\":" << g_slow;
     out << ",\"worst_time_scaling\":";
     writeNum(out, g_slow > 0 ? g_worst_ts : std::numeric_limits<double>::quiet_NaN(), 6);
@@ -1031,6 +1072,21 @@ int main(int argc, char** argv) {
       writeNum(out, st.worst_j > 0 ? st.worst_j : std::numeric_limits<double>::quiet_NaN(), 6);
       out << ",\"worst_aux_ratio\":";
       writeNum(out, st.worst_aux > 0 ? st.worst_aux : std::numeric_limits<double>::quiet_NaN(), 6);
+      out << ",\"worst_arc_ratio\":";
+      writeNum(
+          out,
+          st.worst_arc_ratio > 0 ? st.worst_arc_ratio : std::numeric_limits<double>::quiet_NaN(),
+          6);
+      out << ",\"worst_tv_speed\":";
+      writeNum(out,
+               st.worst_tv_speed > 0 ? st.worst_tv_speed : std::numeric_limits<double>::quiet_NaN(),
+               6);
+      out << ",\"worst_ref_ratio\":";
+      writeNum(
+          out,
+          st.worst_ref_ratio > 0 ? st.worst_ref_ratio : std::numeric_limits<double>::quiet_NaN(),
+          6);
+      out << ",\"rev_seg_cases\":" << st.rev_seg_cases;
       out << ",\"slow_count\":" << st.slow_count;
       out << ",\"worst_time_scaling\":";
       writeNum(out,
@@ -1148,6 +1204,11 @@ int main(int argc, char** argv) {
       }
     }
     std::cout << '\n';
+  }
+  if (g_worst_arc > 0.0 || g_worst_tv > 0.0 || g_worst_ref > 0.0 || g_rev > 0) {
+    std::cout << "Quality: max_arc=" << std::fixed << std::setprecision(3) << g_worst_arc
+              << " · max_tv_speed=" << g_worst_tv << " · max_ref_ratio=" << g_worst_ref
+              << " · rev_seg_cases=" << g_rev << '\n';
   }
   if (!total.subkind_counts.empty()) {
     std::vector<std::pair<std::string, uint64_t>> sk_vec(total.subkind_counts.begin(),
