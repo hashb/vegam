@@ -1,4 +1,3 @@
-// Direct nonlinear primal-dual interior-point solver for QuinticSpline timing.
 #include "solver/quintic_ipm.hpp"
 
 #include <algorithm>
@@ -314,11 +313,9 @@ void QuinticIPM::exportActiveSet(ActiveSet& out) const {
   strip(m_actSN3, out.sn3);
 }
 
-void QuinticIPM::buildWindow(const QuinticProblem& prob, ActiveWindow& win,
-                             const std::vector<char>* freeXOverride,
-                             const std::vector<char>* freeAOverride) {
-  const std::vector<char>& fX = freeXOverride ? *freeXOverride : prob.freeX;
-  const std::vector<char>& fA = freeAOverride ? *freeAOverride : prob.freeA;
+void QuinticIPM::buildWindow(const QuinticProblem& prob, ActiveWindow& win) {
+  const std::vector<char>& fX = prob.freeX;
+  const std::vector<char>& fA = prob.freeA;
   const Eigen::Index N = prob.N;
   win.activeKnots.clear();
   win.activeIntervals.clear();
@@ -651,12 +648,10 @@ value_type QuinticIPM::computeMaxFeasibleScale(const QuinticProblem& prob, const
 
 QuinticIPM::PhaseIResult QuinticIPM::solvePhaseI(const QuinticProblem& prob, Vector& x, Vector& a,
                                                  int maxIterations,
-                                                 const std::vector<char>* freeXOverride,
-                                                 const std::vector<char>* freeAOverride,
                                                  std::vector<char>* violatedKnots) {
-  const std::vector<char>& fX = freeXOverride ? *freeXOverride : prob.freeX;
-  const std::vector<char>& fA = freeAOverride ? *freeAOverride : prob.freeA;
-  buildWindow(prob, m_win, freeXOverride, freeAOverride);
+  const std::vector<char>& fX = prob.freeX;
+  const std::vector<char>& fA = prob.freeA;
+  buildWindow(prob, m_win);
   const Eigen::Index N = prob.N;
   const Eigen::Index k0 = m_win.kBegin, nVar = m_win.nVar;
   const value_type xSc = std::max<value_type>(prob.vScale * prob.vScale, 1e-24);
@@ -1542,7 +1537,6 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
   std::size_t M = 0;
   m_slacksTrial.resize(compactMaxConstraints());
   if (!evalWindowState(x, a, true, F, logSum, M)) return Status::InitialInfeasible;
-  m_numConstraints = static_cast<Eigen::Index>(M);
   if (m_win.nFree == 0 || M == 0) {
     m_finalObj = F;
     m_finalGap = 0.0;
@@ -1604,8 +1598,7 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
     }
   }
 
-  // Dynamic working-set scanner: checks EVERY row not currently built in m_compact
-  // (high nibble bit == 0), so deferred (<16) additions are never skipped or lost.
+  // Check every row not yet built into m_compact (high nibble == 0).
   std::size_t pendingUnbuilt = 0;
   auto scanInactive = [&](const Vector& xx, const Vector& aa, value_type addMargin,
                           bool earlyStopOnViol, std::size_t& nAdded, std::size_t& nViol) -> bool {
@@ -1794,7 +1787,6 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
         M = newM;
         Mf = static_cast<value_type>(M);
         invM = 1.0 / Mf;
-        m_numConstraints = static_cast<Eigen::Index>(M);
         m_slacks.resize(M);
         m_dlam.resize(M);
         std::copy_n(m_slacksTrial.data(), M, m_slacks.data());
@@ -1920,7 +1912,6 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
     M = newM;
     Mf = static_cast<value_type>(M);
     invM = 1.0 / Mf;
-    m_numConstraints = static_cast<Eigen::Index>(M);
     m_slacks.resize(M);
     m_dlam.resize(M);
     std::copy_n(m_slacksTrial.data(), M, m_slacks.data());
@@ -2480,18 +2471,15 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
     m_finalGap = (Mf * mu) / std::max<value_type>(F, 1e-12);
     m_finalObj = F;
 
-    if (!assembleSystem(opts.use_exact_hessian, opts.use_exact_hessian ? m_Hexact : m_Hgn, true))
-      return Status::NumericalFailure;
+    if (!assembleSystem(true, m_Hexact, true)) return Status::NumericalFailure;
 
     bool usedExact = false;
-    bool gnBuilt = !opts.use_exact_hessian;
-    if (opts.use_exact_hessian && factorWithChol(chol, m_Hexact, true)) {
+    bool gnBuilt = false;
+    if (factorWithChol(chol, m_Hexact, true)) {
       usedExact = true;
     } else {
-      if (!gnBuilt) {
-        if (!assembleSystem(false, m_Hgn, false)) return Status::NumericalFailure;
-        gnBuilt = true;
-      }
+      if (!assembleSystem(false, m_Hgn, false)) return Status::NumericalFailure;
+      gnBuilt = true;
       if (!factorWithChol(chol, m_Hgn, false)) return Status::NumericalFailure;
     }
 
@@ -2582,7 +2570,7 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
       const value_type muMin = 0.1 * effTol * F * invM;
       if (mu > 2.0 * muMin) {
         mu = std::max(muMin, 0.2 * mu);
-        for (std::size_t j = 0; j < M; ++j) m_lam[j] = mu / m_slacks[j];
+        for (std::size_t j = 0; j < M; ++j) m_lam[j] = mu * m_invSlacks[j];
         continue;
       }
       break;

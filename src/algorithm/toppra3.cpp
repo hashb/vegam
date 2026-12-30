@@ -1,4 +1,3 @@
-// Unified direct QuinticSpline nonlinear banded IPM solver for TOPPRA3.
 #include "algorithm/toppra3_core.hpp"
 
 #include "algorithm/tool_curve.hpp"
@@ -871,17 +870,13 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
   }
   if (m_samplesDirty) buildSamplePoints();
 
-  // Build knot velocity and acceleration box bounds (vLo, vHi, aLo, aHi).
-  // Velocity bounds are pure cruise limits (no quadratic arch on cruise segments); apply the same
-  // tiny margin uniformly to knots, interior samples, and the Bernstein hull so cruise segments
-  // remain chatter-free and never need a fallback slowdown for 0.01% numerical overshoot.
+  // Knot velocity margin keeps cruise segments chatter-free (5e-4 fast; 0 strict until refined).
   const value_type tightVel =
       fastMode() ? (1.0 - 5e-4) : (m_gridRefinement >= 2 ? (1.0 - modelMargin()) : 1.0);
   m_vLo.setZero(N + 1);
   m_vHi.setConstant(N + 1, infty);
   m_aLo.setConstant(N + 1, -infty);
   m_aHi.setConstant(N + 1, infty);
-  m_vHasVelBound.assign(static_cast<std::size_t>(N) + 1, 0);
 
   for (const BoxLimitTable& tab : m_velTables) {
     for (Eigen::Index k = 0; k <= N; ++k) {
@@ -890,10 +885,8 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
       const Bound xb = detail::ConstraintAccess::velocityBound(
           m_dq[static_cast<std::size_t>(k)], tab.knotLo.col(col), tab.knotHi.col(col));
       m_vLo[k] = std::max(m_vLo[k], sc * std::sqrt(std::max<value_type>(xb[0], 0.0)));
-      if (std::isfinite(xb[1])) {
+      if (std::isfinite(xb[1]))
         m_vHi[k] = std::min(m_vHi[k], sc * std::sqrt(std::max<value_type>(xb[1], 0.0)));
-        m_vHasVelBound[static_cast<std::size_t>(k)] = 1;
-      }
     }
   }
   for (const ToolCurve* curve : toolCurves()) {
@@ -904,10 +897,8 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
         const value_type rawLim =
             readToolNormAtKnot(*curve, ToolCurve::kVelocity, k, N, g[k], *m_limitSteps);
         const value_type n1 = curve->d1(k).norm();
-        if (std::isfinite(rawLim) && n1 > 0.0) {
+        if (std::isfinite(rawLim) && n1 > 0.0)
           m_vHi[k] = std::min(m_vHi[k], tightVel * limitScale(cid, k) * rawLim / n1);
-          m_vHasVelBound[static_cast<std::size_t>(k)] = 1;
-        }
       }
       if (const auto* box = curve->box(ToolCurve::kVelocity)) {
         const std::size_t cid = curve->boxConstraintId(ToolCurve::kVelocity);
@@ -916,10 +907,8 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
         readToolBoxAtKnot(*curve, ToolCurve::kVelocity, k, N, g[k], *m_limitSteps, loV, hiV);
         const Bound xb = boxVelocityBound(curve->d1(k), loV, hiV, box->count());
         m_vLo[k] = std::max(m_vLo[k], sc * std::sqrt(std::max<value_type>(xb[0], 0.0)));
-        if (std::isfinite(xb[1])) {
+        if (std::isfinite(xb[1]))
           m_vHi[k] = std::min(m_vHi[k], sc * std::sqrt(std::max<value_type>(xb[1], 0.0)));
-          m_vHasVelBound[static_cast<std::size_t>(k)] = 1;
-        }
       }
     }
   }
@@ -930,10 +919,8 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
         const value_type scV = sc * tightVel;
         const Bound& xb = prm.xbound[static_cast<std::size_t>(k)];
         m_vLo[k] = std::max(m_vLo[k], scV * std::sqrt(std::max<value_type>(xb[0], 0.0)));
-        if (std::isfinite(xb[1])) {
+        if (std::isfinite(xb[1]))
           m_vHi[k] = std::min(m_vHi[k], scV * std::sqrt(std::max<value_type>(xb[1], 0.0)));
-          m_vHasVelBound[static_cast<std::size_t>(k)] = 1;
-        }
       }
       if (prm.hasUbounds) {
         const Bound& ub = prm.ubound[static_cast<std::size_t>(k)];
@@ -1099,7 +1086,7 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
   m_problem.knotNorm2End.resize(static_cast<std::size_t>(N) + 1);
   m_problem.sampleBegin.resize(static_cast<std::size_t>(N) + 1);
 
-  // ---- 1. Pack per-knot 2nd-order linear & norm^2 constraints (incremental on retries!) ----
+  // ---- 1. Pack per-knot 2nd-order linear & norm^2 constraints (incremental on retries) ----
   Vector xUbKnot = Vector::Constant(N + 1, infty);
   Vector aUb = Vector::Constant(N + 1, infty);
   for (Eigen::Index k = 0; k <= N; ++k) {
@@ -1623,7 +1610,7 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
       }
 
       // Rigorous 2D polygon + 3rd-order pruning only on tiny problems (solved without Working-Set);
-      // on larger problems Working-Set IPM skips inactive rows in O(m) without O(m^2) FM pairs!
+      // on larger problems Working-Set IPM skips inactive rows in O(m) without O(m^2) FM pairs.
       if (N <= 25) {
         value_type vUb = infty, aUbSmp = infty;
         if (!isInterior) {
@@ -2193,7 +2180,7 @@ ReturnCode Toppra3Core::buildInitialGuess(Vector& x, Vector& a, bool& restFeasib
 
   sanitizeProfile();
 
-  // Local per-interval damping only on small grids (large grids N >= 48 use coarse-to-fine MG).
+  // Local per-interval damping only on small grids (large grids N >= 100 use coarse-to-fine MG).
   Vector ivGamma(N);
   value_type gamma = m_ipm.computeMaxFeasibleScale(m_problem, x, a, restFeasible, &ivGamma);
   value_type bestFeasF = (restFeasible && std::isfinite(gamma) && gamma > 0.0)
@@ -2364,7 +2351,7 @@ bool Toppra3Core::coarseWarmStart(Vector& x, Vector& a, bool& restFeasible, valu
   const Eigen::Index Nc = static_cast<Eigen::Index>(idx.size()) - 1;
   if (Nc < 8 || Nc * 2 >= N) return false;
 
-  // 2. Assemble coarse QuinticProblem directly from m_problem (zero robot/curve callbacks!).
+  // 2. Assemble coarse QuinticProblem directly from m_problem (no robot/curve callbacks).
   solver::QuinticProblem& cp = m_coarseProb;
   cp.N = Nc;
   cp.pathLength = fine.pathLength;
@@ -2513,13 +2500,12 @@ bool Toppra3Core::coarseWarmStart(Vector& x, Vector& a, bool& restFeasible, valu
   cOpts.max_iterations = fastMode() ? 28 : 35;
   cOpts.tolerance = fastMode() ? 3e-2 : 1.5e-2;
   cOpts.warm_start = false;
-  cOpts.use_exact_hessian = true;
   const auto cStatus = m_coarseIpm.solve(cp, xC, aC, cOpts);
   if (cStatus != solver::QuinticIPM::Status::Optimal &&
       !(cStatus == solver::QuinticIPM::Status::MaxIterations && m_coarseIpm.finalGap() < 0.10))
     return false;
 
-  // 4. Exact C^2 QuinticSpline prolongation from coarse knots to fine knots!
+  // 4. Exact C^2 QuinticSpline prolongation from coarse knots to fine knots.
   Vector xTry(N + 1), aTry(N + 1);
   for (Eigen::Index c = 0; c <= Nc; ++c) {
     const Eigen::Index kf = idx[static_cast<std::size_t>(c)];
@@ -2593,7 +2579,6 @@ ReturnCode Toppra3Core::seedFromSecondOrder(Vector& x, Vector& a) {
   m_stageDirty.assign(static_cast<std::size_t>(N1), 1);
   m_stagesCompiled = false;
   m_xBounds.assign(static_cast<std::size_t>(N1), Bound(0, infty));
-  m_xUpperAtGridpoints.setConstant(N1, infty);
   m_uBounds.assign(static_cast<std::size_t>(N1), Bound(-infty, infty));
   estimateVelocityScale();
   const ReturnCode rc = solveSecondOrder();
@@ -2736,7 +2721,6 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
                           : m_options.tolerance;
   ipmOpts.warm_start = warmRetry;
   ipmOpts.stop_at_first_valid = m_options.stop_at_first_valid;
-  ipmOpts.use_exact_hessian = true;
 
   // ---- Fast O(|W|) local-window warm retry when only a small subset of intervals changed ----
   bool solvedLocally = false;
@@ -2750,7 +2734,7 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
     std::vector<char> violMark;
     const int phMaxIt = fastMode() ? 12 : 28;
     const int maxWiden = fastMode() ? 1 : 2;
-    auto ph = m_ipm.solvePhaseI(m_problem, x, a, phMaxIt, nullptr, nullptr, &violMark);
+    auto ph = m_ipm.solvePhaseI(m_problem, x, a, phMaxIt, &violMark);
     for (int widen = 0; widen < maxWiden && !ph.feasible && ph.worstKnot >= 0; ++widen) {
       // Widen all blocking boundary knots simultaneously (using fullFreeX/fullFreeA) and retry.
       const Eigen::Index wRad = kSampleRad + 2 + 2 * widen;
@@ -2767,7 +2751,7 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
       if (activeCount > maxLocalActive) break;
       m_problem.freeX = locFreeX;
       m_problem.freeA = locFreeA;
-      ph = m_ipm.solvePhaseI(m_problem, x, a, phMaxIt, nullptr, nullptr, &violMark);
+      ph = m_ipm.solvePhaseI(m_problem, x, a, phMaxIt, &violMark);
     }
     if (ph.feasible) {
       ++m_ipmSolves;

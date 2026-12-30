@@ -894,9 +894,8 @@ TEST(Algorithm, Toppra3EvaluatesNonlinearConstraintsAtInteriorSamples) {
 }
 
 TEST(Algorithm, Toppra3ElasticPhaseTwoConvergesWithTightNonlinearConstraints) {
-  // Fine grids (N = 1200, 2000) with tight nonlinear torque + jerk limits and
-  // a tight trust region: exercises Phase 2 SLP robustness and elastic L1
-  // recovery when hard linearized subproblems become infeasible.
+  // Fine grids (N = 1200, 2000) with tight nonlinear torque + jerk limits:
+  // exercises third-order solver robustness under strong coupling.
   const int dof = 3;
   const GeometricPathPtr path = wavyPath(dof, 6, 9);
   const Vector vlim = Vector::Constant(dof, 2.0), alim = Vector::Constant(dof, 5.0),

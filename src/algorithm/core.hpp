@@ -261,7 +261,6 @@ class AlgorithmCore {
   value_type checkAndTightenLimits(const Parameterizer& trajectory, bool tighten);
   virtual void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst);
   virtual bool handleViolation(std::size_t, Eigen::Index, value_type, value_type) { return false; }
-  virtual bool needsSecondOrderResolve(std::size_t, value_type) const { return true; }
 
   virtual bool boundVelocityBetweenGridpoints() const { return limitsEnforced(); }
   bool limitsEnforced() const { return m_enforcement.enabled && m_enforcement.max_iterations > 0; }
@@ -328,7 +327,6 @@ class AlgorithmCore {
   bool m_stagesCompiled = false, m_compiledBetween = false, m_anyStageExcludesRest = false,
        m_needSecondOrderResolve = false, m_computingFeasibleSets = false;
   Bounds m_xBounds, m_uBounds;
-  Vector m_xUpperAtGridpoints;
 
   OutputType m_outputType = OutputType::Default;
   bool m_fastMode = false;

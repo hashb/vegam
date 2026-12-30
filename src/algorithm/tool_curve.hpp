@@ -75,10 +75,6 @@ class ToolCurve {
 
   const V3& d1(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].d1; }
   const V3& d2(Eigen::Index i) const { return m_nodes[static_cast<std::size_t>(i)].d2[kAfter]; }
-  bool jumpsAt(Eigen::Index i) const {
-    const Node& n = m_nodes[static_cast<std::size_t>(i)];
-    return n.d2[kBefore] != n.d2[kAfter];
-  }
 
   void eval(Eigen::Index k, value_type u, Point& p) const {
     const auto loc = m_curve.locate(k, u);

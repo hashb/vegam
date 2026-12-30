@@ -805,11 +805,10 @@ TEST(QuinticIPM, NarrowLimitDropAndHermiteJumpRegressions) {
 
 TEST(QuinticIPMMath, WorkingSetNeverSkipsDeferredInactiveRows) {
   // Craft a large problem (totalRows > 400) where 5 (<16) initially-inactive
-  // interior-sample rows sit far from the cold seed (slack > 0.90, so seedBox2
-  // with isEnd=false skips them), enter (0, 0.45) at an intermediate
-  // syncWorkingSet() (0 < nAdded < 16), and become strictly binding at the
-  // optimum. With the old low-bit skip bug, those deferred rows would never be
-  // rebuilt OR re-checked at convergence, returning an infeasible Optimal!
+  // interior-sample rows sit far from the cold seed (slack > 0.90), enter
+  // (0, 0.45) at an intermediate syncWorkingSet() (0 < nAdded < 16), and become
+  // strictly binding at the optimum. Deferred rows must still be rebuilt or
+  // checked at convergence so Optimal is never returned infeasible.
   const double L = 2.0, V = 2.0, A = 4.0, J = 20.0;
   const Eigen::Index N = 30;
   solver::QuinticProblem prob = make1DProblem(N, L, V, A, J, /*redundant=*/4);

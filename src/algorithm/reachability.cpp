@@ -86,7 +86,6 @@ void detail::AlgorithmCore::compileStages() {
     // velocities can require a larger magnitude of path acceleration.
     const value_type maxU = m_xCap / (2 * m_deltas[std::min<Eigen::Index>(i, m_N - 1)]);
     Bound ub(-maxU, maxU);
-    value_type atGridpoint = xb[1];  // upper bound on x without the caps below
     bool coeffInfeasible = !full && m_stageCoeffInfeasible[ui] != 0;
     bool stageInfeasible = coeffInfeasible;
     bool restOk = true;
@@ -122,7 +121,6 @@ void detail::AlgorithmCore::compileStages() {
       if (p.hasXbounds) {
         xb[0] = std::max(xb[0], kappa * kappa * p.xbound[ui][0]);
         xb[1] = std::min(xb[1], kappa * kappa * p.xbound[ui][1]);
-        atGridpoint = std::min(atGridpoint, kappa * kappa * p.xbound[ui][1]);
         if (between) {
           // Tangent cap keeping piecewise-linear x <= 1/w(s)^2 between gridpoints (see docs/design.md).
           const value_type bi = kappa * kappa * p.xbound[ui][1];
@@ -147,7 +145,6 @@ void detail::AlgorithmCore::compileStages() {
         }
       }
     }
-    m_xUpperAtGridpoints[i] = atGridpoint;
     m_xBounds[ui] = xb;
     m_uBounds[ui] = ub;
     const value_type scale0 = m_xScale / (2 * m_deltas[std::min<Eigen::Index>(i, m_N - 1)]);

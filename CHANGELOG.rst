@@ -6,13 +6,13 @@ Forthcoming
 -----------
 
 * Replace ``TOPPRA3``'s outer sequential linear programming (SLP) stack with a
-  unified direct ``QuinticSpline`` band-3 nonlinear primal-dual interior-point
-  solver (``solver::QuinticIPM`` + ``Band3Cholesky``) optimizing nodal
-  ``(x_k, a_k)`` directly over exact Hermite kinematics with native smooth
-  Euclidean norm constraints, exact 1-step time-scaling warm starting, 2-level
-  coarse-to-fine multigrid warm starts on long grids, dynamic active working
-  sets, and incremental ``O(|W|)`` local-window enforcement retries. This also
-  removes the parallel ``CertTOPP`` / ``OptimalityCertificate`` stack.
+  direct ``QuinticSpline`` band-3/band-5 nonlinear primal-dual interior-point
+  solver (``solver::QuinticIPM`` + ``Band3Cholesky`` / ``Band5Cholesky``)
+  optimizing nodal ``(x_k, a_k)`` directly over exact Hermite kinematics with
+  smooth Euclidean norm constraints when ``ToolCurve`` is active, exact 1-step
+  time-scaling warm starting, 2-level coarse-to-fine multigrid warm starts on
+  long grids, dynamic active working sets, and incremental ``O(|W|)``
+  local-window enforcement retries.
 * **Breaking:** Control fast-mode heuristics and torque/tool curve interpolation
   via an explicit ``fast_mode`` flag on ``PlanOptions`` (``withFastMode()`` in
   C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` / ``fast_plan_options()`` /

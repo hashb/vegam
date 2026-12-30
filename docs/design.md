@@ -160,7 +160,7 @@ $\dot\tau = a\,\dddot s + (a' + 2b)\,\dot s\,\ddot s + b'\,\dot s^3 + c'\,\dot s
 With a tool or torque curve, `TOPPRA3` in fast mode reduces initial grid
 density (`kCurveIntervalsPerSegment = 6`) and endpoint refinement
 (`kCurveEndpointRefinement = 5`) and applies an initial limit safety margin
-(`kCurveLimitMargin = 4.5e-3`) so the first direct `QuinticIPM` solve almost
+(`kLimitMargin = 4.5e-3`) so the first direct `QuinticIPM` solve almost
 always passes continuous output verification without extra curve evaluations
 or grid refinements. Smooth Euclidean tool norm constraints (`FlatNorm2` /
 `FlatNorm3`) are enforced directly inside the barrier without inscribed-polygon

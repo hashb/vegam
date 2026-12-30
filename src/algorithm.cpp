@@ -596,7 +596,6 @@ void detail::AlgorithmCore::initialize() {
     m_stageRestFeasible.assign(N1, 0);
     m_stageDirty.assign(N1, 1);
     m_xBounds.assign(N1, Bound(0, infty));
-    m_xUpperAtGridpoints.setConstant(N1, infty);
     m_uBounds.assign(N1, Bound(-infty, infty));
     estimateVelocityScale();
   }

@@ -305,7 +305,7 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
         if (i > 0) m_stageDirty[static_cast<std::size_t>(i - 1)] = 1;
         m_stageDirty[static_cast<std::size_t>(i)] = 1;
         if (i < N) m_stageDirty[static_cast<std::size_t>(i + 1)] = 1;
-        if (needsSecondOrderResolve(c, m_tightenFactor[i])) m_needSecondOrderResolve = true;
+        m_needSecondOrderResolve = true;
       }
     }
   }

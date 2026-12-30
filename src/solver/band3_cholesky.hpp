@@ -25,36 +25,16 @@ class BandCholesky {
     m_scale.assign(static_cast<std::size_t>(n), 1.0);
   }
 
-  void setZero() { std::fill(m_L.begin(), m_L.end(), 0.0); }
-
-  Eigen::Index size() const { return m_n; }
-  value_type* data() { return m_L.data(); }
-  const value_type* data() const { return m_L.data(); }
-
-  // Element H(row, col) with row >= col and row - col < kBand.
-  value_type& at(Eigen::Index row, Eigen::Index col) {
-    return m_L[static_cast<std::size_t>(row) * kBand + static_cast<std::size_t>(row - col)];
-  }
-  value_type at(Eigen::Index row, Eigen::Index col) const {
-    return m_L[static_cast<std::size_t>(row) * kBand + static_cast<std::size_t>(row - col)];
-  }
-
   // Symmetric Jacobi diagonal scaling s_i = 1 / sqrt(H_{ii}) from the diagonal of `src`.
-  bool computeScaling(const std::vector<value_type>& src, bool allowZeroDiag = false) {
+  bool computeScaling(const std::vector<value_type>& src) {
     const value_type* s = src.data();
     value_type* sc = m_scale.data();
     for (Eigen::Index i = 0; i < m_n; ++i) {
       const value_type d = s[static_cast<std::size_t>(i) * kBand];
-      if (!std::isfinite(d) || d < 0.0) return false;
-      if (d > 0.0) {
-        const value_type invSqrt = 1.0 / std::sqrt(d);
-        if (!std::isfinite(invSqrt)) return false;
-        sc[i] = invSqrt;
-      } else if (allowZeroDiag) {
-        sc[i] = 0.0;
-      } else {
-        return false;
-      }
+      if (!std::isfinite(d) || !(d > 0.0)) return false;
+      const value_type invSqrt = 1.0 / std::sqrt(d);
+      if (!std::isfinite(invSqrt)) return false;
+      sc[i] = invSqrt;
     }
     return true;
   }
@@ -234,8 +214,6 @@ class BandCholesky {
       }
     }
   }
-
-  void solveInPlace(Vector& x) const { solveInPlace(x.data()); }
 
   // Solve (S^{-1} L D L^T S^{-1}) x = b in-place using the stored scaling.
   void solveScaledInPlace(value_type* x) const {

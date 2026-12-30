@@ -1,19 +1,8 @@
 // Direct nonlinear primal-dual interior-point solver optimizing QuinticSpline
-// nodal states u = (x_0, a_0, ..., x_N, a_N), where x_k = sdot_k^2 >= 0 and
-// a_k = sddot_k, over exact quartic/quintic interval kinematics with a symmetric
-// band-3 (2x2 block-tridiagonal) or band-5 (C^3 jerk-jump) Cholesky solver.
-//
-// Why (x_k, a_k) instead of (v_k, a_k):
-//   - All 1st/2nd-order knot box constraints (velocity, acceleration, torque, tool
-//     accel box) are 100% LINEAR in (x_k, a_k) (zero curvature!).
-//   - ToolAccelerationNorm ||p1 a_k + p2 x_k||^2 <= R^2 is a strictly CONVEX ellipsoid.
-//   - Interval duration T_k(sqrt(x_0), a_0, sqrt(x_1), a_1) is strictly CONVEX in x.
-//   - 3rd-order jerk constraints drop from cubic (v^3) to degree 3/2 (x^{3/2}).
-//   - Fixed rest endpoints (x_0 = 0, x_N = 0) are never differentiated w.r.t. x.
-//
-// All constraints are packed once into flat contiguous arrays (QuinticProblem) so
-// every IPM iteration sweeps L2/L3-resident arrays with zero virtual calls, zero
-// spline/curve evaluations, and supports O(|W|) local-window warm retries.
+// nodal states (x_k, a_k) = (sdot_k^2, sddot_k) over exact interval kinematics
+// with band-3 (or band-5 with C^3 jerk-jump regularization) LDL^T solves.
+// Constraints are stored in flat contiguous arrays (QuinticProblem) for
+// cache-local sweeps and O(|W|) local-window retries.
 #ifndef VEGAM_SOLVER_QUINTIC_IPM_HPP
 #define VEGAM_SOLVER_QUINTIC_IPM_HPP
 
@@ -190,7 +179,6 @@ class QuinticIPM {
     value_type tolerance = 1e-4;
     bool warm_start = false;
     bool stop_at_first_valid = false;
-    bool use_exact_hessian = true;
     value_type init_barrier = 0.0;  // <= 0 selects default cold (0.60) / warm barrier
     const ActiveSet* warm_active_set = nullptr;
   };
@@ -206,7 +194,6 @@ class QuinticIPM {
   int iterations() const { return m_iterations; }
   value_type finalGap() const { return m_finalGap; }
   value_type finalObjective() const { return m_finalObj; }
-  Eigen::Index constraintCount() const { return m_numConstraints; }
 
   /// Solve the QuinticProblem over (x_k, a_k). Automatically restricts work to the active
   /// knot/interval subset defined by (prob.freeX, prob.freeA) for O(|W|) local retries,
@@ -219,10 +206,8 @@ class QuinticIPM {
   value_type computeMaxFeasibleScale(const QuinticProblem& prob, const Vector& x, const Vector& a,
                                      bool& restFeasible, Vector* ivGamma = nullptr) const;
 
-  /// Damped Gauss-Newton Phase-I feasibility restoration (respects active window!).
+  /// Damped Gauss-Newton Phase-I feasibility restoration on the active window.
   PhaseIResult solvePhaseI(const QuinticProblem& prob, Vector& x, Vector& a, int maxIterations = 40,
-                           const std::vector<char>* freeXOverride = nullptr,
-                           const std::vector<char>* freeAOverride = nullptr,
                            std::vector<char>* violatedKnots = nullptr);
 
  private:
@@ -255,9 +240,7 @@ class QuinticIPM {
     std::vector<char> freeMask;                 // size nVar (local indices)
   };
 
-  static void buildWindow(const QuinticProblem& prob, ActiveWindow& win,
-                          const std::vector<char>* freeXOverride = nullptr,
-                          const std::vector<char>* freeAOverride = nullptr);
+  static void buildWindow(const QuinticProblem& prob, ActiveWindow& win);
   static void buildCompactWork(const QuinticProblem& prob, const ActiveWindow& win,
                                const std::vector<std::uint8_t>* actK2,
                                const std::vector<std::uint8_t>* actKN2,
@@ -281,7 +264,6 @@ class QuinticIPM {
   int m_iterations = 0;
   value_type m_finalGap = infty;
   value_type m_finalObj = infty;
-  Eigen::Index m_numConstraints = 0;
 };
 
 }  // namespace solver

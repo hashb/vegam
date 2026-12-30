@@ -26,10 +26,10 @@ Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, cons
                             const detail::LimitSteps* limitSteps, bool filterSmooth, int ep0,
                             int ep1);
 
-/// Unified third-order time-optimal path parameterization core.
-/// When third-order constraints are present, optimizes QuinticSpline nodal (v_k, a_k)
-/// directly via solver::QuinticIPM (band-3 block-tridiagonal primal-dual barrier IPM).
-/// When only second-order constraints are present, delegates to ToppraCore reachability.
+/// Third-order time-optimal path parameterization core.
+/// With third-order constraints, optimizes QuinticSpline nodal (x_k, a_k)
+/// directly via solver::QuinticIPM (band-3/band-5 primal-dual barrier IPM);
+/// otherwise delegates to ToppraCore reachability.
 class Toppra3Core : public ToppraCore {
  public:
   Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs constraints);
@@ -48,10 +48,8 @@ class Toppra3Core : public ToppraCore {
   static Vector proposeGridpoints(const GeometricPath& path, int intervalsPerSegment = 15,
                                   int minIntervals = 40, int maxIntervals = 0);
 
-  // Automatic grid density and endpoint refinement parameters.
   static constexpr int kFastIntervalsPerSegment = 10;
   static constexpr int kCurveIntervalsPerSegment = 6;
-  static constexpr int kFastMinIntervals = 40;
   static constexpr int kEndpointRefinement = 8;
   static constexpr int kFastEndpointRefinement = 6;
   static constexpr int kCurveEndpointRefinement = 5;
@@ -90,7 +88,6 @@ class Toppra3Core : public ToppraCore {
                : (curveMode() ? kCurveEndpointRefinement
                               : (fastMode() ? kFastEndpointRefinement : kEndpointRefinement));
   }
-  static constexpr value_type kCurveLimitMargin = 4.5e-3;
   static constexpr value_type kLimitMargin = 4.5e-3;
   static constexpr int kFastLocalResolveWindow = 3;
 
@@ -98,12 +95,10 @@ class Toppra3Core : public ToppraCore {
     const Eigen::Index N1 = m_data.gridpoints.size();
     const bool apply = fastMode() && limitsEnforced() && hasThirdOrderConstraints() &&
                        !isPureXBound(cid) && N1 > 1;
-    const value_type margin = curveMode() ? kCurveLimitMargin : kLimitMargin;
-    scale.setConstant(N1, apply ? (1.0 - margin) : 1.0);
+    scale.setConstant(N1, apply ? (1.0 - kLimitMargin) : 1.0);
   }
   Vector defaultGridpoints() const override {
-    const int minIv = m_limitSteps->anyContinuous() ? kContinuousLimitIntervals
-                                                    : (fastMode() ? kFastMinIntervals : 40);
+    const int minIv = m_limitSteps->anyContinuous() ? kContinuousLimitIntervals : 40;
     return proposeGridpoints(
         *m_path,
         curveMode() ? kCurveIntervalsPerSegment : (fastMode() ? kFastIntervalsPerSegment : 15),
@@ -203,7 +198,6 @@ class Toppra3Core : public ToppraCore {
   Vector m_genericInteriorS;
   std::vector<Eigen::Index> m_genericInteriorIvBegin;
   Vector m_vLo, m_vHi, m_aLo, m_aHi;
-  std::vector<char> m_vHasVelBound;
   std::vector<char> m_intervalSampleAdded;
   bool m_freeA0 = false, m_freeAN = false;
   value_type m_vScale = 1.0;
