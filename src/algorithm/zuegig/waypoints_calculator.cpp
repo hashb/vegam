@@ -1976,6 +1976,51 @@ struct WaypointsSolverCore {
         return t_floor > 1e-6 && t_sync_[k] > std::max(1.5 * t_floor, t_floor + 0.015);
     }
 
+    bool has_smooth_section_reversal(size_t k, size_t S, double t_sec) const {
+        if (k == 0 || k + 1 >= S || !(t_sec > 1e-12)) {
+            return false;
+        }
+        double lp2 = 0.0, ls2 = 0.0, ln2 = 0.0, dot_l = 0.0, dot_r = 0.0;
+        for (size_t d : enabled_dofs_) {
+            const double prev_d = pos_at(k, d) - pos_at(k - 1, d);
+            const double seg_d = pos_at(k + 1, d) - pos_at(k, d);
+            const double next_d = pos_at(k + 2, d) - pos_at(k + 1, d);
+            lp2 += prev_d * prev_d;
+            ls2 += seg_d * seg_d;
+            ln2 += next_d * next_d;
+            dot_l += prev_d * seg_d;
+            dot_r += seg_d * next_d;
+        }
+        if (ls2 <= 1e-8 || lp2 <= 1e-18 || ln2 <= 1e-18
+            || dot_l <= 0.85 * std::sqrt(lp2 * ls2)
+            || dot_r <= 0.85 * std::sqrt(ls2 * ln2)) {
+            return false;
+        }
+        const double ls = std::sqrt(ls2);
+        const double v_tol = std::max(0.04 * (ls / t_sec), 5e-4);
+        for (int j = 1; j < 12; ++j) {
+            const double t_eval = t_sec * (static_cast<double>(j) / 12.0);
+            double v_dot_seg = 0.0;
+            for (size_t d : enabled_dofs_) {
+                const Profile& p = prof_at(k, d);
+                double vd = p.vf;
+                for (size_t i = 0; i < 7; ++i) {
+                    if (t_eval <= p.t_sum[i]) {
+                        const double t_prev = (i == 0) ? 0.0 : p.t_sum[i - 1];
+                        const double dt = std::clamp(t_eval - t_prev, 0.0, p.t[i]);
+                        vd = p.v[i] + dt * (p.a[i] + 0.5 * dt * p.j[i]);
+                        break;
+                    }
+                }
+                v_dot_seg += vd * (pos_at(k + 1, d) - pos_at(k, d));
+            }
+            if (v_dot_seg / ls < -v_tol) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void clean_seed_spikes(size_t N, double& total_dur) {
         const size_t S = N + 1;
         const size_t D = num_dofs_;
@@ -3971,6 +4016,127 @@ struct WaypointsSolverCore {
         return std::isfinite(t_cum);
     }
 
+    bool recompute_section_range(size_t k_lo, size_t k_hi) {
+        for (size_t k = k_lo; k < k_hi; ++k) {
+            for (size_t d : enabled_dofs_) {
+                if (!compute_block_1d(k, d, cv(k, d), ca(k, d), cv(k + 1, d), ca(k + 1, d), blk_at(k, d), false)) {
+                    return false;
+                }
+            }
+            t_sync_[k] = synchronize_section_from_incumbent(k);
+        }
+        return true;
+    }
+
+    template<typename SectionOkFn>
+    bool cleanup_reversals_and_blocked_jumps(size_t N, Synchronization sync, double& final_dur, SectionOkFn&& section_ok) {
+        const size_t S = N + 1;
+        for (int clean_pass = 0; clean_pass < 6; ++clean_pass) {
+            bool any_cleaned = false;
+            for (size_t k = S; k-- > 0;) {
+                const bool is_jump = has_blocked_jump(k);
+                const bool is_rev = has_smooth_section_reversal(k, S, t_sync_[k]);
+                if (!is_jump && !is_rev) {
+                    continue;
+                }
+                const bool has_left = (k >= 1);
+                const bool has_right = (k + 1 <= N);
+                if (!has_left && !has_right) {
+                    continue;
+                }
+                if (has_left) {
+                    for (size_t d : enabled_dofs_) { sv_l_[d] = cv(k, d); sa_l_[d] = ca(k, d); }
+                }
+                if (has_right) {
+                    for (size_t d : enabled_dofs_) { sv_r_[d] = cv(k + 1, d); sa_r_[d] = ca(k + 1, d); }
+                }
+                const size_t k_lo = has_left ? (k - 1) : 0;
+                const size_t k_hi = std::min(S, k + 2);
+                double old_span = 0.0;
+                for (size_t j = k_lo; j < k_hi; ++j) {
+                    old_span += t_sync_[j];
+                }
+                auto restore_saved = [&]() {
+                    if (has_left) {
+                        for (size_t d : enabled_dofs_) { cv(k, d) = sv_l_[d]; ca(k, d) = sa_l_[d]; }
+                    }
+                    if (has_right) {
+                        for (size_t d : enabled_dofs_) { cv(k + 1, d) = sv_r_[d]; ca(k + 1, d) = sa_r_[d]; }
+                    }
+                    recompute_section_range(k_lo, k_hi);
+                    for (size_t j = k_lo; j < k_hi; ++j) {
+                        size_t fd_j = 0;
+                        realize_single_section(j, sync, fd_j);
+                    }
+                };
+                auto test_gamma = [&](double gamma) -> bool {
+                    const double g2 = gamma * gamma;
+                    if (has_left) {
+                        for (size_t d : enabled_dofs_) {
+                            double v = gamma * sv_l_[d];
+                            double a = g2 * sa_l_[d];
+                            project_state(v, a, bnd_at(k, d));
+                            cv(k, d) = v;
+                            ca(k, d) = a;
+                        }
+                    }
+                    if (has_right) {
+                        for (size_t d : enabled_dofs_) {
+                            double v = gamma * sv_r_[d];
+                            double a = g2 * sa_r_[d];
+                            project_state(v, a, bnd_at(k + 1, d));
+                            cv(k + 1, d) = v;
+                            ca(k + 1, d) = a;
+                        }
+                    }
+                    if (!recompute_section_range(k_lo, k_hi)) {
+                        return false;
+                    }
+                    double new_span = 0.0;
+                    for (size_t j = k_lo; j < k_hi; ++j) {
+                        size_t fd_j = 0;
+                        const double tj = realize_single_section(j, sync, fd_j);
+                        if (tj < 0.0 || !section_ok(j, tj)) {
+                            return false;
+                        }
+                        if (j == k && (has_blocked_jump(k) || has_smooth_section_reversal(k, S, tj))) {
+                            return false;
+                        }
+                        if (!is_rev && has_blocked_jump(j)) {
+                            return false;
+                        }
+                        new_span += tj;
+                    }
+                    return is_rev || (new_span <= old_span + 0.05);
+                };
+                if (test_gamma(0.0)) {
+                    double lo = 0.0;
+                    double hi = 1.0;
+                    for (int bi = 0; bi < 8; ++bi) {
+                        const double mid = 0.5 * (lo + hi);
+                        if (test_gamma(mid)) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    test_gamma(lo);
+                    any_cleaned = true;
+                } else {
+                    restore_saved();
+                }
+            }
+            if (!any_cleaned) {
+                break;
+            }
+            size_t fs = 0, fd = 0;
+            if (!realize_trajectory(S, sync, final_dur, fs, fd)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     //! Verify and enforce positional and path-deviation constraints on the realized trajectory.
     bool enforce_path_and_position_constraints(size_t N, Synchronization sync, double& final_dur) {
         const size_t S = N + 1;
@@ -4009,117 +4175,6 @@ struct WaypointsSolverCore {
             return true;
         };
 
-        auto recompute_section_range = [&](size_t k_lo, size_t k_hi) -> bool {
-            for (size_t k = k_lo; k < k_hi; ++k) {
-                for (size_t d : enabled_dofs_) {
-                    if (!compute_block_1d(k, d, cv(k, d), ca(k, d), cv(k + 1, d), ca(k + 1, d), blk_at(k, d), false)) {
-                        return false;
-                    }
-                }
-                t_sync_[k] = synchronize_section_from_incumbent(k);
-            }
-            return true;
-        };
-
-        auto cleanup_blocked_jumps = [&]() -> bool {
-            for (int clean_pass = 0; clean_pass < 4; ++clean_pass) {
-                bool any_cleaned = false;
-                for (size_t k = 0; k < S; ++k) {
-                    if (!has_blocked_jump(k)) {
-                        continue;
-                    }
-                    const bool has_left = (k >= 1);
-                    const bool has_right = (k + 1 <= N);
-                    if (!has_left && !has_right) {
-                        continue;
-                    }
-                    if (has_left) {
-                        for (size_t d : enabled_dofs_) { sv_l_[d] = cv(k, d); sa_l_[d] = ca(k, d); }
-                    }
-                    if (has_right) {
-                        for (size_t d : enabled_dofs_) { sv_r_[d] = cv(k + 1, d); sa_r_[d] = ca(k + 1, d); }
-                    }
-                    const size_t k_lo = has_left ? (k - 1) : 0;
-                    const size_t k_hi = std::min(S, k + 2);
-                    double old_span = 0.0;
-                    for (size_t j = k_lo; j < k_hi; ++j) {
-                        old_span += t_sync_[j];
-                    }
-                    auto restore_saved = [&]() {
-                        if (has_left) {
-                            for (size_t d : enabled_dofs_) { cv(k, d) = sv_l_[d]; ca(k, d) = sa_l_[d]; }
-                        }
-                        if (has_right) {
-                            for (size_t d : enabled_dofs_) { cv(k + 1, d) = sv_r_[d]; ca(k + 1, d) = sa_r_[d]; }
-                        }
-                        recompute_section_range(k_lo, k_hi);
-                        for (size_t j = k_lo; j < k_hi; ++j) {
-                            size_t fd_j = 0;
-                            realize_single_section(j, sync, fd_j);
-                        }
-                    };
-                    auto test_gamma = [&](double gamma) -> bool {
-                        const double g2 = gamma * gamma;
-                        if (has_left) {
-                            for (size_t d : enabled_dofs_) {
-                                double v = gamma * sv_l_[d];
-                                double a = g2 * sa_l_[d];
-                                project_state(v, a, bnd_at(k, d));
-                                cv(k, d) = v;
-                                ca(k, d) = a;
-                            }
-                        }
-                        if (has_right) {
-                            for (size_t d : enabled_dofs_) {
-                                double v = gamma * sv_r_[d];
-                                double a = g2 * sa_r_[d];
-                                project_state(v, a, bnd_at(k + 1, d));
-                                cv(k + 1, d) = v;
-                                ca(k + 1, d) = a;
-                            }
-                        }
-                        if (!recompute_section_range(k_lo, k_hi)) {
-                            return false;
-                        }
-                        double new_span = 0.0;
-                        for (size_t j = k_lo; j < k_hi; ++j) {
-                            size_t fd_j = 0;
-                            const double tj = realize_single_section(j, sync, fd_j);
-                            if (tj < 0.0 || has_blocked_jump(j) || !section_ok(j, tj)) {
-                                return false;
-                            }
-                            new_span += tj;
-                        }
-                        return new_span <= old_span + 0.05;
-                    };
-                    if (test_gamma(0.0)) {
-                        double lo = 0.0;
-                        double hi = 1.0;
-                        for (int bi = 0; bi < 8; ++bi) {
-                            const double mid = 0.5 * (lo + hi);
-                            if (test_gamma(mid)) {
-                                lo = mid;
-                            } else {
-                                hi = mid;
-                            }
-                        }
-                        test_gamma(lo);
-                        any_cleaned = true;
-                    } else {
-                        restore_saved();
-                    }
-                }
-                if (!any_cleaned) {
-                    break;
-                }
-                size_t fs = 0, fd = 0;
-                if (!realize_trajectory(S, sync, final_dur, fs, fd)) {
-                    return false;
-                }
-            }
-            return true;
-        };
-
         bool all_compliant = true;
         for (size_t k = 0; k < S; ++k) {
             const double t_sec = out_cum_times_[k] - ((k > 0) ? out_cum_times_[k - 1] : 0.0);
@@ -4129,7 +4184,7 @@ struct WaypointsSolverCore {
             }
         }
         if (all_compliant) {
-            return cleanup_blocked_jumps();
+            return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok);
         }
 
         if (N > 0 && has_path_dev_limit_ && enabled_dofs_.size() > 1 && detect_collinearity(S)) {
@@ -4299,7 +4354,7 @@ struct WaypointsSolverCore {
                 return false;
             }
             if (!any_viol) {
-                return cleanup_blocked_jumps();
+                return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok);
             }
         }
 
@@ -4338,7 +4393,7 @@ struct WaypointsSolverCore {
                 }
             }
             if (!any_viol) {
-                return cleanup_blocked_jumps();
+                return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok);
             }
             if (!any_changed) {
                 break;
@@ -4354,7 +4409,7 @@ struct WaypointsSolverCore {
                 return false;
             }
         }
-        return cleanup_blocked_jumps();
+        return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok);
     }
 
     WaypointsSolveResult solve(const WaypointsSolveOptions& opt) {
@@ -5147,6 +5202,11 @@ struct WaypointsSolverCore {
             if (has_pos_limits_ || has_path_dev_limit_) {
                 if (!enforce_path_and_position_constraints(N, opt.synchronization, out_dur)) {
                     out_pos_ok = false;
+                    return false;
+                }
+            } else {
+                if (!cleanup_reversals_and_blocked_jumps(N, opt.synchronization, out_dur,
+                                                         [](size_t, double) { return true; })) {
                     return false;
                 }
             }
