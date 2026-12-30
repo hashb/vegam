@@ -26,9 +26,11 @@ Properties of the solution:
   `trajectory.waypoint_times()`;
 - starts and ends at rest (zero velocity and acceleration);
 - is a $C^2$ cubic polynomial in time with piecewise-constant joint jerk;
-- satisfies constant `JointVelocity` and `JointAcceleration` constraints
-  (symmetric or asymmetric with `lower < 0 < upper`) and constant symmetric
-  `JointJerk` constraints across the full trajectory, plus optional
+- satisfies constant or position-dependent (stepped, scaled, or varying)
+  `JointVelocity` and `JointAcceleration` constraints (symmetric or asymmetric
+  with `lower < 0 < upper`) and symmetric `JointJerk` constraints (mapped per
+  segment `k = 0..S-1` on `[k / S, (k + 1) / S]` using the conservative
+  tightest bound over each segment's interior), plus optional
   `max_path_deviation`, `lower_bound` / `upper_bound`, `duration`, and
   `cycle_time`.
 
@@ -131,10 +133,10 @@ not guaranteed across non-convex multi-axis couplings.
 
 ## Limitations
 
-- Only constant `JointVelocity` and `JointAcceleration` bounds (symmetric or
-  asymmetric with `lower < 0 < upper`) and constant symmetric `JointJerk`
-  bounds. Custom, Cartesian, torque, and path-varying constraints are not
-  supported.
+- Only `JointVelocity` and `JointAcceleration` bounds (symmetric or asymmetric
+  with `lower < 0 < upper`) and symmetric `JointJerk` bounds (constant or
+  position-dependent, mapped conservatively per waypoint segment). Custom,
+  Cartesian, and torque constraints are not supported.
 - Rest-to-rest only.
 - Collision checking is not performed.
 - Global optimality is not guaranteed across non-convex multi-axis couplings.

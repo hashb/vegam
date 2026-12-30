@@ -279,14 +279,87 @@ TEST(Zuegig, ParameterizerWaypointTimesWorksForPlanPaths) {
         1e-9);
 }
 
+TEST(Zuegig, SteppedAndVaryingLimits) {
+  constexpr int kSegs = 9;
+  Vectors poses;
+  for (int i = 0; i <= kSegs; ++i) {
+    const double t = static_cast<double>(i) / kSegs;
+    poses.push_back(Eigen::Vector3d(1.2 * t, 0.4 * std::sin(3.14159265358979324 * t), -0.6 * t));
+  }
+  const Eigen::Vector3d v(2.5, 2.5, 2.5), a(10.0, 10.0, 10.0), j(80.0, 80.0, 80.0);
+  const Vector step_pos =
+      (Vector(6) << 0.0, 1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 1.0).finished();
+  const Vector step_fac = (Vector(6) << 0.3, 0.3, 1.0, 1.0, 0.3, 0.3).finished();
+  const LinearConstraintPtrs stepped{
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(v).scaled(step_pos, step_fac)),
+      std::make_shared<constraint::JointAcceleration>(
+          constraint::Limits(a).scaled(step_pos, step_fac)),
+      std::make_shared<constraint::JointJerk>(constraint::Limits(j).scaled(step_pos, step_fac)),
+  };
+  const PlanResult res_step = planWaypoints(poses, stepped);
+  ASSERT_TRUE(res_step.ok()) << res_step.data.message;
+  const PlanResult res_full = planWaypoints(poses, makeLimits(v, a, j));
+  const PlanResult res_slow = planWaypoints(poses, makeLimits(0.3 * v, 0.3 * a, 0.3 * j));
+  ASSERT_TRUE(res_full.ok()) << res_full.data.message;
+  ASSERT_TRUE(res_slow.ok()) << res_slow.data.message;
+  EXPECT_GT(res_step.trajectory->duration(), res_full.trajectory->duration());
+  EXPECT_LT(res_step.trajectory->duration(), res_slow.trajectory->duration());
+
+  const Vector wp_t = res_step.trajectory->waypointTimes();
+  ASSERT_EQ(wp_t.size(), static_cast<Eigen::Index>(poses.size()));
+  for (size_t i = 0; i < poses.size(); ++i)
+    EXPECT_LT(
+        (res_step.trajectory->evalSingle(wp_t[static_cast<Eigen::Index>(i)]) - poses[i]).norm(),
+        1e-8);
+  const double T = res_step.trajectory->duration();
+  for (int i = 0; i <= 2000; ++i) {
+    const double t = T * static_cast<double>(i) / 2000.0;
+    const auto it = std::upper_bound(wp_t.data(), wp_t.data() + wp_t.size() - 1, t);
+    const std::size_t seg =
+        std::min<std::size_t>(static_cast<std::size_t>(it - wp_t.data() - 1), kSegs - 1);
+    const double scale = (seg >= 3 && seg < 6) ? 1.0 : 0.3;
+    Vector q(3), qd(3), qdd(3), qddd(3);
+    res_step.trajectory->evalDerivativesSingle(t, q, qd, qdd, qddd);
+    EXPECT_LE(qd.cwiseQuotient(scale * v).cwiseAbs().maxCoeff(), 1.0001);
+    EXPECT_LE(qdd.cwiseQuotient(scale * a).cwiseAbs().maxCoeff(), 1.0001);
+    EXPECT_LE(qddd.cwiseQuotient(scale * j).cwiseAbs().maxCoeff(), 1.0001);
+  }
+
+  auto ramp_fn = [](value_type s) { return 0.5 + 0.5 * s; };
+  const LinearConstraintPtrs smooth{
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(v).scaled(ramp_fn)),
+      std::make_shared<constraint::JointAcceleration>(constraint::Limits(a).scaled(ramp_fn)),
+      std::make_shared<constraint::JointJerk>(constraint::Limits(j).scaled(ramp_fn)),
+  };
+  const PlanResult res_smooth = planWaypoints(poses, smooth);
+  ASSERT_TRUE(res_smooth.ok()) << res_smooth.data.message;
+  const Vector sm_t = res_smooth.trajectory->waypointTimes();
+  for (int i = 0; i <= 1000; ++i) {
+    const double t = res_smooth.trajectory->duration() * static_cast<double>(i) / 1000.0;
+    const auto it = std::upper_bound(sm_t.data(), sm_t.data() + sm_t.size() - 1, t);
+    const std::size_t seg =
+        std::min<std::size_t>(static_cast<std::size_t>(it - sm_t.data() - 1), kSegs - 1);
+    const double scale = 0.5 + 0.5 * (static_cast<double>(seg) / kSegs);
+    Vector q(3), qd(3), qdd(3), qddd(3);
+    res_smooth.trajectory->evalDerivativesSingle(t, q, qd, qdd, qddd);
+    EXPECT_LE(qd.cwiseQuotient(scale * v).cwiseAbs().maxCoeff(), 1.0001);
+    EXPECT_LE(qdd.cwiseQuotient(scale * a).cwiseAbs().maxCoeff(), 1.0001);
+    EXPECT_LE(qddd.cwiseQuotient(scale * j).cwiseAbs().maxCoeff(), 1.0001);
+  }
+}
+
 TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {
   const Vector q0 = Vector::Zero(2), q1 = Vector::Ones(2);
   const Vectors poses{q0, q1};
   const auto vel = std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 2.0));
   const auto acc = std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0));
   const auto jrk = std::make_shared<constraint::JointJerk>(Vector::Constant(2, 30.0));
-  const auto varying = std::make_shared<constraint::JointVelocity>(
-      constraint::Limits(Vector::Constant(2, 2.0)).scaled([](value_type) { return 1.0; }));
+  const auto zero_varying = std::make_shared<constraint::JointVelocity>(
+      constraint::Limits(Vector::Constant(2, 2.0)).scaled([](value_type) { return 0.0; }));
+  const auto throwing_varying = std::make_shared<constraint::JointVelocity>(
+      constraint::Limits(Vector::Constant(2, 2.0)).scaled([](value_type) -> value_type {
+        throw std::runtime_error("boom");
+      }));
   const auto torque = std::make_shared<constraint::JointTorque>(
       [](const Vector&, const Vector&, const Vector& qdd) { return qdd; },
       Vector::Constant(2, 5.0));
@@ -307,7 +380,12 @@ TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {
   expectInvalid(planWaypoints(poses, {vel, jrk}));
   expectInvalid(planWaypoints(poses, {vel, acc}));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk, nullptr}));
-  expectInvalid(planWaypoints(poses, {varying, acc, jrk}));
+  expectInvalid(planWaypoints(poses, {zero_varying, acc, jrk}));
+  const PlanResult threw = planWaypoints(poses, {throwing_varying, acc, jrk});
+  EXPECT_FALSE(threw.ok());
+  EXPECT_EQ(threw.status(), ReturnCode::ERR_UNKNOWN);
+  EXPECT_FALSE(threw.trajectory);
+  EXPECT_FALSE(threw.data.message.empty());
   expectInvalid(planWaypoints(poses, {vel, acc, jrk, torque}));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk, tool}));
   expectInvalid(planWaypoints(poses, {vel, acc, asym_jerk}));

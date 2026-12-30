@@ -612,12 +612,22 @@ fn plan_waypoints_supports_options_duration_and_invalid_inputs() {
     assert!(err.trajectory.is_none());
 
     let varying = [
-        Constraint::joint_velocity_varying(2, |_| Ok(vec![2.0; 2])).unwrap(),
+        Constraint::joint_velocity_varying(2, |s| Ok(vec![1.0 + s; 2])).unwrap(),
+        Constraint::joint_acceleration(&[5.0; 2]).unwrap(),
+        Constraint::joint_jerk(&[40.0; 2]).unwrap(),
+    ];
+    let res_varying = vegam::plan_waypoints(&corner, &varying).unwrap();
+    assert!(res_varying.trajectory.duration() > 0.0);
+
+    let zero_varying = [
+        Constraint::joint_velocity_varying(2, |_| Ok(vec![0.0; 2])).unwrap(),
         Constraint::joint_acceleration(&[5.0; 2]).unwrap(),
         Constraint::joint_jerk(&[40.0; 2]).unwrap(),
     ];
     assert_eq!(
-        vegam::plan_waypoints(&corner, &varying).unwrap_err().status,
+        vegam::plan_waypoints(&corner, &zero_varying)
+            .unwrap_err()
+            .status,
         ReturnCode::InvalidInput
     );
 

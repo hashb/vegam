@@ -37,6 +37,47 @@ std::unique_ptr<PathParameterizationAlgorithm> makeSolver(const GeometricPathPtr
   return nullptr;
 }
 
+value_type lerpScale(value_type x, value_type s0, value_type s1, value_type v0, value_type v1) {
+  if (s1 <= s0 || v0 == v1) return v1;
+  const value_type ds = s1 - s0;
+  const value_type w =
+      std::isfinite(ds) ? (x - s0) / ds : (0.5 * x - 0.5 * s0) / (0.5 * s1 - 0.5 * s0);
+  return (1 - w) * v0 + w * v1;
+}
+
+value_type piecewiseLinearRightLimit(const value_type* kp, const value_type* kv, Eigen::Index nk,
+                                     value_type x, value_type tol) {
+  if (x >= kp[nk - 1] - tol) return kv[nk - 1];
+  const Eigen::Index hi = static_cast<Eigen::Index>(std::upper_bound(kp, kp + nk, x + tol) - kp);
+  if (hi == 0) return kv[0];
+  const Eigen::Index lo = hi - 1;
+  if (std::abs(kp[lo] - x) <= tol) return kv[lo];
+  return lerpScale(x, kp[lo], kp[hi], kv[lo], kv[hi]);
+}
+
+value_type piecewiseLinearLeftLimit(const value_type* kp, const value_type* kv, Eigen::Index nk,
+                                    value_type x, value_type tol) {
+  if (x <= kp[0] + tol) return kv[0];
+  const Eigen::Index hi = static_cast<Eigen::Index>(std::lower_bound(kp, kp + nk, x - tol) - kp);
+  if (hi == nk) return kv[nk - 1];
+  if (std::abs(kp[hi] - x) <= tol) return kv[hi];
+  return lerpScale(x, kp[hi - 1], kp[hi], kv[hi - 1], kv[hi]);
+}
+
+value_type minScaleOnSegment(const Vector& positions, const Vector& factors, value_type s_lo,
+                             value_type s_hi) {
+  const value_type* kp = positions.data();
+  const value_type* kv = factors.data();
+  const Eigen::Index nk = positions.size();
+  const value_type tol = 1e-12 * std::max(value_type(1), s_hi - s_lo);
+  value_type min_val = std::min(piecewiseLinearRightLimit(kp, kv, nk, s_lo, tol),
+                                piecewiseLinearLeftLimit(kp, kv, nk, s_hi, tol));
+  for (Eigen::Index i = 0; i < nk; ++i) {
+    if (kp[i] > s_lo + tol && kp[i] < s_hi - tol) min_val = std::min(min_val, kv[i]);
+  }
+  return min_val;
+}
+
 }  // namespace
 
 PlanOptions fastPlanOptions() {
@@ -129,59 +170,101 @@ PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& c
     return result;
   }
   const Eigen::Index dof = waypoints.front().size();
+  const std::size_t S = waypoints.size() - 1;
 
   bool has_v = false, has_a = false, has_j = false;
-  Vector v_min, v_max, a_min, a_max, j_lo, j_hi;
+  Vectors v_min(S), v_max(S), a_min(S), a_max(S), j_lo(S), j_hi(S);
+  Vector seg_lo(dof), seg_hi(dof), tmp_lo(dof), tmp_hi(dof);
+  constexpr value_type kSampleFractions[9] = {1e-9,  0.125, 0.25,  0.375,     0.5,
+                                              0.625, 0.75,  0.875, 1.0 - 1e-9};
+
+  auto merge = [&](bool seen, Vectors& lo, Vectors& hi, std::size_t k, const Vector& c_lo,
+                   const Vector& c_hi) {
+    if (!seen) {
+      lo[k] = c_lo;
+      hi[k] = c_hi;
+    } else {
+      lo[k] = lo[k].cwiseMax(c_lo);
+      hi[k] = hi[k].cwiseMin(c_hi);
+    }
+  };
 
   auto intersect = [&](const constraint::ComponentwiseConstraint& cc, const char* name, bool& seen,
-                       Vector& lo, Vector& hi) -> bool {
-    if (cc.isPositionDependent()) {
-      fail(ReturnCode::ERR_INVALID_INPUT,
-           std::string("planWaypoints does not support position-dependent ") + name +
-               " constraints.");
-      return false;
-    }
-    const auto c_lo = cc.lowerLimit();
-    const auto c_hi = cc.upperLimit();
-    if (!c_lo || !c_hi) {
-      fail(ReturnCode::ERR_INVALID_INPUT,
-           std::string("planWaypoints requires constant ") + name + " bounds.");
-      return false;
-    }
+                       Vectors& lo, Vectors& hi) -> bool {
     if (cc.count() != dof) {
       fail(ReturnCode::ERR_INVALID_INPUT, std::string(name) +
                                               " constraint size does not match waypoint dof (" +
                                               std::to_string(dof) + ").");
       return false;
     }
-    if (!seen) {
-      lo = *c_lo;
-      hi = *c_hi;
-      seen = true;
+    if (!cc.isPositionDependent()) {
+      const auto c_lo = cc.lowerLimit();
+      const auto c_hi = cc.upperLimit();
+      if (!c_lo || !c_hi) {
+        fail(ReturnCode::ERR_INVALID_INPUT,
+             std::string("planWaypoints requires valid ") + name + " bounds.");
+        return false;
+      }
+      for (std::size_t k = 0; k < S; ++k) merge(seen, lo, hi, k, *c_lo, *c_hi);
+    } else if (cc.hasScalePoints()) {
+      for (std::size_t k = 0; k < S; ++k) {
+        const value_type s_lo = static_cast<value_type>(k) / static_cast<value_type>(S);
+        const value_type s_hi = static_cast<value_type>(k + 1) / static_cast<value_type>(S);
+        const value_type scale =
+            minScaleOnSegment(cc.scalePositions(), cc.scaleFactors(), s_lo, s_hi);
+        cc.writeScaledBounds(scale, seg_lo, seg_hi);
+        merge(seen, lo, hi, k, seg_lo, seg_hi);
+      }
     } else {
-      lo = lo.cwiseMax(*c_lo);
-      hi = hi.cwiseMin(*c_hi);
+      for (std::size_t k = 0; k < S; ++k) {
+        const value_type s_lo = static_cast<value_type>(k) / static_cast<value_type>(S);
+        const value_type s_hi = static_cast<value_type>(k + 1) / static_cast<value_type>(S);
+        for (int i = 0; i < 9; ++i) {
+          const value_type s = s_lo + kSampleFractions[i] * (s_hi - s_lo);
+          cc.limitsInto(s, tmp_lo, tmp_hi);
+          if (i == 0) {
+            seg_lo = tmp_lo;
+            seg_hi = tmp_hi;
+          } else {
+            seg_lo = seg_lo.cwiseMax(tmp_lo);
+            seg_hi = seg_hi.cwiseMin(tmp_hi);
+          }
+        }
+        merge(seen, lo, hi, k, seg_lo, seg_hi);
+      }
     }
+    seen = true;
     return true;
   };
 
-  for (const LinearConstraintPtr& c : constraints) {
-    if (!c) {
-      fail(ReturnCode::ERR_INVALID_INPUT, "planWaypoints received a null constraint.");
-      return result;
+  try {
+    for (const LinearConstraintPtr& c : constraints) {
+      if (!c) {
+        fail(ReturnCode::ERR_INVALID_INPUT, "planWaypoints received a null constraint.");
+        return result;
+      }
+      if (const auto* vel = dynamic_cast<const constraint::JointVelocity*>(c.get())) {
+        if (!intersect(*vel, "JointVelocity", has_v, v_min, v_max)) return result;
+      } else if (const auto* acc = dynamic_cast<const constraint::JointAcceleration*>(c.get())) {
+        if (!intersect(*acc, "JointAcceleration", has_a, a_min, a_max)) return result;
+      } else if (const auto* jrk = dynamic_cast<const constraint::JointJerk*>(c.get())) {
+        if (!intersect(*jrk, "JointJerk", has_j, j_lo, j_hi)) return result;
+      } else {
+        fail(ReturnCode::ERR_INVALID_INPUT,
+             "planWaypoints only supports JointVelocity, JointAcceleration, and JointJerk "
+             "constraints.");
+        return result;
+      }
     }
-    if (const auto* vel = dynamic_cast<const constraint::JointVelocity*>(c.get())) {
-      if (!intersect(*vel, "JointVelocity", has_v, v_min, v_max)) return result;
-    } else if (const auto* acc = dynamic_cast<const constraint::JointAcceleration*>(c.get())) {
-      if (!intersect(*acc, "JointAcceleration", has_a, a_min, a_max)) return result;
-    } else if (const auto* jrk = dynamic_cast<const constraint::JointJerk*>(c.get())) {
-      if (!intersect(*jrk, "JointJerk", has_j, j_lo, j_hi)) return result;
-    } else {
-      fail(ReturnCode::ERR_INVALID_INPUT,
-           "planWaypoints only supports constant JointVelocity, JointAcceleration, and JointJerk "
-           "constraints.");
-      return result;
-    }
+  } catch (const std::invalid_argument& e) {
+    fail(ReturnCode::ERR_INVALID_INPUT, e.what());
+    return result;
+  } catch (const std::exception& e) {
+    fail(ReturnCode::ERR_UNKNOWN, e.what());
+    return result;
+  } catch (...) {
+    fail(ReturnCode::ERR_UNKNOWN, "planWaypoints: unknown exception.");
+    return result;
   }
 
   if (!has_v) {
@@ -197,26 +280,31 @@ PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& c
     return result;
   }
 
-  if (!v_min.allFinite() || !v_max.allFinite() || v_min.maxCoeff() >= 0 || v_max.minCoeff() <= 0) {
-    fail(ReturnCode::ERR_INVALID_INPUT,
-         "planWaypoints requires finite JointVelocity bounds with lower < 0 < upper.");
-    return result;
-  }
-  if (!a_min.allFinite() || !a_max.allFinite() || a_min.maxCoeff() >= 0 || a_max.minCoeff() <= 0) {
-    fail(ReturnCode::ERR_INVALID_INPUT,
-         "planWaypoints requires finite JointAcceleration bounds with lower < 0 < upper.");
-    return result;
-  }
-  if (!j_lo.allFinite() || !j_hi.allFinite() || j_lo.maxCoeff() >= 0 || j_hi.minCoeff() <= 0) {
-    fail(ReturnCode::ERR_INVALID_INPUT,
-         "planWaypoints requires finite JointJerk bounds with lower < 0 < upper.");
-    return result;
-  }
-  for (Eigen::Index d = 0; d < dof; ++d) {
-    if (std::abs(j_lo[d] + j_hi[d]) > 1e-12 * std::max(1.0, j_hi[d])) {
+  for (std::size_t k = 0; k < S; ++k) {
+    if (!v_min[k].allFinite() || !v_max[k].allFinite() || v_min[k].maxCoeff() >= 0 ||
+        v_max[k].minCoeff() <= 0) {
       fail(ReturnCode::ERR_INVALID_INPUT,
-           "planWaypoints requires symmetric JointJerk bounds (lower == -upper).");
+           "planWaypoints requires finite JointVelocity bounds with lower < 0 < upper.");
       return result;
+    }
+    if (!a_min[k].allFinite() || !a_max[k].allFinite() || a_min[k].maxCoeff() >= 0 ||
+        a_max[k].minCoeff() <= 0) {
+      fail(ReturnCode::ERR_INVALID_INPUT,
+           "planWaypoints requires finite JointAcceleration bounds with lower < 0 < upper.");
+      return result;
+    }
+    if (!j_lo[k].allFinite() || !j_hi[k].allFinite() || j_lo[k].maxCoeff() >= 0 ||
+        j_hi[k].minCoeff() <= 0) {
+      fail(ReturnCode::ERR_INVALID_INPUT,
+           "planWaypoints requires finite JointJerk bounds with lower < 0 < upper.");
+      return result;
+    }
+    for (Eigen::Index d = 0; d < dof; ++d) {
+      if (std::abs(j_lo[k][d] + j_hi[k][d]) > 1e-12 * std::max(1.0, j_hi[k][d])) {
+        fail(ReturnCode::ERR_INVALID_INPUT,
+             "planWaypoints requires symmetric JointJerk bounds (lower == -upper).");
+        return result;
+      }
     }
   }
 

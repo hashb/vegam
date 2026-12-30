@@ -85,6 +85,20 @@ const ones = (v) => new Array(dof).fill(v);
   assert.equal(badOpt.trajectory, null);
   c.delete();
 
+  // Stepped position-dependent joint limits (mapped per waypoint segment).
+  const stepped = new vegam.Constraints();
+  const stepScale = { s: [0, 1 / 3, 1 / 3, 2 / 3, 2 / 3, 1], v: [0.3, 0.3, 1, 1, 0.3, 0.3] };
+  stepped.jointVelocity(ones(2), stepScale);
+  stepped.jointAcceleration(ones(5), stepScale);
+  stepped.jointJerk(ones(30), stepScale);
+  const stepRes = vegam.planWaypoints(waypoints, dof, stepped);
+  assert.ok(stepRes.ok, `${stepRes.status}: ${stepRes.message}`);
+  assert.ok(stepRes.duration > d.duration);
+  const stepWpTimes = stepRes.trajectory.waypointTimes();
+  assert.ok(stepRes.trajectory.evalAt(stepWpTimes).q.every((v, i) => Math.abs(v - waypoints[i]) < 1e-7));
+  stepRes.trajectory.delete();
+  stepped.delete();
+
   const missingJerk = new vegam.Constraints();
   missingJerk.jointVelocity(ones(2));
   missingJerk.jointAcceleration(ones(5));

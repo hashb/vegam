@@ -6,11 +6,12 @@
 namespace vegam {
 namespace detail {
 
-/// Solve waypoints using zuegig with per-joint asymmetric velocity/acceleration bounds
-/// (`v_min < 0 < v_max`, `a_min < 0 < a_max`) and symmetric positive jerk bounds.
-/// Handles `options.duration` and `options.cycle_time` by exact uniform time-scaling.
-PlanResult solveZuegig(const Vectors& waypoints, const Vector& v_min, const Vector& v_max,
-                       const Vector& a_min, const Vector& a_max, const Vector& jerk,
+/// Solve waypoints using zuegig with per-segment, per-joint asymmetric velocity/acceleration
+/// bounds (`v_min[k] < 0 < v_max[k]`, `a_min[k] < 0 < a_max[k]`) and symmetric positive jerk bounds
+/// (`k = 0 .. waypoints.size() - 2`). Handles `options.duration` and `options.cycle_time` by exact
+/// uniform time-scaling.
+PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vectors& v_max,
+                       const Vectors& a_min, const Vectors& a_max, const Vectors& jerk,
                        const ZuegigOptions& options);
 
 }  // namespace detail
