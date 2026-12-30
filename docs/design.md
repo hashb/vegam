@@ -56,7 +56,7 @@ constraint rows, `kCostWidth = 6` for L1 cost terms):
   returning `Optimal`. Opt-in `abort_on_divergence` lets stalling local
   re-solves bail out early into the full-path fallback.
 
-### `solver::QuinticIPM` and `TOPPRA3` hot paths (`src/solver/quintic_ipm.hpp`)
+### `solver::QuinticIPM` and `TOPPRA3` hot paths (`src/solver/quintic_ipm.cpp`)
 
 When third-order constraints are present, `TOPPRA3` optimizes the exact
 `QuinticSpline` nodal states $(x_k, a_k) = (\dot s_k^2, \ddot s_k)$ directly

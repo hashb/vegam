@@ -85,6 +85,103 @@ inline void evalPolyDerivs(const PiecewisePolyPath& pp, std::size_t seg, value_t
   }
 }
 
+// Scalar velocity bound for 1..3-axis tool box constraints without constructing
+// temporary Eigen::VectorXd objects from Eigen::Vector3d::head(m) (avoids heap
+// allocations and GCC 15 AVX -Werror=array-bounds on 24-byte Vector3d).
+inline Bound boxVelocityBound(const V3& w, const V3& lower, const V3& upper, Eigen::Index count) {
+  value_type sdmin = -infty, sdmax = infty;
+  for (Eigen::Index k = 0; k < count; ++k) {
+    if (w[k] > 0.0) {
+      sdmax = std::min(upper[k] / w[k], sdmax);
+      sdmin = std::max(lower[k] / w[k], sdmin);
+    } else if (w[k] < 0.0) {
+      sdmax = std::min(lower[k] / w[k], sdmax);
+      sdmin = std::max(upper[k] / w[k], sdmin);
+    } else if (upper[k] < 0.0 || lower[k] > 0.0) {
+      return Bound(infty, 0.0);
+    }
+  }
+  return Bound(sdmin > 0.0 ? sdmin * sdmin : 0.0, sdmax > 0.0 ? sdmax * sdmax : 0.0);
+}
+
+inline value_type readToolNormAtKnot(const ToolCurve& curve, ToolCurve::Quantity q, Eigen::Index k,
+                                     Eigen::Index N, value_type sK,
+                                     const detail::LimitSteps& steps) {
+  if (curve.hasCachedNorm(q)) {
+    const Eigen::Index kL = std::max<Eigen::Index>(0, k - 1);
+    const Eigen::Index kR = std::min<Eigen::Index>(N - 1, k);
+    return std::min(curve.cachedNormLimit(q, kL), curve.cachedNormLimit(q, kR));
+  }
+  if (steps.stepsAt(k))
+    return std::min(curve.normLimitAt(q, steps.before(k)), curve.normLimitAt(q, steps.after(k)));
+  return curve.normLimitAt(q, sK);
+}
+
+inline void readToolBoxAtKnot(const ToolCurve& curve, ToolCurve::Quantity q, Eigen::Index k,
+                              Eigen::Index N, value_type sK, const detail::LimitSteps& steps,
+                              V3& loV, V3& hiV) {
+  const auto* box = curve.box(q);
+  const Eigen::Index m = box->count();
+  loV = V3::Constant(-infty);
+  hiV = V3::Constant(infty);
+  if (curve.hasCachedBox(q)) {
+    const Eigen::Index kL = std::max<Eigen::Index>(0, k - 1);
+    const Eigen::Index kR = std::min<Eigen::Index>(N - 1, k);
+    const auto& bL = curve.cachedBoxLimit(q, kL);
+    const auto& bR = curve.cachedBoxLimit(q, kR);
+    for (Eigen::Index j = 0; j < m; ++j) {
+      const unsigned bit = 1u << j;
+      if ((bL.hiMask | bR.hiMask) & bit)
+        hiV[j] = ((bL.hiMask & bit) && (bR.hiMask & bit)) ? std::min(bL.hi[j], bR.hi[j])
+                 : (bL.hiMask & bit)                      ? bL.hi[j]
+                                                          : bR.hi[j];
+      if ((bL.loMask | bR.loMask) & bit)
+        loV[j] = ((bL.loMask & bit) && (bR.loMask & bit)) ? std::max(bL.lo[j], bR.lo[j])
+                 : (bL.loMask & bit)                      ? bL.lo[j]
+                                                          : bR.lo[j];
+    }
+    return;
+  }
+  if (steps.stepsAt(k)) {
+    V3 lo2 = V3::Constant(-infty), hi2 = V3::Constant(infty);
+    box->limitsInto(steps.before(k), loV.head(m), hiV.head(m));
+    box->limitsInto(steps.after(k), lo2.head(m), hi2.head(m));
+    for (Eigen::Index j = 0; j < m; ++j) {
+      loV[j] = std::max(loV[j], lo2[j]);
+      hiV[j] = std::min(hiV[j], hi2[j]);
+    }
+  } else {
+    box->limitsInto(sK, loV.head(m), hiV.head(m));
+  }
+}
+
+// Shrink nodal accelerations so QuinticSpline interval kinematics (disc > 0, P1 > 0, P2 > 0)
+// hold strictly on every interval.
+inline void clampIntervalAccelerations(const Vector& deltas, const Vector& v,
+                                       const std::vector<char>* freeA, Vector& a, int maxPasses) {
+  const Eigen::Index N = deltas.size();
+  for (int pass = 0; pass < maxPasses; ++pass) {
+    bool shrunk = false;
+    for (Eigen::Index k = 0; k < N; ++k) {
+      const value_type D = deltas[k], v0 = v[k], v1 = v[k + 1];
+      const value_type beta = 0.5 * (v0 + v1);
+      const value_type disc = beta * beta + (a[k] - a[k + 1]) * D / 3.0;
+      bool ok = disc > 0.2 * beta * beta;
+      if (ok) {
+        const value_type T = 2.0 * D / (beta + std::sqrt(disc));
+        if (k > 0 && v0 + a[k] * T / 3.0 < 0.2 * v0) ok = false;
+        if (k + 1 < N && v1 - a[k + 1] * T / 3.0 < 0.2 * v1) ok = false;
+      }
+      if (!ok) {
+        if (k > 0 && (!freeA || (*freeA)[static_cast<std::size_t>(k)])) a[k] *= 0.5;
+        if (k + 1 < N && (!freeA || (*freeA)[static_cast<std::size_t>(k + 1)])) a[k + 1] *= 0.5;
+        shrunk = true;
+      }
+    }
+    if (!shrunk) break;
+  }
+}
+
 inline void pushBox2(std::vector<solver::FlatBox2>& out, value_type a, value_type b, value_type sc,
                      value_type tight, value_type loRaw, value_type hiRaw, value_type fc) {
   const bool hasHi = std::isfinite(hiRaw), hasLo = std::isfinite(loRaw);
@@ -802,14 +899,10 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
   for (const ToolCurve* curve : toolCurves()) {
     if (!curve->hasVelocity()) continue;
     for (Eigen::Index k = 0; k <= N; ++k) {
-      const Eigen::Index kL = std::max<Eigen::Index>(0, k - 1),
-                         kR = std::min<Eigen::Index>(N - 1, k);
       if (curve->velocity()) {
         const std::size_t cid = curve->constraintId(ToolCurve::kVelocity);
-        value_type rawLim = curve->hasCachedNorm(ToolCurve::kVelocity)
-                                ? std::min(curve->cachedNormLimit(ToolCurve::kVelocity, kL),
-                                           curve->cachedNormLimit(ToolCurve::kVelocity, kR))
-                                : curve->normLimitAt(ToolCurve::kVelocity, g[k]);
+        const value_type rawLim =
+            readToolNormAtKnot(*curve, ToolCurve::kVelocity, k, N, g[k], *m_limitSteps);
         const value_type n1 = curve->d1(k).norm();
         if (std::isfinite(rawLim) && n1 > 0.0) {
           m_vHi[k] = std::min(m_vHi[k], tightVel * limitScale(cid, k) * rawLim / n1);
@@ -819,27 +912,9 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
       if (const auto* box = curve->box(ToolCurve::kVelocity)) {
         const std::size_t cid = curve->boxConstraintId(ToolCurve::kVelocity);
         const value_type sc = tightVel * limitScale(cid, k);
-        const Eigen::Index m = box->count();
-        V3 loV = V3::Constant(-infty), hiV = V3::Constant(infty);
-        if (curve->hasCachedBox(ToolCurve::kVelocity)) {
-          const auto& bL = curve->cachedBoxLimit(ToolCurve::kVelocity, kL);
-          const auto& bR = curve->cachedBoxLimit(ToolCurve::kVelocity, kR);
-          for (Eigen::Index j = 0; j < m; ++j) {
-            const unsigned bit = 1u << j;
-            if ((bL.hiMask | bR.hiMask) & bit)
-              hiV[j] = ((bL.hiMask & bit) && (bR.hiMask & bit)) ? std::min(bL.hi[j], bR.hi[j])
-                       : (bL.hiMask & bit)                      ? bL.hi[j]
-                                                                : bR.hi[j];
-            if ((bL.loMask | bR.loMask) & bit)
-              loV[j] = ((bL.loMask & bit) && (bR.loMask & bit)) ? std::max(bL.lo[j], bR.lo[j])
-                       : (bL.loMask & bit)                      ? bL.lo[j]
-                                                                : bR.lo[j];
-          }
-        } else {
-          box->limitsInto(g[k], loV.head(m), hiV.head(m));
-        }
-        const Bound xb =
-            detail::ConstraintAccess::velocityBound(curve->d1(k).head(m), loV.head(m), hiV.head(m));
+        V3 loV, hiV;
+        readToolBoxAtKnot(*curve, ToolCurve::kVelocity, k, N, g[k], *m_limitSteps, loV, hiV);
+        const Bound xb = boxVelocityBound(curve->d1(k), loV, hiV, box->count());
         m_vLo[k] = std::max(m_vLo[k], sc * std::sqrt(std::max<value_type>(xb[0], 0.0)));
         if (std::isfinite(xb[1])) {
           m_vHi[k] = std::min(m_vHi[k], sc * std::sqrt(std::max<value_type>(xb[1], 0.0)));
@@ -1099,48 +1174,16 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
         const V3& p2 = curve->d2(k);
         if (curve->acceleration()) {
           const std::size_t cid = curve->constraintId(ToolCurve::kAcceleration);
-          value_type rawR;
-          if (curve->hasCachedNorm(ToolCurve::kAcceleration)) {
-            rawR = std::min(curve->cachedNormLimit(ToolCurve::kAcceleration, kL),
-                            curve->cachedNormLimit(ToolCurve::kAcceleration, kR));
-          } else {
-            rawR = curve->normLimitAt(ToolCurve::kAcceleration, g[k]);
-            if (m_limitSteps->stepsAt(k))
-              rawR = std::min(curve->normLimitAt(ToolCurve::kAcceleration, m_limitSteps->before(k)),
-                              curve->normLimitAt(ToolCurve::kAcceleration, m_limitSteps->after(k)));
-          }
+          const value_type rawR =
+              readToolNormAtKnot(*curve, ToolCurve::kAcceleration, k, N, g[k], *m_limitSteps);
           pushNorm2(m_problem.knotNorm2, p1, p2, rawR, limitScale(cid, k), tight);
         }
         if (const auto* box = curve->box(ToolCurve::kAcceleration)) {
           const std::size_t cid = curve->boxConstraintId(ToolCurve::kAcceleration);
           const value_type sc = limitScale(cid, k);
-          const Eigen::Index m = box->count();
-          V3 loV = V3::Constant(-infty), hiV = V3::Constant(infty);
-          if (curve->hasCachedBox(ToolCurve::kAcceleration)) {
-            const auto& bL = curve->cachedBoxLimit(ToolCurve::kAcceleration, kL);
-            const auto& bR = curve->cachedBoxLimit(ToolCurve::kAcceleration, kR);
-            for (Eigen::Index j = 0; j < m; ++j) {
-              const unsigned bit = 1u << j;
-              if ((bL.hiMask | bR.hiMask) & bit)
-                hiV[j] = ((bL.hiMask & bit) && (bR.hiMask & bit)) ? std::min(bL.hi[j], bR.hi[j])
-                         : (bL.hiMask & bit)                      ? bL.hi[j]
-                                                                  : bR.hi[j];
-              if ((bL.loMask | bR.loMask) & bit)
-                loV[j] = ((bL.loMask & bit) && (bR.loMask & bit)) ? std::max(bL.lo[j], bR.lo[j])
-                         : (bL.loMask & bit)                      ? bL.lo[j]
-                                                                  : bR.lo[j];
-            }
-          } else {
-            box->limitsInto(g[k], loV.head(m), hiV.head(m));
-            if (m_limitSteps->stepsAt(k)) {
-              V3 lo2, hi2;
-              box->limitsInto(m_limitSteps->before(k), loV.head(m), hiV.head(m));
-              box->limitsInto(m_limitSteps->after(k), lo2.head(m), hi2.head(m));
-              loV.head(m) = loV.head(m).cwiseMax(lo2.head(m));
-              hiV.head(m) = hiV.head(m).cwiseMin(hi2.head(m));
-            }
-          }
-          for (Eigen::Index j = 0; j < m; ++j)
+          V3 loV, hiV;
+          readToolBoxAtKnot(*curve, ToolCurve::kAcceleration, k, N, g[k], *m_limitSteps, loV, hiV);
+          for (Eigen::Index j = 0; j < box->count(); ++j)
             pushBox2(m_problem.knotBox2, p1[j], p2[j], sc, tight, -loV[j], hiV[j], 0.0);
         }
       }
@@ -1452,8 +1495,7 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
               if (lim.hiMask & (1u << j)) hiV[j] = lim.hi[j];
               if (lim.loMask & (1u << j)) loV[j] = lim.lo[j];
             }
-            const Bound xb =
-                detail::ConstraintAccess::velocityBound(pt.d1.head(m), loV.head(m), hiV.head(m));
+            const Bound xb = boxVelocityBound(pt.d1, loV, hiV, m);
             if (xb[0] > xb[1] + 1e-12) {
               smp.vMax = -1.0;
             } else {
@@ -2146,26 +2188,7 @@ ReturnCode Toppra3Core::buildInitialGuess(Vector& x, Vector& a, bool& restFeasib
       if (std::isfinite(m_aLo[k]) && m_aLo[k] < 0.0 && a[k] < 0.8 * m_aLo[k]) a[k] = 0.8 * m_aLo[k];
       if (std::isfinite(m_aHi[k]) && m_aHi[k] > 0.0 && a[k] > 0.8 * m_aHi[k]) a[k] = 0.8 * m_aHi[k];
     }
-    for (int pass = 0; pass < 6; ++pass) {
-      bool shrunk = false;
-      for (Eigen::Index k = 0; k < N; ++k) {
-        const value_type D = m_deltas[k], v0 = v[k], v1 = v[k + 1];
-        const value_type beta = 0.5 * (v0 + v1);
-        const value_type disc = beta * beta + (a[k] - a[k + 1]) * D / 3.0;
-        bool ok = disc > 0.2 * beta * beta;
-        if (ok) {
-          const value_type T = 2.0 * D / (beta + std::sqrt(disc));
-          if (k > 0 && v0 + a[k] * T / 3.0 < 0.2 * v0) ok = false;
-          if (k + 1 < N && v1 - a[k + 1] * T / 3.0 < 0.2 * v1) ok = false;
-        }
-        if (!ok) {
-          if (k > 0 && prob.freeA[static_cast<std::size_t>(k)]) a[k] *= 0.5;
-          if (k + 1 < N && prob.freeA[static_cast<std::size_t>(k + 1)]) a[k + 1] *= 0.5;
-          shrunk = true;
-        }
-      }
-      if (!shrunk) break;
-    }
+    clampIntervalAccelerations(m_deltas, v, &prob.freeA, a, 6);
   };
 
   sanitizeProfile();
@@ -2475,28 +2498,8 @@ bool Toppra3Core::coarseWarmStart(Vector& x, Vector& a, bool& restFeasible, valu
   aC = vegam::detail::computePathAccelerations(gC, xC, !m_freeA0 && !m_freeAN);
   if (!m_freeA0) aC[0] = 0.0;
   if (!m_freeAN) aC[Nc] = 0.0;
-  for (int pass = 0; pass < 6; ++pass) {
-    bool shrunk = false;
-    for (Eigen::Index c = 0; c < Nc; ++c) {
-      const value_type D = cp.deltas[c];
-      const value_type v0 = std::sqrt(std::max<value_type>(xC[c], 0.0));
-      const value_type v1 = std::sqrt(std::max<value_type>(xC[c + 1], 0.0));
-      const value_type beta = 0.5 * (v0 + v1);
-      const value_type disc = beta * beta + (aC[c] - aC[c + 1]) * D / 3.0;
-      bool ok = disc > 0.2 * beta * beta;
-      if (ok) {
-        const value_type T = 2.0 * D / (beta + std::sqrt(disc));
-        if (c > 0 && v0 + aC[c] * T / 3.0 < 0.2 * v0) ok = false;
-        if (c + 1 < Nc && v1 - aC[c + 1] * T / 3.0 < 0.2 * v1) ok = false;
-      }
-      if (!ok) {
-        if (c > 0 && cp.freeA[static_cast<std::size_t>(c)]) aC[c] *= 0.5;
-        if (c + 1 < Nc && cp.freeA[static_cast<std::size_t>(c + 1)]) aC[c + 1] *= 0.5;
-        shrunk = true;
-      }
-    }
-    if (!shrunk) break;
-  }
+  Vector vC = xC.cwiseMax(0.0).cwiseSqrt();
+  clampIntervalAccelerations(cp.deltas, vC, &cp.freeA, aC, 6);
   bool rfC = true;
   const value_type gScaleC = m_coarseIpm.computeMaxFeasibleScale(cp, xC, aC, rfC);
   if (!rfC || !std::isfinite(gScaleC) || !(gScaleC > 0.0)) return false;
@@ -2610,27 +2613,8 @@ ReturnCode Toppra3Core::seedFromSecondOrder(Vector& x, Vector& a) {
     a[m_N] = std::min<value_type>(a[m_N], -0.25 * x[m_N - 1] / m_deltas[m_N - 1]);
   // Sanitize accelerations so QuinticSpline interval kinematics (disc > 0, P1 > 0, P2 > 0) hold
   // strictly on every interval before Phase-I starts.
-  for (int pass = 0; pass < 10; ++pass) {
-    bool shrunk = false;
-    for (Eigen::Index k = 0; k < m_N; ++k) {
-      const value_type D = m_deltas[k];
-      const value_type v0 = std::sqrt(x[k]), v1 = std::sqrt(x[k + 1]);
-      const value_type beta = 0.5 * (v0 + v1);
-      const value_type disc = beta * beta + (a[k] - a[k + 1]) * D / 3.0;
-      bool ok = disc > 0.2 * beta * beta;
-      if (ok) {
-        const value_type T = 2.0 * D / (beta + std::sqrt(disc));
-        if (k > 0 && v0 + a[k] * T / 3.0 < 0.2 * v0) ok = false;
-        if (k + 1 < m_N && v1 - a[k + 1] * T / 3.0 < 0.2 * v1) ok = false;
-      }
-      if (!ok) {
-        if (k > 0) a[k] *= 0.5;
-        if (k + 1 < m_N) a[k + 1] *= 0.5;
-        shrunk = true;
-      }
-    }
-    if (!shrunk) break;
-  }
+  Vector vSeed = x.cwiseMax(0.0).cwiseSqrt();
+  clampIntervalAccelerations(m_deltas, vSeed, nullptr, a, 10);
   return ReturnCode::OK;
 }
 

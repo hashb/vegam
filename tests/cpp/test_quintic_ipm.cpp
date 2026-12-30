@@ -802,3 +802,252 @@ TEST(QuinticIPM, NarrowLimitDropAndHermiteJumpRegressions) {
   EXPECT_LE(hr.v, 1.005);
   EXPECT_LE(hr.a, 1.005);
 }
+
+TEST(QuinticIPMMath, WorkingSetNeverSkipsDeferredInactiveRows) {
+  // Craft a large problem (totalRows > 400) where 5 (<16) initially-inactive
+  // interior-sample rows sit far from the cold seed (slack > 0.90, so seedBox2
+  // with isEnd=false skips them), enter (0, 0.45) at an intermediate
+  // syncWorkingSet() (0 < nAdded < 16), and become strictly binding at the
+  // optimum. With the old low-bit skip bug, those deferred rows would never be
+  // rebuilt OR re-checked at convergence, returning an infeasible Optimal!
+  const double L = 2.0, V = 2.0, A = 4.0, J = 20.0;
+  const Eigen::Index N = 30;
+  solver::QuinticProblem prob = make1DProblem(N, L, V, A, J, /*redundant=*/4);
+
+  // Append 5 tight speed-squared cap rows (0*sdd + 1*sd^2 <= xCapMid) on
+  // interior samples (theta = 1/3) for k in [12..16].
+  const double xCapMid = 0.55 * V * V;
+  std::vector<solver::FlatBox2> newSampBox2;
+  newSampBox2.reserve(prob.sampBox2.size() + 8);
+  for (Eigen::Index k = 0; k < N; ++k) {
+    const std::size_t uk = static_cast<std::size_t>(k);
+    for (std::uint32_t p = prob.sampleBegin[uk]; p < prob.sampleBegin[uk + 1]; ++p) {
+      auto& smp = prob.samples[p];
+      const std::uint32_t b0 = static_cast<std::uint32_t>(newSampBox2.size());
+      newSampBox2.insert(newSampBox2.end(), prob.sampBox2.begin() + smp.box2Begin,
+                         prob.sampBox2.begin() + smp.box2End);
+      if (k >= 12 && k <= 16 && std::abs(smp.basis.theta - 1.0 / 3.0) < 1e-6) {
+        newSampBox2.push_back({0.0, 1.0, infty, xCapMid, 0.0, 1.0 / xCapMid});
+      }
+      smp.box2Begin = b0;
+      smp.box2End = static_cast<std::uint32_t>(newSampBox2.size());
+    }
+  }
+  prob.sampBox2.swap(newSampBox2);
+
+  Vector x = Vector::Constant(N + 1, 0.04);
+  x[0] = x[N] = 0.0;
+  Vector a = Vector::Zero(N + 1);
+  bool rf = true;
+  solver::QuinticIPM ipm;
+  const value_type g = 0.85 * ipm.computeMaxFeasibleScale(prob, x, a, rf);
+  ASSERT_TRUE(rf && g > 0.0);
+  x *= g * g;
+  a *= g * g;
+
+  solver::QuinticIPM::Options opts;
+  opts.max_iterations = 80;
+  opts.tolerance = 1e-6;
+  ASSERT_EQ(ipm.solve(prob, x, a, opts), solver::QuinticIPM::Status::Optimal);
+
+  // Every single constraint in prob — including the 5 deferred interior rows —
+  // must be strictly satisfied at the returned Optimal iterate.
+  bool rfOut = true;
+  const value_type gOut = ipm.computeMaxFeasibleScale(prob, x, a, rfOut);
+  EXPECT_TRUE(rfOut);
+  EXPECT_GE(gOut, 1.0 - 1e-9);
+}
+
+TEST(QuinticIPM, UncachedSteppedToolVelocityLimitsEnforced) {
+  const auto path = wavySpline(2, 6, 41);
+  const Vector vlim = Vector::Constant(2, 3.0);
+  const Vector alim = Vector::Constant(2, 10.0);
+  const Vector jlim = Vector::Constant(2, 60.0);
+
+  // Continuous + stepped tool velocity limits so ToolCurve cannot cache piecewise-constant
+  // limits (forces the uncached knot evaluation path with stepsAt(k) == true).
+  auto toolVelNormLim = [](double s) {
+    const double smooth = 1.0 + 0.1 * std::sin(3.0 * s);
+    return (s >= 0.4 && s <= 0.7) ? 0.35 * smooth : 1.5 * smooth;
+  };
+  auto toolVelBoxLim = [](double s) -> std::pair<Vector, Vector> {
+    const double smooth = 1.0 + 0.1 * std::cos(2.0 * s);
+    const double lim = (s >= 0.4 && s <= 0.7) ? 0.32 * smooth : 1.4 * smooth;
+    return {Vector::Constant(2, -lim), Vector::Constant(2, lim)};
+  };
+
+  const Vector stepPos = (Vector(6) << 0.0, 0.4, 0.4, 0.7, 0.7, 1.0).finished();
+  const Vector stepFac = (Vector(6) << 1.0, 1.0, 0.9, 0.9, 1.0, 1.0).finished();
+  LinearConstraintPtrs cs{
+      std::make_shared<constraint::JointVelocity>(
+          constraint::Limits(vlim).scaled(stepPos, stepFac)),
+      std::make_shared<constraint::JointAcceleration>(alim),
+      std::make_shared<constraint::JointJerk>(jlim),
+      std::make_shared<constraint::ToolVelocityNorm>(planar2LinkToolVel, toolVelNormLim),
+      std::make_shared<constraint::ToolVelocity>(planar2LinkToolVel,
+                                                 constraint::Limits(2, toolVelBoxLim)),
+  };
+
+  for (bool fast : {true, false}) {
+    const PlanOptions opts = (fast ? fastPlanOptions() : strictPlanOptions())
+                                 .withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
+    const PlanResult res = plan(path, cs, opts);
+    ASSERT_TRUE(res.ok()) << "fast=" << fast << " msg=" << res.data.message;
+    EXPECT_TRUE(res.data.limits_satisfied) << "fast=" << fast;
+    const Vector ts = Vector::LinSpaced(4001, 0.0, res.trajectory->duration());
+    Vector s, sd, sdd, sddd;
+    res.trajectory->evalPathPosition(ts, s, sd, sdd, sddd);
+    const Vectors q = res.trajectory->eval(ts, 0);
+    const Vectors qd = res.trajectory->eval(ts, 1);
+    double maxNormR = 0.0, maxBoxR = 0.0;
+    for (Eigen::Index i = 0; i < ts.size(); ++i) {
+      const std::size_t ui = static_cast<std::size_t>(i);
+      const Vector tv = planar2LinkToolVel(q[ui], qd[ui]);
+      maxNormR = std::max(maxNormR, tv.norm() / toolVelNormLim(s[i]));
+      const auto lim = toolVelBoxLim(s[i]);
+      maxBoxR = std::max(maxBoxR, tv.cwiseAbs().cwiseQuotient(lim.second).maxCoeff());
+    }
+    EXPECT_LE(maxNormR, 1.005) << "fast=" << fast;
+    EXPECT_LE(maxBoxR, 1.005) << "fast=" << fast;
+  }
+}
+
+TEST(QuinticIPM, NearSingularToolJacobianWithSteppedDrop) {
+  // 2-link arm sweeping very close to full extension (q[1] ~= 0.02 rad, near singular Jacobian)
+  // with an abrupt stepped drop in tool acceleration and tool jerk inside a single spline segment.
+  Vectors wps{
+      (Vector(2) << 0.1, 0.6).finished(),
+      (Vector(2) << 0.6, 0.02).finished(),
+      (Vector(2) << 1.1, 0.5).finished(),
+  };
+  const auto path = PiecewisePolyPath::cubicSpline(wps, (Vector(3) << 0.0, 0.5, 1.0).finished(),
+                                                   {BoundaryCond::Clamped, BoundaryCond::Clamped});
+  const Vector vlim = Vector::Constant(2, 2.5);
+  const Vector alim = Vector::Constant(2, 8.0);
+  const Vector jlim = Vector::Constant(2, 45.0);
+
+  const Vector stepPos = (Vector(6) << 0.0, 0.2, 0.2, 0.4, 0.4, 1.0).finished();
+  const Vector stepFac = (Vector(6) << 1.0, 1.0, 0.2, 0.2, 1.0, 1.0).finished();
+  auto stepAcc = [](double s) { return (s >= 0.2 && s <= 0.4) ? 1.2 : 6.0; };
+  auto stepJrk = [](double s) { return (s >= 0.2 && s <= 0.4) ? 8.0 : 40.0; };
+
+  LinearConstraintPtrs cs{
+      std::make_shared<constraint::JointVelocity>(vlim),
+      std::make_shared<constraint::JointAcceleration>(alim),
+      std::make_shared<constraint::JointJerk>(jlim),
+      std::make_shared<constraint::ToolAccelerationNorm>(
+          planar2LinkToolAcc, constraint::scaledLimit(6.0, stepPos, stepFac)),
+      std::make_shared<constraint::ToolJerkNorm>(planar2LinkToolJerk,
+                                                 constraint::scaledLimit(40.0, stepPos, stepFac)),
+  };
+
+  for (bool fast : {true, false}) {
+    const PlanOptions opts = (fast ? fastPlanOptions() : strictPlanOptions())
+                                 .withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
+    const PlanResult res = plan(path, cs, opts);
+    ASSERT_TRUE(res.ok()) << "fast=" << fast << " msg=" << res.data.message;
+    EXPECT_TRUE(res.data.limits_satisfied) << "fast=" << fast;
+    const Vector ts = Vector::LinSpaced(4001, 0.0, res.trajectory->duration());
+    Vector s, sd, sdd, sddd;
+    res.trajectory->evalPathPosition(ts, s, sd, sdd, sddd);
+    const Vectors q = res.trajectory->eval(ts, 0);
+    const Vectors qd = res.trajectory->eval(ts, 1);
+    const Vectors qdd = res.trajectory->eval(ts, 2);
+    const Vectors qddd = res.trajectory->eval(ts, 3);
+    double maxA = 0.0, maxJ = 0.0;
+    for (Eigen::Index i = 0; i < ts.size(); ++i) {
+      const std::size_t ui = static_cast<std::size_t>(i);
+      maxA = std::max(maxA, planar2LinkToolAcc(q[ui], qd[ui], qdd[ui]).norm() / stepAcc(s[i]));
+      maxJ = std::max(maxJ,
+                      planar2LinkToolJerk(q[ui], qd[ui], qdd[ui], qddd[ui]).norm() / stepJrk(s[i]));
+    }
+    EXPECT_LE(maxA, 1.005) << "fast=" << fast;
+    EXPECT_LE(maxJ, 1.005) << "fast=" << fast;
+  }
+}
+
+TEST(QuinticIPM, BoundaryGridAndOptionCases) {
+  const auto path = straightLine(Vector::Zero(2), Vector::Constant(2, 1.0));
+  const Vector vlim = Vector::Constant(2, 2.0);
+  const Vector alim = Vector::Constant(2, 5.0);
+  const Vector jlim = Vector::Constant(2, 30.0);
+  LinearConstraintPtrs cs{
+      std::make_shared<constraint::JointVelocity>(vlim),
+      std::make_shared<constraint::JointAcceleration>(alim),
+      std::make_shared<constraint::JointJerk>(jlim),
+  };
+
+  for (int intervals : {1, 2, 4}) {
+    PlanOptions opts = fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
+    opts.intervals = intervals;
+    const PlanResult res = plan(path, cs, opts);
+    ASSERT_TRUE(res.ok()) << "N=" << intervals << " msg=" << res.data.message;
+    EXPECT_TRUE(res.data.limits_satisfied) << "N=" << intervals;
+    const Ratios r = sampleJointRatios(*res.trajectory, vlim, alim, jlim, 2001);
+    EXPECT_LE(r.v, 1.005);
+    EXPECT_LE(r.a, 1.005);
+    EXPECT_LE(r.j, 1.005);
+  }
+
+  // max_iterations = 0 and stop_at_first_valid = true must both return finite trajectories.
+  {
+    PlanOptions opts = fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
+    opts.toppra3.max_iterations = 0;
+    opts.enforcement.enabled = false;
+    const PlanResult res = plan(path, cs, opts);
+    ASSERT_TRUE(res.ok()) << res.data.message;
+    EXPECT_GT(res.trajectory->duration(), 0.0);
+  }
+  {
+    PlanOptions opts = strictPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
+    opts.toppra3.stop_at_first_valid = true;
+    const PlanResult res = plan(path, cs, opts);
+    ASSERT_TRUE(res.ok()) << res.data.message;
+    EXPECT_TRUE(res.data.limits_satisfied);
+  }
+}
+
+TEST(QuinticIPM, HeavyGravityNonRestFeasibleTorqueAndRate) {
+  // Asymmetric gravity torque where static rest violates the lower/upper bound on part
+  // of the path unless the arm accelerates, combined with JointTorqueRate.
+  const auto path =
+      straightLine((Vector(2) << 0.0, 0.0).finished(), (Vector(2) << 0.8, -0.5).finished());
+  const Vector vlim = Vector::Constant(2, 3.0);
+  const Vector alim = Vector::Constant(2, 12.0);
+  const Vector tauLo = (Vector(2) << -12.0, -6.0).finished();
+  const Vector tauHi = (Vector(2) << 12.0, 6.0).finished();
+  const Vector rateLim = Vector::Constant(2, 80.0);
+
+  // Feasible heavy-gravity case (gravity up to 7.0 vs limit 12.0, with asymmetric torque bounds
+  // that are tight near rest on joint 0).
+  LinearConstraintPtrs csTight{
+      std::make_shared<constraint::JointVelocity>(vlim),
+      std::make_shared<constraint::JointAcceleration>(alim),
+      std::make_shared<constraint::JointTorque>(
+          planar2LinkDynamics(), constraint::Limits((Vector(2) << -12.0, -6.0).finished(),
+                                                    (Vector(2) << 7.5, 6.0).finished())),
+      std::make_shared<constraint::JointTorqueRate>(planar2LinkDynamics(), rateLim),
+  };
+  for (bool fast : {true, false}) {
+    const PlanResult res = plan(path, csTight,
+                                (fast ? fastPlanOptions() : strictPlanOptions())
+                                    .withAlgorithm(PlanOptions::Algorithm::TOPPRA3));
+    ASSERT_TRUE(res.ok()) << "fast=" << fast << " msg=" << res.data.message;
+    EXPECT_TRUE(res.data.limits_satisfied) << "fast=" << fast;
+  }
+
+  // Strictly infeasible heavy-gravity case (static gravity 7.0 exceeds torque limit 3.0 at rest
+  // where qdd=0 is enforced at endpoints): must cleanly fail without NaN or crash.
+  LinearConstraintPtrs csInfeas{
+      std::make_shared<constraint::JointVelocity>(vlim),
+      std::make_shared<constraint::JointAcceleration>(alim),
+      std::make_shared<constraint::JointTorque>(
+          planar2LinkDynamics(),
+          constraint::Limits(Vector::Constant(2, -3.0), Vector::Constant(2, 3.0))),
+      std::make_shared<constraint::JointTorqueRate>(planar2LinkDynamics(), rateLim),
+  };
+  const PlanResult infRes =
+      plan(path, csInfeas, fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3));
+  EXPECT_FALSE(infRes.ok());
+  EXPECT_NE(infRes.status(), ReturnCode::OK);
+}
