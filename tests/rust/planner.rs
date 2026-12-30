@@ -366,7 +366,6 @@ fn enums_support_exhaustive_matching() {
         Algorithm::Auto => "auto",
         Algorithm::Toppra => "toppra",
         Algorithm::Toppra3 => "toppra3",
-        Algorithm::CertTopp => "certtopp",
     };
     let out_name = |out| match out {
         OutputType::Default => "default",
@@ -518,25 +517,10 @@ fn plan_options_fast_differs_from_struct_defaults() {
     let built = PlanOptions::fast()
         .with_gridpoints(vec![0.0, 0.5, 1.0])
         .with_enforcement(LimitEnforcementOptions::default())
-        .with_toppra3(vegam::Toppra3Options::default())
-        .with_certtopp(vegam::CertToppOptions::default());
+        .with_toppra3(vegam::Toppra3Options::default());
     assert_eq!(built.gridpoints, vec![0.0, 0.5, 1.0]);
     assert_eq!(built.enforcement, LimitEnforcementOptions::default());
     assert_eq!(built.toppra3, vegam::Toppra3Options::default());
-    assert_eq!(built.certtopp, vegam::CertToppOptions::default());
-
-    let mut coarse_ct = vegam::CertToppOptions::default();
-    assert_eq!(coarse_ct.intervals_per_segment, 0);
-    coarse_ct.intervals_per_segment = 5;
-    let certtopp_result = plan_with(
-        &line(),
-        &limits(),
-        &PlanOptions::fast()
-            .with_algorithm(Algorithm::CertTopp)
-            .with_certtopp(coarse_ct),
-    )
-    .unwrap();
-    assert!(certtopp_result.data.limits_satisfied);
 }
 
 #[test]

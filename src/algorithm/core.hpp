@@ -253,6 +253,7 @@ class AlgorithmCore {
   void compileStages();
   ReturnCode computeControllableSets();
   virtual bool usesReachability() const { return true; }
+  virtual bool handlesSecondOrderDirectly(std::size_t /*cid*/) const { return false; }
   virtual ReturnCode solveDirect() { return ReturnCode::ERR_UNKNOWN; }
   virtual ReturnCode computeForwardPass() = 0;
   virtual ReturnCode refine() { return ReturnCode::OK; }
@@ -332,7 +333,7 @@ class AlgorithmCore {
   std::vector<Eigen::Index> m_stageRowOffset, m_stageNbRows;
   std::vector<char> m_stageCoeffInfeasible, m_stageInfeasible, m_stageRestFeasible, m_stageDirty;
   bool m_stagesCompiled = false, m_compiledBetween = false, m_anyStageExcludesRest = false,
-       m_needSecondOrderResolve = false;
+       m_needSecondOrderResolve = false, m_computingFeasibleSets = false;
   Bounds m_xBounds, m_uBounds;
   Vector m_xUpperAtGridpoints;
 

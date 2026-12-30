@@ -1,4 +1,4 @@
-"""Path parameterization algorithms (TOPPRA, TOPPRA3, and CertTOPP)."""
+"""Path parameterization algorithms (TOPPRA and TOPPRA3)."""
 
 import warnings
 from collections.abc import Sequence
@@ -14,12 +14,8 @@ from ._vegam import (
     TOPPRA3 as _CoreTOPPRA3,
 )
 from ._vegam import (
-    CertTOPP as _CoreCertTOPP,
-)
-from ._vegam import (
     GeometricPath,
     LinearConstraint,
-    OptimalityCertificate,
     OutputType,
     ParameterizationData,
     Parameterizer,
@@ -33,7 +29,6 @@ from ._vegam import (
 from .constraint import _constraint_tuple
 
 __all__ = [
-    "CertTOPP",
     "PathParameterizationAlgorithm",
     "TOPPRA",
     "TOPPRA3",
@@ -62,7 +57,7 @@ def _parse_output_type(value: ParameterizerOption) -> OutputType:
 
 
 class PathParameterizationAlgorithm:
-    """Base class for :class:`TOPPRA`, :class:`TOPPRA3`, and :class:`CertTOPP`.
+    """Base class for :class:`TOPPRA` and :class:`TOPPRA3`.
 
     Configured once with :class:`vegam.PlanOptions` (``options.algorithm`` is ignored: the
     class is the algorithm). Reuse a solver with a fixed path,
@@ -70,7 +65,7 @@ class PathParameterizationAlgorithm:
     change the options, or if a constraint or its callback data changes.
     """
 
-    _core_class: ClassVar[type[_CoreTOPPRA] | type[_CoreTOPPRA3] | type[_CoreCertTOPP]]
+    _core_class: ClassVar[type[_CoreTOPPRA] | type[_CoreTOPPRA3]]
     _third_order: ClassVar[bool]
 
     def __init__(
@@ -181,17 +176,3 @@ class TOPPRA3(PathParameterizationAlgorithm):
 
     _core_class = _CoreTOPPRA3
     _third_order = True
-
-
-class CertTOPP(PathParameterizationAlgorithm):
-    """Direct pentadiagonal IPM timing optimizer with optimality certificates
-    (default output: ``QuinticSpline``)."""
-
-    _core_class = _CoreCertTOPP
-    _third_order = True
-
-    @property
-    def certificate(self) -> OptimalityCertificate | None:
-        """Global optimality certificate of the last discretized solve, or ``None``."""
-        assert isinstance(self._algo, _CoreCertTOPP)
-        return self._algo.certificate

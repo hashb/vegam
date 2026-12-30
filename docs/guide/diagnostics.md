@@ -83,17 +83,16 @@ for a runnable example.
 
 ## `vegam.plan` vs. algorithm classes
 
-`vegam.plan` (C++: `vegam::plan`) selects `TOPPRA`, `TOPPRA3`, or `CertTOPP`
+`vegam.plan` (C++: `vegam::plan`) selects `TOPPRA` or `TOPPRA3`
 according to `PlanOptions.algorithm` (`Auto` by default, which picks `TOPPRA3`
 when third-order constraints are present and `TOPPRA` otherwise) and returns a
 `PlanResult` containing the trajectory and `ParameterizationData`.
 
-Instantiate `algorithm.TOPPRA`, `algorithm.TOPPRA3`, or `algorithm.CertTOPP`
+Instantiate `algorithm.TOPPRA` or `algorithm.TOPPRA3`
 directly when you want to reuse a fixed path and constraint set across solves,
 or inspect `controllable_sets` / `feasible_sets`. The class determines the
-algorithm: each class ignores `PlanOptions.algorithm`, `TOPPRA` ignores
-`toppra3` and `certtopp`, `TOPPRA3` ignores `certtopp`, and `CertTOPP` ignores
-`toppra3`. See {py:class}`~vegam.CertTOPPOptions` for configuring `CertTOPP`.
+algorithm: each class ignores `PlanOptions.algorithm`, and `TOPPRA` ignores
+`toppra3`.
 
 ```python
 # One-shot planning (recommended for most code):
@@ -207,8 +206,8 @@ works internally.
 
 - **`max_iterations`** (`30` in `plan()`, struct default `50`, `80` in
   `strictPlanOptions()`) and **`tolerance`** (`5e-4` in `plan()`, struct
-  default `1e-4`, `1e-4` in `strictPlanOptions()`): SLP iteration budget
-  and relative objective convergence threshold.
+  default `1e-4`, `1e-4` in `strictPlanOptions()`): direct IPM iteration budget
+  and relative optimality convergence threshold.
 - **`zero_end_acceleration`** (default `True`): fixes path acceleration
   $a_0 = a_N = 0$ at rest endpoints, except where $\|q'\| \approx 0$ (where
   $\ddot q = q' \ddot s + q'' \dot s^2 = 0$ at rest regardless of $a$).
@@ -222,32 +221,25 @@ works internally.
 
 Setting `PlanOptions.fast_mode = True` (C++: `PlanOptions::fast_mode = true`,
 used by `plan()` / `fastPlanOptions()`) enables **fast mode** across
-`TOPPRA`, `TOPPRA3`, and `CertTOPP`, while `fast_mode = False` (used by
+`TOPPRA` and `TOPPRA3`, while `fast_mode = False` (used by
 `strictPlanOptions()` and direct `PlanOptions()` struct defaults) selects
 **strict mode**. Fast mode is controlled explicitly by `fast_mode` rather than
 inferred from solver or enforcement tolerances.
 
 | Internal setting | Fast mode (`fast_mode = True`) | Strict mode (`fast_mode = False`) |
 |---|---:|---:|
-| Auto grid `intervalsPerSegment` | `10` | `15` |
-| Endpoint grid refinement levels | `6` | `8` |
-| Initial limit scale (with enforcement & 3rd-order limits) | `0.99` (2nd/3rd-order), `1.0` (velocity) | `1.0` |
-| Continuation divisor `kappa` | `10` | `4` |
-| Continuation LP tolerance (`target > 1` / `target == 1`) | `1e-2` / `1e-3` | `1e-5` / `1e-6` |
-| Optimization LP tolerance (intermediate) | `1e-4` | `1e-6` |
-| Jerk-jump regularization (width-6 cost) | `3e-4` (6-wide Cholesky) | `3e-4` (6-wide Cholesky) |
-| Local re-solve window (gridpoints) | `6` | `2` |
-| Endpoint jerk collocation samples | `3` (flat) | `17` (geometric decay) |
+| Auto grid `intervalsPerSegment` | `7` | `15` |
+| Endpoint grid refinement levels | `5` (`4` with curves) | `8` |
+| Initial limit scale (with enforcement & 3rd-order limits) | `0.9925` (`0.995` with curves), `1.0` (velocity) | `1.0` |
+| Local re-solve window (gridpoints) | `3` | `2` |
 | Tool limits (`ToolCurve`) | interpolated tool motion | functions called at every sample |
 | `JointTorque` limits (`TorqueCurve`) | interpolated torques | inverse dynamics called at every sample |
 | `JointTorqueRate` limits (`TorqueCurve`) | from the interpolated torques | torque rate called at every sample |
 
-With tool, `JointTorque`, or `JointTorqueRate` limits, fast mode also uses
-looser first solves; see [Solver settings with interpolated constraints](../design.md#solver-settings-with-interpolated-constraints).
-
-Fast mode trades a small duration margin (typically ~0.2–0.4% from the `0.99`
-initial scaling on acceleration and jerk limits, while velocity limits stay at
-`1.0`) for roughly 3–4× faster solves while keeping jerk-jump smoothing and
+Fast mode trades a small initial safety margin (0.5%–0.75% on enforced
+acceleration/torque/jerk limits, while velocity limits stay at `1.0`) and
+interpolated torque/tool curves for substantially faster solves while keeping
+all constraints within tolerance.
 `limits_satisfied=True` through continuous output verification. If a
 fast-mode solve fails to converge on a difficult path, it automatically retries
 that solve with strict SLP settings before falling back to grid bisection or

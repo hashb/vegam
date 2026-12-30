@@ -498,7 +498,7 @@ std::string statusName(ReturnCode c) { return toString(c); }
 
 // plan(path, constraints, options): planning failures are reported in the returned
 // status rather than thrown (wrong JS option types still throw). `options` (all optional):
-//   algorithm: "auto" | "toppra" | "toppra3" | "certtopp"
+//   algorithm: "auto" | "toppra" | "toppra3"
 //   intervals: number of uniform grid intervals (0 = auto)
 //   gridpoints: explicit gridpoints
 //   duration: target duration (0 = time-optimal)
@@ -522,8 +522,6 @@ em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::v
       opt.algorithm = PlanOptions::Algorithm::TOPPRA;
     else if (a == "toppra3")
       opt.algorithm = PlanOptions::Algorithm::TOPPRA3;
-    else if (a == "certtopp")
-      opt.algorithm = PlanOptions::Algorithm::CertTOPP;
   }
   if (has("intervals")) opt.intervals = options["intervals"].as<int>();
   if (has("gridpoints")) opt.gridpoints = toVector(options["gridpoints"]);

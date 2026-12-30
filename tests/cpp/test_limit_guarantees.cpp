@@ -123,8 +123,8 @@ TEST(LimitGuarantees, LocalResolvesPreserveLimitsAndDuration) {
       ASSERT_EQ(algo.computePathParameterization(), ReturnCode::OK);
       EXPECT_TRUE(algo.parameterizationData().limits_satisfied);
       if (m == 0) {
-        EXPECT_EQ(algo.localLpSolves(), 0u);
-      } else if (algo.localLpSolves() > 0) {
+        EXPECT_EQ(algo.localIpmSolves(), 0u);
+      } else if (algo.localIpmSolves() > 0) {
         ++local;
       }
       const ParameterizerPtr traj = algo.makeParameterizer();
@@ -182,13 +182,13 @@ TEST(LimitGuarantees, LocalResolvesUseNoMoreProgramsThanWholePath) {
       if (m == 0) algo.setEnforcementTuning(wholePathResolves);
       ASSERT_EQ(algo.computePathParameterization(), ReturnCode::OK);
       EXPECT_TRUE(algo.parameterizationData().limits_satisfied);
-      count[m] = algo.lpSolves();
+      count[m] = algo.ipmSolves();
       EXPECT_GT(count[m], 0u);
       programs[m] += count[m];
       if (m == 0) {
-        EXPECT_EQ(algo.localLpSolves(), 0u);
+        EXPECT_EQ(algo.localIpmSolves(), 0u);
       } else {
-        localPrograms += algo.localLpSolves();
+        localPrograms += algo.localIpmSolves();
       }
     }
     EXPECT_LE(count[1], count[0] + 2);

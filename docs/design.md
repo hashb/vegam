@@ -56,28 +56,29 @@ constraint rows, `kCostWidth = 6` for L1 cost terms):
   returning `Optimal`. Opt-in `abort_on_divergence` lets stalling local
   re-solves bail out early into the full-path fallback.
 
-### `HardConstraintRows` and `TOPPRA3` hot paths
+### `solver::QuinticIPM` and `TOPPRA3` hot paths (`src/solver/quintic_ipm.cpp`)
 
-- **Persistent row buffer reuse.** `HardConstraintRows` reuses allocated
-  buffers across SLP iterations via `reset()` with native variable bounds,
-  branchless 8-bucket midpoint/half-width dominance screening, online
-  domination pre-screening, and an `addNormalized` fast path.
-- **Vectorized joint-jerk screening.** `addJointJerkRows` uses a fixed 8-wide
-  SoA layout for `dof <= 8` to screen upper and lower jerk rows together before
-  emitting only active constraints.
-- **Adaptive LP tolerances.** Strict mode (`fast_mode = false`) runs
-  continuation at `1e-5` and tightens to `1e-8` near convergence; fast mode
-  (`fast_mode = true`, used by `plan()`) starts continuation at `1e-2`/`1e-3`,
-  scales initial enforced second- and third-order limits to `0.99` (leaving
-  velocity limits at `1.0`), and widens the local re-solve window to `6`
-  gridpoints.
-- **Incremental interior caching.** `prepareInteriorCache()` caches pointwise
-  `constantF || directJointAccel` constraints incrementally while keeping
-  variable-frame constraints (such as `ToolAccelerationNorm`) consistent and
-  tracking `canPatchRows` across jerk-only evaluations.
-- **Local re-solves and guarded backtracking.** Fixed regions are skipped
-  during local re-solves, and rejected near-convergent improving steps try
-  guarded backtracking (`1/2 .. 1/32`).
+When third-order constraints are present, `TOPPRA3` optimizes the exact
+`QuinticSpline` nodal states $(x_k, a_k) = (\dot s_k^2, \ddot s_k)$ directly
+in one nonlinear primal-dual barrier interior-point pass (no outer SLP loop,
+no second-order TOPPRA warm start, and no finite-difference proxy):
+
+- **Band-3 ($2 \times 2$ block-tridiagonal) $LDL^T$ (`src/solver/band3_cholesky.hpp`).**
+  Every interval couples only $(x_k, a_k, x_{k+1}, a_{k+1})$, so the exact
+  Newton KKT Hessian has half-bandwidth 3 and solves in $O(N)$ time with
+  Jacobi diagonal scaling and Gershgorin indefinite regularization fallback.
+- **Flat contiguous pools + dynamic active working set.** All knot and
+  collocation constraints are packed into flat contiguous arrays (`FlatBox2`,
+  `FlatNorm2`, `FlatBox3`, `FlatNorm3`) with exact smooth Euclidean norms
+  (no inscribed-polygon faces). For large problems (`totalRows > 400`), an
+  active working set evaluates only near-active rows per Newton step and
+  promotes newly violated rows with exact time-scaling/chord recovery.
+- **Multigrid warm start & incremental local retries.** On long grids
+  ($N \ge 100$), a 2-level coarse-to-fine solve (stride 4, preserving all limit
+  step knots, zero robot callbacks) prolongates an exact $C^2$ `QuinticSpline`
+  warm start. Enforcement retries update only modified knots/intervals
+  incrementally (`ActiveSet` carry-over) and restrict local fixes to an
+  $O(|W|)$ active knot window.
 
 (solver-lp2d)=
 
@@ -152,22 +153,13 @@ $\dot\tau = a\,\dddot s + (a' + 2b)\,\dot s\,\ddot s + b'\,\dot s^3 + c'\,\dot s
 
 ### Solver settings with interpolated constraints
 
-With a tool or torque curve, the interpolated rows are the largest part of the
-linear programs, and `TOPPRA3` in fast mode saves on them. Without one, none of
-this applies:
-
-- **Coarse first steps.** The first continuation steps, far from the limits,
-  use an LP tolerance of `1e-1`, norm polytopes with `8` (acceleration) and
-  `12` (jerk) faces and, with a tool jerk limit, no samples inside intervals
-  away from the ends. A step that fails is repeated with the full model.
-  Later steps divide the violation by `14`, with LP tolerances of `5e-2` and
-  `5e-3` until the last steps.
-- **Local trust radii.** Each gridpoint moves at most twice as far as the last
-  step around it. Most of the profile settles early, and smaller boxes let the
-  row screening drop more rows.
-- **Loose first solves.** With a torque curve and no tool curve, solves that the
-  output verification follows up stop at a duration change of `1e-2`, and their
-  first optimization step uses an LP tolerance of `2e-2`.
+With a tool or torque curve, `TOPPRA3` in fast mode reduces initial grid
+endpoint refinement (`kCurveEndpointRefinement = 4`) and applies a tight
+initial limit safety margin (`kCurveLimitMargin = 5e-3`) so the first direct
+`QuinticIPM` solve almost always passes continuous output verification without
+extra curve evaluations or grid refinements. Smooth Euclidean tool norm
+constraints (`FlatNorm2` / `FlatNorm3`) are enforced directly inside the
+barrier without inscribed-polygon approximations.
 - **Loose torque rates.** With a torque rate on the curve, those solves also
   accept violations of `1e-2` in the model instead of `5e-3`. The last solve and
   the output verification keep their tolerances.

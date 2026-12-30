@@ -1,6 +1,5 @@
 #include "algorithm/tool_curve.hpp"
 
-#include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
 
@@ -14,7 +13,7 @@ namespace detail {
 
 namespace {
 using V3 = Eigen::Vector3d;
-constexpr value_type kMaxError = 1e-4, kPlanarTolerance = 1e-9;
+constexpr value_type kMaxError = 1e-4;
 constexpr int kMaxSplits = 8;
 constexpr std::size_t kMaxPieces = 32;
 
@@ -95,35 +94,6 @@ bool ToolCurve::BoxLimit::fill(const constraint::ComponentwiseConstraint& box, v
 }
 
 NormFaces ToolCurve::inscribedPolygon(int sides) { return regularPolygon(sides); }
-
-const NormFaces& ToolCurve::unitPolygon2D() {
-  static const NormFaces poly = [] {
-    NormFaces f = regularPolygon(8);
-    f.normals.conservativeResize(4, Eigen::NoChange);
-    return f;
-  }();
-  return poly;
-}
-
-const NormFaces& ToolCurve::unitPolyhedron3D() {
-  static const NormFaces poly = [] {
-    NormFaces f;
-    Matrix normals;
-    constraint::buildInscribed3DPolyhedron(12, normals, f.radius);
-    std::vector<Eigen::Index> keep;
-    for (Eigen::Index i = 0; i < normals.rows(); ++i) {
-      bool opp = false;
-      for (Eigen::Index k : keep)
-        if ((normals.row(i) + normals.row(k)).squaredNorm() < 1e-12) opp = true;
-      if (!opp) keep.push_back(i);
-    }
-    f.normals.resize(static_cast<Eigen::Index>(keep.size()), 3);
-    for (std::size_t i = 0; i < keep.size(); ++i)
-      f.normals.row(static_cast<Eigen::Index>(i)) = normals.row(keep[i]);
-    return f;
-  }();
-  return poly;
-}
 
 value_type ToolCurve::normLimitAt(Quantity q, value_type s) const {
   return q == kVelocity ? velocity()->limitAt(s)
@@ -311,23 +281,19 @@ bool ToolCurve::setGrid(const PiecewisePolyPath& path, const Vector& grid,
     const auto locAfter =
         i < N ? m_curve.locate(ik, 0)
               : m_curve.locate(static_cast<Eigen::Index>(N - 1), grid[ik] - grid[ik - 1]);
-    evalPiece(locAfter.piece->c, locAfter.u, ptAfter, false);
+    evalPiece(locAfter.piece->c, locAfter.u, ptAfter);
     m_nodes[i] = {ptAfter.d1, {ptAfter.d2, ptAfter.d2}, {ptAfter.d3, ptAfter.d3}};
     if (i > 0 && i < N) {
       const auto locBefore = m_curve.locate(ik - 1, grid[ik] - grid[ik - 1]);
       if (locBefore.piece != locAfter.piece) {
         Point ptBefore;
-        evalPiece(locBefore.piece->c, locBefore.u, ptBefore, false);
+        evalPiece(locBefore.piece->c, locBefore.u, ptBefore);
         m_nodes[i].d3[kBefore] = ptBefore.d3;
         if ((ptBefore.d2 - ptAfter.d2).norm() > kCurveJumpTol * (1 + ptAfter.d2.norm()))
           m_nodes[i].d2[kBefore] = ptBefore.d2;
       }
     }
   }
-  m_normal.assign(N, V3::Zero());
-  if (jerk())
-    for (std::size_t k = 0; k < N; ++k)
-      findPlane(k, grid[static_cast<Eigen::Index>(k) + 1] - grid[static_cast<Eigen::Index>(k)]);
   return (m_ready = true);
 }
 
@@ -360,9 +326,15 @@ bool ToolCurve::evaluateNode(const PiecewisePolyPath& path, value_type s, value_
     return !curvatureJumps || callAcc(m_q, m_dq, m_side, out.d2[kBefore]);
   if (hBefore > 0 && (hAfter <= 0 || curvatureJumps ||
                       pathDerivativeJumps(path, 3, s, hBefore, hAfter, m_dddq, 0, m_side))) {
-    path.evalInto(before, 2, m_ddq);
-    path.evalInto(before, 3, m_dddq);
-    if (!evalSide(kBefore, true)) return false;
+    if (evalAfter && !curvatureJumps && hasAcceleration()) {
+      // C^2 break: ddq (and hence d2) is continuous across s, so only d3[kBefore] needs evaluating.
+      path.evalInto(before, 3, m_dddq);
+      if (!callJrk(m_q, m_dq, m_ddq, m_dddq, out.d3[kBefore])) return false;
+    } else {
+      path.evalInto(before, 2, m_ddq);
+      path.evalInto(before, 3, m_dddq);
+      if (!evalSide(kBefore, true)) return false;
+    }
   }
   if (!evalAfter) {
     out.d2[kAfter] = out.d2[kBefore];
@@ -502,39 +474,6 @@ bool ToolCurve::matches(const PiecewisePolyPath& path, const Piece& piece, value
          kMaxError * std::max(exact.norm(), h * exactJrk.norm()) + 1e-12 * speed / h;
 }
 
-void ToolCurve::findPlane(std::size_t k, value_type h) {
-  const std::size_t first = m_curve.firstPiece[k];
-  const value_type end = m_curve.grid[static_cast<Eigen::Index>(k) + 1];
-  const value_type endLim = end - 1e-12 * h;
-  std::size_t last = first + 1;
-  while (last < m_curve.pieces.size() && m_curve.pieces[last].start < endLim) ++last;
-  auto forEachTerm = [&](auto&& f) {
-    for (std::size_t p = first; p < last; ++p) {
-      const value_type span = std::max(h, end - m_curve.pieces[p].start);
-      value_type scale = 1;
-      for (const V3& c : m_curve.pieces[p].c) {
-        f(V3(scale * c));
-        scale *= span;
-      }
-    }
-  };
-  V3 longest = V3::Zero(), normal = V3::Zero();
-  forEachTerm([&](const V3& v) {
-    if (v.squaredNorm() > longest.squaredNorm()) longest = v;
-  });
-  const value_type size = longest.norm();
-  if (!(size > 0)) return;
-  forEachTerm([&](const V3& v) {
-    if (const V3 n = longest.cross(v); n.squaredNorm() > normal.squaredNorm()) normal = n;
-  });
-  normal = normal.norm() > kPlanarTolerance * size * size ? V3(normal.normalized())
-                                                          : V3(longest.unitOrthogonal());
-  bool planar = true;
-  forEachTerm(
-      [&](const V3& v) { planar = planar && std::abs(normal.dot(v)) <= kPlanarTolerance * size; });
-  if (planar) m_normal[k] = normal;
-}
-
 bool ToolCurve::restsWithoutMotion(const PiecewisePolyPath& path) {
   const Bound I = path.pathInterval();
   const Vector zero = Vector::Zero(path.dof());
@@ -576,15 +515,20 @@ bool ToolCurve::restsWithoutMotion(const PiecewisePolyPath& path) {
   });
   if (!ok) return false;
   if ((!hasAcceleration() && !hasJerk()) || dq.isZero(0)) return true;
-  V3 va, v;
-  if (hasAcceleration() ? !callAcc(q, zero, dq, va) : !callJrk(q, zero, zero, dq, va)) return false;
-  for (Quantity qty : {kVelocity, kAcceleration, kJerk})
-    for (bool isBox : {false, true})
-      if (has(qty, isBox) &&
-          (!checkRaw(qty, isBox, q, qty == kVelocity ? dq : zero, qty == kAcceleration ? dq : zero,
-                     qty == kJerk ? dq : zero, v) ||
-           !sameVec(v, va)))
-        return false;
+  V3 va = V3::Zero(), v;
+  if (!m_hasProbe) {
+    if (hasAcceleration() ? !callAcc(q, zero, dq, va) : !callJrk(q, zero, zero, dq, va))
+      return false;
+    for (Quantity qty : {kVelocity, kAcceleration, kJerk})
+      for (bool isBox : {false, true})
+        if (has(qty, isBox) &&
+            (!checkRaw(qty, isBox, q, qty == kVelocity ? dq : zero,
+                       qty == kAcceleration ? dq : zero, qty == kJerk ? dq : zero, v) ||
+             !sameVec(v, va)))
+          return false;
+  } else {
+    va = m_probeVel[0];
+  }
   if (!hasAcceleration() && hasJerk()) {
     const Vector ddq = path.evalSingle(sBest, 2), dddq = path.evalSingle(sBest, 3);
     V3 j1, j2, jPlus, jMinus;

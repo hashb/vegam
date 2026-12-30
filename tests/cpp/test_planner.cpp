@@ -197,12 +197,13 @@ TEST(Planner, DiagnosticsListRemediesAndPlannerKeepsBestAttempt) {
               0.05 * *exceeded.data.max_limit_ratio);
   }
 
-  // Grid refinement, on the default gridpoints of a harder path.
+  // Grid refinement, on a coarse grid of a harder path.
   PlanOptions refine;
-  refine.intervals = 8;
+  refine.intervals = 4;
+  refine.enforcement.max_iterations = 1;
   const PlanResult refined = plan(spline(6, 10, 4), jointLimits(6, true), refine);
   EXPECT_TRUE(refined.ok());
-  EXPECT_GT(refined.data.gridpoints.size(), 9);
+  EXPECT_GT(refined.data.gridpoints.size(), 5);
   EXPECT_NE(refined.data.message.find("bisected"), std::string::npos);
 
   // A target duration below the optimum.
@@ -354,13 +355,6 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.stop_at_first_valid = !o.stop_at_first_valid; });
   }
   {
-    auto checkField = checkFields(algorithm::CertTOPPOptions{});
-    checkField([](auto& o) { o.max_iterations += 1; });
-    checkField([](auto& o) { o.tolerance *= 2; });
-    checkField([](auto& o) { o.zero_end_acceleration = !o.zero_end_acceleration; });
-    checkField([](auto& o) { o.intervals_per_segment = 5; });
-  }
-  {
     auto checkField = checkFields(PathSmoothingOptions{});
     checkField([](auto& o) { o.samples = 50; });
     checkField([](auto& o) { o.max_iterations += 1; });
@@ -375,7 +369,6 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.intervals = 20; });
     checkField([](auto& o) { o.enforcement.enabled = false; });
     checkField([](auto& o) { o.toppra3.max_iterations = 25; });
-    checkField([](auto& o) { o.certtopp.max_iterations = 25; });
     checkField([](auto& o) { o.duration = 2.0; });
     checkField([](auto& o) { o.cycle_time = 0.004; });
     checkField([](auto& o) { o.output = OutputType::QuinticSpline; });
@@ -431,7 +424,6 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
                                .withGridpoints(Vector::LinSpaced(5, 0.0, 1.0))
                                .withEnforcement(LimitEnforcementOptions{})
                                .withToppra3(algorithm::TOPPRA3Options{})
-                               .withCertTOPP(algorithm::CertTOPPOptions{})
                                .withFastMode(false);
   EXPECT_DOUBLE_EQ(def.cycle_time, 0.0);
   EXPECT_TRUE(def.fast_mode);
@@ -440,7 +432,6 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   EXPECT_EQ(copy.gridpoints.size(), 5);
   EXPECT_EQ(copy.enforcement, LimitEnforcementOptions{});
   EXPECT_EQ(copy.toppra3, algorithm::TOPPRA3Options{});
-  EXPECT_EQ(copy.certtopp, algorithm::CertTOPPOptions{});
 
   const GeometricPathPtr cleanPath = spline(4, 5, 11);
   const algorithm::TOPPRA3 directAlgo(cleanPath, jointLimits(4, true));
@@ -567,13 +558,13 @@ TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
   EXPECT_EQ(chained.enforcement.samples_per_segment, 32);
   EXPECT_EQ(chained.toppra3.max_iterations, 80);
 
-  // fast_mode controls fast solver heuristics independently of tolerance for TOPPRA3 and
-  // CertTOPP.
+  // fast_mode controls fast solver heuristics independently of tolerance for TOPPRA3.
   const GeometricPathPtr modePath = spline(4, 6, 19);
-  for (const PlanOptions::Algorithm alg :
-       {PlanOptions::Algorithm::TOPPRA3, PlanOptions::Algorithm::CertTOPP}) {
-    const PlanOptions fastOpts = PlanOptions{}.withAlgorithm(alg).withFastMode(true);
-    const PlanOptions strictOpts = fastPlanOptions().withAlgorithm(alg).withFastMode(false);
+  {
+    const PlanOptions fastOpts =
+        PlanOptions{}.withAlgorithm(PlanOptions::Algorithm::TOPPRA3).withFastMode(true);
+    const PlanOptions strictOpts =
+        fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3).withFastMode(false);
     const PlanResult rFast = plan(modePath, jointLimits(4, true), fastOpts);
     const PlanResult rStrict = plan(modePath, jointLimits(4, true), strictOpts);
     ASSERT_TRUE(rFast.ok()) << rFast.data.message;

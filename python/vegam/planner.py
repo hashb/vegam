@@ -8,7 +8,6 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from ._vegam import (
-    CertTOPPOptions,
     GeometricPath,
     LimitEnforcementOptions,
     LinearConstraint,
@@ -29,13 +28,12 @@ from .constraint import _constraint_tuple
 
 __all__ = ["plan", "fast_plan_options", "strict_plan_options", "PlanOptions", "PlanResult"]
 
-AlgorithmName = Literal["auto", "toppra", "toppra3", "certtopp"]
+AlgorithmName = Literal["auto", "toppra", "toppra3"]
 AlgorithmOption = AlgorithmName | PlanOptions.Algorithm
 _ALGORITHMS = {
     "auto": PlanOptions.Algorithm.Auto,
     "toppra": PlanOptions.Algorithm.TOPPRA,
     "toppra3": PlanOptions.Algorithm.TOPPRA3,
-    "certtopp": PlanOptions.Algorithm.CertTOPP,
 }
 
 
@@ -46,9 +44,7 @@ def _parse_algorithm(algorithm: AlgorithmOption) -> PlanOptions.Algorithm:
         key = algorithm.strip().lower()
         if key in _ALGORITHMS:
             return _ALGORITHMS[key]
-    raise ValueError(
-        f"algorithm must be 'auto', 'toppra', 'toppra3', 'certtopp', or PlanOptions.Algorithm, got {algorithm!r}"
-    )
+    raise ValueError(f"algorithm must be 'auto', 'toppra', 'toppra3', or PlanOptions.Algorithm, got {algorithm!r}")
 
 
 def _apply_plan_overrides(
@@ -63,7 +59,6 @@ def _apply_plan_overrides(
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
     fast_mode: bool | None = None,
-    certtopp: CertTOPPOptions | None = None,
 ) -> PlanOptions:
     if algorithm is not None:
         opts.algorithm = _parse_algorithm(algorithm)
@@ -88,8 +83,6 @@ def _apply_plan_overrides(
         opts.cycle_time = float(cycle_time)
     if fast_mode is not None:
         opts.fast_mode = bool(fast_mode)
-    if certtopp is not None:
-        opts.certtopp = certtopp
     return opts
 
 
@@ -104,14 +97,12 @@ def fast_plan_options(
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
     fast_mode: bool | None = None,
-    certtopp: CertTOPPOptions | None = None,
 ) -> PlanOptions:
     """Return a fresh :class:`PlanOptions` populated with :func:`vegam.plan`'s fast preset.
 
     Sets ``fast_mode=True``, ``LimitEnforcementOptions(max_iterations=5, tolerance=5e-4,
-    grid_refinements=2)`` for ``enforcement``, ``TOPPRA3Options(max_iterations=30,
-    tolerance=5e-4)`` for ``toppra3``, and ``CertTOPPOptions(max_iterations=80,
-    tolerance=5e-4)`` for ``certtopp``; struct defaults on ``PlanOptions()`` remain unchanged.
+    grid_refinements=2)`` for ``enforcement``, and ``TOPPRA3Options(max_iterations=30,
+    tolerance=5e-4)`` for ``toppra3``; struct defaults on ``PlanOptions()`` remain unchanged.
 
     Keyword arguments match :class:`PlanOptions` field names—specifically ``output``
     (unlike :func:`vegam.plan`'s ``parameterizer``)—with the same parsing and
@@ -128,7 +119,6 @@ def fast_plan_options(
         cycle_time=cycle_time,
         output=output,
         fast_mode=fast_mode,
-        certtopp=certtopp,
     )
 
 
@@ -143,14 +133,12 @@ def strict_plan_options(
     cycle_time: float | None = None,
     output: ParameterizerOption | None = None,
     fast_mode: bool | None = None,
-    certtopp: CertTOPPOptions | None = None,
 ) -> PlanOptions:
     """Return a fresh :class:`PlanOptions` prioritizing tightest limit adherence and convergence.
 
     Sets ``fast_mode=False``, ``LimitEnforcementOptions(max_iterations=15, tolerance=1e-4,
-    grid_refinements=5, samples_per_segment=32)`` for ``enforcement``,
-    ``TOPPRA3Options(max_iterations=80, tolerance=1e-4)`` for ``toppra3``, and
-    ``CertTOPPOptions(max_iterations=150, tolerance=1e-6)`` for ``certtopp``; trades extra
+    grid_refinements=5, samples_per_segment=32)`` for ``enforcement``, and
+    ``TOPPRA3Options(max_iterations=80, tolerance=1e-4)`` for ``toppra3``; trades extra
     verification and solver work for tighter continuous-output bounds and higher robustness
     on challenging paths.
 
@@ -169,7 +157,6 @@ def strict_plan_options(
         cycle_time=cycle_time,
         output=output,
         fast_mode=fast_mode,
-        certtopp=certtopp,
     )
 
 
@@ -187,7 +174,6 @@ def plan(
     cycle_time: float | None = None,
     parameterizer: ParameterizerOption | None = None,
     fast_mode: bool | None = None,
-    certtopp: CertTOPPOptions | None = None,
 ) -> PlanResult:
     """Plan a rest-to-rest time parameterization of ``path`` subject to ``constraints``.
 
@@ -199,7 +185,7 @@ def plan(
         toward performance). Pass ``PlanOptions()`` explicitly to use the struct defaults.
     :param algorithm: ``"auto"`` selects ``TOPPRA3`` when any third-order constraint is
         present and ``TOPPRA`` otherwise. Also accepts ``"toppra"``, ``"toppra3"``,
-        ``"certtopp"``, or :class:`PlanOptions.Algorithm`.
+        or :class:`PlanOptions.Algorithm`.
     :param gridpoints: Strictly increasing 1D path positions spanning ``path.path_interval``.
     :param intervals: Uniform grid interval count (mutually exclusive with ``gridpoints``).
         Omit both to use automatic geometry-aware gridpoint proposal, which has a gridpoint
@@ -207,15 +193,13 @@ def plan(
         continuously along the path.
     :param enforcement: Continuous-output verification and tightening options. Because
         verification is sample-based, narrow peaks can fall between samples.
-    :param toppra3: Third-order SLP refinement options for ``TOPPRA3``.
+    :param toppra3: Third-order solver options for ``TOPPRA3``.
     :param duration: Target duration [s] (``0`` for minimum time).
     :param cycle_time: Controller cycle period [s] to quantize duration up to (``0`` disables).
     :param parameterizer: Output parameterizer (``"ConstAccel"`` default for ``TOPPRA``;
-        ``"QuinticSpline"`` default for ``TOPPRA3`` and ``CertTOPP`` for
-        continuous joint acceleration on C2 paths). ``"ConstAccel"`` can jump in
-        acceleration across gridpoints.
+        ``"QuinticSpline"`` default for ``TOPPRA3`` for continuous joint acceleration on C2
+        paths). ``"ConstAccel"`` can jump in acceleration across gridpoints.
     :param fast_mode: Enable fast-mode solver heuristics and torque/tool curve interpolation.
-    :param certtopp: Direct pentadiagonal IPM options for ``CertTOPP``.
     :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
         and the trajectory. Nothing is raised for invalid input or a failed solve: check
         ``result.ok`` before executing ``result.trajectory``, which is the best attempt
@@ -239,7 +223,6 @@ def plan(
             cycle_time=cycle_time,
             output=parameterizer,
             fast_mode=fast_mode,
-            certtopp=certtopp,
         )
         result, cause = _plan_with_cause(path, _constraint_tuple(constraints), opts)
     except (ValueError, TypeError) as exc:

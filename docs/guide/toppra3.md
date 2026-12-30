@@ -11,8 +11,10 @@ $$
 
 These terms are nonlinear in TOPP-RA's $(u, x)$ variables, and
 `ConstAccel`'s piecewise-constant acceleration jumps across gridpoints
-(infinite jerk). `TOPPRA3` warm-starts from the second-order `TOPPRA` profile
-and refines it via banded sequential linear programming (SLP).
+(infinite jerk). When third-order constraints are present, `TOPPRA3` optimizes
+the `QuinticSpline` nodal states directly with a banded nonlinear primal-dual
+interior-point solver (`solver::QuinticIPM`), while delegating pure
+second-order problems to `TOPPRA`.
 
 ## Smooth quintic parameterization
 
@@ -39,85 +41,50 @@ gridpoint), so on a $C^2$ geometric path $q(t)$ has continuous joint
 acceleration and finite, piecewise-continuous jerk (jerk may jump across
 gridpoints and path breakpoints).
 
-## Linearized subproblem and regularization
+## Direct band-3 nonlinear IPM
 
-Each SLP iteration linearizes the objective and constraints about the current
-iterate within an adaptive trust region:
+Instead of linearizing around an outer sequential linear program, `TOPPRA3`
+packs all knot and collocation constraints into flat contiguous pools and
+minimizes total duration $\sum_k T_k(x_k, a_k, x_{k+1}, a_{k+1})$ directly
+with a primal-dual logarithmic barrier interior-point method:
 
-- **Third-order constraints.** Joint jerk and general third-order rows
-  $F_a \dddot s + F_b (\dot s \ddot s) + F_c \dot s^3 + F_e \dot s + F_d \le G$
-  are enforced at collocation points on every interval—3 per interior
-  interval, and 17 decaying geometrically to 3 on the first and last
-  intervals where jerk varies most rapidly. Substituting the closed-form
-  expressions for $\dot s, \ddot s, \dddot s$ and sample position $s$ yields a
-  tangent linearization $q' N + T_k P \le j_{\lim} T_k$ with second-order
-  linearization error.
-- **Continuous velocity hull.** `TOPPRA3` bounds the cubic path velocity over
-  each interval using its four Bernstein control points
-  $(v_0,\; v_0 + a_0 T/3,\; v_1 - a_1 T/3,\; v_1)$, linearizing $w(s)$ across
-  the interval with curvature estimation to suppress inter-gridpoint velocity
-  overshoot.
-- **Exact second-order constraints.** Second-order bounds are enforced
-  directly at gridpoints (using $a_k$) and interior collocation points via a
-  batched derivative cache rather than inheriting Phase 1's interpolated stage
-  rows or controllable sets (which would add discretization conservatism). For
-  affine constraints with static loads such as gravity torque, feasibility
-  tolerance is measured in positive dynamic headroom only.
-- **L1 smoothness regularization.** Because interval durations depend on
-  gridpoint accelerations only through differences $a_k - a_{k+1}$, an
-  unregularized profile can oscillate at the grid period where jerk limits are
-  slack. `TOPPRA3` adds L1 penalties $T + T_0\,(\lambda_j V + \lambda_a R)$:
-  - $V$ (fixed weight `3e-4`): L1 total variation of joint jerk due to path
-    jerk $\dddot s$ in units of the jerk limits (gridpoint jumps weighted
-    `1.0`, interior ramps weighted `0.5`, excluding purely geometric
-    $\Delta(q''') \dot s^3$ jumps at path breakpoints).
-  - $R$ (fixed weight `1.2e-3`): L1 path-acceleration ripple (peak deviation of
-    quadratic $\ddot s$ from linear interpolation between gridpoints).
-
-  Unlike L2 penalties, L1 regularization suppresses chatter without rounding
-  bang-bang switches and keeps every subproblem a banded LP.
-
-Every interval constraint couples at most 4 consecutive variables and every L1
-term couples at most 6, so [`solver::BandedLP`](../design.md#solver-banded-lp)
-eliminates L1 auxiliary variables in closed form and executes each
-interior-point step in $O(\text{rows} + N)$ time.
+- **Exact second- and third-order constraints.** Second-order box limits
+  (velocity, acceleration, torque, tool axis acceleration) are linear in
+  $(x_k, a_k)$ at gridpoints, and tool Euclidean norms (`ToolAccelerationNorm`,
+  `ToolJerkNorm`) are enforced directly as smooth quadratic constraints without
+  inscribed-polygon faces. Third-order constraints are collocated at
+  $\theta \in \{0, \tfrac{1}{3}, \tfrac{2}{3}, 1\}$ per interval (plus dynamic
+  violation samples inserted by limit enforcement).
+- **Band-3 ($2 \times 2$ block-tridiagonal) Newton steps.** Every interval
+  couples only $(x_k, a_k, x_{k+1}, a_{k+1})$, so the exact KKT Hessian has
+  half-bandwidth 3 and solves in $O(N)$ time via `Band3Cholesky` with Jacobi
+  scaling and Gershgorin regularization fallback.
+- **Exact time-scaling warm start & multigrid prolongation.** Any positive
+  profile can be projected into strict interior feasibility in a single exact
+  time-scaling step (or damped Gauss-Newton Phase-I when rest is infeasible,
+  such as positive lower velocity bounds or static gravity torque). On long
+  grids ($N \ge 100$), a 2-level coarse-to-fine solve prolongates an exact
+  $C^2$ `QuinticSpline` warm start with zero additional robot callbacks.
+- **Dynamic active working set & $O(|W|)$ local retries.** Large problems
+  evaluate only near-active rows per Newton step and promote newly violated
+  rows automatically. Enforcement retries update only modified knots/intervals
+  and freeze unaffected regions into an $O(|W|)$ local window.
 
 <div class="vviz" data-viz="refine"></div>
-
-## Two-phase SLP loop
-
-Refinement proceeds in two stages:
-
-1. **Continuation to feasibility.** The second-order warm start typically
-   violates third-order limits. The solver relaxes violated third-order bounds
-   by the measured violation divided by a fixed factor of `4` per step until
-   feasible.
-2. **Duration minimization.** Once feasible, the solver minimizes total
-   duration under the actual limits using an exact merit function
-   $C\,(1 + \max(0, V - \text{tol}_V))$, adaptive trust-region updates,
-   guarded backtracking (`1/2 .. 1/32`) on rejected near-convergent improving
-   steps, and an elastic L1 hinge fallback if a hard subproblem is infeasible.
-
-Typical trajectories converge in 3–5 LPs.
 
 ### Endpoint and breakpoint handling
 
 Because rest-to-rest jerk-limited moves start with $s(t) - s_0 \propto t^3$
 when $a_0 = 0$ and $\dddot s_0 > 0$, `TOPPRA3` geometrically halves the first
-and last intervals (8 levels) and merges every `PiecewisePolyPath` breakpoint
-(where $q'''$ jumps) into the grid, snapping interior gridpoints within `0.2`
-of an interval onto the breakpoint to avoid sliver intervals.
+and last intervals (8 levels in strict mode; 5 in fast mode; 4 with curves) and
+merges every `PiecewisePolyPath` breakpoint (where $q'''$ jumps) into the grid,
+snapping interior gridpoints within `0.2` of an interval onto the breakpoint to
+avoid sliver intervals.
 
 At an endpoint where $q' = 0$ (e.g., a clamped spline with zero end tangent),
 joint acceleration $\ddot q = q' a + q'' x$ vanishes at rest regardless of
-$a$, so $a$ is left free and the initial profile is capped by the joint-space
-S-curve $s(t) \propto t^{1.5}$. On a straight-line path, `TOPPRA3` matches the
+$a$, so $a$ is left free. On a straight-line path, `TOPPRA3` matches the
 closed-form 7-phase S-curve within 1%.
-
-Because SLP optimizes a local trust-region approximation, excessively dense
-grids (thousands of intervals) can slow convergence and slightly worsen
-durations. Start from the default proposed grid and verify duration when
-increasing resolution.
 
 ## Relation to jerk-constrained TOPP literature
 
@@ -136,10 +103,9 @@ several complementary lenses:
   evaluated jerk-constrained time-optimal trajectory planning performance on
   industrial manipulators.
 
-`TOPPRA3` takes a direct banded-SLP approach over the exact `QuinticSpline`
-parameterization with L1 total-variation regularization and closed-form
-interior-point elimination—achieving millisecond-scale solves on typical
-6- and 7-DOF arms with no external LP solver dependency.
+`TOPPRA3` takes a direct band-3 nonlinear interior-point approach over the exact
+`QuinticSpline` parameterization—achieving millisecond-scale solves on typical
+6- and 7-DOF arms with no external LP/NLP solver dependency.
 
 ## Using `TOPPRA3` directly
 
@@ -156,7 +122,7 @@ traj = instance.compute_trajectory()  # returns parameterizer.QuinticSpline, or 
 
 instance.problem_data.path_accelerations  # optimized path accelerations a_k at gridpoints
 
-# Adjust SLP iteration budget or enable fast mode explicitly (fixed at construction):
+# Adjust IPM iteration budget or enable fast mode explicitly (fixed at construction):
 fast = vegam.PlanOptions(fast_mode=True, toppra3=vegam.TOPPRA3Options(max_iterations=25, tolerance=5e-4))
 instance = algo.TOPPRA3(path, constraints, fast)
 ```

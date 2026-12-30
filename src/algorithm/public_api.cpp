@@ -3,11 +3,9 @@
 
 #include <utility>
 #include <vegam/algorithm.hpp>
-#include <vegam/algorithm/certtopp.hpp>
 #include <vegam/algorithm/toppra.hpp>
 #include <vegam/algorithm/toppra3.hpp>
 
-#include "algorithm/certtopp_core.hpp"
 #include "algorithm/core.hpp"
 #include "algorithm/toppra3_core.hpp"
 #include "algorithm/toppra_core.hpp"
@@ -70,16 +68,6 @@ TOPPRA::TOPPRA(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
 TOPPRA3::TOPPRA3(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
                  const PlanOptions& options)
     : PathParameterizationAlgorithm(makeCore<Toppra3Core>(path, std::move(constraints), options)) {}
-
-CertTOPP::CertTOPP(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
-                   const PlanOptions& options)
-    : PathParameterizationAlgorithm(makeCore<CertTOPPCore>(path, std::move(constraints), options)) {
-}
-
-std::optional<OptimalityCertificate> CertTOPP::certificate() const {
-  const auto* c = static_cast<const CertTOPPCore*>(core());
-  return c ? c->certificate() : std::nullopt;
-}
 
 }  // namespace algorithm
 }  // namespace vegam

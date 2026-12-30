@@ -241,12 +241,49 @@ void detail::ParameterizerAccess::evalQuintic(const parameterizer::QuinticSpline
   scratch.sd.resize(n);
   scratch.sdd.resize(n);
   scratch.sddd.resize(n);
-  value_type* const s = scratch.s.data();
-  value_type* const sd = scratch.sd.data();
-  value_type* const sdd = scratch.sdd.data();
-  value_type* const sddd = scratch.sddd.data();
-  for (Eigen::Index j = 0; j < n; ++j)
-    qs.evalInInterval(intervals[j], times[j], s[j], sd[j], sdd[j], sddd[j]);
+  const value_type* const tIn = times.data();
+  value_type* const sOut = scratch.s.data();
+  value_type* const sdOut = scratch.sd.data();
+  value_type* const sddOut = scratch.sdd.data();
+  value_type* const sdddOut = scratch.sddd.data();
+  const value_type dur = qs.duration();
+  const value_type* const ts = qs.m_ts.data();
+  const value_type* const gp = qs.m_gridpoints.data();
+  const value_type* const vs = qs.m_vs.data();
+  const value_type* const as = qs.m_as.data();
+  const Eigen::Index lastG = qs.m_gridpoints.size() - 1;
+  for (Eigen::Index j = 0; j < n;) {
+    const Eigen::Index k = intervals[j];
+    const value_type t0 = ts[k], t1 = ts[k + 1];
+    const value_type g0 = gp[k], g1 = gp[k + 1];
+    const value_type* const c = qs.m_coeffs.row(k).data();
+    const value_type c0 = c[0], c1 = c[1], c2 = c[2], c3 = c[3], c4 = c[4], c5 = c[5];
+    const value_type c2_2 = 2 * c2, c3_3 = 3 * c3, c4_4 = 4 * c4, c5_5 = 5 * c5;
+    const value_type c3_6 = 6 * c3, c4_12 = 12 * c4, c5_20 = 20 * c5;
+    const value_type c4_24 = 24 * c4, c5_60 = 60 * c5;
+    do {
+      const value_type t = tIn[j];
+      if (t < 0 || t > dur) {
+        sOut[j] = gp[t < 0 ? 0 : lastG];
+        sdOut[j] = sddOut[j] = sdddOut[j] = 0;
+      } else {
+        const value_type x = t - t0;
+        const value_type sVal = c0 + x * (c1 + x * (c2 + x * (c3 + x * (c4 + x * c5))));
+        const value_type sdVal = c1 + x * (c2_2 + x * (c3_3 + x * (c4_4 + x * c5_5)));
+        sddOut[j] = c2_2 + x * (c3_6 + x * (c4_12 + x * c5_20));
+        sdddOut[j] = c3_6 + x * (c4_24 + x * c5_60);
+        if (t == t1) {
+          sOut[j] = g1;
+          sdOut[j] = vs[k + 1];
+          sddOut[j] = as[k + 1];
+        } else {
+          sOut[j] = std::clamp(sVal, g0, g1);
+          sdOut[j] = sdVal > 0.0 ? sdVal : 0.0;
+        }
+      }
+      ++j;
+    } while (j < n && intervals[j] == k);
+  }
 }
 
 void detail::ParameterizerAccess::evalQuinticSingle(const parameterizer::QuinticSpline& qs,

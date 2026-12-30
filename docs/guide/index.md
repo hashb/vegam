@@ -21,17 +21,17 @@ input path through optimization and sampled limit enforcement.
    reachability pass computing controllable sets $\mathcal{K}_i$ with
    `solver::LP2D`, and greedy analytic forward pass.
 3. **[TOPPRA3](toppra3.md)** — Phase 2: smooth `QuinticSpline` Hermite
-   parameterization, banded sequential linear programming (SLP) over
-   $(x_k, a_k)$, L1 smoothness regularization, and connection to recent
+   parameterization, direct band-3 nonlinear interior-point optimization over
+   $(x_k, a_k)$, exact smooth norm constraints, and connection to recent
    jerk-constrained TOPP papers.
 4. **[Limit enforcement](limit-enforcement.md)** — Phase 3: dense continuous
    output sampling, targeted tightening and collocation insertion, local
    re-solves, adaptive 2:1-graded refinement, uniform slowdown, and path-varying
    limit caveats.
-5. **[Design and internals](../design.md)** — `solver::BandedLP` ($LDL^T$
-   factorization, SoA SIMD, L1 elimination), `HardConstraintRows`,
-   `solver::LP2D`, gridpoint selection studies, blending/smoothing algorithms,
-   static headroom scaling, polytope approximations, and current benchmarks.
+5. **[Design and internals](../design.md)** — `solver::QuinticIPM` (band-3
+   $LDL^T$ factorization, dynamic working set, multigrid warm start),
+   `solver::BandedLP`, `solver::LP2D`, gridpoint selection studies,
+   blending/smoothing algorithms, static headroom scaling, and current benchmarks.
 6. **[Research references](../references.md)** — annotated bibliography with
    DOIs and links covering TOPP/TOPP-RA, jerk-constrained speed planning,
    manipulation constraints, and numerical optimization.
