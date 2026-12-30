@@ -18,8 +18,7 @@ LinearConstraintPtrs makeLimits(const Vector& v, const Vector& a, const Vector& 
 }
 
 void checkBounds(const PlanResult& result, const Vectors& poses, const Vector& v_min,
-                 const Vector& v_max, const Vector& a_min, const Vector& a_max, const Vector& j,
-                 bool exact_poses = true) {
+                 const Vector& v_max, const Vector& a_min, const Vector& a_max, const Vector& j) {
   ASSERT_TRUE(result.ok()) << result.data.message;
   ASSERT_TRUE(result.trajectory);
   const auto& traj = *result.trajectory;
@@ -28,12 +27,10 @@ void checkBounds(const PlanResult& result, const Vectors& poses, const Vector& v
   ASSERT_EQ(wp_times.size(), static_cast<Eigen::Index>(poses.size()));
   EXPECT_EQ(wp_times[0], 0.0);
   EXPECT_NEAR(wp_times[poses.size() - 1], traj.duration(), 1e-12 * std::max(1.0, traj.duration()));
-  if (exact_poses) {
-    for (size_t i = 0; i < poses.size(); ++i) {
-      const double t = wp_times[static_cast<Eigen::Index>(i)];
-      if (i && poses[i] != poses[i - 1]) EXPECT_GT(t, wp_times[static_cast<Eigen::Index>(i) - 1]);
-      EXPECT_LT((traj.evalSingle(t) - poses[i]).norm(), 1e-9);
-    }
+  for (size_t i = 0; i < poses.size(); ++i) {
+    const double t = wp_times[static_cast<Eigen::Index>(i)];
+    if (i && poses[i] != poses[i - 1]) EXPECT_GT(t, wp_times[static_cast<Eigen::Index>(i) - 1]);
+    EXPECT_LT((traj.evalSingle(t) - poses[i]).norm(), 1e-9);
   }
   for (double t : {0.0, traj.duration()}) {
     EXPECT_LT(traj.evalSingle(t, 1).norm(), 1e-9);
@@ -412,7 +409,6 @@ TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {
       {-q1, q1}, {vel, acc, jrk},
       ZuegigOptions().withLowerBound(Vector::Zero(2)).withUpperBound(Vector::Ones(2))));
 
-  // CubicSpline direct validation.
   EXPECT_THROW((parameterizer::CubicSpline(nullptr)), std::invalid_argument);
   const auto valid_path =
       PiecewisePolyPath::cubicSpline({q0, q1}, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped});

@@ -13,46 +13,6 @@ no external LP, dynamics, or kinematics dependencies. All hot paths remain
 single-TU portable C++17 (no OpenMP runtime, no arch-specific intrinsics, no
 runtime ISA dispatch).
 
-(solver-banded-lp)=
-
-### `solver::BandedLP` (`src/solver/banded_lp.cpp`)
-
-`BandedLP` is a custom
-[Mehrotra (1992)](references.md#numerical-optimization-and-differential-geometry)
-predictor-corrector interior-point solver with optional
-[Gondzio (1996)](references.md#numerical-optimization-and-differential-geometry)
-multiple centrality correctors. It exploits the banded structure
-(`kWidth = 4` for constraint rows, `kCostWidth = 6` for L1 cost terms):
-
-- **Unit-diagonal banded $LDL^T$ factorization.** Factorizes the normal matrix
-  with unit-diagonal $L$, stored inverse diagonal `m_invD` (eliminating `sqrt`),
-  contiguous transposed upper band `m_U`, and templated bandwidth (`<4>` vs.
-  `<6>`) with sliding-register tree-reduced triangular solves and unrolled
-  interior factorization.
-- **Native variable box bounds.** `setVariableBounds(lb, ub)` handles box
-  bounds natively instead of adding explicit bound rows to the sparse matrix.
-- **Structure-of-Arrays (SoA) rows.** Rows are counting-sorted by start column
-  `s` and stored in four separate arrays `m_a[0..3]`, making $A x$, $A^T y$,
-  and $A^T D A$ contiguous SIMD loops (`#pragma omp simd` via `-fopenmp-simd`,
-  without linking an OpenMP runtime).
-- **Closed-form L1 elimination.** Each $w |c^T x - d|$ term conceptually adds
-  two rows and one auxiliary variable $t$ coupled only to those two rows.
-  Eliminating $t$ analytically contributes
-  $\frac{4 d_1 d_2}{d_1 + d_2} c c^T$ directly to the normal equations without
-  growing the column count or bandwidth, specialized for width-4 vs. width-6
-  terms (choosing the `<4>` Cholesky whenever no width-6 term is active).
-- **Branchless steps, fused passes, and striped reductions.** Predictor and
-  corrector RHS / $A^T$ passes are fused, `affineStep` uses a single division,
-  and reductions use 4-lane striped accumulators so Clang vectorizes even
-  without `-ffinite-math-only`.
-- **Warm starts and early exits.** Supports shifted primal-dual `WarmStart`
-  and a feasibility-only early exit when
-  `fnorm == 0 && K == 0`.
-- **Robustness guards.** Rejects non-finite inputs (`b`, `f`, `x`) and
-  overflow-to-NaN residuals with `Status::NumericalFailure` instead of
-  returning `Optimal`. Opt-in `abort_on_divergence` lets callers bail out
-  early on stalling solves.
-
 ### `solver::QuinticIPM` and `TOPPRA3` hot paths (`src/solver/quintic_ipm.cpp`)
 
 When third-order constraints are present, `TOPPRA3` optimizes the exact
@@ -350,7 +310,7 @@ includes build instructions, scripts, and a
 ### Apple M4 Max (`aarch64`)
 
 Measured with `bench_vegam 2` (Apple Clang, Release `-O3 -DNDEBUG`, median of
-3 passes) comparing before and after the `BandedLP` / `TOPPRA3` optimization
+3 passes) comparing before and after the `TOPPRA3` optimization
 pass:
 
 | Workload | Before | Current | Speedup |

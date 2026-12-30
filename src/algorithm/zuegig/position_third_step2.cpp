@@ -522,22 +522,6 @@ bool PositionThirdOrderStep2::time_acc0_acc1(Profile& profile, double vMax, doub
         return profile.check_with_timing<ControlSigns::UDDU, ReachedLimits::ACC0_ACC1>(tf, jf, vMax, vMin, aMax, aMin, jMax);
     }
 
-    // Profile UDDU, Solution 1
-    // {
-    //     profile.t[0] = (-a0 + aMax)/jMax;
-    //     profile.t[1] = -((af_af - a0_a0)/2 + aMax*aMax + aMin*aMin - ad*aMin - 2*aMax*aMin + jMax*(aMin*tf - vd))/((aMax - aMin)*jMax);
-    //     profile.t[2] = aMax/jMax;
-    //     profile.t[3] = 0;
-    //     profile.t[4] = -aMin/jMax;
-    //     profile.t[5] = tf - (profile.t[0] + profile.t[1] + profile.t[2] + profile.t[3] + 2*profile.t[4] + af/jMax);
-    //     profile.t[6] = profile.t[4] + af/jMax;
-
-    //     if (profile.check_with_timing<ControlSigns::UDDU, ReachedLimits::ACC0_ACC1>(tf, jMax, vMax, vMin, aMax, aMin)) {
-    //         std::cout << "f2" << std::endl;
-    //         return true;
-    //     }
-    // }
-
     // UDDU
     {
         const double h1 = std::sqrt(144*pow2((aMax - aMin)*(-aMin*vd + aMax*(aMin*tf - vd)) - af_af*(aMax*tf - vd) + 2*af*aMin*(aMax*tf - vd) + a0_a0*(aMin*tf + v0 - vf) - 2*a0*aMax*(aMin*tf - vd)) + 48*ad*(3*a0_p3 - 3*af_p3 + 12*aMax*aMin*(-aMax + aMin) + 4*af_af*(aMax + 2*aMin) + a0*(-3*af_af + 8*af*(aMin - aMax) + 6*(aMax*aMax + 2*aMax*aMin - aMin*aMin)) + 6*af*(aMax*aMax - 2*aMax*aMin - aMin*aMin) + a0_a0*(3*af - 4*(2*aMax + aMin)))*(2*aMin*g1 + vd*vd + aMax*(2*pd + aMin*tf*tf - 2*tf*vf)));
@@ -723,26 +707,6 @@ bool PositionThirdOrderStep2::time_none(Profile& profile, double vMax, double vM
     }
 
     if (std::abs(a0) < DBL_EPSILON && std::abs(af) < DBL_EPSILON) {
-        // Solution 1
-        // {
-        //     const double h1 = std::sqrt(16*pd*(pd - tf*(v0 + vf)) + tf_tf*(5*v0_v0 + 6*v0*vf + 5*vf_vf));
-        //     const double jf = 4*(4*pd - 2*tf*(v0 + vf) - h1)/tf_p3;
-
-        //     profile.t[0] = (tf*(v0 + 3*vf) - 4*pd)/(4*vd);
-        //     profile.t[1] = 0;
-        //     profile.t[2] = tf/2;
-        //     profile.t[3] = 0;
-        //     profile.t[4] = 0;
-        //     profile.t[5] = 0;
-        //     profile.t[6] = profile.t[4];
-
-        //     if (profile.check_with_timing<ControlSigns::UDDU, ReachedLimits::NONE>(tf, jf, vMax, vMin, aMax, aMin, jMax)) {
-        //         std::cout << "i2" << std::endl;
-        //         return true;
-        //     }
-        // }
-
-        // Is that really needed?
         // Profiles with a3 != 0, Solution UDDU
         {
             // First acc, then constant
@@ -1134,8 +1098,6 @@ bool PositionThirdOrderStep2::time_none_smooth(Profile& profile, double vMax, do
 }
 
 bool PositionThirdOrderStep2::get_profile(Profile& profile) {
-    // Test all cases to get ones that match
-    // However we should guess which one is correct and try them first...
     const bool up_first = (pd > tf * v0);
     const double vMax = up_first ? _vMax : _vMin;
     const double vMin = up_first ? _vMin : _vMax;

@@ -1,5 +1,8 @@
+#include <cfloat>
+
 #include "block.hpp"
 #include "position.hpp"
+#include "roots.hpp"
 
 
 namespace zuegig {
@@ -45,9 +48,6 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     profile->t[1] = 0;
     profile->t[2] = t_acc0;
     profile->t[3] = -(3*af_p4 - 8*aMin*(af_p3 - a0_p3) - 24*aMin*jMax*(a0*v0 - af*vf) + 6*af_af*(aMin*aMin - 2*jMax*vf) - 12*jMax*(2*aMin*jMax*pd + aMin*aMin*(vf + vMax) + jMax*(vMax*vMax - vf_vf) + aMin*t_acc0*(a0_a0 - 2*jMax*(v0 + vMax))))/(24*aMin*jMax_jMax*vMax);
-    // profile->t[4] = -aMin/jMax;
-    // profile->t[5] = -(af_af/2 - aMin*aMin + jMax*(vMax - vf))/(aMin*jMax);
-    // profile->t[6] = profile->t[4] + af/jMax;
 
     if (profile->check<ControlSigns::UDDU, ReachedLimits::ACC1_VEL>(jMax, vMax, vMin, aMax, aMin)) {
         add_profile(profile);
@@ -77,9 +77,6 @@ void PositionThirdOrderStep1::time_all_vel(ProfileIter& profile, double vMax, do
     profile->t[1] = 0;
     profile->t[2] = t_acc0;
     profile->t[3] = (af_p3 - a0_p3)/(3*jMax_jMax*vMax) + (a0*v0 - af*vf + (af_af*t_acc1 + a0_a0*t_acc0)/2)/(jMax*vMax) - (v0/vMax + 1.0)*t_acc0 - (vf/vMax + 1.0)*t_acc1 + pd/vMax;
-    // profile->t[4] = t_acc1;
-    // profile->t[5] = 0;
-    // profile->t[6] = t_acc1 + af/jMax;
 
     if (profile->check<ControlSigns::UDDU, ReachedLimits::VEL>(jMax, vMax, vMin, aMax, aMin)) {
         add_profile(profile);
@@ -508,7 +505,7 @@ bool PositionThirdOrderStep1::get_profile(const Profile& input, Block& block) {
         p.set_boundary(input);
 
         if (time_all_single_step(&p, _vMax, _vMin, _aMax, _aMin, _jMax)) {
-            block.t_min = p.t_sum.back() + p.brake.duration + p.accel.duration;
+            block.t_min = p.t_sum.back() + p.brake.duration;
             if (std::abs(v0) > DBL_EPSILON || std::abs(a0) > DBL_EPSILON) {
                 block.a = Block::Interval(block.t_min, std::numeric_limits<double>::infinity());
             }
