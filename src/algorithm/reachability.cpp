@@ -19,6 +19,7 @@ namespace vegam {
 namespace {
 
 constexpr value_type kEmptyTolerance = 1e-8;
+constexpr value_type kSmallSlope = 1e-6;
 
 }  // namespace
 
@@ -32,13 +33,31 @@ struct detail::AlgorithmCore::AccelerationInterval {
 
   // Cut by a u + b x <= rhs; returns false if independent of u and violated.
   bool cut(value_type a, value_type b, value_type rhs, value_type x) {
+    if (!std::isfinite(rhs)) return rhs > 0;
     const value_type rem = rhs - b * x;
-    if (std::abs(a) <= detail::kRelativeZero * (std::abs(a) + std::abs(b))) {
+    value_type num = rem;
+    if (std::abs(a) <= kSmallSlope * (std::abs(a) + std::abs(b))) {
       const value_type norm = std::hypot(a, b);
-      if (std::abs(a) <= detail::kRelativeZero * norm)
-        return !(rem < -detail::kFeasibilitySlack * (norm + std::abs(rhs)));
+      const value_type slack = detail::kFeasibilitySlack * (norm + std::abs(rhs));
+      if (std::abs(a) <= detail::kRelativeZero * norm) return !(rem < -slack);
+      if (std::abs(a) <= kSmallSlope * norm) num = rem + slack;
     }
-    const value_type t = rem / a;
+    const value_type t = num / a;
+    if (a > 0)
+      hi = std::min(hi, t);
+    else
+      lo = std::max(lo, t);
+    return true;
+  }
+
+  // Cut with LP2D-consistent perpendicular slack eps * (hypot(a, b) + |rhs|).
+  bool cutRelaxed(value_type a, value_type b, value_type rhs, value_type x, value_type eps) {
+    if (!std::isfinite(rhs)) return rhs > 0;
+    const value_type rem = rhs - b * x;
+    const value_type norm = std::hypot(a, b);
+    const value_type slack = eps * (norm + std::abs(rhs));
+    if (std::abs(a) <= detail::kRelativeZero * norm) return !(rem < -slack);
+    const value_type t = (rem + slack) / a;
     if (a > 0)
       hi = std::min(hi, t);
     else
@@ -257,15 +276,29 @@ bool detail::AlgorithmCore::forwardStep(Eigen::Index i, value_type x, value_type
   const value_type d2 = 2 * m_deltas[i];
   const value_type X = m_xScale, U = X / d2;
   const value_type xs = x / X;
-  AccelerationInterval range(std::max(m_uBounds[ui][0] / U, (x_next_min - x) / X),
-                             std::min(m_uBounds[ui][1] / U, (x_next_max - x) / X));
+  const value_type lo0 = std::max(m_uBounds[ui][0] / U, (x_next_min - x) / X);
+  const value_type hi0 = std::min(m_uBounds[ui][1] / U, (x_next_max - x) / X);
+  AccelerationInterval range(lo0, hi0);
   const Eigen::Index off = m_stageRowOffset[ui];
   const Eigen::Index nr = m_stageNbRows[ui];
   const value_type* row = m_stageRows.data() + 3 * off;
+  bool ok = true;
   for (Eigen::Index r = 0; r < nr; ++r, row += 3)
-    if (!range.cut(row[0] * U, row[1] * X, row[2], xs)) return false;
-  if (range.empty()) return false;
-  u = range.hi * U;
+    if (!range.cut(row[0] * U, row[1] * X, row[2], xs)) {
+      ok = false;
+      break;
+    }
+  if (ok && !range.empty()) {
+    u = range.hi * U;
+    return true;
+  }
+  const value_type boxSlack = kEmptyTolerance * (1 + std::abs(lo0) + std::abs(hi0) + std::abs(xs));
+  AccelerationInterval relaxed(lo0 - boxSlack, hi0 + boxSlack);
+  row = m_stageRows.data() + 3 * off;
+  for (Eigen::Index r = 0; r < nr; ++r, row += 3)
+    if (!relaxed.cutRelaxed(row[0] * U, row[1] * X, row[2], xs, kEmptyTolerance)) return false;
+  if (relaxed.lo > relaxed.hi) return false;
+  u = std::max(relaxed.lo, std::min(relaxed.hi, hi0)) * U;
   return true;
 }
 
