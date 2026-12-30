@@ -4141,7 +4141,7 @@ struct WaypointsSolverCore {
     bool enforce_path_and_position_constraints(size_t N, Synchronization sync, double& final_dur) {
         const size_t S = N + 1;
 
-        auto section_ok = [&](size_t k, double t_sec) -> bool {
+        auto section_ok_base = [&](size_t k, double t_sec) -> bool {
             if (has_pos_limits_) {
                 for (size_t d : enabled_dofs_) {
                     const auto& lim = lim_at(k, d);
@@ -4175,19 +4175,28 @@ struct WaypointsSolverCore {
             return true;
         };
 
-        bool all_compliant = true;
+        auto section_ok_full = [&](size_t k, double t_sec) -> bool {
+            return section_ok_base(k, t_sec) && !has_smooth_section_reversal(k, S, t_sec);
+        };
+
+        bool all_base_compliant = true;
+        bool all_full_compliant = true;
         for (size_t k = 0; k < S; ++k) {
             const double t_sec = out_cum_times_[k] - ((k > 0) ? out_cum_times_[k - 1] : 0.0);
-            if (!section_ok(k, t_sec)) {
-                all_compliant = false;
+            if (!section_ok_base(k, t_sec)) {
+                all_base_compliant = false;
+                all_full_compliant = false;
                 break;
             }
+            if (has_smooth_section_reversal(k, S, t_sec)) {
+                all_full_compliant = false;
+            }
         }
-        if (all_compliant) {
-            return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok);
+        if (all_full_compliant) {
+            return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok_base);
         }
 
-        if (N > 0 && has_path_dev_limit_ && enabled_dofs_.size() > 1 && detect_collinearity(S)) {
+        if (!all_base_compliant && N > 0 && has_path_dev_limit_ && enabled_dofs_.size() > 1 && detect_collinearity(S)) {
             double col_dp_dur = kInf;
             if (solve_collinear_phase_dp(N, col_dp_dur)) {
                 const size_t D = num_dofs_;
@@ -4210,7 +4219,7 @@ struct WaypointsSolverCore {
                 if (col_ok) {
                     for (size_t k = 0; k < S; ++k) {
                         const double t_sec = out_cum_times_[k] - ((k > 0) ? out_cum_times_[k - 1] : 0.0);
-                        if (!section_ok(k, t_sec)) {
+                        if (!section_ok_full(k, t_sec)) {
                             col_ok = false;
                             break;
                         }
@@ -4232,17 +4241,18 @@ struct WaypointsSolverCore {
 
         for (int pass = 0; pass < 12; ++pass) {
             bool any_viol = false;
-            for (size_t k = 0; k < S; ++k) {
-                if (section_ok(k, t_sync_[k])) {
+            for (size_t idx = 0; idx < S; ++idx) {
+                const size_t k = (pass & 1) ? (S - 1 - idx) : idx;
+                if (section_ok_full(k, t_sync_[k])) {
                     continue;
                 }
                 any_viol = true;
 
-                if (has_path_dev_limit_ && !force_phase_sec_[k]) {
+                if (has_path_dev_limit_ && !force_phase_sec_[k] && !section_ok_base(k, t_sync_[k])) {
                     force_phase_sec_[k] = 1;
                     size_t fd = 0;
                     const double t_new = realize_single_section(k, sync, fd);
-                    if (t_new >= 0.0 && section_ok(k, t_new)) {
+                    if (t_new >= 0.0 && section_ok_full(k, t_new)) {
                         continue;
                     }
                 }
@@ -4294,11 +4304,15 @@ struct WaypointsSolverCore {
                     if (out_dev && has_path_dev_limit_ && std::isfinite(dev_lim_[k])) {
                         *out_dev = eval_section_max_deviation(k, t_k);
                     }
-                    return section_ok(k, t_k);
+                    return section_ok_full(k, t_k);
                 };
 
                 double dev0 = kInf;
-                const bool zero_ok = apply_gamma(0.0, &dev0);
+                bool zero_ok = apply_gamma(0.0, &dev0);
+                if (!zero_ok && has_path_dev_limit_ && !force_phase_sec_[k]) {
+                    force_phase_sec_[k] = 1;
+                    zero_ok = apply_gamma(0.0, &dev0);
+                }
                 if (zero_ok) {
                     double lo = 0.0;
                     double hi = 1.0;
@@ -4343,6 +4357,10 @@ struct WaypointsSolverCore {
                         apply_gamma(best_g);
                     }
                 }
+                if (k > 0) {
+                    size_t fd_prev = 0;
+                    realize_single_section(k - 1, sync, fd_prev);
+                }
                 if (k + 1 < S) {
                     size_t fd_next = 0;
                     realize_single_section(k + 1, sync, fd_next);
@@ -4354,7 +4372,7 @@ struct WaypointsSolverCore {
                 return false;
             }
             if (!any_viol) {
-                return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok);
+                return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok_base);
             }
         }
 
@@ -4363,11 +4381,11 @@ struct WaypointsSolverCore {
             bool any_viol = false;
             bool any_changed = false;
             for (size_t k = 0; k < S; ++k) {
-                if (section_ok(k, t_sync_[k])) {
+                if (section_ok_full(k, t_sync_[k])) {
                     continue;
                 }
                 any_viol = true;
-                if (has_path_dev_limit_ && !force_phase_sec_[k]) {
+                if (has_path_dev_limit_ && !force_phase_sec_[k] && !section_ok_base(k, t_sync_[k])) {
                     force_phase_sec_[k] = 1;
                     any_changed = true;
                 }
@@ -4393,7 +4411,7 @@ struct WaypointsSolverCore {
                 }
             }
             if (!any_viol) {
-                return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok);
+                return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok_base);
             }
             if (!any_changed) {
                 break;
@@ -4405,11 +4423,11 @@ struct WaypointsSolverCore {
         }
 
         for (size_t k = 0; k < S; ++k) {
-            if (!section_ok(k, t_sync_[k])) {
+            if (!section_ok_base(k, t_sync_[k])) {
                 return false;
             }
         }
-        return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok);
+        return cleanup_reversals_and_blocked_jumps(N, sync, final_dur, section_ok_base);
     }
 
     WaypointsSolveResult solve(const WaypointsSolveOptions& opt) {
