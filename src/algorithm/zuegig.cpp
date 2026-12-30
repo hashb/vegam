@@ -341,11 +341,10 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
   opt.number_local_steps = static_cast<std::size_t>(options.local_steps);
   opt.number_smoothing_steps = static_cast<std::size_t>(options.smoothing_steps);
 
-  bool was_interrupted = false;
   const zuegig::detail::WaypointsSolveResult res =
-      zuegig::detail::run_waypoints_solver_core(core.ptr, opt, was_interrupted);
+      zuegig::detail::run_waypoints_solver_core(core.ptr, opt);
 
-  if (res.status != zuegig::Result::Working && res.status != zuegig::Result::Finished) {
+  if (res.status != zuegig::Result::Working) {
     if (res.status == zuegig::Result::ErrorPositionalLimits)
       throw std::runtime_error(
           "Zuegig solver failed to satisfy position or path deviation limits.");

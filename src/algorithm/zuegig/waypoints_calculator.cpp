@@ -2,14 +2,10 @@
 
 #include <algorithm>
 #include <array>
-#ifndef ZUEGIG_DISABLE_CLOCK
-#include <chrono>
-#endif
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <string>
 #include <tuple>
 #include <vector>
 
@@ -437,61 +433,10 @@ struct WaypointsSolverCore {
     // Flat output buffers (preallocated, zero heap churn)
     std::vector<Profile> out_profiles_;        // [S * D]
     std::vector<double> out_cum_times_;        // [S]
-    std::vector<double> out_indep_min_;        // [D]
-    std::vector<uint8_t> has_indep_min_;       // [D]
-
-    // Incremental continuation checkpoint (for continue_calculation after soft interruption)
-    bool has_checkpoint_ {false};
-    size_t ckpt_N_ {0};
-    size_t ckpt_D_ {0};
-    bool ckpt_stage1_done_ {false};
-    size_t ckpt_upfront_idx_ {0};
-    size_t ckpt_resume_zoom_ {0};
-    size_t ckpt_resume_dof_offset_ {0};
-    std::vector<double> ckpt_wp_pos_;          // [N * D]
-    std::vector<double> ckpt_v_, ckpt_a_;      // [(N + 2) * D]
-    std::vector<double> ckpt_indep_min_;       // [D]
-    std::vector<uint8_t> ckpt_has_indep_;      // [D]
 
     // Reusable scratch Profile & Block (kept hot in L1)
     Profile scratch_profile_;
     Block scratch_block_;
-
-    // Deadline state for interruptible calculation
-    bool use_deadline_ {false};
-#ifndef ZUEGIG_DISABLE_CLOCK
-    std::chrono::steady_clock::time_point deadline_ {};
-    std::chrono::steady_clock::time_point hard_deadline_ {};
-#endif
-    bool* was_interrupted_ptr_ {nullptr};
-
-    inline bool check_interrupt() const {
-#ifndef ZUEGIG_DISABLE_CLOCK
-        if (use_deadline_ && std::chrono::steady_clock::now() >= deadline_) {
-            if (was_interrupted_ptr_) {
-                *was_interrupted_ptr_ = true;
-            }
-            return true;
-        }
-#endif
-        return false;
-    }
-
-    inline bool check_stage4_deadline() const {
-#ifndef ZUEGIG_DISABLE_CLOCK
-        return use_deadline_ && std::chrono::steady_clock::now() >= hard_deadline_;
-#else
-        return false;
-#endif
-    }
-
-    inline bool is_soft_deadline_exceeded() const {
-#ifndef ZUEGIG_DISABLE_CLOCK
-        return use_deadline_ && std::chrono::steady_clock::now() >= deadline_;
-#else
-        return false;
-#endif
-    }
 
     inline SectionLimits& lim_at(size_t k, size_t d) { return limits_[k * num_dofs_ + d]; }
     inline const SectionLimits& lim_at(size_t k, size_t d) const { return limits_[k * num_dofs_ + d]; }
@@ -631,14 +576,6 @@ struct WaypointsSolverCore {
 
         out_profiles_.resize(S * dofs);
         out_cum_times_.resize(S);
-        out_indep_min_.resize(dofs);
-        has_indep_min_.resize(dofs);
-
-        ckpt_wp_pos_.resize(std::max<size_t>(1, N) * dofs);
-        ckpt_v_.resize(NP2 * dofs);
-        ckpt_a_.resize(NP2 * dofs);
-        ckpt_indep_min_.resize(dofs);
-        ckpt_has_indep_.resize(dofs);
     }
 
     inline bool check_profile_pos_limits(const Profile& prof, const SectionLimits& lim) const {
@@ -665,7 +602,6 @@ struct WaypointsSolverCore {
         } else {
             scratch_profile_.brake.duration = 0.0;
         }
-        scratch_profile_.accel.duration = 0.0;
         scratch_profile_.set_boundary(p0, v0, a0, p1, v1, a1);
 
         PositionThirdOrderStep1 step1 {p0, v0, a0, p1, v1, a1, lim.v_max, lim.v_min, lim.a_max, lim.a_min, lim.j_max};
@@ -691,7 +627,6 @@ struct WaypointsSolverCore {
         } else {
             scratch_profile_.brake.duration = 0.0;
         }
-        scratch_profile_.accel.duration = 0.0;
         scratch_profile_.set_boundary(p0, v0, a0, p1, v1, a1);
 
         PositionThirdOrderStep1 step1 {p0, v0, a0, p1, v1, a1, lim.v_max, lim.v_min, lim.a_max, lim.a_min, lim.j_max};
@@ -706,7 +641,6 @@ struct WaypointsSolverCore {
 
     inline bool compute_block_scalar(double dp, double v0, double a0, double v1, double a1, const SectionLimits& lim, LightBlock& out_blk) {
         scratch_profile_.brake.duration = 0.0;
-        scratch_profile_.accel.duration = 0.0;
         scratch_profile_.set_boundary(0.0, v0, a0, dp, v1, a1);
 
         PositionThirdOrderStep1 step1 {0.0, v0, a0, dp, v1, a1, lim.v_max, lim.v_min, lim.a_max, lim.a_min, lim.j_max};
@@ -1076,15 +1010,8 @@ struct WaypointsSolverCore {
         };
 
         constexpr int kMaxIter = 16;
-        double last_max_r = kInf;
-        bool aborted_unconverged = false;
         for (int it = 0; it < kMaxIter; ++it) {
-            if (it >= 2 && use_deadline_ && check_interrupt()) {
-                aborted_unconverged = (last_max_r > 1.08);
-                break;
-            }
             const double max_r = eval_spline_ratios();
-            last_max_r = max_r;
             if (it >= 6 && max_r <= 1.0) {
                 break;
             }
@@ -1114,9 +1041,6 @@ struct WaypointsSolverCore {
                 }
                 seed_h_[k] = h_new;
             }
-        }
-        if (aborted_unconverged) {
-            return false;
         }
         eval_spline_ratios();
 
@@ -1184,9 +1108,6 @@ struct WaypointsSolverCore {
         const size_t S = N + 1;
         const size_t D = num_dofs_;
         for (size_t k = 0; k < S; ++k) {
-            if (use_deadline_ && ((k & 7U) == 0) && check_interrupt()) {
-                return;
-            }
             bool spike = false;
             for (size_t d : enabled_dofs_) {
                 const auto& lim = lim_at(k, d);
@@ -1655,12 +1576,6 @@ struct WaypointsSolverCore {
         dp_val_tie_[S * kMaxStates1D] = 0.0;
 
         for (size_t k = S; k-- > 0;) {
-            if (use_deadline_ && ((k & 15U) == 0) && check_interrupt()) {
-                out_dur = kInf;
-                out_tie = kInf;
-                out_moved = false;
-                return false;
-            }
             const size_t mk = dp_count_[k];
             const size_t mk1 = dp_count_[k + 1];
             const double* v_k = &dp_v_[k * kMaxStates1D];
@@ -2047,7 +1962,6 @@ struct WaypointsSolverCore {
             return false;
         }
         for (double rad : {0.4, 0.16, 0.06}) {
-            if (check_interrupt()) break;
             run_scalar_dp(true, rad);
         }
 
@@ -2197,9 +2111,6 @@ struct WaypointsSolverCore {
         dp_val_tie_[S * kMaxStates1D] = 0.0;
 
         for (size_t k = S; k-- > 0;) {
-            if (use_deadline_ && ((k & 7U) == 0) && check_interrupt()) {
-                return false;
-            }
             const size_t mk = j_count_[k];
             const size_t mk1 = j_count_[k + 1];
             const double floor_k = min_dur_[k];
@@ -2360,14 +2271,8 @@ struct WaypointsSolverCore {
             return;
         }
         for (size_t pass = 0; pass < max_passes; ++pass) {
-            if (check_interrupt()) {
-                return;
-            }
             bool any_changed = false;
             for (size_t k = 1; k <= N; ++k) {
-                if (use_deadline_ && ((k & 7U) == 0) && check_interrupt()) {
-                    return;
-                }
                 const double tl = t_sync_[k - 1];
                 const double tr = t_sync_[k];
                 if (tl <= 1e-9 || tr <= 1e-9) {
@@ -2687,7 +2592,6 @@ struct WaypointsSolverCore {
                     const double p0 = (k == 0) ? pb_[d] : pos_at(k, d);
                     Profile p;
                     p.brake.duration = 0.0;
-                    p.accel.duration = 0.0;
                     p.set_boundary(p0, cv(k, d), ca(k, d), pos_at(k + 1, d), cv(k + 1, d), ca(k + 1, d));
                     p.t = lim_prof.t;
                     p.control_signs = lim_prof.control_signs;
@@ -2752,7 +2656,6 @@ struct WaypointsSolverCore {
 
         Profile sp;
         sp.brake.duration = 0.0;
-        sp.accel.duration = 0.0;
         sp.set_boundary(0.0, sv0, sa0, ds, sv1, sa1);
         double t_use = t_sec;
         PositionThirdOrderStep2 step2 {t_use, 0.0, sv0, sa0, ds, sv1, sa1, sl.v_max, sl.v_min, sl.a_max, sl.a_min, sl.j_max};
@@ -2819,7 +2722,6 @@ struct WaypointsSolverCore {
             const double p0 = (k == 0) ? pb_[d] : pos_at(k, d);
             Profile p;
             p.brake.duration = 0.0;
-            p.accel.duration = 0.0;
             p.set_boundary(p0, cv(k, d), ca(k, d), pos_at(k + 1, d), cv(k + 1, d), ca(k + 1, d));
             p.t = sp.t;
             p.control_signs = sp.control_signs;
@@ -2910,7 +2812,6 @@ struct WaypointsSolverCore {
                         } else {
                             p.brake.duration = 0.0;
                         }
-                        p.accel.duration = 0.0;
                         p.t = {0.0, 0.0, 0.0, t_prof, 0.0, 0.0, 0.0};
                         p.t_sum = {0.0, 0.0, 0.0, t_prof, t_prof, t_prof, t_prof};
                         p.j = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -2926,7 +2827,6 @@ struct WaypointsSolverCore {
                     } else {
                         p.brake.duration = 0.0;
                     }
-                    p.accel.duration = 0.0;
                     p.set_boundary(p0, v0, a0, p1, v1, a1);
 
                     bool ok = false;
@@ -3006,7 +2906,6 @@ struct WaypointsSolverCore {
                 }
                 Profile& p = prof_at(k, d);
                 p.brake.duration = 0.0;
-                p.accel.duration = 0.0;
                 p.t = {t_sec, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
                 p.t_sum = {t_sec, t_sec, t_sec, t_sec, t_sec, t_sec, t_sec};
                 p.j = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
@@ -3035,10 +2934,8 @@ struct WaypointsSolverCore {
         return std::isfinite(t_cum);
     }
 
-    //! Check if realized trajectory satisfies all positional and path-deviation constraints;
-    //! deadline-aware under interrupt_calculation_duration (falls back immediately to safe gamma=0
-    //! without bisection overshoot when interrupted).
-    bool enforce_path_and_position_constraints(size_t N, Synchronization sync, double& final_dur, bool& was_interrupted) {
+    //! Verify and enforce positional and path-deviation constraints on the realized trajectory.
+    bool enforce_path_and_position_constraints(size_t N, Synchronization sync, double& final_dur) {
         const size_t S = N + 1;
 
         auto section_ok = [&](size_t k, double t_sec) -> bool {
@@ -3099,7 +2996,7 @@ struct WaypointsSolverCore {
             return true;
         }
 
-        if (!was_interrupted && !check_stage4_deadline() && N > 0 && has_path_dev_limit_ && enabled_dofs_.size() > 1 && detect_collinearity(S)) {
+        if (N > 0 && has_path_dev_limit_ && enabled_dofs_.size() > 1 && detect_collinearity(S)) {
             double col_dp_dur = kInf;
             if (solve_collinear_phase_dp(N, col_dp_dur)) {
                 const size_t D = num_dofs_;
@@ -3144,17 +3041,8 @@ struct WaypointsSolverCore {
 
         for (int pass = 0; pass < 4; ++pass) {
             bool any_viol = false;
-            bool prev_modified_right = false;
             for (size_t k = 0; k < S; ++k) {
-                double t_sec_cur = out_cum_times_[k] - ((k > 0) ? out_cum_times_[k - 1] : 0.0);
-                if (prev_modified_right) {
-                    size_t fd_fresh = 0;
-                    const double t_fresh = realize_single_section(k, sync, fd_fresh);
-                    if (t_fresh >= 0.0) {
-                        t_sec_cur = t_fresh;
-                    }
-                    prev_modified_right = false;
-                }
+                const double t_sec_cur = out_cum_times_[k] - ((k > 0) ? out_cum_times_[k - 1] : 0.0);
                 if (section_ok(k, t_sec_cur)) {
                     continue;
                 }
@@ -3219,35 +3107,25 @@ struct WaypointsSolverCore {
                     return section_ok(k, t_k);
                 };
 
-                const bool over_budget = use_deadline_ && (was_interrupted || check_stage4_deadline());
                 double dev0 = kInf;
                 const bool zero_ok = apply_gamma(0.0, &dev0);
                 if (zero_ok) {
-                    if (!over_budget) {
-                        double lo = 0.0;
-                        double hi = 1.0;
-                        for (int bi = 0; bi < 10; ++bi) {
-                            if (check_stage4_deadline()) {
-                                break;
-                            }
-                            const double mid = 0.5 * (lo + hi);
-                            if (apply_gamma(mid)) {
-                                lo = mid;
-                            } else {
-                                hi = mid;
-                            }
+                    double lo = 0.0;
+                    double hi = 1.0;
+                    for (int bi = 0; bi < 10; ++bi) {
+                        const double mid = 0.5 * (lo + hi);
+                        if (apply_gamma(mid)) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
                         }
-                        apply_gamma(lo);
                     }
-                    // When over_budget, gamma = 0.0 is already applied and strictly compliant!
+                    apply_gamma(lo);
                 } else {
                     double best_g = 0.0;
                     double best_dev = dev0;
                     bool found_feas = false;
                     for (double g : {0.25, 0.5, 0.75, 1.0}) {
-                        if (use_deadline_ && check_stage4_deadline()) {
-                            break;
-                        }
                         double dg = kInf;
                         if (apply_gamma(g, &dg)) {
                             best_g = g;
@@ -3259,13 +3137,10 @@ struct WaypointsSolverCore {
                             best_g = g;
                         }
                     }
-                    if (found_feas && !(use_deadline_ && (was_interrupted || check_stage4_deadline()))) {
+                    if (found_feas) {
                         double lo = best_g;
                         double hi = 1.0;
                         for (int bi = 0; bi < 8; ++bi) {
-                            if (check_stage4_deadline()) {
-                                break;
-                            }
                             const double mid = 0.5 * (lo + hi);
                             if (apply_gamma(mid)) {
                                 lo = mid;
@@ -3278,9 +3153,6 @@ struct WaypointsSolverCore {
                         apply_gamma(best_g);
                     }
                 }
-                if (use_deadline_ && has_right) {
-                    prev_modified_right = true;
-                }
             }
 
             size_t fs = 0, fd = 0;
@@ -3289,10 +3161,6 @@ struct WaypointsSolverCore {
             }
             if (!any_viol) {
                 return true;
-            }
-            if (pass >= 1 && use_deadline_ && check_stage4_deadline()) {
-                // Deadline expired during enforcement: verify compliance immediately after fast cleanup pass
-                break;
             }
         }
 
@@ -3305,8 +3173,7 @@ struct WaypointsSolverCore {
         return true;
     }
 
-    WaypointsSolveResult solve(const WaypointsSolveOptions& opt, bool& was_interrupted) {
-        was_interrupted = false;
+    WaypointsSolveResult solve(const WaypointsSolveOptions& opt) {
         const size_t D = opt.num_dofs;
         const size_t orig_N = opt.num_waypoints;
         const size_t orig_S = orig_N + 1;
@@ -3317,34 +3184,11 @@ struct WaypointsSolverCore {
         has_path_dev_limit_ = opt.has_path_dev_limit;
         number_smoothing_steps_ = opt.number_smoothing_steps;
 
-        if (!opt.try_resume) {
-            has_checkpoint_ = false;
-        }
-
-#ifndef ZUEGIG_DISABLE_CLOCK
-        use_deadline_ = opt.has_interrupt_duration;
-        was_interrupted_ptr_ = &was_interrupted;
-        if (use_deadline_) {
-            const auto start_clk = std::chrono::steady_clock::now();
-            const double budget_us = opt.interrupt_duration_us;
-            const double iter_budget_us = (budget_us > 100.0) ? (budget_us * 0.85) : (budget_us * 0.7);
-            const auto iter_ns = std::chrono::nanoseconds(static_cast<long long>(std::clamp(iter_budget_us * 1000.0, 0.0, 1e15)));
-            const auto hard_ns = std::chrono::nanoseconds(static_cast<long long>(std::clamp(budget_us * 1000.0, 0.0, 1e15)));
-            deadline_ = start_clk + iter_ns;
-            hard_deadline_ = start_clk + hard_ns;
-        }
-#else
-        use_deadline_ = false;
-        was_interrupted_ptr_ = &was_interrupted;
-#endif
-
         enabled_dofs_.clear();
         for (size_t d = 0; d < D; ++d) {
             if (is_enabled_[d]) {
                 enabled_dofs_.push_back(d);
             }
-            out_indep_min_[d] = 0.0;
-            has_indep_min_[d] = 0;
         }
 
         // Edge case: all DoFs disabled -> pure constant-acceleration drift
@@ -3355,16 +3199,16 @@ struct WaypointsSolverCore {
             double realized_dur = 0.0;
             size_t fs = 0, fd = 0;
             if (!realize_trajectory(orig_S, opt.synchronization, realized_dur, fs, fd)) {
-                return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr, nullptr, "failed to realize disabled-DoF drift trajectory."};
+                return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr};
             }
-            return {Result::Working, realized_dur, out_profiles_.data(), out_cum_times_.data(), out_indep_min_.data(), nullptr};
+            return {Result::Working, realized_dur, out_profiles_.data(), out_cum_times_.data()};
         }
 
         // Compute exact initial pre-braking for original section 0
         bool any_init_brake = false;
         for (size_t d : enabled_dofs_) {
             if (!compute_initial_brake(d)) {
-                return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr, nullptr, "initial braking failed for multi-waypoint trajectory."};
+                return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr};
             }
             if (brake_profiles_[d].duration > 0.0) {
                 any_init_brake = true;
@@ -3373,7 +3217,6 @@ struct WaypointsSolverCore {
 
         auto fill_zero_profile = [](Profile& p, double pv, double vv, double av) {
             p.brake.duration = 0.0;
-            p.accel.duration = 0.0;
             p.t.fill(0.0);
             p.t_sum.fill(0.0);
             p.j.fill(0.0);
@@ -3479,7 +3322,7 @@ struct WaypointsSolverCore {
                         }
                         out_cum_times_[k] = 0.0;
                     }
-                    return {Result::Working, 0.0, out_profiles_.data(), out_cum_times_.data(), out_indep_min_.data(), nullptr};
+                    return {Result::Working, 0.0, out_profiles_.data(), out_cum_times_.data()};
                 }
                 dup_kept_.push_back(last);
                 dup_run_of_[last] = 1;
@@ -3565,7 +3408,7 @@ struct WaypointsSolverCore {
             if (dup_bridge_sec_[0] != 0) {
                 for (size_t d : enabled_dofs_) {
                     if (!compute_initial_brake(d)) {
-                        return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr, nullptr, "initial braking failed after duplicate waypoint collapse."};
+                        return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr};
                     }
                 }
             }
@@ -3623,25 +3466,23 @@ struct WaypointsSolverCore {
         if (N == 0) {
             for (size_t d : enabled_dofs_) {
                 if (!compute_block_1d(0, d, vb_[d], ab_[d], target_v_[d], target_a_[d], blk_at(0, d), false)) {
-                    return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr, nullptr, "failed to compute single-section block after duplicate collapse."};
+                    return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr};
                 }
-                out_indep_min_[d] = blk_at(0, d).t_min;
-                has_indep_min_[d] = 1;
             }
             t_sync_[0] = synchronize_section_from_incumbent(0);
             double final_dur = 0.0;
             size_t fail_sec = 0, fail_dof = 0;
             if (!realize_trajectory(1, opt.synchronization, final_dur, fail_sec, fail_dof)) {
-                return {Result::ErrorSynchronizationCalculation, 0.0, nullptr, nullptr, nullptr, "failed to realize single-section trajectory after duplicate collapse."};
+                return {Result::ErrorSynchronizationCalculation, 0.0, nullptr, nullptr};
             }
             if (has_pos_limits_ || has_path_dev_limit_) {
-                if (!enforce_path_and_position_constraints(0, opt.synchronization, final_dur, was_interrupted)) {
+                if (!enforce_path_and_position_constraints(0, opt.synchronization, final_dur)) {
                     unpack_results();
-                    return {Result::ErrorPositionalLimits, final_dur, out_profiles_.data(), out_cum_times_.data(), out_indep_min_.data(), "trajectory exceeds positional or path deviation limits."};
+                    return {Result::ErrorPositionalLimits, final_dur, out_profiles_.data(), out_cum_times_.data()};
                 }
             }
             unpack_results();
-            return {Result::Working, final_dur, out_profiles_.data(), out_cum_times_.data(), out_indep_min_.data(), nullptr};
+            return {Result::Working, final_dur, out_profiles_.data(), out_cum_times_.data()};
         }
 
         // Precompute exact intersection admissibility bounds F_{k,d} at every internal waypoint k=1..N
@@ -3723,57 +3564,10 @@ struct WaypointsSolverCore {
 
         compute_monotonic_runs(N);
 
-        bool resumed_from_ckpt = false;
-        size_t start_upfront_idx = 0;
-        size_t start_zoom = 0;
-        size_t start_dof_offset = 0;
-        bool ckpt_s1_done = false;
         double total_dur = kInf;
 
-        if (!collapsed && opt.try_resume && has_checkpoint_ && ckpt_D_ == D && ckpt_N_ >= N && N > 0) {
-            const size_t shift = ckpt_N_ - N;
-            bool match = true;
-            for (size_t k = 0; k < N && match; ++k) {
-                for (size_t d = 0; d < D; ++d) {
-                    if (std::abs(pos_at(k + 1, d) - ckpt_wp_pos_[(k + shift) * D + d]) > 1e-9) {
-                        match = false;
-                        break;
-                    }
-                }
-            }
-            if (match) {
-                for (size_t k = 1; k <= N; ++k) {
-                    for (size_t d : enabled_dofs_) {
-                        double v = ckpt_v_[(k + shift) * D + d];
-                        double a = ckpt_a_[(k + shift) * D + d];
-                        project_state(v, a, bnd_at(k, d));
-                        cv(k, d) = v;
-                        ca(k, d) = a;
-                        one_d_v_[k * D + d] = v;
-                        one_d_a_[k * D + d] = a;
-                    }
-                }
-                const double res_dur = evaluate_incumbent_all(S, true);
-                if (std::isfinite(res_dur)) {
-                    total_dur = res_dur;
-                    resumed_from_ckpt = true;
-                    ckpt_s1_done = ckpt_stage1_done_;
-                    start_upfront_idx = ckpt_upfront_idx_;
-                    start_zoom = ckpt_resume_zoom_;
-                    start_dof_offset = ckpt_resume_dof_offset_;
-                    if (shift == 0) {
-                        for (size_t d = 0; d < D; ++d) {
-                            out_indep_min_[d] = ckpt_indep_min_[d];
-                            has_indep_min_[d] = ckpt_has_indep_[d];
-                        }
-                    }
-                }
-            }
-        }
-
         // STAGE 0.5: Fast O(N*D) Coupled Multi-Axis Time-Parameterized Seed
-        if (!resumed_from_ckpt) {
-            if (build_coupled_kinematic_seed(N)) {
+        if (build_coupled_kinematic_seed(N)) {
                 for (size_t k = 1; k <= N; ++k) {
                     for (size_t d : enabled_dofs_) {
                         cv(k, d) = seed_v_[k * D + d];
@@ -3797,10 +3591,9 @@ struct WaypointsSolverCore {
                 }
                 total_dur = evaluate_incumbent_all(S, false);
                 if (!std::isfinite(total_dur)) {
-                    return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr, nullptr, "baseline stop-at-waypoint trajectory calculation failed."};
+                    return {Result::ErrorExecutionTimeCalculation, 0.0, nullptr, nullptr};
                 }
             }
-        }
 
         // Stage 0b: Collinear Phase-sync fast path
         bool all_zero_dev = has_path_dev_limit_;
@@ -3810,7 +3603,7 @@ struct WaypointsSolverCore {
             }
         }
         bool locked_collinear_phase = false;
-        if (!resumed_from_ckpt && (opt.synchronization == Synchronization::Phase || all_zero_dev) && enabled_dofs_.size() > 1 && !check_interrupt()) {
+        if ((opt.synchronization == Synchronization::Phase || all_zero_dev) && enabled_dofs_.size() > 1) {
             if (detect_collinearity(S)) {
                 double phase_dur = kInf;
                 if (solve_collinear_phase_dp(N, phase_dur) && (all_zero_dev || phase_dur <= total_dur + 1e-12 * std::max(1.0, total_dur))) {
@@ -3831,32 +3624,14 @@ struct WaypointsSolverCore {
         }
 
         // STAGE 1: Per-DoF Exact 2D (v, a) Global Bellman DP
-        bool has_stage1 = ckpt_s1_done;
-        bool stage1_done_for_ckpt = ckpt_s1_done;
-        bool skip_stage1_for_budget = ckpt_s1_done;
-#ifndef ZUEGIG_DISABLE_CLOCK
-        if (!skip_stage1_for_budget && use_deadline_ && enabled_dofs_.size() > 1) {
-            const auto rem_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline_ - std::chrono::steady_clock::now()).count();
-            const double rem_us = static_cast<double>(rem_ns) / 1000.0;
-            const double est_s1_us = 1.2 * static_cast<double>(S * enabled_dofs_.size());
-            if (rem_us < 1.8 * est_s1_us) {
-                skip_stage1_for_budget = true;
-                stage1_done_for_ckpt = true;
-            }
-        }
-#endif
-        if (!locked_collinear_phase && !was_interrupted && !skip_stage1_for_budget && opt.number_global_steps > 0) {
+        bool has_stage1 = false;
+        if (!locked_collinear_phase && opt.number_global_steps > 0) {
             const bool is_1d = (enabled_dofs_.size() == 1);
             const bool rich_global = is_1d || (opt.number_global_steps > 128);
             bool all_1d_ok = true;
             size_t completed_dofs = 0;
 
             for (size_t d : enabled_dofs_) {
-                if (check_interrupt()) {
-                    all_1d_ok = false;
-                    break;
-                }
-
                 build_global_lattice_1d(N, d, rich_global, true);
                 double d_dur = kInf, d_tie = kInf;
                 bool moved = false;
@@ -3873,9 +3648,6 @@ struct WaypointsSolverCore {
                 if (is_1d) {
                     const std::array<double, 4> z_rads {0.45, 0.16, 0.07, 0.025};
                     for (size_t zi = 0; zi < z_rads.size(); ++zi) {
-                        if (check_interrupt()) {
-                            break;
-                        }
                         const int mode = (zi == 0) ? 2 : 3;
                         build_local_lattice_1d(N, d, &one_d_v_[d], &one_d_a_[d], D, z_rads[zi], mode);
                         double z_dur = kInf, z_tie = kInf;
@@ -3889,13 +3661,10 @@ struct WaypointsSolverCore {
                         }
                     }
                 }
-                out_indep_min_[d] = d_dur;
-                has_indep_min_[d] = 1;
             }
 
-            stage1_done_for_ckpt = true;
-            if (completed_dofs > 0 && (all_1d_ok || was_interrupted)) {
-                has_stage1 = all_1d_ok;
+            if (completed_dofs > 0 && all_1d_ok) {
+                has_stage1 = true;
                 double stage1_sync_dur = 0.0;
                 bool feas = true;
                 for (size_t k = 0; k < S && feas; ++k) {
@@ -3932,52 +3701,29 @@ struct WaypointsSolverCore {
         static constexpr std::array<double, 5> kZoomRadii {0.75, 0.35, 0.15, 0.06, 0.025};
         const size_t max_zooms = (opt.number_local_steps <= 4) ? 2 : ((opt.number_local_steps <= 8) ? 3 : kZoomRadii.size());
 
-        size_t reached_upfront_idx = start_upfront_idx;
-        size_t reached_zoom = start_zoom;
-        size_t reached_dof_offset = start_dof_offset;
-        bool made_continuation_progress = false;
-
-        if (!locked_collinear_phase && enabled_dofs_.size() > 1 && !was_interrupted && opt.number_local_steps > 0) {
+        if (!locked_collinear_phase && enabled_dofs_.size() > 1 && opt.number_local_steps > 0) {
             bool joint_helped = false;
-            if (start_zoom == 0 && start_upfront_idx < kUpfrontRad.size() && !check_interrupt()) {
-                for (size_t j_it = start_upfront_idx; j_it < kUpfrontRad.size(); ++j_it) {
-                    if (check_interrupt()) {
-                        break;
-                    }
-                    const double before_j = total_dur;
-                    const bool j_ok = run_joint_bellman_sweep(N, kUpfrontRad[j_it], (j_it == 0) && has_stage1, j_it == 0, total_dur);
-                    reached_upfront_idx = j_it + 1;
-                    made_continuation_progress = true;
-                    if (was_interrupted) {
-                        break;
-                    }
-                    const double rel_gain = (before_j - total_dur) / std::max(1.0, before_j);
-                    if (j_ok && rel_gain > 1e-3) {
-                        joint_helped = true;
-                    }
-                    if (!j_ok || rel_gain <= 8e-3) {
-                        reached_upfront_idx = kUpfrontRad.size();
-                        break;
-                    }
+            for (size_t j_it = 0; j_it < kUpfrontRad.size(); ++j_it) {
+                const double before_j = total_dur;
+                const bool j_ok = run_joint_bellman_sweep(N, kUpfrontRad[j_it], (j_it == 0) && has_stage1, j_it == 0, total_dur);
+                const double rel_gain = (before_j - total_dur) / std::max(1.0, before_j);
+                if (j_ok && rel_gain > 1e-3) {
+                    joint_helped = true;
+                }
+                if (!j_ok || rel_gain <= 8e-3) {
+                    break;
                 }
             }
 
             const size_t extra_sweeps = (opt.number_local_steps >= 64) ? 1 : 0;
             const std::array<size_t, 5> max_sweeps {2 + extra_sweeps, 1 + extra_sweeps, 1 + extra_sweeps, 1, 1};
 
-            for (size_t z = start_zoom; z < max_zooms; ++z) {
-                reached_zoom = z;
-                if (was_interrupted || check_interrupt()) {
-                    break;
-                }
+            for (size_t z = 0; z < max_zooms; ++z) {
                 const double rad = kZoomRadii[z];
                 const double zoom_start_dur = total_dur;
                 const size_t E = enabled_dofs_.size();
 
                 for (size_t sw = 0; sw < max_sweeps[z]; ++sw) {
-                    if (was_interrupted || check_interrupt()) {
-                        break;
-                    }
                     bool any_improved = false;
 
                     scan_dof_headroom_fast(S);
@@ -3988,22 +3734,15 @@ struct WaypointsSolverCore {
                         [&](size_t a, size_t b) { return dof_headroom_[a] > dof_headroom_[b]; });
 
                     const int mode = (z == 0 && sw == 0) ? 2 : 0;
-                    const size_t ei_start = (z == start_zoom && sw == 0) ? std::min(start_dof_offset, E) : 0;
 
-                    for (size_t ei = ei_start; ei < E; ++ei) {
-                        if (check_interrupt()) {
-                            reached_dof_offset = ei;
-                            break;
-                        }
+                    for (size_t ei = 0; ei < E; ++ei) {
                         const size_t d = dof_order_[ei];
                         if (!dof_is_tight_[d]) {
-                            reached_dof_offset = ei + 1;
                             continue;
                         }
                         const double hr_tol = kDurTieTol * std::max(1.0, total_dur);
                         const double headroom = build_other_envelope(S, d, z >= 1);
                         if (headroom <= hr_tol) {
-                            reached_dof_offset = ei + 1;
                             continue;
                         }
 
@@ -4012,11 +3751,6 @@ struct WaypointsSolverCore {
                         double new_d_dur = kInf, new_d_tie = kInf;
                         bool moved = false;
                         const bool dp_ok = solve_bellman_1d(N, d, true, new_d_dur, new_d_tie, moved, true);
-                        reached_dof_offset = ei + 1;
-                        made_continuation_progress = true;
-                        if (was_interrupted) {
-                            break;
-                        }
                         if (!dp_ok || !moved) {
                             continue;
                         }
@@ -4060,17 +3794,8 @@ struct WaypointsSolverCore {
                         }
                     }
 
-                    if (was_interrupted) {
-                        if (reached_dof_offset >= E) {
-                            reached_zoom = z + 1;
-                            reached_dof_offset = 0;
-                        }
-                        break;
-                    }
-
-                    if (!any_improved && z <= 1 && !was_interrupted && !check_interrupt()) {
+                    if (!any_improved && z <= 1) {
                         for (size_t ei = 0; ei < E; ++ei) {
-                            if (check_interrupt()) break;
                             const size_t d = dof_order_[ei];
                             if (!dof_is_tight_[d]) continue;
                             const double hr_tol = kDurTieTol * std::max(1.0, total_dur);
@@ -4106,76 +3831,25 @@ struct WaypointsSolverCore {
                         }
                     }
 
-                    if (was_interrupted) {
-                        reached_zoom = z + 1;
-                        reached_dof_offset = 0;
-                        break;
-                    }
                     if (!any_improved) {
                         break;
                     }
                 }
 
-                if (was_interrupted) {
-                    break;
-                }
-
-                if (!check_interrupt() && ((z == 0 && (joint_helped || N >= 8)) || (z <= 2 && joint_helped))) {
+                if ((z == 0 && (joint_helped || N >= 8)) || (z <= 2 && joint_helped)) {
                     const double before_j = total_dur;
                     const bool j_ok = run_joint_bellman_sweep(N, std::min(rad, 0.25), false, false, total_dur);
                     joint_helped = j_ok && (before_j - total_dur > 1e-3 * std::max(1.0, before_j));
                 }
 
                 if (z >= 2 && (zoom_start_dur - total_dur) <= 3e-4 * std::max(1.0, zoom_start_dur)) {
-                    reached_zoom = max_zooms;
-                    reached_dof_offset = 0;
                     break;
                 }
-                reached_zoom = z + 1;
-                reached_dof_offset = 0;
-            }
-
-            // Guarantee strict monotonic progress on resumed calls even under tiny interrupt budgets
-            if (resumed_from_ckpt && was_interrupted && !made_continuation_progress) {
-                if (reached_zoom == 0 && reached_upfront_idx < kUpfrontRad.size()) {
-                    ++reached_upfront_idx;
-                } else if (reached_zoom < max_zooms) {
-                    ++reached_dof_offset;
-                    if (reached_dof_offset >= enabled_dofs_.size()) {
-                        ++reached_zoom;
-                        reached_dof_offset = 0;
-                    }
-                }
-            }
-            if (reached_zoom >= max_zooms) {
-                was_interrupted = false;
             }
         }
 
-        // Save warm-start checkpoint whenever soft-interrupted (enables strictly progressing continue_calculation!)
-        if (!collapsed && was_interrupted && N > 0) {
-            has_checkpoint_ = true;
-            ckpt_N_ = N;
-            ckpt_D_ = D;
-            ckpt_stage1_done_ = stage1_done_for_ckpt;
-            ckpt_upfront_idx_ = reached_upfront_idx;
-            ckpt_resume_zoom_ = reached_zoom;
-            ckpt_resume_dof_offset_ = reached_dof_offset;
-            for (size_t k = 0; k < N; ++k) {
-                for (size_t d = 0; d < D; ++d) {
-                    ckpt_wp_pos_[k * D + d] = pos_at(k + 1, d);
-                }
-            }
-            std::copy_n(cur_v_.begin(), (N + 2) * D, ckpt_v_.begin());
-            std::copy_n(cur_a_.begin(), (N + 2) * D, ckpt_a_.begin());
-            std::copy_n(out_indep_min_.begin(), D, ckpt_indep_min_.begin());
-            std::copy_n(has_indep_min_.begin(), D, ckpt_has_indep_.begin());
-        } else {
-            has_checkpoint_ = false;
-        }
-
-        // Stage 3.5: Zero-duration-cost slack-axis smoothing (read-only deadline check so completed Stage 2 never re-triggers interrupt)
-        if (!locked_collinear_phase && !was_interrupted && !is_soft_deadline_exceeded()) {
+        // Stage 3.5: Zero-duration-cost slack-axis smoothing
+        if (!locked_collinear_phase) {
             const size_t smooth_passes = 1 + std::min<size_t>(opt.number_smoothing_steps / 8, 8);
             smooth_slack_axes(N, smooth_passes);
         }
@@ -4184,12 +3858,9 @@ struct WaypointsSolverCore {
         double final_dur = 0.0;
         size_t fail_sec = 0, fail_dof = 0;
         bool realized = realize_trajectory(S, opt.synchronization, final_dur, fail_sec, fail_dof);
-        if (!realized && !(use_deadline_ && check_stage4_deadline())) {
+        if (!realized) {
             const size_t max_relax = 2 * S + 4;
             for (size_t relax_iter = 0; relax_iter < max_relax && !realized; ++relax_iter) {
-                if (use_deadline_ && check_stage4_deadline()) {
-                    break;
-                }
                 bool changed = false;
                 for (size_t wk : {fail_sec, fail_sec + 1}) {
                     if (wk >= 1 && wk <= N && (cv(wk, fail_dof) != 0.0 || ca(wk, fail_dof) != 0.0)) {
@@ -4246,29 +3917,18 @@ struct WaypointsSolverCore {
             }
         }
         if (!realized) {
-            return {Result::ErrorSynchronizationCalculation, 0.0, nullptr, nullptr, nullptr, "failed to realize synchronized multi-waypoint trajectory."};
+            return {Result::ErrorSynchronizationCalculation, 0.0, nullptr, nullptr};
         }
 
         if (has_pos_limits_ || has_path_dev_limit_) {
-            if (!enforce_path_and_position_constraints(N, opt.synchronization, final_dur, was_interrupted)) {
+            if (!enforce_path_and_position_constraints(N, opt.synchronization, final_dur)) {
                 unpack_results();
-                return {Result::ErrorPositionalLimits, final_dur, out_profiles_.data(), out_cum_times_.data(), out_indep_min_.data(), "trajectory exceeds positional or path deviation limits."};
-            }
-        }
-
-        // Populate independent_min_durations for any enabled DoF where Stage 1 was skipped or interrupted
-        for (size_t d : enabled_dofs_) {
-            if (!has_indep_min_[d]) {
-                double sum_tmin = 0.0;
-                for (size_t k = 0; k < S; ++k) {
-                    sum_tmin += blk_at(k, d).t_min;
-                }
-                out_indep_min_[d] = sum_tmin;
+                return {Result::ErrorPositionalLimits, final_dur, out_profiles_.data(), out_cum_times_.data()};
             }
         }
 
         unpack_results();
-        return {Result::Working, final_dur, out_profiles_.data(), out_cum_times_.data(), out_indep_min_.data(), nullptr};
+        return {Result::Working, final_dur, out_profiles_.data(), out_cum_times_.data()};
     }
 };
 
@@ -4277,13 +3937,6 @@ WaypointsSolverCore* create_waypoints_solver_core(size_t dofs, size_t max_waypoi
     auto* core = new WaypointsSolverCore();
     core->ensure_capacity(dofs, max_waypoints);
     return core;
-}
-
-WaypointsSolverCore* clone_waypoints_solver_core(const WaypointsSolverCore* src) {
-    if (!src) {
-        return nullptr;
-    }
-    return new WaypointsSolverCore(*src);
 }
 
 void destroy_waypoints_solver_core(WaypointsSolverCore* ptr) noexcept {
@@ -4306,8 +3959,8 @@ WaypointsCoreBuffers prepare_waypoints_solver_core(WaypointsSolverCore* core, si
     };
 }
 
-WaypointsSolveResult run_waypoints_solver_core(WaypointsSolverCore* core, const WaypointsSolveOptions& opt, bool& was_interrupted) {
-    return core->solve(opt, was_interrupted);
+WaypointsSolveResult run_waypoints_solver_core(WaypointsSolverCore* core, const WaypointsSolveOptions& opt) {
+    return core->solve(opt);
 }
 
 } // namespace zuegig::detail

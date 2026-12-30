@@ -14,7 +14,7 @@ namespace vegam {
 
 /// Output time-parameterized trajectory mapping time `t` in `[0, duration()]` to `q(t)`.
 ///
-/// Built-in parameterizers (ConstAccel, QuinticSpline, Stationary) are immutable after
+/// Built-in parameterizers (ConstAccel, CubicSpline, QuinticSpline, Stationary) are immutable after
 /// construction: concurrent read-only evaluation is lock-free and thread-safe. For real-time
 /// control loops, use tryEvalDerivativesSingle() or tryEvalInto() (or evalDerivativesSingle() /
 /// evalInto() when exceptions on programmer error are acceptable) with pre-sized buffers; keep

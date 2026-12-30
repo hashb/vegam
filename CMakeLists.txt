@@ -80,7 +80,6 @@ add_library(vegam
   src/constraint/tool_acceleration_norm.cpp
   src/constraint/tool_jerk_norm.cpp
   src/solver/lp2d.cpp
-  src/solver/banded_lp.cpp
   src/solver/quintic_ipm.cpp
   src/algorithm.cpp
   src/algorithm/public_api.cpp

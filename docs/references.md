@@ -122,21 +122,6 @@ constraints, and numerical solvers to primary research papers.
   Randomized expected-linear-time LP algorithm underlying
   [`solver::LP2D`](design.md#solver-lp2d).
 
-- **Mehrotra, S. (1992).** *On the Implementation of a Primal-Dual Interior
-  Point Method.* SIAM Journal on Optimization, 2(4), 575–601.
-  [doi:10.1137/0802028](https://doi.org/10.1137/0802028)
-
-  Predictor-corrector interior-point method used in
-  [`solver::BandedLP`](design.md#solver-banded-lp).
-
-- **Gondzio, J. (1996).** *Multiple Centrality Corrections in a Primal-Dual
-  Method for Linear Programming.* Computational Optimization and Applications,
-  6(2), 137–156.
-  [doi:10.1007/BF00249643](https://doi.org/10.1007/BF00249643)
-
-  Multiple centrality correction steps reusing the normal-equation
-  factorization (optional centrality correctors in `solver::BandedLP`).
-
 - **Bertsekas, D. P. (1982).** *Projected Newton Methods for Optimization
   Problems with Simple Constraints.* SIAM Journal on Control and Optimization,
   20(2), 221–246.

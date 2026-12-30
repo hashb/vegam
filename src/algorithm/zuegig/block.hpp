@@ -2,9 +2,7 @@
 
 #include <algorithm>
 #include <limits>
-#include <numeric>
 #include <optional>
-#include <string>
 
 #include "profile.hpp"
 
@@ -29,8 +27,8 @@ public:
         explicit Interval(double left, double right): left(left), right(right) { }
 
         explicit Interval(const Profile& profile_left, const Profile& profile_right) {
-            const double left_duration = profile_left.t_sum.back() + profile_left.brake.duration + profile_left.accel.duration;
-            const double right_duration = profile_right.t_sum.back() + profile_right.brake.duration + profile_right.accel.duration;
+            const double left_duration = profile_left.t_sum.back() + profile_left.brake.duration;
+            const double right_duration = profile_right.t_sum.back() + profile_right.brake.duration;
             if (left_duration < right_duration) {
                 left = left_duration;
                 right = right_duration;
@@ -45,7 +43,7 @@ public:
 
     void set_min_profile(const Profile& profile) {
         p_min = profile;
-        t_min = p_min.t_sum.back() + p_min.brake.duration + p_min.accel.duration;
+        t_min = p_min.t_sum.back() + p_min.brake.duration;
         a = std::nullopt;
         b = std::nullopt;
     }
@@ -58,11 +56,6 @@ public:
 
     template<size_t N, bool numerical_robust = true>
     static bool calculate_block(Block& block, std::array<Profile, N>& valid_profiles, size_t valid_profile_counter) {
-        // std::cout << "---\n " << valid_profile_counter << std::endl;
-        // for (size_t i = 0; i < valid_profile_counter; ++i) {
-        //     std::cout << valid_profiles[i].t_sum.back() << " " << valid_profiles[i].to_string() << std::endl;
-        // }
-
         if (valid_profile_counter == 1) {
             block.set_min_profile(valid_profiles[0]);
             return true;
@@ -147,17 +140,6 @@ public:
             return a->profile;
         }
         return p_min;
-    }
-
-    std::string to_string() const {
-        std::string result = "[" + std::to_string(t_min) + " ";
-        if (a) {
-            result += std::to_string(a->left) + "] [" + std::to_string(a->right) + " ";
-        }
-        if (b) {
-            result += std::to_string(b->left) + "] [" + std::to_string(b->right) + " ";
-        }
-        return result + "-";
     }
 };
 

@@ -16,7 +16,6 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
-#include <chrono>
 #include <cstdlib>
 #include <array>
 #include <cmath>
@@ -575,7 +574,6 @@ ZuegigOptions parseZuegigOptions(const em::val& options) {
   return opt;
 }
 
-// Experimental planWaypoints(): non-throwing constraint-based wrapper around the zuegig solver.
 em::val planWaypointsJS(const em::val& flat, int dof, const ConstraintsJS& constraints,
                         const em::val& options) {
   const ZuegigOptions opt = parseZuegigOptions(options);

@@ -102,8 +102,9 @@ limits.toolAccelerationNorm(chain, 3.0, carrying);
 ## Experimental waypoint planning
 
 `planWaypoints` takes a flat row-major array of joint poses and a `Constraints`
-object containing constant `jointVelocity`, `jointAcceleration`, and
-`jointJerk` limits (returning the same non-throwing result shape as `plan()`):
+object containing `jointVelocity`, `jointAcceleration`, and `jointJerk`
+limits (constant or scaled along the path), returning the same non-throwing
+result shape as `plan()`:
 
 ```js
 const limits = new vegam.Constraints();
