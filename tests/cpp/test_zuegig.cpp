@@ -545,3 +545,78 @@ TEST(Zuegig, DenseSpiralAndTrianglePathFollowing) {
     if (std::isfinite(max_dev)) checkMaxPathDeviation(*spiral_res.trajectory, spiral, max_dev);
   }
 }
+
+TEST(Zuegig, MetamorphicResamplingInvariance) {
+  auto verifyResampled = [](const Vectors& sparse, const Vector& v, const Vector& a,
+                            const Vector& j) {
+    const LinearConstraintPtrs lims = makeLimits(v, a, j);
+    const PlanResult base_res = planWaypoints(sparse, lims);
+    check(base_res, sparse, v, a, j);
+    const double t_base = base_res.trajectory->duration();
+
+    constexpr int kSamples = 80;
+    Vectors dense;
+    dense.reserve(kSamples);
+    for (int i = 0; i < kSamples; ++i) {
+      const double t = t_base * static_cast<double>(i) / static_cast<double>(kSamples - 1);
+      dense.push_back(base_res.trajectory->evalSingle(t, 0));
+    }
+
+    const PlanResult dense_res = planWaypoints(dense, lims);
+    check(dense_res, dense, v, a, j);
+    const double t_dense = dense_res.trajectory->duration();
+    EXPECT_LE(t_dense, 1.25 * t_base);
+
+    double l_poly = 0.0;
+    for (std::size_t k = 0; k + 1 < dense.size(); ++k) l_poly += (dense[k + 1] - dense[k]).norm();
+    const Vector wp_times = dense_res.trajectory->waypointTimes();
+    double l_traj = 0.0;
+    for (std::size_t k = 0; k + 1 < dense.size(); ++k) {
+      const double t0 = wp_times[static_cast<Eigen::Index>(k)];
+      const double t1 = wp_times[static_cast<Eigen::Index>(k + 1)];
+      if (t1 - t0 <= 1e-12) continue;
+      constexpr int kSub = 6;
+      Vector prev_q = dense_res.trajectory->evalSingle(t0, 0);
+      for (int s = 1; s <= kSub; ++s) {
+        const double ts = t0 + (t1 - t0) * static_cast<double>(s) / static_cast<double>(kSub);
+        const Vector q = dense_res.trajectory->evalSingle(ts, 0);
+        l_traj += (q - prev_q).norm();
+        prev_q = q;
+      }
+      if (k > 0 && k + 2 < dense.size()) {
+        const Vector p_ch = dense[k] - dense[k - 1];
+        const Vector c_ch = dense[k + 1] - dense[k];
+        const Vector n_ch = dense[k + 2] - dense[k + 1];
+        if (p_ch.norm() > 1e-4 && c_ch.norm() > 1e-4 && n_ch.norm() > 1e-4 &&
+            p_ch.normalized().dot(c_ch.normalized()) > 0.85 &&
+            c_ch.normalized().dot(n_ch.normalized()) > 0.85) {
+          const Vector dir = c_ch.normalized();
+          const double v_tol = std::max(0.05 * (c_ch.norm() / (t1 - t0)), 1e-3);
+          for (int s = 0; s <= kSub; ++s) {
+            const double ts = t0 + (t1 - t0) * static_cast<double>(s) / static_cast<double>(kSub);
+            EXPECT_GE(dense_res.trajectory->evalSingle(ts, 1).dot(dir), -v_tol);
+          }
+        }
+      }
+    }
+    EXPECT_LE(l_traj / std::max(l_poly, 1e-9), 1.05);
+  };
+
+  Vectors rect(5, Vector(2));
+  rect[0] << -1.5, -1.0;
+  rect[1] << 1.5, -1.0;
+  rect[2] << 1.5, 1.0;
+  rect[3] << -1.5, 1.0;
+  rect[4] << -1.5, -1.0;
+  verifyResampled(rect, Vector::Constant(2, 1.0), Vector::Constant(2, 2.0),
+                  Vector::Constant(2, 5.0));
+
+  Vectors curve3d(4, Vector(3));
+  curve3d[0] << 0.0, 0.0, 0.0;
+  curve3d[1] << 1.0, 0.4, -0.3;
+  curve3d[2] << 0.5, 1.2, 0.6;
+  curve3d[3] << -0.4, 0.8, 1.1;
+  verifyResampled(curve3d, (Vector(3) << 1.5, 2.0, 1.2).finished(),
+                  (Vector(3) << 4.0, 5.0, 3.0).finished(),
+                  (Vector(3) << 25.0, 30.0, 20.0).finished());
+}

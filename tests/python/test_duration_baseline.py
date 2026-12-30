@@ -529,6 +529,49 @@ def _write_baseline(path: Path = _BASELINE_PATH) -> None:
     print(f"Wrote {len(results)} cases to {path}")
 
 
+def _polyline_length(wps: np.ndarray) -> float:
+    return float(np.sum(np.linalg.norm(np.diff(wps, axis=0), axis=1)))
+
+
+def _speed_tv_ratio(qd: np.ndarray) -> float:
+    speeds = np.linalg.norm(qd, axis=1)
+    v_peak = float(np.max(speeds))
+    if not (v_peak > 1e-9):
+        return 0.0
+    return float(np.sum(np.abs(np.diff(speeds)))) / (2.0 * v_peak)
+
+
+def _count_aligned_reversals(wps: np.ndarray, traj: Any) -> int:
+    wp_times = np.asarray(traj.waypoint_times, dtype=float)
+    n_seg = len(wps) - 1
+    rev_segs = 0
+    for k in range(1, n_seg - 1):
+        t0 = float(wp_times[k])
+        t1 = float(wp_times[k + 1])
+        dt = t1 - t0
+        seg = wps[k + 1] - wps[k]
+        seg_len = float(np.linalg.norm(seg))
+        if not (dt > 1e-12 and seg_len > 1e-4):
+            continue
+        prev_ch = wps[k] - wps[k - 1]
+        next_ch = wps[k + 2] - wps[k + 1]
+        lp = float(np.linalg.norm(prev_ch))
+        ln = float(np.linalg.norm(next_ch))
+        if not (lp > 1e-9 and ln > 1e-9):
+            continue
+        d_prev = prev_ch / lp
+        d_cur = seg / seg_len
+        d_next = next_ch / ln
+        if float(np.dot(d_prev, d_cur)) <= 0.85 or float(np.dot(d_cur, d_next)) <= 0.85:
+            continue
+        ts = np.linspace(t0, t1, 7)
+        _, qd, _, _ = traj.eval_derivatives(ts)
+        v_tol = max(0.05 * (seg_len / dt), 1e-3)
+        if float(np.min(qd @ d_cur)) < -v_tol:
+            rev_segs += 1
+    return rev_segs
+
+
 def test_demo_paths_ok_and_limits_satisfied() -> None:
     """A4: all 60 demo plans return OK and satisfy velocity, acceleration, and jerk limits."""
     demo_cases = load_demo_cases()
@@ -545,6 +588,67 @@ def test_demo_paths_ok_and_limits_satisfied() -> None:
         assert v_ratio <= 1.005, f"{case.case_id}: v_ratio={v_ratio:.5f}"
         assert a_ratio <= 1.005, f"{case.case_id}: a_ratio={a_ratio:.5f}"
         assert j_ratio <= 1.005, f"{case.case_id}: j_ratio={j_ratio:.5f}"
+
+
+def test_demo_paths_motion_quality() -> None:
+    """All 60 TOPPRA3 demo plans stay free of speed chatter and blended arc bloat."""
+    demo_cases = load_demo_cases()
+    assert len(demo_cases) == 60
+    for case in demo_cases:
+        _, traj = _run_case(case)
+        t_end = float(traj.duration)
+        ts = np.linspace(0.0, t_end, max(1001, 4 * len(case.waypoints)))
+        q, qd, _, _ = traj.eval_derivatives(ts)
+        tv = _speed_tv_ratio(qd)
+        max_tv = max(30.0, 12.0 * max(len(case.waypoints), 4))
+        assert tv <= max_tv, f"{case.case_id}: tv_speed_ratio={tv:.2f} > {max_tv:.2f}"
+        if case.case_id.endswith(":blended"):
+            l_poly = _polyline_length(case.waypoints)
+            if l_poly > 1e-9:
+                l_traj = _polyline_length(q)
+                arc_ratio = l_traj / l_poly
+                assert arc_ratio <= 1.03, f"{case.case_id}: blended arc_ratio={arc_ratio:.4f}"
+
+
+def test_demo_paths_zuegig_quality() -> None:
+    """Run plan_waypoints across all 30 industrial demo waypoint arrays and verify motion quality."""
+    demo_cases = load_demo_cases()
+    spline_cases = [c for c in demo_cases if c.case_id.endswith(":spline")]
+    blended_by_base = {c.case_id.removesuffix(":blended"): c for c in demo_cases if c.case_id.endswith(":blended")}
+    assert len(spline_cases) == 30
+    for case in spline_cases:
+        base_id = case.case_id.removesuffix(":spline")
+        wps = case.waypoints
+        limits = case.limits_fn()
+        res = vegam.plan_waypoints(wps, limits)
+        assert res.ok and res.trajectory is not None, f"{base_id}: {res.status} {res.data.message}"
+        traj = res.trajectory
+        wp_times = np.asarray(traj.waypoint_times, dtype=float)
+        assert wp_times.shape == (len(wps),)
+        interp_err = float(np.max(np.abs(traj.eval(wp_times) - wps)))
+        assert interp_err < 1e-6, f"{base_id}: interp_err={interp_err:.3e}"
+
+        t_end = float(traj.duration)
+        if t_end <= 0.0:
+            continue
+        ts = np.linspace(0.0, t_end, max(1001, 4 * len(wps)))
+        q, qd, qdd, qddd = traj.eval_derivatives(ts)
+        assert case.vmax is not None and case.amax is not None and case.jmax is not None
+        assert float(np.max(np.abs(qd) / case.vmax[None, :])) <= 1.005, f"{base_id}: vel violation"
+        assert float(np.max(np.abs(qdd) / case.amax[None, :])) <= 1.005, f"{base_id}: acc violation"
+        assert float(np.max(np.abs(qddd) / case.jmax[None, :])) <= 1.005, f"{base_id}: jerk violation"
+
+        rev_segs = _count_aligned_reversals(wps, traj)
+        assert rev_segs == 0, f"{base_id}: rev_segs={rev_segs}"
+
+        l_poly = _polyline_length(wps)
+        if l_poly > 1e-9:
+            arc_ratio = _polyline_length(q) / l_poly
+            assert arc_ratio <= 1.25, f"{base_id}: arc_ratio={arc_ratio:.4f}"
+
+        _, t3_traj = _run_case(blended_by_base[base_id])
+        t3_dur = float(t3_traj.duration)
+        assert t_end <= 1.65 * t3_dur + 0.1, f"{base_id}: zuegig={t_end:.4f}s vs toppra3(blended)={t3_dur:.4f}s"
 
 
 @pytest.mark.skipif(
