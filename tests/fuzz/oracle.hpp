@@ -197,18 +197,48 @@ inline double sCurveMinTime1D(double dist, double v, double a, double j) {
   return tj + std::sqrt(4.0 * dist / a + tj * tj);
 }
 
-inline double stopAtEveryWaypointTime(const vegam::Vectors& wps, const vegam::Vector& vmax,
-                                      const vegam::Vector& amax, const vegam::Vector& jmax) {
+inline double stopAtEveryWaypointTime(const vegam::Vectors& wps, const vegam::Vector& v_lo,
+                                      const vegam::Vector& v_hi, const vegam::Vector& a_lo,
+                                      const vegam::Vector& a_hi, const vegam::Vector& jmax,
+                                      bool phase_sync = false) {
   double total = 0.0;
   for (std::size_t k = 0; k + 1 < wps.size(); ++k) {
+    if (phase_sync) {
+      const vegam::Vector dp = wps[k + 1] - wps[k];
+      const double L = dp.norm();
+      if (L > 0.0) {
+        double v_s = std::numeric_limits<double>::infinity();
+        double a_s = std::numeric_limits<double>::infinity();
+        double j_s = std::numeric_limits<double>::infinity();
+        for (Eigen::Index d = 0; d < v_hi.size(); ++d) {
+          const double u_d = std::abs(dp[d]) / L;
+          if (u_d > 1e-12) {
+            const double v_eff = (dp[d] >= 0.0) ? v_hi[d] : -v_lo[d];
+            const double a_eff = std::min(a_hi[d], -a_lo[d]);
+            v_s = std::min(v_s, v_eff / u_d);
+            a_s = std::min(a_s, a_eff / u_d);
+            j_s = std::min(j_s, jmax[d] / u_d);
+          }
+        }
+        total += sCurveMinTime1D(L, v_s, a_s, j_s);
+      }
+      continue;
+    }
     double seg_t = 0.0;
-    for (Eigen::Index d = 0; d < vmax.size(); ++d) {
-      seg_t = std::max(
-          seg_t, sCurveMinTime1D(std::abs(wps[k + 1][d] - wps[k][d]), vmax[d], amax[d], jmax[d]));
+    for (Eigen::Index d = 0; d < v_hi.size(); ++d) {
+      const double dp = wps[k + 1][d] - wps[k][d];
+      const double v_eff = (dp >= 0.0) ? v_hi[d] : -v_lo[d];
+      const double a_eff = std::min(a_hi[d], -a_lo[d]);
+      seg_t = std::max(seg_t, sCurveMinTime1D(std::abs(dp), v_eff, a_eff, jmax[d]));
     }
     total += seg_t;
   }
   return total;
+}
+
+inline double stopAtEveryWaypointTime(const vegam::Vectors& wps, const vegam::Vector& vmax,
+                                      const vegam::Vector& amax, const vegam::Vector& jmax) {
+  return stopAtEveryWaypointTime(wps, -vmax, vmax, -amax, amax, jmax);
 }
 
 inline double polylineLength(const vegam::Vectors& wps) {

@@ -2245,7 +2245,9 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
     }
   }
   if (check_stop_all && opts.duration == 0.0 && opts.cycle_time == 0.0 && seg_scales == nullptr) {
-    const double t_stop = stopAtEveryWaypointTime(wps, spec.v_hi, spec.a_hi, spec.j_hi);
+    const double t_stop =
+        stopAtEveryWaypointTime(wps, spec.v_lo, spec.v_hi, spec.a_lo, spec.a_hi, spec.j_hi,
+                                /*phase_sync=*/std::isfinite(opts.max_path_deviation));
     if (T > 1.10 * t_stop + 1e-2) {
       r.failed_checks.push_back("slower_than_stop_all");
     }
