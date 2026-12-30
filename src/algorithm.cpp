@@ -395,6 +395,17 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
     const LinearConstraint& lc = *m_constraints[c];
     if (lc.order() != 2) continue;
+    if (!m_computingFeasibleSets && handlesSecondOrderDirectly(c)) {
+      if (m_torqueCurve && m_torqueCurve->ready() && m_torqueCurve->constraintId() == c) {
+        bool anyStatic = false;
+        for (Eigen::Index i = 0; i < N1 && !anyStatic; ++i)
+          for (std::size_t blk = 0; blk < m_torqueCurve->numBlocks() && !anyStatic; ++blk)
+            if ((m_torqueCurve->c(i, blk).head(m_torqueCurve->blockCount(blk)) != 0).any())
+              anyStatic = true;
+        m_hasStaticPart[c] = anyStatic ? 1 : 0;
+      }
+      continue;
+    }
     const Vector at = lc.isPositionDependent() ? m_limitSteps->tighterSides(c) : Vector();
     const Vector& positions = at.size() > 0 ? at : grid;
     if (const ToolCurve* curve = m_toolCurves ? m_toolCurves->find(c) : nullptr) {
@@ -586,17 +597,19 @@ void detail::AlgorithmCore::initialize() {
   const Eigen::Index N1 = m_data.gridpoints.size();
   m_limitScale.resize(m_constraints.size());
   for (std::size_t c = 0; c < m_constraints.size(); ++c) initLimitScale(c, m_limitScale[c]);
-  m_stageRowOffset.assign(N1, 0);
-  m_stageNbRows.assign(N1, 0);
-  m_stageCoeffInfeasible.assign(N1, 0);
-  m_stageInfeasible.assign(N1, 0);
-  m_stageRestFeasible.assign(N1, 0);
-  m_stageDirty.assign(N1, 1);
   m_stagesCompiled = m_anyStageExcludesRest = m_needSecondOrderResolve = false;
-  m_xBounds.assign(N1, Bound(0, infty));
-  m_xUpperAtGridpoints.setConstant(N1, infty);
-  m_uBounds.assign(N1, Bound(-infty, infty));
-  estimateVelocityScale();
+  if (usesReachability() || m_computingFeasibleSets) {
+    m_stageRowOffset.assign(N1, 0);
+    m_stageNbRows.assign(N1, 0);
+    m_stageCoeffInfeasible.assign(N1, 0);
+    m_stageInfeasible.assign(N1, 0);
+    m_stageRestFeasible.assign(N1, 0);
+    m_stageDirty.assign(N1, 1);
+    m_xBounds.assign(N1, Bound(0, infty));
+    m_xUpperAtGridpoints.setConstant(N1, infty);
+    m_uBounds.assign(N1, Bound(-infty, infty));
+    estimateVelocityScale();
+  }
   evaluateThirdOrderConstraints(pathData);
   m_initialized = true;
 }
@@ -1074,7 +1087,7 @@ void detail::AlgorithmCore::restoreGridSolution(ParameterizationData data, Vecto
   m_messages = std::move(messages);
   useAdaptedGrid(std::move(grid));
   restoreSolution(std::move(data));
-  compileStages();
+  if (usesReachability()) compileStages();
 }
 
 bool detail::AlgorithmCore::bisectMarkedIntervals(const std::vector<char>& markData,

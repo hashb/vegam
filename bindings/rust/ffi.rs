@@ -19,8 +19,6 @@ pub mod ffi {
         TOPPRA,
         #[rust_name = "Toppra3"]
         TOPPRA3,
-        #[rust_name = "CertTopp"]
-        CertTOPP,
     }
 
     #[namespace = "vegam"]
@@ -76,15 +74,6 @@ pub mod ffi {
         stop_at_first_valid: bool,
     }
 
-    /// Settings for the CertTOPP direct pentadiagonal IPM timing optimizer.
-    #[derive(Clone, Debug, PartialEq)]
-    struct CertToppOptions {
-        max_iterations: i32,
-        tolerance: f64,
-        zero_end_acceleration: bool,
-        intervals_per_segment: i32,
-    }
-
     /// Optional position bounds and solver settings for path smoothing.
     #[derive(Clone, Debug, PartialEq)]
     struct PathSmoothingOptions {
@@ -105,7 +94,6 @@ pub mod ffi {
         cycle_time: f64,
         output: OutputType,
         fast_mode: bool,
-        certtopp: CertToppOptions,
     }
 
     enum Kind {

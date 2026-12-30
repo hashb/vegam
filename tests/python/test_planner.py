@@ -581,30 +581,12 @@ def test_strict_plan_options():
     with pytest.raises(ValueError, match="gridpoints or intervals"):
         ta.strict_plan_options(gridpoints=[0.0, 1.0], intervals=10)
 
-    # fast_mode kwarg overrides the preset on vegam.plan() for TOPPRA3 and CertTOPP.
+    # fast_mode kwarg overrides the preset on vegam.plan() for TOPPRA3.
     path = random_path(dof=3, n=6, seed=7)
-    for algorithm_name in ("toppra3", "certtopp"):
-        r_fast = ta.plan(path, joint_limits(3, True), algorithm=algorithm_name, fast_mode=True)
-        r_strict = ta.plan(path, joint_limits(3, True), algorithm=algorithm_name, fast_mode=False)
-        assert r_fast.ok and r_strict.ok
-        assert len(r_fast.data.gridpoints) < len(r_strict.data.gridpoints)
-
-    # Direct CertTOPP exposes an OptimalityCertificate on a discretized third-order solve.
-    cert_solver = ta.algorithm.CertTOPP(
-        path,
-        joint_limits(3, True),
-        ta.PlanOptions(
-            intervals=60,
-            enforcement=ta.LimitEnforcementOptions(enabled=False),
-            certtopp=ta.CertTOPPOptions(zero_end_acceleration=False),
-        ),
-    )
-    cert_traj = cert_solver.compute_trajectory()
-    assert cert_traj is not None
-    cert = cert_solver.certificate
-    assert cert is not None
-    assert cert.exactness_test_passed
-    assert cert.relative_gap < 1e-3
+    r_fast = ta.plan(path, joint_limits(3, True), algorithm="toppra3", fast_mode=True)
+    r_strict = ta.plan(path, joint_limits(3, True), algorithm="toppra3", fast_mode=False)
+    assert r_fast.ok and r_strict.ok
+    assert len(r_fast.data.gridpoints) < len(r_strict.data.gridpoints)
 
     # Validation rejects non-positive samples_per_segment.
     bad = ta.plan(path, joint_limits(3, True), enforcement=ta.LimitEnforcementOptions(samples_per_segment=0))

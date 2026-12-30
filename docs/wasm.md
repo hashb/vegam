@@ -127,7 +127,7 @@ inputs and solver failures throw a JavaScript `Error`.
 `plan()` accepts `{ algorithm, intervals, gridpoints, duration, cycleTime,
 enforcement, strict, fastMode }`:
 
-- `algorithm`: `"auto"`, `"toppra"`, `"toppra3"`, or `"certtopp"`.
+- `algorithm`: `"auto"`, `"toppra"`, or `"toppra3"`.
 - `intervals` / `gridpoints`: uniform interval count or explicit array.
 - `duration` / `cycleTime`: fixed duration or controller tick period [s].
 - `enforcement`: boolean enabling continuous-output limit enforcement.

@@ -464,6 +464,41 @@ void TorqueCurve::evalRatiosBatch(const Eigen::Index* segs, const value_type* s,
                                   const value_type* sdd, const value_type* sddd, std::size_t count,
                                   value_type* torqueOut, value_type* rateOut) const {
   const std::size_t stride = static_cast<std::size_t>(m_dof);
+  if (m_curve.singlePiece && m_blocks == 1) {
+    const Eigen::Index nb = m_dof;
+    for (std::size_t i = 0; i < count;) {
+      const Eigen::Index k = segs[i];
+      const Piece& piece = m_curve.pieces[m_curve.firstPiece[static_cast<std::size_t>(k)]];
+      const value_type pStart = piece.start;
+      const Coefficients* terms = pieceTerms(piece, 0);
+      const LimitBlock* tLim = torqueOut ? &m_limits.each[m_limits.base(k)] : nullptr;
+      const LimitBlock* rLim = rateOut ? &m_rateLimits.each[m_rateLimits.base(k)] : nullptr;
+      do {
+        const value_type u = s[i] - pStart;
+        const value_type sdi = sd[i], sddi = sdd[i], x = sdi * sdi;
+        auto tAt = [&](int m) -> Joints { return terms[m].a * sddi + terms[m].b * x + terms[m].c; };
+        const Joints t1 = tAt(1), t2 = tAt(2), t3 = tAt(3), t4 = tAt(4);
+        if (tLim) {
+          const Joints tau = tAt(0) + u * (t1 + u * (t2 + u * (t3 + u * t4)));
+          const Joints ratio = (tau * tLim->invUpper).max(tau * tLim->invLower);
+          value_type* dst = torqueOut + i * stride;
+          for (Eigen::Index j = 0; j < nb; ++j) dst[j] = ratio[j];
+        }
+        if (rLim) {
+          const value_type sdddi = sddd ? sddd[i] : 0.0, twoSdSdd = 2 * sdi * sddi;
+          const Joints dTauDs = t1 + u * (2 * t2 + u * (3 * t3 + (4 * u) * t4));
+          auto wAt = [&](int m) -> Joints { return terms[m].a * sdddi + terms[m].b * twoSdSdd; };
+          const Joints rate =
+              sdi * dTauDs + (wAt(0) + u * (wAt(1) + u * (wAt(2) + u * (wAt(3) + u * wAt(4)))));
+          const Joints ratio = (rate * rLim->invUpper).max(rate * rLim->invLower);
+          value_type* dst = rateOut + i * stride;
+          for (Eigen::Index j = 0; j < nb; ++j) dst[j] = ratio[j];
+        }
+        ++i;
+      } while (i < count && segs[i] == k);
+    }
+    return;
+  }
   for (std::size_t i = 0; i < count; ++i) {
     const Eigen::Index k = segs[i];
     evalRatios(k, s[i] - gridpoints[k], sd[i], sdd[i], sddd ? sddd[i] : 0.0,

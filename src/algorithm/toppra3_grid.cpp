@@ -311,14 +311,6 @@ Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPe
   return Eigen::Map<const Vector>(gridpoints.data(), gridpoints.size());
 }
 
-std::vector<Eigen::Index> Toppra3Core::liftedVelocityStops() const {
-  const Vector& x = m_data.path_velocities_squared;
-  std::vector<Eigen::Index> stops;
-  for (Eigen::Index k : m_liftedStops)
-    if (x[k] < 0.01 * std::min(x[k - 1], x[k + 1])) stops.push_back(k);
-  return stops;
-}
-
 Vector Toppra3Core::refineForwardGrid(bool& countRefinement) const {
   countRefinement = false;
   if (!hasThirdOrderConstraints()) return {};
@@ -370,7 +362,7 @@ Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, cons
   Vector g = input;
   if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path)) {
     const auto& breaks = pp->breakpoints();
-    std::vector<char> keepBreak;
+    std::vector<char> keepBreak, forceBreak;
     bool doFilter = filterSmooth && breaks.size() >= 3 && pp->numSegments() >= 2;
     if (doFilter) {
       if (breaks.size() > static_cast<std::size_t>(baseGrid.size()) &&
@@ -380,18 +372,28 @@ Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, cons
       } else {
         const PolyAnalysis pa = analyzePiecewisePoly(*pp, path.pathInterval(), true);
         keepBreak.assign(breaks.size(), 0);
+        forceBreak.assign(breaks.size(), 0);
         std::size_t bi = 0;
         for (std::size_t k = 1; k + 1 < pa.breaks.size(); ++k) {
           while (bi < breaks.size() && breaks[bi] < pa.breaks[k]) ++bi;
           if (bi >= breaks.size()) break;
           const auto it = std::lower_bound(g.data(), g.data() + g.size(), pa.breaks[k]);
           const Eigen::Index idx = std::clamp<Eigen::Index>(it - g.data(), 1, g.size() - 1);
-          if (pa.requiresBreakpoint(k, g[idx] - g[idx - 1])) keepBreak[bi] = 1;
+          const value_type hLoc = g[idx] - g[idx - 1];
+          if (pa.requiresBreakpoint(k, hLoc)) {
+            keepBreak[bi] = 1;
+            const value_type segMin =
+                std::min(pa.breaks[k] - pa.breaks[k - 1], pa.breaks[k + 1] - pa.breaks[k]);
+            if (pa.isCurved[k - 1] && pa.isCurved[k] && segMin > 5e-3 * hLoc && pa.refDqMax > 0 &&
+                pa.dddqJumpMax[k] * hLoc * hLoc > 0.05 * pa.refDqMax)
+              forceBreak[bi] = 1;
+          }
         }
       }
     }
     std::vector<value_type> merged{g[0]};
     merged.reserve(static_cast<std::size_t>(g.size()) + breaks.size());
+    const value_type minGap = 1e-9 * (g[g.size() - 1] - g[0]);
     std::size_t b = 0;
     bool movable = false;
     for (Eigen::Index i = 1; i < g.size(); ++i) {
@@ -401,26 +403,38 @@ Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, cons
       while (b < breaks.size() && breaks[b] < g[i]) {
         const value_type point = breaks[b];
         const bool keep = !doFilter || keepBreak[b];
+        const bool force = doFilter && forceBreak[b];
         ++b;
         if (!keep) continue;
+        if (point <= merged.back() + minGap) {
+          movable = false;
+          continue;
+        }
         if (point - merged.back() <= tol) {
-          if (movable && point > merged.back() &&
-              (merged.size() < 2 || point - merged[merged.size() - 2] > tol)) {
+          if (movable && (merged.size() < 2 || point - merged[merged.size() - 2] > tol)) {
             merged.back() = point;
+            movable = false;
+          } else if (force) {
+            merged.push_back(point);
             movable = false;
           }
         } else if (next - point <= tol) {
           if (nextMovable) {
             next = point;
             nextMovable = false;
+          } else if (force && next - point > minGap) {
+            merged.push_back(point);
+            movable = false;
           }
         } else {
           merged.push_back(point);
           movable = false;
         }
       }
-      merged.push_back(next);
-      movable = nextMovable;
+      if (next - merged.back() > minGap || i + 1 == g.size()) {
+        merged.push_back(next);
+        movable = nextMovable;
+      }
     }
     g = Eigen::Map<const Vector>(merged.data(), static_cast<Eigen::Index>(merged.size()));
   }

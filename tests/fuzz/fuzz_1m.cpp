@@ -509,11 +509,9 @@ int main(int argc, char** argv) {
       useStrictOptions() = false;
     else if (arg == "--skip-narrow-drops")
       skipNarrowDrops() = true;
-    else if (arg == "--certtopp")
-      forceCertTOPP() = true;
     else if (arg == "--help") {
       std::cout << "Usage: vegam_fuzz_1m [--total N] [--seed S] [--threads T] [--output-dir DIR] "
-                   "[--families csv] [--case family:seed] [--strict|--fast] [--certtopp] "
+                   "[--families csv] [--case family:seed] [--strict|--fast] "
                    "[--skip-narrow-drops]\n";
       return 0;
     } else {

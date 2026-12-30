@@ -5,18 +5,14 @@ Changelog for package vegam
 Forthcoming
 -----------
 
-* Add the ``CertTOPP`` direct pentadiagonal primal-dual interior-point timing
-  optimizer with global optimality certificates (``algorithm::CertTOPP``,
-  ``algorithm::OptimalityCertificate``, and ``PlanOptions::Algorithm::CertTOPP``
-  in C++, ``vegam.algorithm.CertTOPP`` and ``algorithm="certtopp"`` in Python,
-  ``Algorithm::CertTopp`` in Rust, and ``algorithm: "certtopp"`` in
-  WebAssembly), implementing Chen & Ding (arXiv:2612.21150v1) across all vegam
-  second- and third-order constraints with lattice-based warm starting,
-  ``O(N)`` pentadiagonal ``LDL^T`` solves, incremental retry caching, local-window
-  enforcement retries, ``CertTOPPOptions`` (including ``intervals_per_segment``),
-  and lazy ``O(Nm)`` dual optimality certificates. Both ``fast_mode`` and
-  ``certtopp`` are appended at the end of ``PlanOptions`` so existing
-  positional fields do not shift.
+* Replace ``TOPPRA3``'s outer sequential linear programming (SLP) stack with a
+  unified direct ``QuinticSpline`` band-3 nonlinear primal-dual interior-point
+  solver (``solver::QuinticIPM`` + ``Band3Cholesky``) optimizing nodal
+  ``(x_k, a_k)`` directly over exact Hermite kinematics with native smooth
+  Euclidean norm constraints, exact 1-step time-scaling warm starting, 2-level
+  coarse-to-fine multigrid warm starts on long grids, dynamic active working
+  sets, and incremental ``O(|W|)`` local-window enforcement retries. This also
+  removes the parallel ``CertTOPP`` / ``OptimalityCertificate`` stack.
 * **Breaking:** Control fast-mode heuristics and torque/tool curve interpolation
   via an explicit ``fast_mode`` flag on ``PlanOptions`` (``withFastMode()`` in
   C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` / ``fast_plan_options()`` /

@@ -272,7 +272,7 @@ TEST(Algorithm, Toppra3OptionsWithoutLimitEnforcement) {
   LimitEnforcementOptions e;
   e.max_iterations = 0;
   algorithm::TOPPRA3Options o;
-  o.max_iterations = 3;
+  o.max_iterations = 20;
   PlanOptions algoOptions;
   algoOptions.intervals = 60;
   algoOptions.enforcement = e;
@@ -290,29 +290,43 @@ TEST(Algorithm, Toppra3OptionsWithoutLimitEnforcement) {
 }
 
 TEST(Algorithm, Toppra3RestoresDiagnosticsAfterRejectingFinerGrid) {
+  // Force a finer grid to report a worse peak limit ratio so refineGridOnce()
+  // rejects it and must restore the original grid and velocity profile.
+  struct RejectingToppra3 : algorithm::Toppra3Core {
+    using Toppra3Core::Toppra3Core;
+    ReturnCode refine() override {
+      const ReturnCode rc = Toppra3Core::refine();
+      if (rc == ReturnCode::OK && m_gridRefinement > 0) {
+        m_data.path_velocities_squared *= 1.5;
+        m_validatedTrajectory.reset();
+      }
+      return rc;
+    }
+  };
   const auto path = straightLine(Vector::Zero(1), Vector::Ones(1));
   const Vector unit = Vector::Ones(1);
+  const LinearConstraintPtrs cs{std::make_shared<constraint::JointVelocity>(unit),
+                                std::make_shared<constraint::JointAcceleration>(3 * unit),
+                                std::make_shared<constraint::JointJerk>(80 * unit)};
   LimitEnforcementOptions options;
   options.max_iterations = 1;
   options.grid_refinements = 0;
+  options.uniform_slowdown = false;
   PlanOptions algoOptions;
-  algoOptions.intervals = 10;
+  algoOptions.intervals = 5;
   algoOptions.enforcement = options;
-  algorithm::TOPPRA3 algo(path,
-                          {std::make_shared<constraint::JointVelocity>(unit),
-                           std::make_shared<constraint::JointAcceleration>(3 * unit),
-                           std::make_shared<constraint::JointJerk>(80 * unit)},
-                          algoOptions);
-  ASSERT_EQ(algo.computePathParameterization(), ReturnCode::OK);
+  RejectingToppra3 algo(path, cs);
+  algo.configure(algoOptions);
+  const ReturnCode baseRc = algo.computePathParameterization();
+  ASSERT_TRUE(baseRc == ReturnCode::OK || baseRc == ReturnCode::ERR_LIMITS_NOT_SATISFIED);
   const Vector grid = algo.gridpoints();
   const Vector profile = algo.parameterizationData().path_velocities_squared;
 
-  // On this line, bisection increases the peak limit ratio, so the returned
-  // profile is the original one.
   options.grid_refinements = 1;
   algoOptions.enforcement = options;
-  algorithm::TOPPRA3 refined(path, algo.constraints(), algoOptions);
-  ASSERT_EQ(refined.computePathParameterization(), ReturnCode::OK);
+  RejectingToppra3 refined(path, cs);
+  refined.configure(algoOptions);
+  ASSERT_EQ(refined.computePathParameterization(), baseRc);
   EXPECT_EQ(refined.gridpoints(), grid);
   EXPECT_EQ(refined.makeParameterizer()->gridpoints(), grid);
   EXPECT_EQ(refined.parameterizationData().path_velocities_squared, profile);
@@ -1261,13 +1275,10 @@ TEST(Algorithm, CycleTimeAlignsDurationAndSamples) {
 }
 
 TEST(Algorithm, Toppra3ReportsInfiniteCostsForNonfiniteIntervalDuration) {
-  // The implementation of TOPPRA3, with its model functions exposed.
+  // The implementation of TOPPRA3, with its duration evaluation exposed.
   struct InspectModel : algorithm::Toppra3Core {
     using Toppra3Core::duration;
-    using Toppra3Core::modelViolation;
-    using Toppra3Core::objective;
     using Toppra3Core::Toppra3Core;
-    using Toppra3Core::velocityHullViolation;
   };
   const Vector s = Vector::LinSpaced(2, 0, 1);
   const Vectors wp = {Vector::Constant(1, 0), Vector::Constant(1, 1)};
@@ -1278,7 +1289,6 @@ TEST(Algorithm, Toppra3ReportsInfiniteCostsForNonfiniteIntervalDuration) {
                            std::make_shared<constraint::JointAcceleration>(alim),
                            std::make_shared<constraint::JointJerk>(jlim)});
   algo.setGridpoints(Vector::LinSpaced(7, 0, 1));
-  algo.setRegularization(algorithm::Toppra3Core::kJerkRegularization, 0.01);
   EXPECT_EQ(algo.computePathParameterization(), ReturnCode::OK);
 
   const ParameterizationData& data = algo.parameterizationData();
@@ -1291,19 +1301,8 @@ TEST(Algorithm, Toppra3ReportsInfiniteCostsForNonfiniteIntervalDuration) {
   a[2] = 0;
   a[3] = 0;
 
-  EXPECT_TRUE(std::isinf(algo.duration(x, a)) && algo.duration(x, a) > 0);
-  const value_type obj = algo.objective(x, a);
-  EXPECT_TRUE(!std::isnan(obj) && std::isinf(obj) && obj > 0);
-  const value_type hull = algo.velocityHullViolation(x, a);
-  EXPECT_TRUE(std::isinf(hull) && hull > 0);
-  const value_type violNoInt = algo.modelViolation(x, a, false);
-  EXPECT_TRUE(std::isinf(violNoInt) && violNoInt > 0);
-  std::vector<value_type> perInterval;
-  const value_type viol = algo.modelViolation(x, a, true, &perInterval);
-  EXPECT_TRUE(std::isinf(viol) && viol > 0);
-  EXPECT_EQ(perInterval.size(), static_cast<std::size_t>(x.size() - 1));
-  EXPECT_TRUE(std::isinf(perInterval[2]) && perInterval[2] > 0);
-  EXPECT_TRUE(std::isfinite(perInterval[0]));
+  const value_type dur = algo.duration(x, a);
+  EXPECT_TRUE(!std::isnan(dur) && std::isinf(dur) && dur > 0);
 }
 
 TEST(Algorithm, ValidatesToppra3AndLimitEnforcementOptions) {

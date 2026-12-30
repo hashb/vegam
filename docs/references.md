@@ -97,10 +97,10 @@ constraints, and numerical solvers to primary research papers.
   Parameterization with Global Optimality Certificates.* arXiv preprint.
   [arXiv:2612.21150](https://arxiv.org/abs/2612.21150)
 
-  Introduces the direct pentadiagonal primal-dual interior-point formulation,
-  lattice-based warm starting, and $O(Nm)$ closed-form dual global optimality
-  certificates for third-order jerk-limited TOPP; implemented in vegam as
-  `CertTOPP`.
+  Introduces a direct pentadiagonal primal-dual interior-point formulation,
+  lattice-based warm starting, and $O(Nm)$ dual global optimality certificates
+  for third-order jerk-limited TOPP; inspired vegam's unified direct
+  `QuinticSpline` band-3 nonlinear IPM inside [`TOPPRA3`](guide/toppra3.md).
 
 ## Task-specific and manipulation constraints
 

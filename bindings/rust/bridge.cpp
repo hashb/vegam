@@ -43,9 +43,6 @@ To optionsFrom(const From& from) {
                     e.grid_refinements, e.uniform_slowdown, e.samples_per_segment};
   const auto& t = from.toppra3;
   to.toppra3 = {t.max_iterations, t.tolerance, t.zero_end_acceleration, t.stop_at_first_valid};
-  const auto& ctopp = from.certtopp;
-  to.certtopp = {ctopp.max_iterations, ctopp.tolerance, ctopp.zero_end_acceleration,
-                 ctopp.intervals_per_segment};
   return to;
 }
 

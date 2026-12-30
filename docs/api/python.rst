@@ -43,9 +43,6 @@ Algorithms
 .. autoclass:: vegam.algorithm.TOPPRA3
    :show-inheritance:
 
-.. autoclass:: vegam.algorithm.CertTOPP
-   :show-inheritance:
-
 .. autoclass:: vegam.algorithm.PathParameterizationAlgorithm
 
 Options and results
@@ -54,10 +51,6 @@ Options and results
 .. autoclass:: vegam.LimitEnforcementOptions
 
 .. autoclass:: vegam.TOPPRA3Options
-
-.. autoclass:: vegam.CertTOPPOptions
-
-.. autoclass:: vegam.OptimalityCertificate
 
 .. autoclass:: vegam.ParameterizationData
 

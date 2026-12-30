@@ -8,8 +8,8 @@ namespace algorithm {
 
 /// Jerk-limited time-optimal path parameterization (TOPPRA3).
 ///
-/// TOPP-RA computes the initial squared path velocities x_k; banded sequential linear
-/// programming then jointly optimizes x_k and path accelerations a_k at every gridpoint.
+/// Directly optimizes QuinticSpline nodal path velocities and accelerations via a banded
+/// nonlinear primal-dual interior-point solver (with native smooth Euclidean norm constraints).
 /// Default output: parameterizer::QuinticSpline.
 class TOPPRA3 : public PathParameterizationAlgorithm {
  public:

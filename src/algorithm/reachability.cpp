@@ -273,6 +273,19 @@ bool detail::AlgorithmCore::forwardStep(Eigen::Index i, value_type x, value_type
 
 ReturnCode detail::AlgorithmCore::computeFeasibleSetsUnchecked() {
   m_messages.clear();
+  struct FeasibleGuard {
+    AlgorithmCore* self;
+    bool prev;
+    bool direct;
+    ~FeasibleGuard() {
+      self->m_computingFeasibleSets = prev;
+      if (direct) self->m_initialized = false;
+    }
+  } guard{this, m_computingFeasibleSets, !usesReachability()};
+  if (!usesReachability()) {
+    m_computingFeasibleSets = true;
+    m_initialized = false;
+  }
   initialize();
   for (Vector& scale : m_limitScale) scale.setOnes();
   m_stagesCompiled = false;

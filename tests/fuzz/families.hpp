@@ -118,18 +118,12 @@ inline bool& skipNarrowDrops() {
   static bool v = false;
   return v;
 }
-inline bool& forceCertTOPP() {
-  static bool v = false;
-  return v;
-}
 
 inline vegam::PlanOptions makeOpts(const std::string& algo, int intervals = 0,
                                    double duration = 0.0, double cycle_time = 0.0) {
   vegam::PlanOptions opts =
       useStrictOptions() ? vegam::strictPlanOptions() : vegam::fastPlanOptions();
-  if (forceCertTOPP() || algo == "certtopp")
-    opts.algorithm = vegam::PlanOptions::Algorithm::CertTOPP;
-  else if (algo == "toppra")
+  if (algo == "toppra")
     opts.algorithm = vegam::PlanOptions::Algorithm::TOPPRA;
   else if (algo == "toppra3")
     opts.algorithm = vegam::PlanOptions::Algorithm::TOPPRA3;
@@ -1958,7 +1952,7 @@ inline CaseReport genParity(uint64_t seed, bool force, SpecimenData* out_spec) {
   CaseSpec spec;
   spec.family = "toppra_vs_toppra3_parity";
   spec.seed = seed;
-  spec.algorithm = forceCertTOPP() ? "certtopp" : "toppra3";
+  spec.algorithm = "toppra3";
   spec.dof = dof;
   spec.n_waypoints = n_wp;
   setSymBounds(spec, vmax, &amax, &jmax);
