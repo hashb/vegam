@@ -54,6 +54,13 @@ option(VEGAM_BUILD_LIBFUZZER
 # used when installed, otherwise downloaded (VEGAM_FETCH_DEPENDENCIES).
 include(cmake/VegamDependencies.cmake NO_POLICY_SCOPE)
 
+set(VEGAM_ZUEGIG_SOURCES
+  src/algorithm/zuegig/brake.cpp
+  src/algorithm/zuegig/position_third_step1.cpp
+  src/algorithm/zuegig/position_third_step2.cpp
+  src/algorithm/zuegig/waypoints_calculator.cpp
+)
+
 add_library(vegam
   src/geometric_path.cpp
   src/geometric_path/piecewise_poly_path.cpp
@@ -86,13 +93,15 @@ add_library(vegam
   src/algorithm/toppra.cpp
   src/algorithm/toppra3.cpp
   src/algorithm/toppra3_grid.cpp
-  src/algorithm/waypoint_solver.cpp
+  src/algorithm/zuegig.cpp
   src/planner.cpp
   src/log.cpp
   src/parameterizer.cpp
   src/parameterizer/const_accel.cpp
+  src/parameterizer/cubic_spline.cpp
   src/parameterizer/quintic_spline.cpp
   src/parameterizer/stationary.cpp
+  ${VEGAM_ZUEGIG_SOURCES}
 )
 add_library(vegam::vegam ALIAS vegam)
 set_target_properties(vegam PROPERTIES
@@ -110,6 +119,7 @@ target_link_libraries(vegam PUBLIC ${VEGAM_EIGEN_TARGET})
 target_compile_features(vegam PUBLIC cxx_std_17)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(vegam PRIVATE -Wall -Wextra -Wshadow)
+  set_source_files_properties(${VEGAM_ZUEGIG_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-shadow")
   if(VEGAM_WARNINGS_AS_ERRORS)
     target_compile_options(vegam PRIVATE -Werror)
   endif()
@@ -132,6 +142,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(vegam PUBLIC -march=native)
   endif()
 elseif(MSVC)
+  set_source_files_properties(${VEGAM_ZUEGIG_SOURCES} PROPERTIES COMPILE_DEFINITIONS "_USE_MATH_DEFINES")
   if(VEGAM_MARCH)
     message(FATAL_ERROR "VEGAM_MARCH is only supported with GCC and Clang.")
   endif()
@@ -160,6 +171,8 @@ endif()
 if(VEGAM_BUILD_EXAMPLES)
   add_executable(vegam_example examples/jerk_limited_example.cpp)
   target_link_libraries(vegam_example PRIVATE vegam)
+  add_executable(vegam_zuegig_example examples/zuegig_example.cpp)
+  target_link_libraries(vegam_zuegig_example PRIVATE vegam)
 endif()
 
 # UR5e example with the dynamics and kinematics computed by Pinocchio (vegam
@@ -246,8 +259,7 @@ if(VEGAM_BUILD_WASM)
   if(NOT EMSCRIPTEN)
     message(FATAL_ERROR "VEGAM_BUILD_WASM requires the Emscripten toolchain (emcmake cmake ...)")
   endif()
-  # Native WebAssembly exceptions (paths, constraints, evaluation, and WaypointSolver
-  # throw on invalid input) and
+  # Native WebAssembly exceptions (paths, constraints, and evaluation throw on invalid input) and
   # 128-bit SIMD for the solver kernels: both are supported by every current
   # browser and by Node.js 18+. PUBLIC, since exception handling must match in
   # every object linked into the module.

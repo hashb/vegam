@@ -1983,9 +1983,9 @@ inline CaseReport genParity(uint64_t seed, bool force, SpecimenData* out_spec) {
 }
 
 // ---------------------------------------------------------------------------
-// 19. waypoint_solver
+// 19. zuegig
 // ---------------------------------------------------------------------------
-inline CaseReport genWaypointSolver(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genZuegig(uint64_t seed, bool force, SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = randint(rng, 2, 7);
   const int n_wp = randint(rng, 3, 9);
@@ -1998,9 +1998,9 @@ inline CaseReport genWaypointSolver(uint64_t seed, bool force, SpecimenData* out
   const vegam::Vector jmax = randVec(rng, dof, 30.0, 120.0);
 
   CaseSpec spec;
-  spec.family = "waypoint_solver";
+  spec.family = "zuegig";
   spec.seed = seed;
-  spec.algorithm = "waypoint_solver";
+  spec.algorithm = "zuegig";
   spec.dof = dof;
   spec.n_waypoints = n_wp;
   setSymBounds(spec, vmax, &amax, &jmax);
@@ -2013,25 +2013,30 @@ inline CaseReport genWaypointSolver(uint64_t seed, bool force, SpecimenData* out
   r.algorithm = spec.algorithm;
   r.dof = dof;
   r.n_waypoints = n_wp;
-  r.subkind = "waypoint_solver";
+  r.subkind = "zuegig";
 
   NativeTrace tr;
   const auto t0 = std::chrono::steady_clock::now();
   try {
-    vegam::algorithm::WaypointSolver solver;
-    auto res = solver.solve(wps, vmax, amax, jmax);
+    const vegam::LinearConstraintPtrs constraints{
+        std::make_shared<vegam::constraint::JointVelocity>(vmax),
+        std::make_shared<vegam::constraint::JointAcceleration>(amax),
+        std::make_shared<vegam::constraint::JointJerk>(jmax),
+    };
+    const vegam::PlanResult res = vegam::planWaypoints(wps, constraints);
     r.solve_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    if (!res.trajectory) {
+    if (!res.ok() || !res.trajectory) {
       r.outcome = Outcome::SOLVER_FAIL;
-      r.status = "NULL_TRAJ";
-      r.message = "WaypointSolver returned null trajectory";
-    } else if (res.waypoint_times.size() != n_wp) {
+      r.status = vegam::toString(res.status());
+      r.message = res.data.message.substr(0, 220);
+    } else if (res.trajectory->waypointTimes().size() != n_wp) {
       r.outcome = Outcome::ORACLE_FAIL;
       r.status = "OK";
       r.failed_checks.push_back("waypoint_times_size");
     } else {
       const auto& traj = *res.trajectory;
+      const vegam::Vector wp_times = traj.waypointTimes();
       const double T = traj.duration();
       r.duration_s = T;
       r.status = "OK";
@@ -2040,7 +2045,7 @@ inline CaseReport genWaypointSolver(uint64_t seed, bool force, SpecimenData* out
         r.failed_checks.push_back("invalid_duration");
       } else {
         for (int i = 0; i < n_wp; ++i) {
-          const double ti = res.waypoint_times[i];
+          const double ti = wp_times[i];
           if (!std::isfinite(ti) || ti < -1e-9 || ti > T + 1e-9) {
             r.failed_checks.push_back("waypoint_time_bounds");
             break;
@@ -2086,11 +2091,11 @@ inline CaseReport genWaypointSolver(uint64_t seed, bool force, SpecimenData* out
     r.outcome = Outcome::EXCEPTION;
     r.status = "std::exception";
     r.message = std::string(exc.what()).substr(0, 220);
-    r.failed_checks.push_back("waypoint_solver_exception");
+    r.failed_checks.push_back("zuegig_exception");
   }
   if (out_spec && shouldCapture(r, force)) {
-    fillSpecimen(*out_spec, spec, r, false, true, "waypoint_solver", wps, "", false, 0.0, nullptr,
-                 0, "WaypointSolver exact interpolation", tr);
+    fillSpecimen(*out_spec, spec, r, false, true, "zuegig", wps, "", false, 0.0, nullptr, 0,
+                 "Zuegig exact interpolation", tr);
   }
   return r;
 }
@@ -2168,9 +2173,9 @@ inline const std::vector<FamilyDef>& allFamilies() {
        "Paired 2nd-order vs 3rd-order solves checking duration ordering, jerk enforcement, and "
        "runtime overhead.",
        true, 60000, genParity},
-      {18, "waypoint_solver", "WaypointSolver",
-       "Exact waypoint interpolation and arrival-time optimization via WaypointSolver.", false,
-       10000, genWaypointSolver},
+      {18, "zuegig", "Zuegig",
+       "Exact waypoint interpolation and arrival-time optimization via zuegig.", false, 10000,
+       genZuegig},
   };
   return kFams;
 }

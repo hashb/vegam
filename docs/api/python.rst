@@ -17,6 +17,8 @@ Planning in one call
 
 .. autofunction:: vegam.plan
 
+.. autofunction:: vegam.plan_waypoints
+
 .. autofunction:: vegam.fast_plan_options
 
 .. autofunction:: vegam.strict_plan_options
@@ -24,6 +26,8 @@ Planning in one call
 .. autoclass:: vegam.PlanResult
 
 .. autoclass:: vegam.PlanOptions
+
+.. autoclass:: vegam.ZuegigOptions
 
 .. autoclass:: vegam.OutputType
    :members:
@@ -161,6 +165,9 @@ time (in seconds) that can be sampled with ``eval``, ``evald``, ``evaldd``,
 .. autoclass:: vegam.parameterizer.QuinticSpline
    :show-inheritance:
    :inherited-members:
+
+.. autoclass:: vegam.parameterizer.CubicSpline
+   :show-inheritance:
 
 .. autoclass:: vegam.parameterizer.ConstAccel
    :show-inheritance:

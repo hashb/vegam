@@ -92,6 +92,8 @@ class Parameterizer {
 
   /// Arrival times [s] at each gridpoint in gridpoints().
   const Vector& times() const { return m_ts; }
+  /// Arrival times [s] at the path's input waypoints (empty if unavailable).
+  Vector waypointTimes() const;
   /// Total duration [s].
   value_type duration() const { return m_ts[m_ts.size() - 1]; }
   Bound timeInterval() const { return Bound(0, duration()); }  ///< [0, duration()].

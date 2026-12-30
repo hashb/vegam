@@ -25,7 +25,15 @@ from ._vegam import (
     smooth_path,
 )
 from . import algorithm, constraint, parameterizer
-from .planner import PlanOptions, PlanResult, fast_plan_options, plan, strict_plan_options
+from .planner import (
+    PlanOptions,
+    PlanResult,
+    ZuegigOptions,
+    fast_plan_options,
+    plan,
+    plan_waypoints,
+    strict_plan_options,
+)
 from .interpolator import BlendedPath, SplineInterpolator, remove_duplicate_waypoints
 
 __version__: str = _vegam.__version__
@@ -112,6 +120,7 @@ __all__ = [
     "ReturnCode",
     "SplineInterpolator",
     "TOPPRA3Options",
+    "ZuegigOptions",
     "algorithm",
     "constraint",
     "fast_plan_options",
@@ -119,6 +128,7 @@ __all__ = [
     "log_handler",
     "parameterizer",
     "plan",
+    "plan_waypoints",
     "python_log_handler",
     "remove_duplicate_waypoints",
     "set_log_handler",

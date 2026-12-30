@@ -1,0 +1,342 @@
+#include <gtest/gtest.h>
+#include <vegam/all.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+using namespace vegam;
+
+namespace {
+
+LinearConstraintPtrs makeLimits(const Vector& v, const Vector& a, const Vector& j) {
+  return {
+      std::make_shared<constraint::JointVelocity>(v),
+      std::make_shared<constraint::JointAcceleration>(a),
+      std::make_shared<constraint::JointJerk>(j),
+  };
+}
+
+void checkBounds(const PlanResult& result, const Vectors& poses, const Vector& v_min,
+                 const Vector& v_max, const Vector& a_min, const Vector& a_max, const Vector& j,
+                 bool exact_poses = true) {
+  ASSERT_TRUE(result.ok()) << result.data.message;
+  ASSERT_TRUE(result.trajectory);
+  const auto& traj = *result.trajectory;
+  ASSERT_TRUE(traj.validate());
+  const Vector wp_times = traj.waypointTimes();
+  ASSERT_EQ(wp_times.size(), static_cast<Eigen::Index>(poses.size()));
+  EXPECT_EQ(wp_times[0], 0.0);
+  EXPECT_NEAR(wp_times[poses.size() - 1], traj.duration(), 1e-12 * std::max(1.0, traj.duration()));
+  if (exact_poses) {
+    for (size_t i = 0; i < poses.size(); ++i) {
+      const double t = wp_times[static_cast<Eigen::Index>(i)];
+      if (i && poses[i] != poses[i - 1]) EXPECT_GT(t, wp_times[static_cast<Eigen::Index>(i) - 1]);
+      EXPECT_LT((traj.evalSingle(t) - poses[i]).norm(), 1e-9);
+    }
+  }
+  for (double t : {0.0, traj.duration()}) {
+    EXPECT_LT(traj.evalSingle(t, 1).norm(), 1e-9);
+    EXPECT_LT(traj.evalSingle(t, 2).norm(), 1e-8);
+  }
+  auto path = std::dynamic_pointer_cast<PiecewisePolyPath>(traj.geometricPath());
+  ASSERT_TRUE(path);
+  ASSERT_EQ(path->degree(), 3);
+  for (Eigen::Index i = 0; i + 1 < traj.times().size(); ++i) {
+    const double t = traj.times()[i], end = traj.times()[i + 1], h = end - t;
+    const Vector q0 = traj.evalSingle(t), v0 = traj.evalSingle(t, 1), a0 = traj.evalSingle(t, 2),
+                 jerk = traj.evalSingle(t, 3);
+    EXPECT_LT((q0 + h * (v0 + h * (a0 / 2 + h * jerk / 6)) - traj.evalSingle(end)).norm(), 1e-9);
+    EXPECT_LT((v0 + h * (a0 + h * jerk / 2) - traj.evalSingle(end, 1)).norm(), 1e-8);
+    EXPECT_LT((a0 + h * jerk - traj.evalSingle(end, 2)).norm(), 1e-7);
+    for (Eigen::Index d = 0; d < j.size(); ++d) {
+      EXPECT_LE(std::abs(jerk[d]), j[d] * 1.0000001);
+      const double a1 = a0[d] + h * jerk[d];
+      EXPECT_GE(std::min(a0[d], a1), a_min[d] * 1.0000001);
+      EXPECT_LE(std::max(a0[d], a1), a_max[d] * 1.0000001);
+      const double root = jerk[d] == 0 ? 0.0 : std::clamp(-a0[d] / jerk[d], 0.0, h);
+      for (double u : {0.0, root, h}) {
+        const double vu = v0[d] + u * (a0[d] + u * jerk[d] / 2.0);
+        EXPECT_GE(vu, v_min[d] * 1.0000001);
+        EXPECT_LE(vu, v_max[d] * 1.0000001);
+      }
+    }
+  }
+}
+
+void check(const PlanResult& result, const Vectors& poses, const Vector& v, const Vector& a,
+           const Vector& j) {
+  checkBounds(result, poses, -v, v, -a, a, j);
+}
+
+double distanceToSegment(const Vector& p, const Vector& a, const Vector& b) {
+  const Vector ab = b - a;
+  const double len2 = ab.squaredNorm();
+  if (!(len2 > 0.0)) return (p - a).norm();
+  const double u = std::clamp((p - a).dot(ab) / len2, 0.0, 1.0);
+  return (p - (a + u * ab)).norm();
+}
+
+}  // namespace
+
+TEST(Zuegig, PassesExactPosesWithCubicSplineOutput) {
+  using Point = Eigen::Vector3d;
+  Vectors poses{Point(0, 0, 2), Point(0.15, -0.1, 2), Point(1.2, 0.5, 2), Point(0.8, -0.4, 2),
+                Point(-0.1, 0, 2)};
+  const Point v(2, 1, 3), a(4, 8, 5), j(40, 35, 50);
+  const PlanResult result = planWaypoints(poses, makeLimits(v, a, j));
+  check(result, poses, v, a, j);
+  EXPECT_TRUE(std::dynamic_pointer_cast<parameterizer::CubicSpline>(result.trajectory));
+  EXPECT_TRUE(result.data.limits_satisfied);
+  EXPECT_FALSE(result.data.stationary);
+  EXPECT_GE(result.data.compute_time, 0.0);
+  const Vector wp_times = result.trajectory->waypointTimes();
+  EXPECT_GT(result.trajectory->evalSingle(wp_times[1], 1).norm(), 0.1);
+  for (double t : result.trajectory->times()) {
+    EXPECT_EQ(result.trajectory->evalSingle(t)[2], 2);
+    EXPECT_EQ(result.trajectory->evalSingle(t, 3)[2], 0);
+  }
+}
+
+TEST(Zuegig, DuplicateAndStationaryPoses) {
+  Vector p = Vector::Zero(2), q = Vector::Ones(2), r = -q;
+  Vectors poses{p, p, q, q, r, r};
+  const PlanResult result = planWaypoints(poses, makeLimits(q, 3 * q, 12 * q));
+  check(result, poses, q, 3 * q, 12 * q);
+  const Vector wp_times = result.trajectory->waypointTimes();
+  for (int i : {0, 2, 4}) EXPECT_EQ(wp_times[i], wp_times[i + 1]);
+
+  const PlanResult stat = planWaypoints({q, q, q}, makeLimits(q, q, q));
+  ASSERT_TRUE(stat.ok()) << stat.data.message;
+  EXPECT_TRUE(stat.data.stationary);
+  EXPECT_TRUE(std::dynamic_pointer_cast<parameterizer::Stationary>(stat.trajectory));
+  EXPECT_EQ(stat.trajectory->duration(), 0.0);
+  EXPECT_TRUE(stat.trajectory->waypointTimes().isZero());
+  EXPECT_EQ(stat.trajectory->evalSingle(0.0), q);
+
+  const PlanResult timed_stat = planWaypoints(
+      {q, q, q}, makeLimits(q, q, q), ZuegigOptions().withDuration(0.25).withCycleTime(0.04));
+  ASSERT_TRUE(timed_stat.ok()) << timed_stat.data.message;
+  EXPECT_TRUE(timed_stat.data.stationary);
+  EXPECT_NEAR(timed_stat.trajectory->duration(), 0.28, 1e-12);
+  EXPECT_EQ(timed_stat.data.minimum_duration, 0.0);
+}
+
+TEST(Zuegig, JerkLimitedRestToRest) {
+  Vector unit = Vector::Ones(1);
+  Vectors poses{0 * unit, unit};
+  // Four equal spans with jerk +4,-4,-4,+4 cover one unit in two seconds.
+  const PlanResult result = planWaypoints(poses, makeLimits(2 * unit, 3 * unit, 4 * unit));
+  check(result, poses, 2 * unit, 3 * unit, 4 * unit);
+  EXPECT_NEAR(result.trajectory->duration(), 2.0, 1e-9);
+}
+
+TEST(Zuegig, SixAxisExample) {
+  Vectors poses;
+  for (int i = 0; i < 6; ++i) {
+    Vector p(6);
+    for (int d = 0; d < 6; ++d) p[d] = std::sin(0.7 * i + 0.4 * d) * (1 + 0.1 * d);
+    poses.push_back(p);
+  }
+  const Vector v = Vector::Constant(6, 2), a = Vector::Constant(6, 5), j = Vector::Constant(6, 30);
+  check(planWaypoints(poses, makeLimits(v, a, j)), poses, v, a, j);
+}
+
+TEST(Zuegig, ShortInitialSection) {
+  using Point = Eigen::Vector2d;
+  Vectors poses{Point(1, -1), Point(1.000005, -1.000004), Point(0.4, 0.5), Point(0.6, -0.7)};
+  const Point v(2, 3), a(4, 8), j(30, 45);
+  check(planWaypoints(poses, makeLimits(v, a, j)), poses, v, a, j);
+}
+
+TEST(Zuegig, PathDeviationLimit) {
+  using Point = Eigen::Vector2d;
+  Vectors poses{Point(0, 0), Point(1, 0), Point(1, 1)};
+  const Point v(2, 2), a(5, 5), j(40, 40);
+  const ZuegigOptions options = ZuegigOptions().withMaxPathDeviation(0.05);
+  const PlanResult result = planWaypoints(poses, makeLimits(v, a, j), options);
+  check(result, poses, v, a, j);
+  const double T = result.trajectory->duration();
+  for (int i = 0; i <= 400; ++i) {
+    const double t = T * static_cast<double>(i) / 400.0;
+    const Vector q = result.trajectory->evalSingle(t);
+    const double dist = std::min(distanceToSegment(q, poses[0], poses[1]),
+                                 distanceToSegment(q, poses[1], poses[2]));
+    EXPECT_LE(dist, options.max_path_deviation + 1e-6);
+  }
+}
+
+TEST(Zuegig, PositionBounds) {
+  using Point = Eigen::Vector2d;
+  Vectors poses{Point(0.0, 0.0), Point(0.9, 0.2), Point(0.1, 0.9), Point(0.8, 0.8)};
+  const Point v(2, 2), a(6, 6), j(40, 40);
+  const ZuegigOptions options =
+      ZuegigOptions().withLowerBound(Point(-0.05, -0.05)).withUpperBound(Point(0.95, 0.95));
+  const PlanResult result = planWaypoints(poses, makeLimits(v, a, j), options);
+  check(result, poses, v, a, j);
+  const double T = result.trajectory->duration();
+  for (int i = 0; i <= 400; ++i) {
+    const double t = T * static_cast<double>(i) / 400.0;
+    const Vector q = result.trajectory->evalSingle(t);
+    for (Eigen::Index d = 0; d < q.size(); ++d) {
+      EXPECT_GE(q[d], options.lower_bound[d] - 1e-6);
+      EXPECT_LE(q[d], options.upper_bound[d] + 1e-6);
+    }
+  }
+}
+
+TEST(Zuegig, DuplicateToleranceAndSmoothingSteps) {
+  using Point = Eigen::Vector2d;
+  Vectors poses{Point(0.0, 0.0), Point(0.5, 0.2), Point(0.50001, 0.2 - 0.00001), Point(1.0, 0.0)};
+  const Point v(2, 2), a(5, 5), j(40, 40);
+  const PlanResult dup =
+      planWaypoints(poses, makeLimits(v, a, j), ZuegigOptions().withDuplicateTolerance(1e-4));
+  ASSERT_TRUE(dup.ok()) << dup.data.message;
+  const Vector wp_times = dup.trajectory->waypointTimes();
+  ASSERT_EQ(wp_times.size(), 4);
+  EXPECT_EQ(wp_times[1], wp_times[2]);
+  EXPECT_LT((dup.trajectory->evalSingle(wp_times[1]) - poses[1]).norm(), 1e-9);
+  EXPECT_LT((dup.trajectory->evalSingle(wp_times[2]) - poses[2]).norm(), 2e-5);
+
+  const PlanResult base = planWaypoints(poses, makeLimits(v, a, j));
+  const PlanResult smooth =
+      planWaypoints(poses, makeLimits(v, a, j), ZuegigOptions().withSmoothingSteps(8));
+  check(base, poses, v, a, j);
+  check(smooth, poses, v, a, j);
+  EXPECT_LE(smooth.trajectory->duration(), base.trajectory->duration() * (1.0 + 1e-6));
+}
+
+TEST(Zuegig, DurationAndCycleTimeAndTargetError) {
+  using Point = Eigen::Vector2d;
+  Vectors poses{Point(0.0, 0.0), Point(1.0, 0.0), Point(1.0, 1.0)};
+  const Point v(2, 2), a(5, 5), j(40, 40);
+  const LinearConstraintPtrs limits = makeLimits(v, a, j);
+
+  const PlanResult base = planWaypoints(poses, limits);
+  ASSERT_TRUE(base.ok()) << base.data.message;
+  const double min_dur = base.trajectory->duration();
+  ASSERT_TRUE(base.data.minimum_duration.has_value());
+  EXPECT_NEAR(*base.data.minimum_duration, min_dur, 1e-12);
+
+  const double target = min_dur * 1.5;
+  const PlanResult stretched =
+      planWaypoints(poses, limits, ZuegigOptions().withDuration(target).withCycleTime(0.004));
+  check(stretched, poses, v, a, j);
+  EXPECT_TRUE(std::dynamic_pointer_cast<parameterizer::CubicSpline>(stretched.trajectory));
+  EXPECT_NEAR(*stretched.data.minimum_duration, min_dur, 1e-12);
+  EXPECT_GE(stretched.trajectory->duration(), target - 1e-12);
+  EXPECT_LT(stretched.trajectory->duration(), target + 0.004 + 1e-12);
+  const double ticks = stretched.trajectory->duration() / 0.004;
+  EXPECT_NEAR(ticks, std::round(ticks), 1e-9);
+  EXPECT_NEAR(stretched.trajectory->waypointTimes()[1],
+              base.trajectory->waypointTimes()[1] * (stretched.trajectory->duration() / min_dur),
+              1e-9);
+
+  const PlanResult too_short =
+      planWaypoints(poses, limits, ZuegigOptions().withDuration(min_dur * 0.5));
+  EXPECT_FALSE(too_short.ok());
+  EXPECT_EQ(too_short.status(), ReturnCode::ERR_TARGET_DURATION);
+  ASSERT_TRUE(too_short.trajectory);
+  EXPECT_TRUE(std::dynamic_pointer_cast<parameterizer::CubicSpline>(too_short.trajectory));
+  EXPECT_NEAR(too_short.trajectory->duration(), min_dur, 1e-12);
+  EXPECT_NEAR(*too_short.data.minimum_duration, min_dur, 1e-12);
+  EXPECT_FALSE(too_short.data.message.empty());
+}
+
+TEST(Zuegig, AsymmetricLimitsAndIntersection) {
+  using Point = Eigen::Vector2d;
+  Vectors poses{Point(0.0, 0.0), Point(1.2, -0.5), Point(0.2, 0.8), Point(1.0, 0.0)};
+  const Point v_lo1(-1.0, -2.5), v_hi1(2.5, 1.2);
+  const Point v_lo2(-2.0, -0.8), v_hi2(2.0, 2.0);
+  const Point a_lo(-3.0, -6.0), a_hi(6.0, 3.0);
+  const Point j(35.0, 40.0);
+  const LinearConstraintPtrs constraints{
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(v_lo1, v_hi1)),
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(v_lo2, v_hi2)),
+      std::make_shared<constraint::JointAcceleration>(constraint::Limits(a_lo, a_hi)),
+      std::make_shared<constraint::JointJerk>(j),
+  };
+  const PlanResult res = planWaypoints(poses, constraints);
+  checkBounds(res, poses, v_lo1.cwiseMax(v_lo2), v_hi1.cwiseMin(v_hi2), a_lo, a_hi, j);
+}
+
+TEST(Zuegig, ParameterizerWaypointTimesWorksForPlanPaths) {
+  Vectors poses;
+  poses.push_back(Eigen::Vector2d(0.0, 0.0));
+  poses.push_back(Eigen::Vector2d(1.0, 0.5));
+  poses.push_back(Eigen::Vector2d(0.5, 1.2));
+  const auto spline =
+      PiecewisePolyPath::cubicSpline(poses, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped});
+  const PlanResult res = plan(spline, makeLimits(Vector::Constant(2, 2.0), Vector::Constant(2, 5.0),
+                                                 Vector::Constant(2, 30.0)));
+  ASSERT_TRUE(res.ok()) << res.data.message;
+  const Vector wp_times = res.trajectory->waypointTimes();
+  ASSERT_EQ(wp_times.size(), static_cast<Eigen::Index>(poses.size()));
+  EXPECT_EQ(wp_times, res.trajectory->timesAtPathPositions(spline->waypointPositions()));
+  for (size_t i = 0; i < poses.size(); ++i)
+    EXPECT_LT(
+        (res.trajectory->evalSingle(wp_times[static_cast<Eigen::Index>(i)]) - poses[i]).norm(),
+        1e-9);
+}
+
+TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {
+  const Vector q0 = Vector::Zero(2), q1 = Vector::Ones(2);
+  const Vectors poses{q0, q1};
+  const auto vel = std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 2.0));
+  const auto acc = std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0));
+  const auto jrk = std::make_shared<constraint::JointJerk>(Vector::Constant(2, 30.0));
+  const auto varying = std::make_shared<constraint::JointVelocity>(
+      constraint::Limits(Vector::Constant(2, 2.0)).scaled([](value_type) { return 1.0; }));
+  const auto torque = std::make_shared<constraint::JointTorque>(
+      [](const Vector&, const Vector&, const Vector& qdd) { return qdd; },
+      Vector::Constant(2, 5.0));
+  const auto tool = std::make_shared<constraint::ToolVelocity>(
+      [](const Vector&, const Vector& qd) { return qd; }, Vector::Constant(2, 2.0));
+  const auto asym_jerk = std::make_shared<constraint::JointJerk>(
+      constraint::Limits(Vector::Constant(2, -20.0), Vector::Constant(2, 30.0)));
+  const auto wrong_dof = std::make_shared<constraint::JointVelocity>(Vector::Ones(3));
+
+  auto expectInvalid = [](const PlanResult& r) {
+    EXPECT_FALSE(r.ok());
+    EXPECT_EQ(r.status(), ReturnCode::ERR_INVALID_INPUT);
+    EXPECT_FALSE(r.trajectory);
+    EXPECT_FALSE(r.data.message.empty());
+  };
+
+  expectInvalid(planWaypoints(poses, {acc, jrk}));
+  expectInvalid(planWaypoints(poses, {vel, jrk}));
+  expectInvalid(planWaypoints(poses, {vel, acc}));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk, nullptr}));
+  expectInvalid(planWaypoints(poses, {varying, acc, jrk}));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk, torque}));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk, tool}));
+  expectInvalid(planWaypoints(poses, {vel, acc, asym_jerk}));
+  expectInvalid(planWaypoints(poses, {wrong_dof, acc, jrk}));
+  expectInvalid(planWaypoints({q0}, {vel, acc, jrk}));
+  expectInvalid(planWaypoints({q0, infty * q1}, {vel, acc, jrk}));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withGlobalSteps(-1)));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withLocalSteps(-1)));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withSmoothingSteps(-1)));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withMaxPathDeviation(-0.1)));
+  expectInvalid(
+      planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withDuplicateTolerance(-1e-3)));
+  expectInvalid(
+      planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withDuplicateTolerance(infty)));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withDuration(-0.1)));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withCycleTime(-0.004)));
+  expectInvalid(planWaypoints(
+      poses, {vel, acc, jrk},
+      ZuegigOptions().withLowerBound(Vector::Zero(2)).withUpperBound(Vector::Ones(1))));
+  expectInvalid(planWaypoints(
+      poses, {vel, acc, jrk},
+      ZuegigOptions().withLowerBound(Vector::Ones(2)).withUpperBound(Vector::Zero(2))));
+  expectInvalid(planWaypoints(
+      {-q1, q1}, {vel, acc, jrk},
+      ZuegigOptions().withLowerBound(Vector::Zero(2)).withUpperBound(Vector::Ones(2))));
+
+  // CubicSpline direct validation.
+  EXPECT_THROW((parameterizer::CubicSpline(nullptr)), std::invalid_argument);
+  const auto valid_path =
+      PiecewisePolyPath::cubicSpline({q0, q1}, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped});
+  EXPECT_THROW((parameterizer::CubicSpline(valid_path, -1.0)), std::invalid_argument);
+}

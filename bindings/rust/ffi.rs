@@ -84,6 +84,20 @@ pub mod ffi {
         upper_bound: Vec<f64>,
     }
 
+    /// Options for [`plan_waypoints`] and [`plan_waypoints_with`].
+    #[derive(Clone, Debug, PartialEq)]
+    struct ZuegigOptions {
+        max_path_deviation: f64,
+        duplicate_tolerance: f64,
+        lower_bound: Vec<f64>,
+        upper_bound: Vec<f64>,
+        duration: f64,
+        cycle_time: f64,
+        global_steps: i32,
+        local_steps: i32,
+        smoothing_steps: i32,
+    }
+
     struct RawPlanOptions {
         algorithm: Algorithm,
         gridpoints: Vec<f64>,
@@ -222,15 +236,23 @@ pub mod ffi {
         fn default_options() -> RawPlanOptions;
         fn fast_plan_options() -> RawPlanOptions;
         fn strict_plan_options() -> RawPlanOptions;
+        fn default_zuegig_options() -> ZuegigOptions;
         fn solve(
             path: &SharedPtr<GeometricPath>,
             constraints: &[Constraint],
             options: &RawPlanOptions,
         ) -> Result<RawResult>;
+        fn plan_waypoints(
+            points: &[Row],
+            constraints: &[Constraint],
+            options: &ZuegigOptions,
+        ) -> Result<RawResult>;
 
         fn traj_dof(traj: &Parameterizer) -> usize;
         fn duration(traj: &Parameterizer) -> f64;
+        fn geometric_path(traj: &Parameterizer) -> SharedPtr<GeometricPath>;
         fn times(traj: &Parameterizer) -> Vec<f64>;
+        fn waypoint_times(traj: &Parameterizer) -> Vec<f64>;
         fn eval(traj: &Parameterizer, time: f64, order: i32) -> Result<Vec<f64>>;
         fn eval_into(
             traj: &Parameterizer,

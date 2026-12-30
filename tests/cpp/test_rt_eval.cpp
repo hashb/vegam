@@ -17,6 +17,7 @@
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/geometric_path/smoothing.hpp>
 #include <vegam/parameterizer/const_accel.hpp>
+#include <vegam/parameterizer/cubic_spline.hpp>
 #include <vegam/parameterizer/quintic_spline.hpp>
 #include <vegam/parameterizer/stationary.hpp>
 
@@ -254,6 +255,8 @@ TEST(RealtimeEval, ZeroAllocationsAcrossPathsParameterizersAndHighDof) {
       Vector::LinSpaced(41, blend6->pathInterval()[0], blend6->pathInterval()[1]);
   std::vector<ParameterizerPtr> trajs{
       std::make_shared<parameterizer::QuinticSpline>(cubic6, grid, v, true),
+      std::make_shared<parameterizer::CubicSpline>(cubic6),
+      std::make_shared<parameterizer::CubicSpline>(cubic6, 2.0),
       std::make_shared<parameterizer::ConstAccel>(cubic6, grid, v),
       std::make_shared<parameterizer::Stationary>(cubic6, 1.0),
       std::make_shared<parameterizer::QuinticSpline>(blend6, blendGrid, v, true),
@@ -358,6 +361,7 @@ TEST(RealtimeEval, TryEvalMatchesReferenceAndHandlesStaleHints) {
 
   std::vector<ParameterizerPtr> trajs{
       std::make_shared<parameterizer::QuinticSpline>(path, grid, v, true),
+      std::make_shared<parameterizer::CubicSpline>(path),
       std::make_shared<parameterizer::ConstAccel>(path, grid, v),
       std::make_shared<parameterizer::Stationary>(path, 0.5),
       std::make_shared<parameterizer::QuinticSpline>(smooth48, grid, v, true),

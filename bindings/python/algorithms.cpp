@@ -427,12 +427,87 @@ void bindSolversAndPlanner(nb::module_& m) {
       nb::arg("message"));
 }
 
+void bindZuegigOptionsAndPlanner(nb::module_& m) {
+  {
+    const ZuegigOptions d;
+    nb::class_<ZuegigOptions>(
+        m, "ZuegigOptions",
+        "Options for plan_waypoints (backed by zuegig's exact jerk-limited Bellman DP solver).")
+        .def(
+            "__init__",
+            [](ZuegigOptions* self, value_type max_path_deviation, value_type duplicate_tolerance,
+               std::optional<Vector> lower_bound, std::optional<Vector> upper_bound,
+               value_type duration, value_type cycle_time, int global_steps, int local_steps,
+               int smoothing_steps) {
+              new (self) ZuegigOptions();
+              self->max_path_deviation = max_path_deviation;
+              self->duplicate_tolerance = duplicate_tolerance;
+              if (lower_bound) self->lower_bound = std::move(*lower_bound);
+              if (upper_bound) self->upper_bound = std::move(*upper_bound);
+              self->duration = duration;
+              self->cycle_time = cycle_time;
+              self->global_steps = global_steps;
+              self->local_steps = local_steps;
+              self->smoothing_steps = smoothing_steps;
+            },
+            nb::arg("max_path_deviation") = d.max_path_deviation,
+            nb::arg("duplicate_tolerance") = d.duplicate_tolerance,
+            nb::arg("lower_bound") = nb::none(), nb::arg("upper_bound") = nb::none(),
+            nb::arg("duration") = d.duration, nb::arg("cycle_time") = d.cycle_time,
+            nb::arg("global_steps") = d.global_steps, nb::arg("local_steps") = d.local_steps,
+            nb::arg("smoothing_steps") = d.smoothing_steps)
+        .def(nb::init<const ZuegigOptions&>(), nb::arg("other"))
+        .def_rw("max_path_deviation", &ZuegigOptions::max_path_deviation,
+                "Maximum Euclidean deviation from the waypoint polyline (inf = unconstrained).")
+        .def_rw("duplicate_tolerance", &ZuegigOptions::duplicate_tolerance,
+                "L-infinity threshold for collapsing near-duplicate waypoints (0 = exact only).")
+        .def_rw("duration", &ZuegigOptions::duration, "Target duration [s] (0 = minimum time).")
+        .def_rw("cycle_time", &ZuegigOptions::cycle_time,
+                "Controller period [s] to quantize duration up to (0 = none).")
+        .def_rw("global_steps", &ZuegigOptions::global_steps,
+                "Global per-joint DP search budget (>= 0).")
+        .def_rw("local_steps", &ZuegigOptions::local_steps,
+                "Coupled local Bellman DP sweep budget (>= 0).")
+        .def_rw("smoothing_steps", &ZuegigOptions::smoothing_steps,
+                "Zero-duration-cost slack-axis smoothing passes (>= 0).")
+        .def("__eq__", [](const ZuegigOptions& a, const ZuegigOptions& b) { return a == b; })
+        .def("__ne__", [](const ZuegigOptions& a, const ZuegigOptions& b) { return a != b; })
+        .def("__repr__", [](const ZuegigOptions& o) {
+          std::ostringstream os;
+          os << "ZuegigOptions(max_path_deviation=" << o.max_path_deviation
+             << ", duplicate_tolerance=" << o.duplicate_tolerance
+             << ", lower_bound=" << optVectorRepr(o.lower_bound)
+             << ", upper_bound=" << optVectorRepr(o.upper_bound) << ", duration=" << o.duration
+             << ", cycle_time=" << o.cycle_time << ", global_steps=" << o.global_steps
+             << ", local_steps=" << o.local_steps << ", smoothing_steps=" << o.smoothing_steps
+             << ")";
+          return os.str();
+        });
+    nb::class_<ZuegigOptions> optsCls =
+        nb::borrow<nb::class_<ZuegigOptions>>(m.attr("ZuegigOptions"));
+    bindOptionalVectorProp(optsCls, "lower_bound", &ZuegigOptions::lower_bound,
+                           "Optional per-joint lower position bounds (empty or size dof).");
+    bindOptionalVectorProp(optsCls, "upper_bound", &ZuegigOptions::upper_bound,
+                           "Optional per-joint upper position bounds (empty or size dof).");
+  }
+
+  m.def(
+      "_plan_waypoints",
+      [](const Vectors& waypoints, const LinearConstraintPtrs& constraints,
+         const ZuegigOptions& options) {
+        nb::gil_scoped_release release;
+        return planWaypoints(waypoints, constraints, options);
+      },
+      nb::arg("waypoints"), nb::arg("constraints"), nb::arg("options"));
+}
+
 }  // namespace
 
 void bindAlgorithms(nb::module_& m) {
   bindDiagnostics(m);
   bindOptions(m);
   bindSolversAndPlanner(m);
+  bindZuegigOptionsAndPlanner(m);
 }
 
 }  // namespace vegam::py

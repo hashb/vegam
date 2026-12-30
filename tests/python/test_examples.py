@@ -7,7 +7,15 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLES = ["one_joint", "waypoints", "controller_ticks", "stop_or_blend", "diagnostics", "port_from_toppra"]
+EXAMPLES = [
+    "one_joint",
+    "waypoints",
+    "zuegig",
+    "controller_ticks",
+    "stop_or_blend",
+    "diagnostics",
+    "port_from_toppra",
+]
 
 
 @pytest.mark.skipif(not (ROOT / "examples").is_dir(), reason="no examples directory")

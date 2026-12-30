@@ -38,6 +38,8 @@ void bindParameterizers(nb::module_& m) {
       .def("validate", &Parameterizer::validate,
            "Whether the trajectory is well formed (finite times, increasing).")
       .def_prop_ro("times", &Parameterizer::times, "Times of the gridpoints.")
+      .def_prop_ro("waypoint_times", &Parameterizer::waypointTimes,
+                   "Arrival times [s] at the path's input waypoints (empty if unavailable).")
       .def_prop_ro("duration", &Parameterizer::duration, "Total duration of the trajectory [s].")
       .def_prop_ro(
           "time_interval",
@@ -146,6 +148,19 @@ void bindParameterizers(nb::module_& m) {
       .def_static("from_squared_velocities", &parameterizer::ConstAccel::fromSquaredVelocities,
                   nb::arg("path"), nb::arg("gridpoints"), nb::arg("vsquared"),
                   "Construct from squared path velocities x = sd^2.");
+
+  nb::class_<parameterizer::CubicSpline, Parameterizer>(
+      m, "CubicSpline",
+      "C2 cubic trajectory in time with piecewise-constant joint jerk (output of "
+      "plan_waypoints).\n\n"
+      "Wraps a cubic PiecewisePolyPath with uniform time scaling ``s(t) = s0 + (t / duration) * "
+      "(s1 - s0)``.")
+      .def(nb::init<PiecewisePolyPathPtr, value_type>(), nb::arg("path"), nb::arg("duration") = 0.0,
+           "Wrap a cubic PiecewisePolyPath (`duration=0` uses `path.length`).")
+      .def("__reduce__", [](const parameterizer::CubicSpline& p) {
+        return nb::make_tuple(nb::type<parameterizer::CubicSpline>(),
+                              nb::make_tuple(p.geometricPath(), p.duration()));
+      });
 
   nb::class_<parameterizer::QuinticSpline, Parameterizer>(
       m, "QuinticSpline",

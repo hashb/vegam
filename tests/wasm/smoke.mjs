@@ -44,29 +44,55 @@ const ones = (v) => new Array(dof).fill(v);
   path.delete(); c.delete(); r.trajectory.delete();
 }
 
-// Experimental waypoint solver, with defaults and explicit smoothing options.
+// Experimental waypoint planning, with defaults and explicit options.
 {
-  const solve = (...options) =>
-    vegam.solveWaypoints(waypoints, dof, ones(2), ones(5), ones(30), ...options);
-  for (const r of [solve(), solve({ spansPerSection: 8, timeTolerance: 0.01, smoothing: 0.02 })]) {
+  const c = new vegam.Constraints();
+  c.jointVelocity(ones(2));
+  c.jointAcceleration(ones(5));
+  c.jointJerk(ones(30));
+  const planWp = (...options) => vegam.planWaypoints(waypoints, dof, c, ...options);
+  for (const r of [
+    planWp(),
+    planWp({ globalSteps: 48, localSteps: 8, smoothingSteps: 4 }),
+    planWp({ maxPathDeviation: 0.1, cycleTime: 0.004 }),
+  ]) {
+    assert.ok(r.ok, `${r.status}: ${r.message}`);
     assert.ok(r.duration > 0 && r.computeTime >= 0);
-    assert.ok(r.waypointTimes instanceof Float64Array);
-    assert.equal(r.waypointTimes.length, waypoints.length / dof);
-    assert.ok(Math.abs(r.waypointTimes.at(-1) - r.duration) < 1e-12 * r.duration);
-    const { q } = r.trajectory.evalAt(r.waypointTimes);
+    const wpTimes = r.trajectory.waypointTimes();
+    assert.ok(wpTimes instanceof Float64Array);
+    assert.equal(wpTimes.length, waypoints.length / dof);
+    assert.ok(Math.abs(wpTimes.at(-1) - r.duration) < 1e-12 * r.duration);
+    const { q } = r.trajectory.evalAt(wpTimes);
     assert.ok(q.every((v, i) => Math.abs(v - waypoints[i]) < 1e-7));
     const { qddd } = r.trajectory.sample(0.002);
     assert.ok(qddd.every(v => Math.abs(v) <= 30.00001));
     r.trajectory.delete();
   }
   // null options and null fields fall back to the defaults, as in plan().
-  const d = solve(null), n = solve({ smoothing: null });
+  const d = planWp(null), n = planWp({ smoothingSteps: null });
   assert.equal(d.duration, n.duration);
+  const shortRes = planWp({ duration: d.duration * 0.25 });
+  assert.equal(shortRes.ok, false);
+  assert.equal(shortRes.status, 'ERR_TARGET_DURATION');
+  assert.ok(shortRes.trajectory !== null);
+  shortRes.trajectory.delete();
   d.trajectory.delete(); n.trajectory.delete();
-  assert.throws(() => solve({ smoothing: -1 }), Error);
-  assert.throws(() => solve({ spansPerSection: 8.5 }), Error);
-  assert.throws(() => solve({ spansPerSection: 2 ** 32 + 8 }), Error);
-  assert.throws(() => vegam.solveWaypoints(waypoints, dof, ones(2), [], ones(30)), Error);
+  assert.throws(() => planWp({ globalSteps: 8.5 }), Error);
+  assert.throws(() => planWp({ globalSteps: 2 ** 32 + 8 }), Error);
+  const badOpt = planWp({ smoothingSteps: -1 });
+  assert.equal(badOpt.ok, false);
+  assert.equal(badOpt.status, 'ERR_INVALID_INPUT');
+  assert.equal(badOpt.trajectory, null);
+  c.delete();
+
+  const missingJerk = new vegam.Constraints();
+  missingJerk.jointVelocity(ones(2));
+  missingJerk.jointAcceleration(ones(5));
+  const badPw = vegam.planWaypoints(waypoints, dof, missingJerk);
+  assert.equal(badPw.ok, false);
+  assert.equal(badPw.status, 'ERR_INVALID_INPUT');
+  assert.equal(badPw.trajectory, null);
+  missingJerk.delete();
 }
 
 // A UR5 chain (URDF origins) with a tool point; derivatives against finite differences.

@@ -99,28 +99,35 @@ const carrying = {
 limits.toolAccelerationNorm(chain, 3.0, carrying);
 ```
 
-## Experimental waypoint solver
+## Experimental waypoint planning
 
-`solveWaypoints` takes a flat row-major array of joint poses and positive,
-symmetric velocity, acceleration, and jerk limits per joint. The
-[waypoint solver](guide/waypoint-solver.md) jointly chooses the inter-waypoint
-geometry and arrival times (it does not enforce a fixed path, varying limits,
-or collision constraints, and its API and results may change):
+`planWaypoints` takes a flat row-major array of joint poses and a `Constraints`
+object containing constant `jointVelocity`, `jointAcceleration`, and
+`jointJerk` limits (returning the same non-throwing result shape as `plan()`):
 
 ```js
-const result = vegam.solveWaypoints(waypoints, dof, vmax, amax, jmax);
-try {
-  const samples = result.trajectory.sample(0.002);
-  const arrivals = result.trajectory.evalAt(result.waypointTimes);
-} finally {
-  result.trajectory.delete();
-}
+const limits = new vegam.Constraints();
+limits.jointVelocity(vmax);
+limits.jointAcceleration(amax);
+limits.jointJerk(jmax);
+const r = vegam.planWaypoints(waypoints, dof, limits, {
+  maxPathDeviation: 0.05,
+  cycleTime: 0.004,
+});
+if (!r.ok) throw new Error(`${r.status}: ${r.message}`);
+const samples = r.trajectory.sample(0.004);
+const arrivals = r.trajectory.evalAt(r.trajectory.waypointTimes());
+r.trajectory.delete();
+limits.delete();
 ```
 
-The optional sixth argument accepts `spansPerSection`, `timeTolerance`, and
-`smoothing` with the C++ defaults. The result includes `duration`, `computeTime`
-(solve only), and a `Float64Array` of `waypointTimes`, all in seconds. Invalid
-inputs and solver failures throw a JavaScript `Error`.
+The optional fourth argument accepts `maxPathDeviation`, `duplicateTolerance`,
+`lowerBound`, `upperBound`, `duration`, `cycleTime`, `globalSteps`,
+`localSteps`, and `smoothingSteps` (with the C++ defaults). Per-waypoint arrival
+times are returned by `trajectory.waypointTimes()` (also available on `plan()`
+trajectories whose path has waypoints). The
+[zuegig waypoint planning guide](guide/zuegig.md) covers the solver details
+and limitations.
 
 ## Options and error handling
 
