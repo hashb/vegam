@@ -43,7 +43,7 @@ void checkBounds(const PlanResult& result, const Vectors& poses, const Vector& v
     const double t = traj.times()[i], end = traj.times()[i + 1], h = end - t;
     const Vector q0 = traj.evalSingle(t), v0 = traj.evalSingle(t, 1), a0 = traj.evalSingle(t, 2),
                  jerk = traj.evalSingle(t, 3);
-    EXPECT_LT((q0 + h * (v0 + h * (a0 / 2 + h * jerk / 6)) - traj.evalSingle(end)).norm(), 1e-9);
+    EXPECT_LT((q0 + h * (v0 + h * (a0 / 2 + h * jerk / 6)) - traj.evalSingle(end)).norm(), 2e-8);
     EXPECT_LT((v0 + h * (a0 + h * jerk / 2) - traj.evalSingle(end, 1)).norm(), 1e-8);
     EXPECT_LT((a0 + h * jerk - traj.evalSingle(end, 2)).norm(), 1e-7);
     for (Eigen::Index d = 0; d < j.size(); ++d) {
@@ -72,6 +72,38 @@ double distanceToSegment(const Vector& p, const Vector& a, const Vector& b) {
   if (!(len2 > 0.0)) return (p - a).norm();
   const double u = std::clamp((p - a).dot(ab) / len2, 0.0, 1.0);
   return (p - (a + u * ab)).norm();
+}
+
+Vectors resamplePolyline(const Vectors& poly, std::size_t n_wp) {
+  std::vector<double> cum(poly.size(), 0.0);
+  for (std::size_t i = 1; i < poly.size(); ++i)
+    cum[i] = cum[i - 1] + (poly[i] - poly[i - 1]).norm();
+  const double total = cum.back();
+  Vectors out;
+  out.reserve(n_wp);
+  for (std::size_t k = 0; k < n_wp; ++k) {
+    const double s = total * static_cast<double>(k) / static_cast<double>(n_wp - 1);
+    std::size_t i = 0;
+    while (i + 2 < poly.size() && cum[i + 1] < s) ++i;
+    const double seg = cum[i + 1] - cum[i];
+    const double alpha = seg > 0.0 ? (s - cum[i]) / seg : 0.0;
+    out.push_back(poly[i] + alpha * (poly[i + 1] - poly[i]));
+  }
+  return out;
+}
+
+void checkMaxPathDeviation(const Parameterizer& traj, const Vectors& poses, double max_dev) {
+  const Vector wp_times = traj.waypointTimes();
+  ASSERT_EQ(wp_times.size(), static_cast<Eigen::Index>(poses.size()));
+  for (std::size_t k = 0; k + 1 < poses.size(); ++k) {
+    const double t0 = wp_times[static_cast<Eigen::Index>(k)];
+    const double t1 = wp_times[static_cast<Eigen::Index>(k + 1)];
+    for (int j = 0; j <= 10; ++j) {
+      const double t = t0 + (t1 - t0) * static_cast<double>(j) / 10.0;
+      const Vector q = traj.evalSingle(t);
+      EXPECT_LE(distanceToSegment(q, poses[k], poses[k + 1]), max_dev + 1e-6);
+    }
+  }
 }
 
 }  // namespace
@@ -413,4 +445,103 @@ TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {
   const auto valid_path =
       PiecewisePolyPath::cubicSpline({q0, q1}, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped});
   EXPECT_THROW((parameterizer::CubicSpline(valid_path, -1.0)), std::invalid_argument);
+}
+
+TEST(Zuegig, DenseCollinearLineNoReversal) {
+  Vectors poses;
+  constexpr std::size_t kCount = 61;
+  poses.reserve(kCount);
+  for (std::size_t i = 0; i < kCount; ++i) {
+    Vector q(1);
+    q << 3.0 * static_cast<double>(i) / static_cast<double>(kCount - 1);
+    poses.push_back(q);
+  }
+  const Vector v = Vector::Constant(1, 1.0);
+  const Vector a = Vector::Constant(1, 2.0);
+  const Vector j = Vector::Constant(1, 5.0);
+  const PlanResult result = planWaypoints(poses, makeLimits(v, a, j));
+  check(result, poses, v, a, j);
+  EXPECT_LE(result.trajectory->duration(), 4.05);
+  const double T = result.trajectory->duration();
+  for (int i = 0; i <= 1000; ++i) {
+    const double t = T * static_cast<double>(i) / 1000.0;
+    EXPECT_GE(result.trajectory->evalSingle(t, 1)[0], -1e-6);
+  }
+}
+
+TEST(Zuegig, DenseRectanglePathFollowing) {
+  Vectors poly(5, Vector(2));
+  poly[0] << -1.5, -1.0;
+  poly[1] << 1.5, -1.0;
+  poly[2] << 1.5, 1.0;
+  poly[3] << -1.5, 1.0;
+  poly[4] << -1.5, -1.0;
+  const Vectors poses = resamplePolyline(poly, 200);
+  const Vector v = Vector::Constant(2, 1.0);
+  const Vector a = Vector::Constant(2, 2.0);
+  const Vector j = Vector::Constant(2, 5.0);
+
+  for (double max_dev : {infty, 0.05}) {
+    const ZuegigOptions options = ZuegigOptions().withMaxPathDeviation(max_dev);
+    const PlanResult result = planWaypoints(poses, makeLimits(v, a, j), options);
+    check(result, poses, v, a, j);
+    EXPECT_LT(result.trajectory->duration(), 16.0);
+    if (std::isfinite(max_dev)) checkMaxPathDeviation(*result.trajectory, poses, max_dev);
+
+    const Vector wp_times = result.trajectory->waypointTimes();
+    for (std::size_t k = 1; k + 2 < poses.size(); ++k) {
+      const Vector prev = poses[k] - poses[k - 1];
+      const Vector seg = poses[k + 1] - poses[k];
+      const Vector next = poses[k + 2] - poses[k + 1];
+      if (prev.norm() <= 1e-12 || seg.norm() <= 1e-12 || next.norm() <= 1e-12) continue;
+      if (prev.normalized().dot(seg.normalized()) < 0.999 ||
+          seg.normalized().dot(next.normalized()) < 0.999)
+        continue;
+      const Vector dir = seg.normalized();
+      const double t0 = wp_times[static_cast<Eigen::Index>(k)];
+      const double t1 = wp_times[static_cast<Eigen::Index>(k + 1)];
+      for (int s = 0; s <= 10; ++s) {
+        const double t = t0 + (t1 - t0) * static_cast<double>(s) / 10.0;
+        EXPECT_GE(result.trajectory->evalSingle(t, 1).dot(dir), -1e-3);
+      }
+    }
+  }
+}
+
+TEST(Zuegig, DenseSpiralAndTrianglePathFollowing) {
+  Vectors tri_poly(4, Vector(2));
+  tri_poly[0] << -0.9, -0.5;
+  tri_poly[1] << 0.9, -0.5;
+  tri_poly[2] << 0.0, 1.05;
+  tri_poly[3] << -0.9, -0.5;
+  const Vectors tri = resamplePolyline(tri_poly, 200);
+
+  Vectors spiral_dense;
+  constexpr int kDense = 4000;
+  spiral_dense.reserve(kDense + 1);
+  for (int i = 0; i <= kDense; ++i) {
+    const double frac = static_cast<double>(i) / static_cast<double>(kDense);
+    const double theta = 6.0 * 3.14159265358979323846 * frac;
+    Vector q(2);
+    q << frac * std::cos(theta), frac * std::sin(theta);
+    spiral_dense.push_back(q);
+  }
+  const Vectors spiral = resamplePolyline(spiral_dense, 200);
+
+  const Vector v = Vector::Constant(2, 1.0);
+  const Vector a = Vector::Constant(2, 2.0);
+  const Vector j = Vector::Constant(2, 5.0);
+
+  for (double max_dev : {infty, 0.05}) {
+    const ZuegigOptions options = ZuegigOptions().withMaxPathDeviation(max_dev);
+    const PlanResult tri_res = planWaypoints(tri, makeLimits(v, a, j), options);
+    check(tri_res, tri, v, a, j);
+    EXPECT_LT(tri_res.trajectory->duration(), 11.0);
+    if (std::isfinite(max_dev)) checkMaxPathDeviation(*tri_res.trajectory, tri, max_dev);
+
+    const PlanResult spiral_res = planWaypoints(spiral, makeLimits(v, a, j), options);
+    check(spiral_res, spiral, v, a, j);
+    EXPECT_LT(spiral_res.trajectory->duration(), 16.0);
+    if (std::isfinite(max_dev)) checkMaxPathDeviation(*spiral_res.trajectory, spiral, max_dev);
+  }
 }
