@@ -266,15 +266,18 @@ def plan_waypoints(
     Backed by ``zuegig``'s Bellman DP solver: jointly optimizes inter-waypoint motion
     and arrival times rather than parameterizing a fixed geometric path.
 
-    Accepts constant :class:`~vegam.constraint.JointVelocity` and
+    Accepts constant or position-dependent (stepped, scaled, or varying)
+    :class:`~vegam.constraint.JointVelocity` and
     :class:`~vegam.constraint.JointAcceleration` constraints (symmetric or asymmetric
-    with ``lower < 0 < upper``) and constant symmetric
-    :class:`~vegam.constraint.JointJerk` constraints. Multiple constraints of the same
+    with ``lower < 0 < upper``) and symmetric :class:`~vegam.constraint.JointJerk`
+    constraints. Position-dependent limits are mapped per segment ``k = 0..S-1`` on
+    ``[k / S, (k + 1) / S]`` using the conservative (tightest) bound over each
+    segment's interior ``(k / S, (k + 1) / S)``. Multiple constraints of the same
     type are intersected. Per-waypoint arrival times are available via
     ``result.trajectory.waypoint_times``.
 
     :param waypoints: 2D array-like of joint positions, shape ``(num_waypoints, dof)``.
-    :param constraints: Sequence of constant joint velocity, acceleration, and jerk constraints.
+    :param constraints: Sequence of joint velocity, acceleration, and jerk constraints.
     :param options: Base :class:`ZuegigOptions`; keyword arguments below override its fields.
         When ``None``, starts from ``ZuegigOptions()``.
     :param max_path_deviation: Maximum Euclidean deviation from the waypoint polyline

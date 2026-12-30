@@ -148,12 +148,52 @@ def test_asymmetric_intersection_duplicates_and_plan_waypoint_times():
     np.testing.assert_allclose(planned.trajectory.eval(planned.trajectory.waypoint_times), poses, atol=1e-8)
 
 
+def test_plan_waypoints_stepped_and_varying_limits():
+    segs = 9
+    t = np.linspace(0.0, 1.0, segs + 1)
+    poses = np.column_stack([1.2 * t, 0.4 * np.sin(np.pi * t), -0.6 * t])
+    v, a, j = np.full(3, 2.5), np.full(3, 10.0), np.full(3, 80.0)
+    step = ([0.0, 1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 1.0], [0.3, 0.3, 1.0, 1.0, 0.3, 0.3])
+    stepped = [
+        constraint.JointVelocity(v, scale=step),
+        constraint.JointAcceleration(a, scale=step),
+        constraint.JointJerk(j, scale=step),
+    ]
+    res_step = plan_waypoints(poses, stepped)
+    res_full = plan_waypoints(poses, _limits(v, a, j))
+    res_slow = plan_waypoints(poses, _limits(0.3 * v, 0.3 * a, 0.3 * j))
+    assert res_step.ok, res_step.data.message
+    assert res_full.ok and res_slow.ok
+    assert res_full.trajectory.duration < res_step.trajectory.duration < res_slow.trajectory.duration
+
+    wp_t = res_step.trajectory.waypoint_times
+    np.testing.assert_allclose(res_step.trajectory.eval(wp_t), poses, atol=1e-8)
+    ts = np.linspace(0.0, res_step.trajectory.duration, 1001)
+    _, qd, qdd, qddd = res_step.trajectory.eval_derivatives(ts)
+    seg_idx = np.clip(np.searchsorted(wp_t[:-1], ts, side="right") - 1, 0, segs - 1)
+    scales = np.where((seg_idx >= 3) & (seg_idx < 6), 1.0, 0.3)[:, None]
+    assert np.max(np.abs(qd) / (scales * v)) <= 1.0001
+    assert np.max(np.abs(qdd) / (scales * a)) <= 1.0001
+    assert np.max(np.abs(qddd) / (scales * j)) <= 1.0001
+
+    def ramp(s):
+        return 0.5 + 0.5 * s
+
+    smooth = [
+        constraint.JointVelocity(v, scale=ramp),
+        constraint.JointAcceleration(a, scale=ramp),
+        constraint.JointJerk(j, scale=ramp),
+    ]
+    res_smooth = plan_waypoints(poses, smooth)
+    assert res_smooth.ok, res_smooth.data.message
+
+
 def test_plan_waypoints_returns_invalid_input_without_raising():
     poses = np.array([[0.0, 0.0], [1.0, 0.0]])
     vel = constraint.JointVelocity([2.0, 2.0])
     acc = constraint.JointAcceleration([5.0, 5.0])
     jrk = constraint.JointJerk([30.0, 30.0])
-    varying = constraint.JointVelocity([2.0, 2.0], scale=lambda s: 1.0)
+    varying = constraint.JointVelocity([2.0, 2.0], scale=lambda s: 0.0)
     tool = constraint.ToolVelocity(lambda q, qd: qd, [2.0, 2.0])
     asym_jrk = constraint.JointJerk([[-20.0, 30.0], [-20.0, 30.0]])
 

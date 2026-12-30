@@ -68,19 +68,25 @@ void validateOptions(const ZuegigOptions& options) {
   }
 }
 
-void validateInputs(const Vectors& waypoints, const Vector& v_min, const Vector& v_max,
-                    const Vector& a_min, const Vector& a_max, const Vector& jerk,
+void validateInputs(const Vectors& waypoints, const Vectors& v_min, const Vectors& v_max,
+                    const Vectors& a_min, const Vectors& a_max, const Vectors& jerk,
                     const ZuegigOptions& options) {
-  const Index dof = v_max.size();
-  if (waypoints.size() < 2 || dof == 0)
-    throw std::invalid_argument("Need at least two nonempty poses.");
-  for (const auto* limit : {&v_min, &v_max, &a_min, &a_max, &jerk})
-    if (limit->size() != dof || !limit->allFinite())
-      throw std::invalid_argument("Expected a finite limit per joint.");
-  if (v_min.maxCoeff() >= 0 || v_max.minCoeff() <= 0 || a_min.maxCoeff() >= 0 ||
-      a_max.minCoeff() <= 0 || jerk.minCoeff() <= 0)
-    throw std::invalid_argument(
-        "Expected v_min < 0 < v_max, a_min < 0 < a_max, and jerk > 0 per joint.");
+  if (waypoints.size() < 2) throw std::invalid_argument("Need at least two nonempty poses.");
+  const std::size_t S = waypoints.size() - 1;
+  if (v_min.size() != S || v_max.size() != S || a_min.size() != S || a_max.size() != S ||
+      jerk.size() != S)
+    throw std::invalid_argument("Expected one limit vector per waypoint segment.");
+  const Index dof = v_max.front().size();
+  if (dof == 0) throw std::invalid_argument("Need at least two nonempty poses.");
+  for (std::size_t k = 0; k < S; ++k) {
+    for (const auto* limit : {&v_min[k], &v_max[k], &a_min[k], &a_max[k], &jerk[k]})
+      if (limit->size() != dof || !limit->allFinite())
+        throw std::invalid_argument("Expected a finite limit per joint.");
+    if (v_min[k].maxCoeff() >= 0 || v_max[k].minCoeff() <= 0 || a_min[k].maxCoeff() >= 0 ||
+        a_max[k].minCoeff() <= 0 || jerk[k].minCoeff() <= 0)
+      throw std::invalid_argument(
+          "Expected v_min < 0 < v_max, a_min < 0 < a_max, and jerk > 0 per joint.");
+  }
   for (const auto& q : waypoints)
     if (q.size() != dof || !q.allFinite()) throw std::invalid_argument("Invalid waypoint.");
   if (options.lower_bound.size() > 0 && options.lower_bound.size() != dof)
@@ -278,13 +284,13 @@ PlanResult convertTrajectory(const zuegig::Profile* profiles, const double* cum_
 
 }  // namespace
 
-PlanResult solveZuegig(const Vectors& waypoints, const Vector& v_min, const Vector& v_max,
-                       const Vector& a_min, const Vector& a_max, const Vector& jerk,
+PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vectors& v_max,
+                       const Vectors& a_min, const Vectors& a_max, const Vectors& jerk,
                        const ZuegigOptions& options) {
   validateOptions(options);
   validateInputs(waypoints, v_min, v_max, a_min, a_max, jerk, options);
 
-  const Index dof = v_max.size();
+  const Index dof = v_max.front().size();
   const std::size_t D = static_cast<std::size_t>(dof);
   const std::size_t N = waypoints.size() - 2;
   const std::size_t S = N + 1;
@@ -319,7 +325,8 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vector& v_min, const Vect
       const Index j = static_cast<Index>(d);
       const double p_min = has_lower ? options.lower_bound[j] : -infty;
       const double p_max = has_upper ? options.upper_bound[j] : infty;
-      buf.lims[k * D + d] = {v_min[j], v_max[j], a_min[j], a_max[j], jerk[j], p_min, p_max};
+      buf.lims[k * D + d] = {v_min[k][j], v_max[k][j], a_min[k][j], a_max[k][j],
+                             jerk[k][j],  p_min,       p_max};
     }
   }
 
