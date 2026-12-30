@@ -20,7 +20,7 @@ class CubicSpline : public Parameterizer {
   /// Wrap a cubic PiecewisePolyPath `path`. When `duration == 0`, uses `path->length()` so
   /// `s(t) = s_0 + t`. Throws std::invalid_argument if `path` is null, not degree 3, has
   /// non-positive length, or `duration` is negative or non-finite.
-  explicit CubicSpline(PiecewisePolyPathPtr path, value_type duration = 0);
+  explicit CubicSpline(const PiecewisePolyPathPtr& path, value_type duration = 0);
 
  private:
   friend struct detail::ParameterizerAccess;

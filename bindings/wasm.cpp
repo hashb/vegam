@@ -555,11 +555,11 @@ ZuegigOptions parseZuegigOptions(const em::val& options) {
     return !options.isUndefined() && !options.isNull() && !options[k].isUndefined() &&
            !options[k].isNull();
   };
-  auto readWholeNumber = [&](const char* k) {
+  auto readInt = [&](const char* k) {
     // Checked as a double first: as<int>() truncates fractions and wraps large values.
     const double n = options[k].as<double>();
-    if (!(n >= 0 && n <= 1e6) || n != std::floor(n))
-      throw std::invalid_argument(std::string(k) + " must be a whole number");
+    if (!(n >= -1e6 && n <= 1e6) || n != std::floor(n))
+      throw std::invalid_argument(std::string(k) + " must be an integer");
     return static_cast<int>(n);
   };
   if (has("maxPathDeviation")) opt.max_path_deviation = options["maxPathDeviation"].as<double>();
@@ -569,9 +569,9 @@ ZuegigOptions parseZuegigOptions(const em::val& options) {
   if (has("upperBound")) opt.upper_bound = toVector(options["upperBound"]);
   if (has("duration")) opt.duration = options["duration"].as<double>();
   if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
-  if (has("globalSteps")) opt.global_steps = readWholeNumber("globalSteps");
-  if (has("localSteps")) opt.local_steps = readWholeNumber("localSteps");
-  if (has("smoothingSteps")) opt.smoothing_steps = readWholeNumber("smoothingSteps");
+  if (has("globalSteps")) opt.global_steps = readInt("globalSteps");
+  if (has("localSteps")) opt.local_steps = readInt("localSteps");
+  if (has("smoothingSteps")) opt.smoothing_steps = readInt("smoothingSteps");
   return opt;
 }
 

@@ -169,7 +169,7 @@ def test_plan_waypoints_returns_invalid_input_without_raising():
         plan_waypoints(poses, [vel, acc, jrk], global_steps=-1),
         plan_waypoints(poses, [vel, acc, jrk], duration=-0.1),
         plan_waypoints(poses, [vel, acc, jrk], cycle_time=-0.01),
-        plan_waypoints(poses, [vel, acc, jrk], options="invalid"),  # type: ignore[arg-type]
+        plan_waypoints(poses, [vel, acc, jrk], options="invalid"),  # ty: ignore[invalid-argument-type]
     ]:
         assert not bad_res.ok and not bool(bad_res)
         assert bad_res.status == vegam.ReturnCode.ERR_INVALID_INPUT
