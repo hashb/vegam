@@ -90,7 +90,10 @@ when third-order constraints are present and `TOPPRA` otherwise) and returns a
 
 Instantiate `algorithm.TOPPRA` or `algorithm.TOPPRA3`
 directly when you want to reuse a fixed path and constraint set across solves,
-or inspect `controllable_sets` / `feasible_sets`. The class determines the
+or inspect `feasible_sets` (and `controllable_sets`, which is populated by
+`TOPPRA` and pure second-order `TOPPRA3`; third-order `TOPPRA3` skips
+reachability and leaves `controllable_sets` empty, exposing
+`path_accelerations` instead). The class determines the
 algorithm: each class ignores `PlanOptions.algorithm`, and `TOPPRA` ignores
 `toppra3`.
 
@@ -160,9 +163,9 @@ this call reports).
 (used by direct `TOPPRA`/`TOPPRA3` construction and explicit `PlanOptions()`)
 is `max_iterations=10`, `grid_refinements=3`, `tolerance=1e-4`,
 `uniform_slowdown=True`, `samples_per_segment=4` (`QuinticSpline` outputs raise
-the floor to `8` for constant built-in joint limits, `10` for other constant
-limits when `tolerance >= 5e-4`, and `16` for limits that change
-inside grid intervals, higher-degree or custom paths, or `tolerance < 5e-4`).
+the floor to `10` for limits that are constant within grid intervals on cubic
+paths when `tolerance >= 5e-4`, and `16` when limits change inside grid
+intervals, for higher-degree or custom paths, or when `tolerance < 5e-4`).
 
 When strict continuous-output verification and convergence matter more than
 solve speed—for example on sharp path-varying limit ramps or complex smoothed
@@ -202,7 +205,8 @@ works internally.
 
 ## Tuning `TOPPRA3`
 
-{py:class}`~vegam.TOPPRA3Options` configures the third-order SLP solver:
+{py:class}`~vegam.TOPPRA3Options` configures the third-order direct
+`QuinticSpline` IPM solver:
 
 - **`max_iterations`** (`30` in `plan()`, struct default `50`, `80` in
   `strictPlanOptions()`) and **`tolerance`** (`5e-4` in `plan()`, struct
@@ -228,23 +232,25 @@ inferred from solver or enforcement tolerances.
 
 | Internal setting | Fast mode (`fast_mode = True`) | Strict mode (`fast_mode = False`) |
 |---|---:|---:|
-| Auto grid `intervalsPerSegment` | `7` | `15` |
-| Endpoint grid refinement levels | `5` (`4` with curves) | `8` |
-| Initial limit scale (with enforcement & 3rd-order limits) | `0.9925` (`0.995` with curves), `1.0` (velocity) | `1.0` |
-| Local re-solve window (gridpoints) | `3` | `2` |
+| Auto grid `intervalsPerSegment` | `10` (`6` with curves) | `15` |
+| Endpoint grid refinement levels | `6` (`5` with curves) | `8` |
+| Initial limit scale (with enforcement & 3rd-order limits) | `0.9955` (`1.0` velocity) | `1.0` |
+| Local re-solve window (gridpoints) | `3` (up to `1` widening) | `4` (`6` for $N \ge 200$, up to `2` widenings) |
+| Smoothness regularization & velocity hull | disabled (band-3) | quadratic acceleration bulge + $C^3$ knot jerk-jump penalty (band-5) + Bernstein velocity hull |
 | Tool limits (`ToolCurve`) | interpolated tool motion | functions called at every sample |
 | `JointTorque` limits (`TorqueCurve`) | interpolated torques | inverse dynamics called at every sample |
 | `JointTorqueRate` limits (`TorqueCurve`) | from the interpolated torques | torque rate called at every sample |
 
-Fast mode trades a small initial safety margin (0.5%–0.75% on enforced
-acceleration/torque/jerk limits, while velocity limits stay at `1.0`) and
-interpolated torque/tool curves for substantially faster solves while keeping
-all constraints within tolerance.
-`limits_satisfied=True` through continuous output verification. If a
-fast-mode solve fails to converge on a difficult path, it automatically retries
-that solve with strict SLP settings before falling back to grid bisection or
-slowdown. Use `strictPlanOptions()` (or pass `fast_mode=False`) when you want
-the tightest minimum duration and exact per-sample callbacks.
+Fast mode trades a small initial safety margin (`0.45%` on enforced
+acceleration, torque, and jerk limits, with `0.05%` on knot velocity limits
+inside the IPM while `limit_scale` stays at `1.0`), relaxed IPM tolerances, and
+interpolated torque/tool curves for substantially faster solves, while keeping
+`limits_satisfied=True` through continuous output verification. If a local
+re-solve fails to converge, `TOPPRA3` falls back to a full-grid warm retry
+(and a cold start on the same grid if needed); remaining failures proceed to
+adaptive grid bisection or uniform slowdown. Use `strictPlanOptions()` (or pass
+`fast_mode=False`) when you want the tightest minimum duration, smoothness
+regularization, and exact per-sample callbacks.
 
 ```python
 result = vegam.plan(path, limits, fast_mode=False)

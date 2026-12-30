@@ -1478,7 +1478,7 @@ TEST(Robustness, Toppra3SplitsForwardStopsBeforeJerkRefinement) {
 }
 
 TEST(Robustness, Toppra3RetryDoesNotDropPositionDependentCap) {
-  // Position-dependent cap placed at a midpoint introduced by refineForwardGrid().
+  // Position-dependent cap placed at a midpoint introduced during grid refinement.
   // Retrying on the coarser input grid must not silently drop the cap.
   Vectors waypoints;
   for (double q : {-0.99, 0.9, -0.28, -0.36, -0.5, -0.61, -0.5, 0.13, 0.52})

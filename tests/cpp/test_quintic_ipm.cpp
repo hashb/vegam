@@ -1051,3 +1051,48 @@ TEST(QuinticIPM, HeavyGravityNonRestFeasibleTorqueAndRate) {
   EXPECT_FALSE(infRes.ok());
   EXPECT_NE(infRes.status(), ReturnCode::OK);
 }
+
+TEST(QuinticIPM, ControllableSetsEmptyOnlyForThirdOrder) {
+  const auto path = straightLine(Vector::Zero(1), Vector::Constant(1, 2.0));
+  const LinearConstraintPtrs lims2{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 2.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0)),
+  };
+  LinearConstraintPtrs lims3 = lims2;
+  lims3.push_back(std::make_shared<constraint::JointJerk>(Vector::Constant(1, 30.0)));
+
+  // TOPPRA and pure second-order TOPPRA3 populate controllable_sets with shape (N + 1, 2).
+  const PlanResult toppraRes =
+      plan(path, lims2, fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA));
+  ASSERT_TRUE(toppraRes.ok()) << toppraRes.data.message;
+  EXPECT_EQ(toppraRes.data.controllable_sets.rows(), toppraRes.data.gridpoints.size());
+  EXPECT_EQ(toppraRes.data.controllable_sets.cols(), 2);
+
+  const PlanResult t3SecondRes =
+      plan(path, lims2, fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3));
+  ASSERT_TRUE(t3SecondRes.ok()) << t3SecondRes.data.message;
+  EXPECT_EQ(t3SecondRes.data.controllable_sets.rows(), t3SecondRes.data.gridpoints.size());
+  EXPECT_EQ(t3SecondRes.data.controllable_sets.cols(), 2);
+
+  // Third-order TOPPRA3 skips reachability and leaves controllable_sets empty.
+  const PlanResult t3ThirdRes =
+      plan(path, lims3, fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3));
+  ASSERT_TRUE(t3ThirdRes.ok()) << t3ThirdRes.data.message;
+  EXPECT_EQ(t3ThirdRes.data.controllable_sets.size(), 0);
+
+  // Rest-infeasible third-order TOPPRA3 exercises seedFromSecondOrder(); it must not leak
+  // temporary second-order controllable_sets into ParameterizationData.
+  auto velFn = [](value_type s) -> std::pair<Vector, Vector> {
+    const double lo = (s > 0.25 && s < 0.75) ? 0.5 : 0.0;
+    return {Vector::Constant(1, lo), Vector::Constant(1, 2.0)};
+  };
+  const LinearConstraintPtrs limsRestInfeas{
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(1, velFn)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0)),
+      std::make_shared<constraint::JointJerk>(Vector::Constant(1, 30.0)),
+  };
+  const PlanResult seedRes = plan(
+      path, limsRestInfeas, strictPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3));
+  ASSERT_TRUE(seedRes.ok()) << seedRes.data.message;
+  EXPECT_EQ(seedRes.data.controllable_sets.size(), 0);
+}

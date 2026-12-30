@@ -61,7 +61,8 @@ struct ParameterizationData {
   Vector gridpoints;               ///< Discretization gridpoints used (size N + 1).
   Vector path_velocities_squared;  ///< Squared path velocities x_k = sd_k^2 at each gridpoint.
   Vector path_accelerations;  ///< Gridpoint path accelerations sdd_k (when QuinticSpline is used).
-  Matrix controllable_sets;   ///< (N + 1, 2): [lower, upper] controllable squared path velocities.
+  Matrix controllable_sets;   ///< (N + 1, 2): [lower, upper] controllable squared path velocities
+                              ///< (TOPPRA and second-order TOPPRA3; empty for third-order TOPPRA3).
   Matrix feasible_sets;  ///< (N + 1, 2): feasible squared path velocities (computeFeasibleSets).
   ReturnCode status = ReturnCode::ERR_UNINITIALIZED;  ///< Outcome of the computation.
   std::optional<value_type>

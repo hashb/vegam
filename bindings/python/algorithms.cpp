@@ -81,7 +81,8 @@ void bindDiagnostics(nb::module_& m) {
           "path_accelerations", &ParameterizationData::path_accelerations,
           "Path acceleration sdd at each gridpoint (when QuinticSpline is used; empty otherwise).")
       .def_ro("controllable_sets", &ParameterizationData::controllable_sets,
-              "(N + 1, 2): lower and upper controllable squared path velocity at each gridpoint.")
+              "(N + 1, 2): lower and upper controllable squared path velocity at each gridpoint "
+              "(TOPPRA and second-order TOPPRA3; empty for third-order TOPPRA3).")
       .def_ro(
           "feasible_sets", &ParameterizationData::feasible_sets,
           "(N + 1, 2): feasible squared path velocities at each gridpoint (compute_feasible_sets).")

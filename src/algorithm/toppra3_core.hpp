@@ -110,7 +110,6 @@ class Toppra3Core : public ToppraCore {
         minIv);
   }
   Vector refineGridpoints(const Vector& gridpoints) const override;
-  Vector refineForwardGrid(bool& countRefinement) const override;
   bool constantAccelerationOutput() const override {
     return m_outputType == OutputType::ConstAccel;
   }

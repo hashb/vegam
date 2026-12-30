@@ -156,7 +156,7 @@ def phase_data():
 
 
 def refine_data():
-    """The SLP iterations of TOPPRA3, from the TOPP-RA warm start to convergence."""
+    """The direct QuinticIPM iterations of TOPPRA3 to convergence."""
     path = make_path()
     cons = third_order()
 
@@ -199,7 +199,7 @@ def refine_data():
         data = run(k).problem_data
         if len(data.path_velocities_squared) != len(g) or len(data.path_accelerations) != len(g):
             continue
-        frames.append(frame(g, data.path_velocities_squared, data.path_accelerations, f"SLP iteration {k}"))
+        frames.append(frame(g, data.path_velocities_squared, data.path_accelerations, f"IPM iteration {k}"))
         if np.allclose(data.path_velocities_squared, final.problem_data.path_velocities_squared, rtol=1e-6, atol=1e-9):
             break
     return {"gridpoints": r(g), "frames": frames}

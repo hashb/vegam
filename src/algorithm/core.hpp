@@ -238,7 +238,6 @@ class AlgorithmCore {
   ReturnCode computeImpl();
   bool hasLostHeadroom() const;
   virtual value_type velocityDipThreshold() const { return 1e-6; }
-  virtual std::vector<Eigen::Index> liftedVelocityStops() const { return {}; }
   std::vector<Eigen::Index> findVelocityDips(value_type threshold) const;
   std::vector<Eigen::Index> findVelocityDips() const {
     return findVelocityDips(velocityDipThreshold());
@@ -258,13 +257,7 @@ class AlgorithmCore {
   virtual ReturnCode computeForwardPass() = 0;
   virtual ReturnCode refine() { return ReturnCode::OK; }
   ReturnCode solveSecondOrder();
-  /// Grid refined around forward-pass stops before jerk refinement, or empty without any.
-  /// Sets `countRefinement` to true when this consumes one `grid_refinements` step.
-  virtual Vector refineForwardGrid(bool& countRefinement) const {
-    countRefinement = false;
-    return {};
-  }
-  ReturnCode enforceLimits(bool* splitEarly = nullptr);
+  ReturnCode enforceLimits();
   value_type checkAndTightenLimits(const Parameterizer& trajectory, bool tighten);
   virtual void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst);
   virtual bool handleViolation(std::size_t, Eigen::Index, value_type, value_type) { return false; }

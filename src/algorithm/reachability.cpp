@@ -173,6 +173,7 @@ void detail::AlgorithmCore::compileStages() {
 ReturnCode detail::AlgorithmCore::computeControllableSets() {
   const Eigen::Index N = m_N;
   Matrix& K = m_data.controllable_sets;
+  if (K.rows() != N + 1 || K.cols() != 2) K.setZero(N + 1, 2);
   const value_type abs_tol = detail::kAbsTol * m_xScale;
   if (m_xBounds[N][0] > abs_tol || m_xBounds[N][1] < -abs_tol) {
     m_messages << "Zero end velocity violates the velocity bounds at the "

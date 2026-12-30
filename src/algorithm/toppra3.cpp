@@ -2579,6 +2579,7 @@ ReturnCode Toppra3Core::seedFromSecondOrder(Vector& x, Vector& a) {
     ~Guard() {
       self->m_computingFeasibleSets = prev;
       self->m_params = std::move(*saved);
+      self->m_data.controllable_sets.resize(0, 0);
     }
   } guard{this, m_computingFeasibleSets, &savedParams};
   m_computingFeasibleSets = true;

@@ -92,9 +92,11 @@ $$
   alongside $\dddot s$. As analyzed by
   [Consolini & Locatelli (2024)](../references.md#jerk-constrained-topp-and-third-order-speed-planning),
   jerk-constrained minimum-time speed planning is not convex in general.
-  [TOPPRA3](toppra3.md) therefore warm-starts from the convex second-order
-  TOPP-RA solution and solves a sequence of linearized banded LPs (SLP) to
-  convergence.
+  [TOPPRA3](toppra3.md) therefore optimizes the `QuinticSpline` nodal states
+  directly with a banded nonlinear primal-dual interior-point solver
+  (`solver::QuinticIPM`), using exact time-scaling and multigrid warm starts
+  (and falling back to a second-order seed plus Phase-I feasibility restoration
+  only when rest is infeasible).
 
 ## Querying the trajectory
 

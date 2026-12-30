@@ -21,10 +21,9 @@ runtime ISA dispatch).
 [Mehrotra (1992)](references.md#numerical-optimization-and-differential-geometry)
 predictor-corrector interior-point solver with optional
 [Gondzio (1996)](references.md#numerical-optimization-and-differential-geometry)
-multiple centrality correctors (`TOPPRA3` uses `max_correctors = 0` by
-default, falling back to 2 Gondzio correctors on `MaxIterations`). It exploits
-the banded structure of both `TOPPRA3` and `WaypointSolver` (`kWidth = 4` for
-constraint rows, `kCostWidth = 6` for L1 cost terms):
+multiple centrality correctors. It exploits the banded structure of
+`WaypointSolver` (`kWidth = 4` for constraint rows, `kCostWidth = 6` for L1 cost
+terms):
 
 - **Unit-diagonal banded $LDL^T$ factorization.** Factorizes the normal matrix
   with unit-diagonal $L$, stored inverse diagonal `m_invD` (eliminating `sqrt`),
@@ -42,8 +41,7 @@ constraint rows, `kCostWidth = 6` for L1 cost terms):
   Eliminating $t$ analytically contributes
   $\frac{4 d_1 d_2}{d_1 + d_2} c c^T$ directly to the normal equations without
   growing the column count or bandwidth, specialized for width-4 vs. width-6
-  terms (choosing the `<4>` Cholesky whenever no width-6 term is active, such
-  as `TOPPRA3` fast mode).
+  terms (choosing the `<4>` Cholesky whenever no width-6 term is active).
 - **Branchless steps, fused passes, and striped reductions.** Predictor and
   corrector RHS / $A^T$ passes are fused, `affineStep` uses a single division,
   and reductions use 4-lane striped accumulators so Clang vectorizes even
@@ -53,8 +51,8 @@ constraint rows, `kCostWidth = 6` for L1 cost terms):
   `fnorm == 0 && K == 0`.
 - **Robustness guards.** Rejects non-finite inputs (`b`, `f`, `x`) and
   overflow-to-NaN residuals with `Status::NumericalFailure` instead of
-  returning `Optimal`. Opt-in `abort_on_divergence` lets stalling local
-  re-solves bail out early into the full-path fallback.
+  returning `Optimal`. Opt-in `abort_on_divergence` lets callers bail out
+  early on stalling solves.
 
 ### `solver::QuinticIPM` and `TOPPRA3` hot paths (`src/solver/quintic_ipm.cpp`)
 
@@ -63,16 +61,21 @@ When third-order constraints are present, `TOPPRA3` optimizes the exact
 in one nonlinear primal-dual barrier interior-point pass (no outer SLP loop,
 no second-order TOPPRA warm start, and no finite-difference proxy):
 
-- **Band-3 ($2 \times 2$ block-tridiagonal) $LDL^T$ (`src/solver/band3_cholesky.hpp`).**
+- **Band-3 / Band-5 $LDL^T$ (`src/solver/band3_cholesky.hpp`).**
   Every interval couples only $(x_k, a_k, x_{k+1}, a_{k+1})$, so the exact
-  Newton KKT Hessian has half-bandwidth 3 and solves in $O(N)$ time with
-  Jacobi diagonal scaling and Gershgorin indefinite regularization fallback.
+  Newton KKT Hessian has half-bandwidth 3 (`Band3Cholesky`)—or half-bandwidth 5
+  (`Band5Cholesky`) when strict mode enables the $C^3$ knot jerk-jump
+  pseudo-Huber penalty—and solves in $O(N)$ time with Jacobi diagonal scaling
+  and Gershgorin indefinite regularization fallback.
 - **Flat contiguous pools + dynamic active working set.** All knot and
   collocation constraints are packed into flat contiguous arrays (`FlatBox2`,
-  `FlatNorm2`, `FlatBox3`, `FlatNorm3`) with exact smooth Euclidean norms
-  (no inscribed-polygon faces). For large problems (`totalRows > 400`), an
-  active working set evaluates only near-active rows per Newton step and
-  promotes newly violated rows with exact time-scaling/chord recovery.
+  `FlatNorm2`, `FlatBox3`, `FlatNorm3`). When `ToolCurve` is active (fast mode
+  on `PiecewisePolyPath`), tool norm constraints use exact smooth Euclidean
+  norms with no inscribed-polygon faces; strict mode also enables a quadratic
+  acceleration bulge penalty and a Bernstein degree-4 velocity hull. For large
+  problems (`totalRows > 400`), an active working set evaluates only
+  near-active rows per Newton step and promotes newly violated rows with exact
+  time-scaling/chord recovery.
 - **Multigrid warm start & incremental local retries.** On long grids
   ($N \ge 100$), a 2-level coarse-to-fine solve (stride 4, preserving all limit
   step knots, zero robot callbacks) prolongates an exact $C^2$ `QuinticSpline`
@@ -100,8 +103,9 @@ Along a path, the tool velocity, acceleration and jerk only depend on the
 derivatives $p', p'', p'''$ of the tool position. For the tool norm
 constraints, `ToolCurve` calls the tool functions once per gridpoint, fits a
 quintic to $p'$ in each interval and evaluates all model and verification
-samples from it. The rows are then linearized at the exact sample position, and
-one test on the norm skips samples whose trust region stays inside the limit.
+samples from it. `TOPPRA3` evaluates smooth Euclidean norms (`FlatNorm2` /
+`FlatNorm3`) directly from the curve inside `QuinticIPM`, while `TOPPRA`
+compiles second-order stage rows from it.
 
 - **Accuracy.** Every new interval is compared with one more call of the
   highest-order function inside it, with a tolerance of `1e-4`. Intervals are
@@ -154,15 +158,13 @@ $\dot\tau = a\,\dddot s + (a' + 2b)\,\dot s\,\ddot s + b'\,\dot s^3 + c'\,\dot s
 ### Solver settings with interpolated constraints
 
 With a tool or torque curve, `TOPPRA3` in fast mode reduces initial grid
-endpoint refinement (`kCurveEndpointRefinement = 4`) and applies a tight
-initial limit safety margin (`kCurveLimitMargin = 5e-3`) so the first direct
-`QuinticIPM` solve almost always passes continuous output verification without
-extra curve evaluations or grid refinements. Smooth Euclidean tool norm
-constraints (`FlatNorm2` / `FlatNorm3`) are enforced directly inside the
-barrier without inscribed-polygon approximations.
-- **Loose torque rates.** With a torque rate on the curve, those solves also
-  accept violations of `1e-2` in the model instead of `5e-3`. The last solve and
-  the output verification keep their tolerances.
+density (`kCurveIntervalsPerSegment = 6`) and endpoint refinement
+(`kCurveEndpointRefinement = 5`) and applies an initial limit safety margin
+(`kCurveLimitMargin = 4.5e-3`) so the first direct `QuinticIPM` solve almost
+always passes continuous output verification without extra curve evaluations
+or grid refinements. Smooth Euclidean tool norm constraints (`FlatNorm2` /
+`FlatNorm3`) are enforced directly inside the barrier without inscribed-polygon
+approximations.
 
 ## Gridpoint selection
 
@@ -170,8 +172,9 @@ When neither explicit `gridpoints` nor `intervals` is specified, `TOPPRA3`
 constructs a unit-invariant grid from path geometry:
 
 - Each segment of a `PiecewisePolyPath` receives `intervalsPerSegment` (`10`
-  in fast mode, `15` in strict mode) intervals, with global floor
-  `minIntervals` (`40`) and optional cap `maxIntervals` (default `0`, uncapped).
+  in fast mode, `6` with curves, `15` in strict mode) intervals, with global
+  floor `minIntervals` (`40`) and optional cap `maxIntervals` (default `0`,
+  uncapped).
 - Segments shorter than `15 / 400` of total path length receive intervals
   proportional to length or angular turn in $q'$ (whichever is larger),
   keeping tight blends resolved without oversampling dense splines.
@@ -222,8 +225,7 @@ including limit enforcement (pre-PR #7 baseline for relative comparison):
 | Uniform in time, 200 | 200 / 200 | 0.12 / 0.36 / 0.5 % | 31 ms | 0.74 / 2.51 / 9.9 % | 26 ms | 2.65 / 8.95 / 15.7 % | 18 ms |
 | Following path turns | 130 / 197 | 0.17 / 0.37 / 0.5 % | 16 ms | 0.51 / 1.86 / 5.7 % | 16 ms | 0.60 / 2.11 / 3.9 % | 9 ms |
 
-Beyond ~100 intervals per segment, SLP convergence slows and durations can
-degrade. Current absolute runtimes are reported in [Benchmarks](#benchmarks).
+Current absolute runtimes are reported in [Benchmarks](#benchmarks).
 
 ## Blended paths and path smoothing
 
@@ -318,6 +320,11 @@ comparing naive total-limit tightening against static-headroom scaling:
 | 99.9% | 12.372 s (15.340) | 12.168 s (12.303) | 2 (6) → 0 (0) |
 
 ### Tool norm constraints
+
+In fast mode on `PiecewisePolyPath` with `ToolCurve` active, `TOPPRA3` enforces
+`ToolAccelerationNorm` and `ToolJerkNorm` directly as smooth Euclidean norm
+constraints (`FlatNorm2` / `FlatNorm3`) inside `QuinticIPM`. Otherwise
+(`TOPPRA`, strict mode, or non-curve paths):
 
 - **`ToolVelocityNorm`** is exact: $x \le (\text{limit} / \|v'\|)^2$.
 - **`ToolAccelerationNorm`** projects $A u + B x + C$ onto an orthonormal 2D

@@ -90,7 +90,7 @@ constraints, and numerical solvers to primary research papers.
   [doi:10.1016/j.automatica.2024.111864](https://doi.org/10.1016/j.automatica.2024.111864)
 
   Analyzes the fundamental nonconvexity introduced by third-order jerk
-  constraints, motivating sequential linearization approaches such as
+  constraints, motivating nonlinear optimization approaches such as
   [`TOPPRA3`](guide/toppra3.md).
 
 - **Chen, Y., & Ding, Y. (2026).** *Fast Jerk-Limited Time-Optimal Path
@@ -135,7 +135,7 @@ constraints, and numerical solvers to primary research papers.
   [doi:10.1007/BF00249643](https://doi.org/10.1007/BF00249643)
 
   Multiple centrality correction steps reusing the normal-equation
-  factorization (used as the `MaxIterations` fallback in `TOPPRA3`).
+  factorization (optional centrality correctors in `solver::BandedLP`).
 
 - **Bertsekas, D. P. (1982).** *Projected Newton Methods for Optimization
   Problems with Simple Constraints.* SIAM Journal on Control and Optimization,

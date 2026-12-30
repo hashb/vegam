@@ -50,15 +50,19 @@ with a primal-dual logarithmic barrier interior-point method:
 
 - **Exact second- and third-order constraints.** Second-order box limits
   (velocity, acceleration, torque, tool axis acceleration) are linear in
-  $(x_k, a_k)$ at gridpoints, and tool Euclidean norms (`ToolAccelerationNorm`,
+  $(x_k, a_k)$ at gridpoints. When `ToolCurve` is active (fast mode on
+  `PiecewisePolyPath`), tool Euclidean norms (`ToolAccelerationNorm`,
   `ToolJerkNorm`) are enforced directly as smooth quadratic constraints without
-  inscribed-polygon faces. Third-order constraints are collocated at
-  $\theta \in \{0, \tfrac{1}{3}, \tfrac{2}{3}, 1\}$ per interval (plus dynamic
-  violation samples inserted by limit enforcement).
-- **Band-3 ($2 \times 2$ block-tridiagonal) Newton steps.** Every interval
-  couples only $(x_k, a_k, x_{k+1}, a_{k+1})$, so the exact KKT Hessian has
-  half-bandwidth 3 and solves in $O(N)$ time via `Band3Cholesky` with Jacobi
-  scaling and Gershgorin regularization fallback.
+  inscribed-polygon faces; strict mode and non-curve paths use canonical
+  linearizations. Third-order constraints are collocated at
+  $\theta \in \{0, \tfrac{1}{3}, \tfrac{2}{3}, 1\}$ per interval when enforced
+  (plus dense endpoint samples and dynamic violation samples inserted by limit
+  enforcement).
+- **Band-3 / Band-5 Newton steps.** Every interval couples only
+  $(x_k, a_k, x_{k+1}, a_{k+1})$, so the exact KKT Hessian has half-bandwidth 3
+  (expanding to band-5 when strict mode enables the $C^3$ knot jerk-jump
+  pseudo-Huber penalty) and solves in $O(N)$ time via `Band3Cholesky` /
+  `Band5Cholesky` with Jacobi scaling and Gershgorin regularization fallback.
 - **Exact time-scaling warm start & multigrid prolongation.** Any positive
   profile can be projected into strict interior feasibility in a single exact
   time-scaling step (or damped Gauss-Newton Phase-I when rest is infeasible,
@@ -76,7 +80,7 @@ with a primal-dual logarithmic barrier interior-point method:
 
 Because rest-to-rest jerk-limited moves start with $s(t) - s_0 \propto t^3$
 when $a_0 = 0$ and $\dddot s_0 > 0$, `TOPPRA3` geometrically halves the first
-and last intervals (8 levels in strict mode; 5 in fast mode; 4 with curves) and
+and last intervals (8 levels in strict mode; 6 in fast mode; 5 with curves) and
 merges every `PiecewisePolyPath` breakpoint (where $q'''$ jumps) into the grid,
 snapping interior gridpoints within `0.2` of an interval onto the breakpoint to
 avoid sliver intervals.
