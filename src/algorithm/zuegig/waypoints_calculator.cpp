@@ -169,48 +169,21 @@ struct WaypointsSolverCore {
             t_lb = std::max(t_lb, (v1 - v0) / lim.a_min);
         }
 
-        if (dp > 0.0) {
-            t_lb = std::max(t_lb, dp / lim.v_max);
-            const double ap = lim.a_max;
-            const double an = -lim.a_min;
-            const double vm = lim.v_max;
-            const double neg0 = (v0 < 0.0) ? -v0 : 0.0;
-            const double neg1 = (v1 < 0.0) ? -v1 : 0.0;
-            const double u0 = (v0 > 0.0) ? v0 : 0.0;
-            const double u1 = (v1 > 0.0) ? v1 : 0.0;
+        if (dp != 0.0) {
+            const bool pos = dp > 0.0;
+            const double d_abs = pos ? dp : -dp;
+            const double w0 = pos ? v0 : -v0;
+            const double w1 = pos ? v1 : -v1;
+            const double ap = pos ? lim.a_max : -lim.a_min;
+            const double an = pos ? -lim.a_min : lim.a_max;
+            const double vm = pos ? lim.v_max : -lim.v_min;
+            t_lb = std::max(t_lb, d_abs / vm);
+            const double neg0 = (w0 < 0.0) ? -w0 : 0.0;
+            const double neg1 = (w1 < 0.0) ? -w1 : 0.0;
+            const double u0 = (w0 > 0.0) ? w0 : 0.0;
+            const double u1 = (w1 > 0.0) ? w1 : 0.0;
             const double t_pre = neg0 / ap + neg1 / an;
-            const double d_eff = dp + (neg0 * neg0) / (2.0 * ap) + (neg1 * neg1) / (2.0 * an);
-            if (d_eff >= (u0 * u0 - u1 * u1) / (2.0 * an)) {
-                const double vp2 = (2.0 * ap * an * d_eff + an * u0 * u0 + ap * u1 * u1) / (ap + an);
-                if (vp2 > 0.0) {
-                    const double vp = std::sqrt(vp2);
-                    if (vp >= u0 && vp >= u1) {
-                        double t2;
-                        if (vp <= vm) {
-                            t2 = t_pre + (vp - u0) / ap + (vp - u1) / an;
-                        } else {
-                            const double d_acc = (vm * vm - u0 * u0) / (2.0 * ap);
-                            const double d_dec = (vm * vm - u1 * u1) / (2.0 * an);
-                            t2 = t_pre + (vm - u0) / ap + (vm - u1) / an + std::max(0.0, d_eff - d_acc - d_dec) / vm;
-                        }
-                        t_lb = std::max(t_lb, t2);
-                    }
-                }
-            }
-        } else if (dp < 0.0) {
-            const double ndp = -dp;
-            const double nv0 = -v0;
-            const double nv1 = -v1;
-            const double ap = -lim.a_min;
-            const double an = lim.a_max;
-            const double vm = -lim.v_min;
-            t_lb = std::max(t_lb, ndp / vm);
-            const double neg0 = (nv0 < 0.0) ? -nv0 : 0.0;
-            const double neg1 = (nv1 < 0.0) ? -nv1 : 0.0;
-            const double u0 = (nv0 > 0.0) ? nv0 : 0.0;
-            const double u1 = (nv1 > 0.0) ? nv1 : 0.0;
-            const double t_pre = neg0 / ap + neg1 / an;
-            const double d_eff = ndp + (neg0 * neg0) / (2.0 * ap) + (neg1 * neg1) / (2.0 * an);
+            const double d_eff = d_abs + (neg0 * neg0) / (2.0 * ap) + (neg1 * neg1) / (2.0 * an);
             if (d_eff >= (u0 * u0 - u1 * u1) / (2.0 * an)) {
                 const double vp2 = (2.0 * ap * an * d_eff + an * u0 * u0 + ap * u1 * u1) / (ap + an);
                 if (vp2 > 0.0) {
@@ -860,46 +833,50 @@ struct WaypointsSolverCore {
         }
     }
 
-    void solve_c2_spline_dof(size_t N, size_t d, const double* h, double* out_v, double* out_a, double& out_m0, double& out_mS) {
-        const size_t S = N + 1;
+    void solve_subchain_c2_spline_dof(size_t c0, size_t c1, size_t d, size_t S_total,
+                                      const double* h, double* out_v, double* out_a,
+                                      double& out_m0, double& out_mS) {
+        const size_t sub_S = c1 - c0;
+        const size_t sub_N = sub_S - 1;
         const size_t D = num_dofs_;
-        const double p0 = pb_[d];
-        const double v0 = vb_[d];
-        const double a0 = ab_[d];
-        const double vS = cv(S, d);
-        const double aS = ca(S, d);
+        const double p0 = (c0 == 0) ? pb_[d] : pos_at(c0, d);
+        const double v0 = (c0 == 0) ? vb_[d] : 0.0;
+        const double a0 = (c0 == 0) ? ab_[d] : 0.0;
+        const double vS = (c1 == S_total) ? cv(S_total, d) : 0.0;
+        const double aS = (c1 == S_total) ? ca(S_total, d) : 0.0;
 
-        out_v[0 * D + d] = v0;
-        out_a[0 * D + d] = a0;
-        out_v[S * D + d] = vS;
-        out_a[S * D + d] = aS;
+        out_v[c0 * D + d] = v0;
+        out_a[c0 * D + d] = a0;
+        out_v[c1 * D + d] = vS;
+        out_a[c1 * D + d] = aS;
 
-        if (N == 0) {
+        if (sub_N == 0) {
             out_m0 = 0.5 * (a0 + aS);
             out_mS = out_m0;
             return;
         }
 
-        if (N == 1) {
-            const double h0 = h[0];
-            const double h1 = h[1];
-            const double p1 = pos_at(1, d);
-            const double p2 = pos_at(2, d);
+        if (sub_N == 1) {
+            const double h0 = h[c0];
+            const double h1 = h[c0 + 1];
+            const double p1 = pos_at(c0 + 1, d);
+            const double p2 = pos_at(c0 + 2, d);
             const double lhs = (h0 + h1) / 6.0;
             const double rhs = 2.0 * (p2 - p1) / h1 - 2.0 * (p1 - p0) / h0
                 + v0 - vS + (h0 / 6.0) * a0 + (h1 / 6.0) * aS;
             const double a1 = (lhs > 1e-30) ? (rhs / lhs) : 0.0;
-            out_a[1 * D + d] = a1;
-            out_v[1 * D + d] = 2.0 * (p1 - p0) / h0 - v0 - (h0 / 6.0) * a0 + (h0 / 6.0) * a1;
+            out_a[(c0 + 1) * D + d] = a1;
+            out_v[(c0 + 1) * D + d] = 2.0 * (p1 - p0) / h0 - v0 - (h0 / 6.0) * a0 + (h0 / 6.0) * a1;
         } else {
             trid_sub_[0] = 0.0;
-            trid_diag_[0] = h[0] / 6.0 + h[1] / 3.0;
-            trid_sup_[0] = h[1] / 6.0;
-            trid_rhs_[0] = (pos_at(2, d) - pos_at(1, d)) / h[1] - 2.0 * (pos_at(1, d) - p0) / h[0]
-                + v0 + (h[0] / 6.0) * a0;
+            trid_diag_[0] = h[c0] / 6.0 + h[c0 + 1] / 3.0;
+            trid_sup_[0] = h[c0 + 1] / 6.0;
+            trid_rhs_[0] = (pos_at(c0 + 2, d) - pos_at(c0 + 1, d)) / h[c0 + 1]
+                - 2.0 * (pos_at(c0 + 1, d) - p0) / h[c0]
+                + v0 + (h[c0] / 6.0) * a0;
 
-            for (size_t i = 1; i + 1 < N; ++i) {
-                const size_t k = i + 1;
+            for (size_t i = 1; i + 1 < sub_N; ++i) {
+                const size_t k = c0 + i + 1;
                 trid_sub_[i] = h[k - 1] / 6.0;
                 trid_diag_[i] = (h[k - 1] + h[k]) / 3.0;
                 trid_sup_[i] = h[k] / 6.0;
@@ -907,32 +884,128 @@ struct WaypointsSolverCore {
                     - (pos_at(k, d) - pos_at(k - 1, d)) / h[k - 1];
             }
 
-            trid_sub_[N - 1] = h[S - 2] / 6.0;
-            trid_diag_[N - 1] = h[S - 2] / 3.0 + h[S - 1] / 6.0;
-            trid_sup_[N - 1] = 0.0;
-            trid_rhs_[N - 1] = 2.0 * (pos_at(S, d) - pos_at(N, d)) / h[S - 1]
-                - (pos_at(N, d) - pos_at(N - 1, d)) / h[S - 2] - vS + (h[S - 1] / 6.0) * aS;
+            trid_sub_[sub_N - 1] = h[c1 - 2] / 6.0;
+            trid_diag_[sub_N - 1] = h[c1 - 2] / 3.0 + h[c1 - 1] / 6.0;
+            trid_sup_[sub_N - 1] = 0.0;
+            trid_rhs_[sub_N - 1] = 2.0 * (pos_at(c1, d) - pos_at(c1 - 1, d)) / h[c1 - 1]
+                - (pos_at(c1 - 1, d) - pos_at(c1 - 2, d)) / h[c1 - 2]
+                - vS + (h[c1 - 1] / 6.0) * aS;
 
-            for (size_t i = 1; i < N; ++i) {
+            for (size_t i = 1; i < sub_N; ++i) {
                 const double w = trid_sub_[i] / trid_diag_[i - 1];
                 trid_diag_[i] -= w * trid_sup_[i - 1];
                 trid_rhs_[i] -= w * trid_rhs_[i - 1];
             }
-            out_a[N * D + d] = trid_rhs_[N - 1] / trid_diag_[N - 1];
-            for (size_t i = N - 1; i-- > 0;) {
-                out_a[(i + 1) * D + d] = (trid_rhs_[i] - trid_sup_[i] * out_a[(i + 2) * D + d]) / trid_diag_[i];
+            out_a[(c0 + sub_N) * D + d] = trid_rhs_[sub_N - 1] / trid_diag_[sub_N - 1];
+            for (size_t i = sub_N - 1; i-- > 0;) {
+                out_a[(c0 + i + 1) * D + d] = (trid_rhs_[i] - trid_sup_[i] * out_a[(c0 + i + 2) * D + d]) / trid_diag_[i];
             }
-            out_v[1 * D + d] = 2.0 * (pos_at(1, d) - p0) / h[0] - v0 - (h[0] / 6.0) * a0 + (h[0] / 6.0) * out_a[1 * D + d];
-            for (size_t k = 2; k < S; ++k) {
-                out_v[k * D + d] = (pos_at(k, d) - pos_at(k - 1, d)) / h[k - 1]
-                    + (h[k - 1] / 6.0) * (out_a[(k - 1) * D + d] + 2.0 * out_a[k * D + d]);
+            out_v[(c0 + 1) * D + d] = 2.0 * (pos_at(c0 + 1, d) - p0) / h[c0]
+                - v0 - (h[c0] / 6.0) * a0 + (h[c0] / 6.0) * out_a[(c0 + 1) * D + d];
+            for (size_t k = 2; k < sub_S; ++k) {
+                const size_t idx = c0 + k;
+                out_v[idx * D + d] = (pos_at(idx, d) - pos_at(idx - 1, d)) / h[idx - 1]
+                    + (h[idx - 1] / 6.0) * (out_a[(idx - 1) * D + d] + 2.0 * out_a[idx * D + d]);
             }
         }
 
-        const double h0 = h[0];
-        const double hS = h[S - 1];
-        out_m0 = (4.0 / (h0 * h0)) * (pos_at(1, d) - p0 - h0 * v0) - (5.0 / 6.0) * a0 - (1.0 / 6.0) * out_a[1 * D + d];
-        out_mS = (4.0 / (hS * hS)) * (hS * vS - (pos_at(S, d) - pos_at(N, d))) - (5.0 / 6.0) * aS - (1.0 / 6.0) * out_a[N * D + d];
+        const double h0 = h[c0];
+        const double hS = h[c1 - 1];
+        out_m0 = (4.0 / (h0 * h0)) * (pos_at(c0 + 1, d) - p0 - h0 * v0)
+            - (5.0 / 6.0) * a0 - (1.0 / 6.0) * out_a[(c0 + 1) * D + d];
+        out_mS = (4.0 / (hS * hS)) * (hS * vS - (pos_at(c1, d) - pos_at(c1 - 1, d)))
+            - (5.0 / 6.0) * aS - (1.0 / 6.0) * out_a[(c1 - 1) * D + d];
+    }
+
+    double eval_c2_spline_ratios(size_t c0, size_t c1, double margin,
+                                 double h_cap_first, double h_cap_last, bool cap_ends) {
+        const size_t D = num_dofs_;
+        double max_r = 0.0;
+        for (size_t k = c0; k < c1; ++k) {
+            const double hk = seed_h_[k];
+            double rk = 0.0;
+            for (size_t d : enabled_dofs_) {
+                const auto& lim = lim_at(k, d);
+                const double vmax = margin * lim.v_max;
+                const double vmin = margin * lim.v_min;
+                const double amax = margin * lim.a_max;
+                const double amin = margin * lim.a_min;
+                const double jmax = margin * lim.j_max;
+
+                auto check_v = [&](double vk) {
+                    if (vk > 0.0) {
+                        rk = std::max(rk, vk / vmax);
+                    } else if (vk < 0.0) {
+                        rk = std::max(rk, vk / vmin);
+                    }
+                };
+                auto check_a = [&](double ak) {
+                    if (ak > 0.0) {
+                        rk = std::max(rk, std::sqrt(ak / amax));
+                    } else if (ak < 0.0) {
+                        rk = std::max(rk, std::sqrt(ak / amin));
+                    }
+                };
+                auto check_vaz = [&](double vk, double ak) {
+                    const double vaz = vk + ak * std::abs(ak) / (2.0 * lim.j_max);
+                    if (vaz > vmax) {
+                        rk = std::max(rk, vaz / vmax);
+                    } else if (vaz < vmin) {
+                        rk = std::max(rk, vaz / vmin);
+                    }
+                };
+
+                const double v_l = seed_v_[k * D + d];
+                const double a_l = seed_a_[k * D + d];
+                const double v_r = seed_v_[(k + 1) * D + d];
+                const double a_r = seed_a_[(k + 1) * D + d];
+
+                if (k == c0) {
+                    const double d2 = 0.5 * hk;
+                    const double m0 = spl_m0_[d];
+                    const double j1 = (m0 - a_l) / d2;
+                    const double j2 = (a_r - m0) / d2;
+                    rk = std::max(rk, std::cbrt(std::max(std::abs(j1), std::abs(j2)) / jmax));
+                    check_a(m0);
+                    check_v(v_l + 0.5 * d2 * (a_l + m0));
+                } else if (k + 1 == c1) {
+                    const double d2 = 0.5 * hk;
+                    const double mS = spl_mS_[d];
+                    const double j1 = (mS - a_l) / d2;
+                    const double j2 = (a_r - mS) / d2;
+                    rk = std::max(rk, std::cbrt(std::max(std::abs(j1), std::abs(j2)) / jmax));
+                    check_a(mS);
+                    check_v(v_l + 0.5 * d2 * (a_l + mS));
+                } else {
+                    const double jk = (a_r - a_l) / hk;
+                    rk = std::max(rk, std::cbrt(std::abs(jk) / jmax));
+                    if (a_l * a_r < 0.0 && std::abs(jk) > 1e-14) {
+                        const double t_ext = -a_l / jk;
+                        if (t_ext > 0.0 && t_ext < hk) {
+                            check_v(v_l + a_l * t_ext + 0.5 * jk * t_ext * t_ext);
+                        }
+                    }
+                }
+
+                if (k > c0) {
+                    check_v(v_l);
+                    check_a(a_l);
+                    check_vaz(v_l, a_l);
+                }
+                if (k + 1 < c1) {
+                    check_v(v_r);
+                    check_a(a_r);
+                    check_vaz(v_r, a_r);
+                }
+            }
+            seed_ratio_[k] = rk;
+            if (!cap_ends || (k > c0 && k + 1 < c1)
+                || (k == c0 && seed_h_[c0] < h_cap_first)
+                || (k + 1 == c1 && seed_h_[c1 - 1] < h_cap_last)) {
+                max_r = std::max(max_r, rk);
+            }
+        }
+        return max_r;
     }
 
     bool build_coupled_kinematic_seed(size_t N) {
@@ -976,94 +1049,9 @@ struct WaypointsSolverCore {
 
         auto eval_spline_ratios = [&]() -> double {
             for (size_t d : enabled_dofs_) {
-                solve_c2_spline_dof(N, d, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
+                solve_subchain_c2_spline_dof(0, S, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
             }
-            double max_r_all = 0.0;
-            for (size_t k = 0; k < S; ++k) {
-                double rk = 0.0;
-                const double hk = seed_h_[k];
-                for (size_t d : enabled_dofs_) {
-                    const auto& lim = lim_at(k, d);
-                    const double vmax = 0.992 * lim.v_max;
-                    const double vmin = 0.992 * lim.v_min;
-                    const double amax = 0.992 * lim.a_max;
-                    const double amin = 0.992 * lim.a_min;
-                    const double jmax = 0.992 * lim.j_max;
-
-                    auto check_v = [&](double vk) {
-                        if (vk > 0.0) {
-                            rk = std::max(rk, vk / vmax);
-                        } else if (vk < 0.0) {
-                            rk = std::max(rk, vk / vmin);
-                        }
-                    };
-                    auto check_a = [&](double ak) {
-                        if (ak > 0.0) {
-                            rk = std::max(rk, std::sqrt(ak / amax));
-                        } else if (ak < 0.0) {
-                            rk = std::max(rk, std::sqrt(ak / amin));
-                        }
-                    };
-                    auto check_vaz = [&](double vk, double ak) {
-                        const double vaz = vk + ak * std::abs(ak) / (2.0 * lim.j_max);
-                        if (vaz > vmax) {
-                            rk = std::max(rk, std::sqrt(vaz / vmax));
-                        } else if (vaz < vmin) {
-                            rk = std::max(rk, std::sqrt(vaz / vmin));
-                        }
-                    };
-
-                    const double v_l = seed_v_[k * D + d];
-                    const double a_l = seed_a_[k * D + d];
-                    const double v_r = seed_v_[(k + 1) * D + d];
-                    const double a_r = seed_a_[(k + 1) * D + d];
-
-                    if (k == 0) {
-                        const double d2 = 0.5 * hk;
-                        const double m0 = spl_m0_[d];
-                        const double j1 = (m0 - a_l) / d2;
-                        const double j2 = (a_r - m0) / d2;
-                        rk = std::max(rk, std::cbrt(std::max(std::abs(j1), std::abs(j2)) / jmax));
-                        check_a(m0);
-                        check_v(v_l + 0.5 * d2 * (a_l + m0));
-                    } else if (k + 1 == S) {
-                        const double d2 = 0.5 * hk;
-                        const double mS = spl_mS_[d];
-                        const double j1 = (mS - a_l) / d2;
-                        const double j2 = (a_r - mS) / d2;
-                        rk = std::max(rk, std::cbrt(std::max(std::abs(j1), std::abs(j2)) / jmax));
-                        check_a(mS);
-                        check_v(v_l + 0.5 * d2 * (a_l + mS));
-                    } else {
-                        const double jk = (a_r - a_l) / hk;
-                        rk = std::max(rk, std::cbrt(std::abs(jk) / jmax));
-                        if (a_l * a_r < 0.0 && std::abs(jk) > 1e-14) {
-                            const double t_ext = -a_l / jk;
-                            if (t_ext > 0.0 && t_ext < hk) {
-                                check_v(v_l + a_l * t_ext + 0.5 * jk * t_ext * t_ext);
-                            }
-                        }
-                    }
-
-                    if (k > 0) {
-                        check_v(v_l);
-                        check_a(a_l);
-                        check_vaz(v_l, a_l);
-                    }
-                    if (k + 1 < S) {
-                        check_v(v_r);
-                        check_a(a_r);
-                        check_vaz(v_r, a_r);
-                    }
-                }
-                seed_ratio_[k] = rk;
-                if (k > 0 && k + 1 < S) {
-                    max_r_all = std::max(max_r_all, rk);
-                } else if ((k == 0 && seed_h_[0] < h_cap_first) || (k + 1 == S && seed_h_[S - 1] < h_cap_last)) {
-                    max_r_all = std::max(max_r_all, rk);
-                }
-            }
-            return max_r_all;
+            return eval_c2_spline_ratios(0, S, 0.992, h_cap_first, h_cap_last, true);
         };
 
         constexpr int kMaxIter = 16;
@@ -1218,90 +1206,6 @@ struct WaypointsSolverCore {
         v1 = v_lim;
         a1 = 0.0;
         return t_el + rem / v_lim;
-    }
-
-    void solve_subchain_c2_spline_dof(size_t c0, size_t c1, size_t d, size_t S_total,
-                                      const double* h, double* out_v, double* out_a,
-                                      double& out_m0, double& out_mS) {
-        const size_t sub_S = c1 - c0;
-        const size_t sub_N = sub_S - 1;
-        const size_t D = num_dofs_;
-        const double p0 = (c0 == 0) ? pb_[d] : pos_at(c0, d);
-        const double v0 = (c0 == 0) ? vb_[d] : 0.0;
-        const double a0 = (c0 == 0) ? ab_[d] : 0.0;
-        const double vS = (c1 == S_total) ? cv(S_total, d) : 0.0;
-        const double aS = (c1 == S_total) ? ca(S_total, d) : 0.0;
-
-        out_v[c0 * D + d] = v0;
-        out_a[c0 * D + d] = a0;
-        out_v[c1 * D + d] = vS;
-        out_a[c1 * D + d] = aS;
-
-        if (sub_N == 0) {
-            out_m0 = 0.5 * (a0 + aS);
-            out_mS = out_m0;
-            return;
-        }
-
-        if (sub_N == 1) {
-            const double h0 = h[c0];
-            const double h1 = h[c0 + 1];
-            const double p1 = pos_at(c0 + 1, d);
-            const double p2 = pos_at(c0 + 2, d);
-            const double lhs = (h0 + h1) / 6.0;
-            const double rhs = 2.0 * (p2 - p1) / h1 - 2.0 * (p1 - p0) / h0
-                + v0 - vS + (h0 / 6.0) * a0 + (h1 / 6.0) * aS;
-            const double a1 = (lhs > 1e-30) ? (rhs / lhs) : 0.0;
-            out_a[(c0 + 1) * D + d] = a1;
-            out_v[(c0 + 1) * D + d] = 2.0 * (p1 - p0) / h0 - v0 - (h0 / 6.0) * a0 + (h0 / 6.0) * a1;
-        } else {
-            trid_sub_[0] = 0.0;
-            trid_diag_[0] = h[c0] / 6.0 + h[c0 + 1] / 3.0;
-            trid_sup_[0] = h[c0 + 1] / 6.0;
-            trid_rhs_[0] = (pos_at(c0 + 2, d) - pos_at(c0 + 1, d)) / h[c0 + 1]
-                - 2.0 * (pos_at(c0 + 1, d) - p0) / h[c0]
-                + v0 + (h[c0] / 6.0) * a0;
-
-            for (size_t i = 1; i + 1 < sub_N; ++i) {
-                const size_t k = c0 + i + 1;
-                trid_sub_[i] = h[k - 1] / 6.0;
-                trid_diag_[i] = (h[k - 1] + h[k]) / 3.0;
-                trid_sup_[i] = h[k] / 6.0;
-                trid_rhs_[i] = (pos_at(k + 1, d) - pos_at(k, d)) / h[k]
-                    - (pos_at(k, d) - pos_at(k - 1, d)) / h[k - 1];
-            }
-
-            trid_sub_[sub_N - 1] = h[c1 - 2] / 6.0;
-            trid_diag_[sub_N - 1] = h[c1 - 2] / 3.0 + h[c1 - 1] / 6.0;
-            trid_sup_[sub_N - 1] = 0.0;
-            trid_rhs_[sub_N - 1] = 2.0 * (pos_at(c1, d) - pos_at(c1 - 1, d)) / h[c1 - 1]
-                - (pos_at(c1 - 1, d) - pos_at(c1 - 2, d)) / h[c1 - 2]
-                - vS + (h[c1 - 1] / 6.0) * aS;
-
-            for (size_t i = 1; i < sub_N; ++i) {
-                const double w = trid_sub_[i] / trid_diag_[i - 1];
-                trid_diag_[i] -= w * trid_sup_[i - 1];
-                trid_rhs_[i] -= w * trid_rhs_[i - 1];
-            }
-            out_a[(c0 + sub_N) * D + d] = trid_rhs_[sub_N - 1] / trid_diag_[sub_N - 1];
-            for (size_t i = sub_N - 1; i-- > 0;) {
-                out_a[(c0 + i + 1) * D + d] = (trid_rhs_[i] - trid_sup_[i] * out_a[(c0 + i + 2) * D + d]) / trid_diag_[i];
-            }
-            out_v[(c0 + 1) * D + d] = 2.0 * (pos_at(c0 + 1, d) - p0) / h[c0]
-                - v0 - (h[c0] / 6.0) * a0 + (h[c0] / 6.0) * out_a[(c0 + 1) * D + d];
-            for (size_t k = 2; k < sub_S; ++k) {
-                const size_t idx = c0 + k;
-                out_v[idx * D + d] = (pos_at(idx, d) - pos_at(idx - 1, d)) / h[idx - 1]
-                    + (h[idx - 1] / 6.0) * (out_a[(idx - 1) * D + d] + 2.0 * out_a[idx * D + d]);
-            }
-        }
-
-        const double h0 = h[c0];
-        const double hS = h[c1 - 1];
-        out_m0 = (4.0 / (h0 * h0)) * (pos_at(c0 + 1, d) - p0 - h0 * v0)
-            - (5.0 / 6.0) * a0 - (1.0 / 6.0) * out_a[(c0 + 1) * D + d];
-        out_mS = (4.0 / (hS * hS)) * (hS * vS - (pos_at(c1, d) - pos_at(c1 - 1, d)))
-            - (5.0 / 6.0) * aS - (1.0 / 6.0) * out_a[(c1 - 1) * D + d];
     }
 
     bool build_arc_length_seed(size_t N) {
@@ -1666,93 +1570,19 @@ struct WaypointsSolverCore {
 
             // Solve exact C2 cubic spline per smooth subchain [c0, c1] with local relaxation + uniform ratio scaling
             auto eval_subchain_ratios = [&](size_t c0, size_t c1) -> double {
-                double max_r = 0.0;
-                for (size_t k = c0; k < c1; ++k) {
-                    const double hk = seed_h_[k];
-                    double rk = 0.0;
-                    for (size_t d : enabled_dofs_) {
-                        const auto& lim = lim_at(k, d);
-                        const double vmax = s * lim.v_max;
-                        const double vmin = s * lim.v_min;
-                        const double amax = s * lim.a_max;
-                        const double amin = s * lim.a_min;
-                        const double jmax = s * lim.j_max;
-
-                        auto check_v = [&](double vk) {
-                            if (vk > 0.0) {
-                                rk = std::max(rk, vk / vmax);
-                            } else if (vk < 0.0) {
-                                rk = std::max(rk, vk / vmin);
-                            }
-                        };
-                        auto check_a = [&](double ak) {
-                            if (ak > 0.0) {
-                                rk = std::max(rk, std::sqrt(ak / amax));
-                            } else if (ak < 0.0) {
-                                rk = std::max(rk, std::sqrt(ak / amin));
-                            }
-                        };
-                        auto check_vaz = [&](double vk, double ak) {
-                            const double vaz = vk + ak * std::abs(ak) / (2.0 * lim.j_max);
-                            if (vaz > vmax) {
-                                rk = std::max(rk, vaz / vmax);
-                            } else if (vaz < vmin) {
-                                rk = std::max(rk, vaz / vmin);
-                            }
-                        };
-
-                        const double v_l = seed_v_[k * D + d];
-                        const double a_l = seed_a_[k * D + d];
-                        const double v_r = seed_v_[(k + 1) * D + d];
-                        const double a_r = seed_a_[(k + 1) * D + d];
-
-                        if (k == c0) {
-                            const double d2 = 0.5 * hk;
-                            const double m0 = spl_m0_[d];
-                            const double j1 = (m0 - a_l) / d2;
-                            const double j2 = (a_r - m0) / d2;
-                            rk = std::max(rk, std::cbrt(std::max(std::abs(j1), std::abs(j2)) / jmax));
-                            check_a(m0);
-                            check_v(v_l + 0.5 * d2 * (a_l + m0));
-                        } else if (k + 1 == c1) {
-                            const double d2 = 0.5 * hk;
-                            const double mS = spl_mS_[d];
-                            const double j1 = (mS - a_l) / d2;
-                            const double j2 = (a_r - mS) / d2;
-                            rk = std::max(rk, std::cbrt(std::max(std::abs(j1), std::abs(j2)) / jmax));
-                            check_a(mS);
-                            check_v(v_l + 0.5 * d2 * (a_l + mS));
-                        } else {
-                            const double jk = (a_r - a_l) / hk;
-                            rk = std::max(rk, std::cbrt(std::abs(jk) / jmax));
-                            if (a_l * a_r < 0.0 && std::abs(jk) > 1e-14) {
-                                const double t_ext = -a_l / jk;
-                                if (t_ext > 0.0 && t_ext < hk) {
-                                    check_v(v_l + a_l * t_ext + 0.5 * jk * t_ext * t_ext);
-                                }
-                            }
-                        }
-
-                        if (k > c0) {
-                            check_v(v_l);
-                            check_a(a_l);
-                            check_vaz(v_l, a_l);
-                        }
-                        if (k + 1 < c1) {
-                            check_v(v_r);
-                            check_a(a_r);
-                            check_vaz(v_r, a_r);
-                        }
-                    }
-                    seed_ratio_[k] = rk;
-                    max_r = std::max(max_r, rk);
-                }
-                return max_r;
+                return eval_c2_spline_ratios(c0, c1, s, 0.0, 0.0, false);
             };
 
             auto check_subchain_rev = [&](size_t sc0, size_t sc1) -> bool {
                 for (size_t k = sc0 + 1; k < sc1; ++k) {
                     if (arc_ds_[k - 1] > 1e-9 && arc_ds_[k] > 1e-9) {
+                        double cos_lr = 0.0;
+                        for (size_t d : enabled_dofs_) {
+                            cos_lr += arc_u_[(k - 1) * D + d] * arc_u_[k * D + d];
+                        }
+                        if (cos_lr <= 0.85) {
+                            continue;
+                        }
                         double dot_l = 0.0;
                         double dot_r = 0.0;
                         for (size_t d : enabled_dofs_) {
@@ -1799,6 +1629,68 @@ struct WaypointsSolverCore {
                     worst_dist = std::max(worst_dist, std::sqrt(dist2));
                 }
                 return worst_dist;
+            };
+
+            auto try_uniform_h_candidate = [&](size_t sc0, size_t sc1, double ref_dur, bool ref_has_rev) -> bool {
+                for (size_t k = sc0; k < sc1; ++k) {
+                    seed_h_best_[k] = seed_h_[k];
+                }
+                double h_u = std::max(ref_dur / static_cast<double>(sc1 - sc0), 1e-4);
+                double r_u = 0.0;
+                bool unif_valid = true;
+                bool need_final_solve = false;
+                for (int ui = 0; ui < 4; ++ui) {
+                    for (size_t k = sc0; k < sc1; ++k) {
+                        seed_h_[k] = h_u;
+                    }
+                    for (size_t d : enabled_dofs_) {
+                        solve_subchain_c2_spline_dof(sc0, sc1, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
+                    }
+                    r_u = eval_subchain_ratios(sc0, sc1);
+                    need_final_solve = false;
+                    if (!std::isfinite(r_u) || r_u <= 1e-6) {
+                        unif_valid = false;
+                        break;
+                    }
+                    if (r_u >= 0.99 && r_u <= 1.005) {
+                        break;
+                    }
+                    h_u = std::max(h_u * std::clamp(r_u, 0.25, 2.5), 1e-5);
+                    need_final_solve = true;
+                }
+                if (unif_valid && need_final_solve) {
+                    for (size_t k = sc0; k < sc1; ++k) {
+                        seed_h_[k] = h_u;
+                    }
+                    for (size_t d : enabled_dofs_) {
+                        solve_subchain_c2_spline_dof(sc0, sc1, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
+                    }
+                    r_u = eval_subchain_ratios(sc0, sc1);
+                }
+                if (unif_valid && std::isfinite(r_u) && r_u > 1.0) {
+                    h_u *= r_u;
+                    for (size_t k = sc0; k < sc1; ++k) {
+                        seed_h_[k] = h_u;
+                    }
+                    for (size_t d : enabled_dofs_) {
+                        solve_subchain_c2_spline_dof(sc0, sc1, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
+                    }
+                    r_u = eval_subchain_ratios(sc0, sc1);
+                }
+                const bool has_rev_u = check_subchain_rev(sc0, sc1);
+                bool unif_dev_ok = true;
+                if (unif_valid && has_finite_dev) {
+                    for (size_t k = sc0; k < sc1; ++k) {
+                        const double dlim = dev_lim_[k];
+                        if (std::isfinite(dlim) && eval_seg_hermite_dev(k) > 0.92 * dlim) {
+                            unif_dev_ok = false;
+                            break;
+                        }
+                    }
+                }
+                const double unif_dur = static_cast<double>(sc1 - sc0) * h_u;
+                return unif_valid && std::isfinite(r_u) && r_u <= 1.01
+                    && !has_rev_u && unif_dev_ok && (ref_has_rev || unif_dur < ref_dur);
             };
 
             size_t c0 = 0;
@@ -1976,66 +1868,9 @@ struct WaypointsSolverCore {
                     double arc_dur = 0.0;
                     for (size_t k = c0; k < c1; ++k) {
                         arc_dur += seed_h_[k];
-                        seed_h_best_[k] = seed_h_[k];
                     }
                     const bool arc_has_rev = check_subchain_rev(c0, c1);
-                    double h_u = std::max(arc_dur / static_cast<double>(c1 - c0), 1e-4);
-                    double r_u = 0.0;
-                    bool unif_valid = true;
-                    bool need_final_solve = false;
-                    for (int ui = 0; ui < 4; ++ui) {
-                        for (size_t k = c0; k < c1; ++k) {
-                            seed_h_[k] = h_u;
-                        }
-                        for (size_t d : enabled_dofs_) {
-                            solve_subchain_c2_spline_dof(c0, c1, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
-                        }
-                        r_u = eval_subchain_ratios(c0, c1);
-                        need_final_solve = false;
-                        if (!std::isfinite(r_u) || r_u <= 1e-6) {
-                            unif_valid = false;
-                            break;
-                        }
-                        if (r_u >= 0.99 && r_u <= 1.005) {
-                            break;
-                        }
-                        h_u = std::max(h_u * std::clamp(r_u, 0.25, 2.5), 1e-5);
-                        need_final_solve = true;
-                    }
-                    if (unif_valid && need_final_solve) {
-                        for (size_t k = c0; k < c1; ++k) {
-                            seed_h_[k] = h_u;
-                        }
-                        for (size_t d : enabled_dofs_) {
-                            solve_subchain_c2_spline_dof(c0, c1, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
-                        }
-                        r_u = eval_subchain_ratios(c0, c1);
-                    }
-                    if (unif_valid && std::isfinite(r_u) && r_u > 1.0) {
-                        h_u *= r_u;
-                        for (size_t k = c0; k < c1; ++k) {
-                            seed_h_[k] = h_u;
-                        }
-                        for (size_t d : enabled_dofs_) {
-                            solve_subchain_c2_spline_dof(c0, c1, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
-                        }
-                        r_u = eval_subchain_ratios(c0, c1);
-                    }
-                    const bool has_rev_u = check_subchain_rev(c0, c1);
-                    bool unif_dev_ok = true;
-                    if (unif_valid && has_finite_dev) {
-                        for (size_t k = c0; k < c1; ++k) {
-                            const double dlim = dev_lim_[k];
-                            if (std::isfinite(dlim) && eval_seg_hermite_dev(k) > 0.92 * dlim) {
-                                unif_dev_ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    const double unif_dur = static_cast<double>(c1 - c0) * h_u;
-                    const bool accept_unif = unif_valid && std::isfinite(r_u) && r_u <= 1.01
-                        && !has_rev_u && unif_dev_ok && (arc_has_rev || unif_dur < arc_dur);
-                    if (!accept_unif) {
+                    if (!try_uniform_h_candidate(c0, c1, arc_dur, arc_has_rev)) {
                         for (size_t k = c0; k < c1; ++k) {
                             seed_h_[k] = seed_h_best_[k];
                         }
@@ -2095,63 +1930,8 @@ struct WaypointsSolverCore {
                     double split_dur = 0.0;
                     for (size_t k = 0; k < S; ++k) {
                         split_dur += seed_h_[k];
-                        seed_h_best_[k] = seed_h_[k];
                     }
-                    double h_u = std::max(split_dur / static_cast<double>(S), 1e-4);
-                    double r_u = 0.0;
-                    bool unif_valid = true;
-                    bool need_final_solve = false;
-                    for (int ui = 0; ui < 4; ++ui) {
-                        for (size_t k = 0; k < S; ++k) {
-                            seed_h_[k] = h_u;
-                        }
-                        for (size_t d : enabled_dofs_) {
-                            solve_subchain_c2_spline_dof(0, S, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
-                        }
-                        r_u = eval_subchain_ratios(0, S);
-                        need_final_solve = false;
-                        if (!std::isfinite(r_u) || r_u <= 1e-6) {
-                            unif_valid = false;
-                            break;
-                        }
-                        if (r_u >= 0.99 && r_u <= 1.005) {
-                            break;
-                        }
-                        h_u = std::max(h_u * std::clamp(r_u, 0.25, 2.5), 1e-5);
-                        need_final_solve = true;
-                    }
-                    if (unif_valid && need_final_solve) {
-                        for (size_t k = 0; k < S; ++k) {
-                            seed_h_[k] = h_u;
-                        }
-                        for (size_t d : enabled_dofs_) {
-                            solve_subchain_c2_spline_dof(0, S, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
-                        }
-                        r_u = eval_subchain_ratios(0, S);
-                    }
-                    if (unif_valid && std::isfinite(r_u) && r_u > 1.0) {
-                        h_u *= r_u;
-                        for (size_t k = 0; k < S; ++k) {
-                            seed_h_[k] = h_u;
-                        }
-                        for (size_t d : enabled_dofs_) {
-                            solve_subchain_c2_spline_dof(0, S, d, S, seed_h_.data(), seed_v_.data(), seed_a_.data(), spl_m0_[d], spl_mS_[d]);
-                        }
-                        r_u = eval_subchain_ratios(0, S);
-                    }
-                    const bool has_rev_u = check_subchain_rev(0, S);
-                    bool unif_dev_ok = true;
-                    if (unif_valid && has_finite_dev) {
-                        for (size_t k = 0; k < S; ++k) {
-                            const double dlim = dev_lim_[k];
-                            if (std::isfinite(dlim) && eval_seg_hermite_dev(k) > 0.92 * dlim) {
-                                unif_dev_ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    const double unif_dur = static_cast<double>(S) * h_u;
-                    if (unif_valid && std::isfinite(r_u) && r_u <= 1.01 && !has_rev_u && unif_dev_ok && unif_dur < split_dur) {
+                    if (try_uniform_h_candidate(0, S, split_dur, false)) {
                         any_dev_viol = false;
                     } else {
                         for (size_t k = 0; k < S; ++k) {
@@ -2188,28 +1968,43 @@ struct WaypointsSolverCore {
         return true;
     }
 
+    inline bool has_blocked_jump(size_t k) const {
+        double t_floor = min_dur_[k];
+        for (size_t d : enabled_dofs_) {
+            t_floor = std::max(t_floor, blk_at(k, d).t_min);
+        }
+        return t_floor > 1e-6 && t_sync_[k] > std::max(1.5 * t_floor, t_floor + 0.015);
+    }
+
     void clean_seed_spikes(size_t N, double& total_dur) {
         const size_t S = N + 1;
         const size_t D = num_dofs_;
         for (size_t k = 0; k < S; ++k) {
-            bool spike = false;
-            for (size_t d : enabled_dofs_) {
-                const auto& lim = lim_at(k, d);
-                const double p0 = (k == 0) ? pb_[d] : pos_at(k, d);
-                const double dp = pos_at(k + 1, d) - p0;
-                const double brk_d = (k == 0) ? brake_profiles_[d].duration : 0.0;
-                const double v_s = (k == 0) ? vb_[d] : 0.0;
-                const double a_s = (k == 0) ? ab_[d] : 0.0;
-                const double v_e = (k + 1 == S) ? cv(S, d) : 0.0;
-                const double a_e = (k + 1 == S) ? ca(S, d) : 0.0;
-                const double lb_rr = brk_d + lower_bound_1d(dp, v_s, a_s, v_e, a_e, lim);
-                const double t_j_rr = (std::abs(dp) > 1e-14)
-                    ? (brk_d + 2.2 * std::cbrt(std::abs(dp) / lim.j_max))
-                    : brk_d;
-                const double ref = std::max({min_dur_[k], lb_rr * 1.5, t_j_rr * 1.5, 0.015});
-                if (blk_at(k, d).t_min > ref) {
+            bool spike = has_blocked_jump(k);
+            double max_ref = min_dur_[k];
+            if (!spike) {
+                for (size_t d : enabled_dofs_) {
+                    const auto& lim = lim_at(k, d);
+                    const double p0 = (k == 0) ? pb_[d] : pos_at(k, d);
+                    const double dp = pos_at(k + 1, d) - p0;
+                    const double brk_d = (k == 0) ? brake_profiles_[d].duration : 0.0;
+                    const double v_s = (k == 0) ? vb_[d] : 0.0;
+                    const double a_s = (k == 0) ? ab_[d] : 0.0;
+                    const double v_e = (k + 1 == S) ? cv(S, d) : 0.0;
+                    const double a_e = (k + 1 == S) ? ca(S, d) : 0.0;
+                    const double lb_rr = brk_d + lower_bound_1d(dp, v_s, a_s, v_e, a_e, lim);
+                    const double t_j_rr = (std::abs(dp) > 1e-14)
+                        ? (brk_d + 2.2 * std::cbrt(std::abs(dp) / lim.j_max))
+                        : brk_d;
+                    const double ref = std::max({min_dur_[k], lb_rr * 1.5, t_j_rr * 1.5, 0.015});
+                    max_ref = std::max(max_ref, ref);
+                    if (blk_at(k, d).t_min > ref) {
+                        spike = true;
+                        break;
+                    }
+                }
+                if (!spike && t_sync_[k] > max_ref) {
                     spike = true;
-                    break;
                 }
             }
             if (!spike) {
@@ -2458,14 +2253,17 @@ struct WaypointsSolverCore {
         return {v_scale, a_scale};
     }
 
-    void compute_monotonic_run_profile_1d(size_t N, size_t d) {
+    template <typename GetPos, typename GetLim, typename GetBnd>
+    void sample_monotonic_run_profiles(size_t N, GetPos&& get_pos, GetLim&& get_lim, GetBnd&& get_bnd,
+                                       double v_start0, double a_start0, double v_endS, double a_endS,
+                                       bool skip_start_if_brake) {
         const size_t S = N + 1;
         std::fill_n(run_prof_valid_.begin(), S + 1, static_cast<uint8_t>(0));
 
         size_t k_start = 0;
         while (k_start < S) {
-            const double p_s = (k_start == 0) ? pb_[d] : pos_at(k_start, d);
-            const double dp0 = pos_at(k_start + 1, d) - p_s;
+            const double p_s = get_pos(k_start);
+            const double dp0 = get_pos(k_start + 1) - p_s;
             const int sgn = (dp0 > 1e-14) ? 1 : ((dp0 < -1e-14) ? -1 : 0);
             if (sgn == 0) {
                 ++k_start;
@@ -2474,7 +2272,7 @@ struct WaypointsSolverCore {
 
             size_t k_end = k_start + 1;
             while (k_end < S) {
-                const double dpk = pos_at(k_end + 1, d) - pos_at(k_end, d);
+                const double dpk = get_pos(k_end + 1) - get_pos(k_end);
                 const int sgn_k = (dpk > 1e-14) ? 1 : ((dpk < -1e-14) ? -1 : 0);
                 if (sgn_k != sgn) {
                     break;
@@ -2482,10 +2280,10 @@ struct WaypointsSolverCore {
                 ++k_end;
             }
 
-            if (k_end - k_start >= 2 && !(k_start == 0 && brake_profiles_[d].duration > 0.0)) {
-                SectionLimits env = lim_at(k_start, d);
+            if (k_end - k_start >= 2 && !(k_start == 0 && skip_start_if_brake)) {
+                SectionLimits env = get_lim(k_start);
                 for (size_t k = k_start + 1; k < k_end; ++k) {
-                    const auto& lk = lim_at(k, d);
+                    const auto& lk = get_lim(k);
                     env.v_min = std::max(env.v_min, lk.v_min);
                     env.v_max = std::min(env.v_max, lk.v_max);
                     env.a_min = std::max(env.a_min, lk.a_min);
@@ -2493,11 +2291,11 @@ struct WaypointsSolverCore {
                     env.j_max = std::min(env.j_max, lk.j_max);
                 }
 
-                const double v_start = (k_start == 0) ? vb_[d] : 0.0;
-                const double a_start = (k_start == 0) ? ab_[d] : 0.0;
-                const double v_end = (k_end == S) ? cv(S, d) : 0.0;
-                const double a_end = (k_end == S) ? ca(S, d) : 0.0;
-                const double p_end = pos_at(k_end, d);
+                const double v_start = (k_start == 0) ? v_start0 : 0.0;
+                const double a_start = (k_start == 0) ? a_start0 : 0.0;
+                const double v_end = (k_end == S) ? v_endS : 0.0;
+                const double a_end = (k_end == S) ? a_endS : 0.0;
+                const double p_end = get_pos(k_end);
 
                 if (env.v_min < 0.0 && env.v_max > 0.0 && env.a_min < 0.0 && env.a_max > 0.0 && env.j_max > 0.0
                     && v_start * sgn >= -1e-12 && v_end * sgn >= -1e-12) {
@@ -2527,7 +2325,7 @@ struct WaypointsSolverCore {
                         if (monotone) {
                             size_t ph = 0;
                             for (size_t k = k_start + 1; k < k_end; ++k) {
-                                const double target_p = pos_at(k, d);
+                                const double target_p = get_pos(k);
                                 while (ph < 7 && (prof.t[ph] <= 0.0 || (prof.p[ph + 1] - target_p) * sgn < -p_tol)) {
                                     ++ph;
                                 }
@@ -2551,7 +2349,7 @@ struct WaypointsSolverCore {
                                 (void)pk;
                                 double v = vk;
                                 double a = ak;
-                                project_state(v, a, bnd_at(k, d));
+                                project_state(v, a, get_bnd(k));
                                 run_prof_v_[k] = v;
                                 run_prof_a_[k] = a;
                                 run_prof_valid_[k] = 1;
@@ -2563,6 +2361,16 @@ struct WaypointsSolverCore {
 
             k_start = k_end;
         }
+    }
+
+    void compute_monotonic_run_profile_1d(size_t N, size_t d) {
+        const size_t S = N + 1;
+        sample_monotonic_run_profiles(
+            N,
+            [&](size_t k) { return (k == 0) ? pb_[d] : pos_at(k, d); },
+            [&](size_t k) -> const SectionLimits& { return lim_at(k, d); },
+            [&](size_t k) -> const WaypointBounds& { return bnd_at(k, d); },
+            vb_[d], ab_[d], cv(S, d), ca(S, d), brake_profiles_[d].duration > 0.0);
     }
 
     void build_global_lattice_1d(size_t N, size_t d, bool rich, bool include_incumbent) {
@@ -3048,105 +2856,12 @@ struct WaypointsSolverCore {
         }
 
         // Exact monotonic-run profile sampling in scalar path coordinate s
-        std::fill_n(run_prof_valid_.begin(), S + 1, static_cast<uint8_t>(0));
-        {
-            size_t k_start = 0;
-            while (k_start < S) {
-                const double ds0 = phase_s_[k_start + 1] - phase_s_[k_start];
-                const int sgn = (ds0 > 1e-14) ? 1 : ((ds0 < -1e-14) ? -1 : 0);
-                if (sgn == 0) {
-                    ++k_start;
-                    continue;
-                }
-                size_t k_end = k_start + 1;
-                while (k_end < S) {
-                    const double dsk = phase_s_[k_end + 1] - phase_s_[k_end];
-                    const int sgn_k = (dsk > 1e-14) ? 1 : ((dsk < -1e-14) ? -1 : 0);
-                    if (sgn_k != sgn) {
-                        break;
-                    }
-                    ++k_end;
-                }
-                if (k_end - k_start >= 2) {
-                    SectionLimits env = phase_lims_[k_start];
-                    for (size_t k = k_start + 1; k < k_end; ++k) {
-                        const auto& lk = phase_lims_[k];
-                        env.v_min = std::max(env.v_min, lk.v_min);
-                        env.v_max = std::min(env.v_max, lk.v_max);
-                        env.a_min = std::max(env.a_min, lk.a_min);
-                        env.a_max = std::min(env.a_max, lk.a_max);
-                        env.j_max = std::min(env.j_max, lk.j_max);
-                    }
-                    const double p_s = phase_s_[k_start];
-                    const double p_end = phase_s_[k_end];
-                    const double v_start = (k_start == 0) ? s_v0 : 0.0;
-                    const double a_start = (k_start == 0) ? s_a0 : 0.0;
-                    const double v_end = (k_end == S) ? s_vf : 0.0;
-                    const double a_end = (k_end == S) ? s_af : 0.0;
-                    if (env.v_min < 0.0 && env.v_max > 0.0 && env.a_min < 0.0 && env.a_max > 0.0 && env.j_max > 0.0
-                        && v_start * sgn >= -1e-12 && v_end * sgn >= -1e-12) {
-                        constexpr double kMargin = 0.998;
-                        env.v_min *= kMargin;
-                        env.v_max *= kMargin;
-                        env.a_min *= kMargin;
-                        env.a_max *= kMargin;
-                        env.j_max *= kMargin;
-                        scratch_profile_.brake.duration = 0.0;
-                        scratch_profile_.set_boundary(p_s, v_start, a_start, p_end, v_end, a_end);
-                        PositionThirdOrderStep1 step1 {p_s, v_start, a_start, p_end, v_end, a_end,
-                                                        env.v_max, env.v_min, env.a_max, env.a_min, env.j_max};
-                        if (step1.get_profile(scratch_profile_, scratch_block_)
-                            && std::isfinite(scratch_block_.t_min)
-                            && scratch_block_.t_min > 0.0
-                            && scratch_block_.t_min <= kMaxValidDuration) {
-                            const Profile& prof = scratch_block_.p_min;
-                            const double p_tol = 1e-12 * std::max(1.0, std::abs(p_end - p_s));
-                            bool monotone = true;
-                            for (size_t i = 0; i < 7; ++i) {
-                                if ((prof.p[i + 1] - prof.p[i]) * sgn < -p_tol) {
-                                    monotone = false;
-                                    break;
-                                }
-                            }
-                            if (monotone) {
-                                size_t ph = 0;
-                                for (size_t k = k_start + 1; k < k_end; ++k) {
-                                    const double target_p = phase_s_[k];
-                                    while (ph < 7 && (prof.t[ph] <= 0.0 || (prof.p[ph + 1] - target_p) * sgn < -p_tol)) {
-                                        ++ph;
-                                    }
-                                    if (ph >= 7) {
-                                        break;
-                                    }
-                                    double lo = 0.0;
-                                    double hi = prof.t[ph];
-                                    for (int bi = 0; bi < 45; ++bi) {
-                                        const double mid = 0.5 * (lo + hi);
-                                        const auto [pm, vm, am] = integrate(mid, prof.p[ph], prof.v[ph], prof.a[ph], prof.j[ph]);
-                                        (void)vm;
-                                        (void)am;
-                                        if ((pm - target_p) * sgn < 0.0) {
-                                            lo = mid;
-                                        } else {
-                                            hi = mid;
-                                        }
-                                    }
-                                    const auto [pk, vk, ak] = integrate(0.5 * (lo + hi), prof.p[ph], prof.v[ph], prof.a[ph], prof.j[ph]);
-                                    (void)pk;
-                                    double v = vk;
-                                    double a = ak;
-                                    project_state(v, a, phase_bounds_[k]);
-                                    run_prof_v_[k] = v;
-                                    run_prof_a_[k] = a;
-                                    run_prof_valid_[k] = 1;
-                                }
-                            }
-                        }
-                    }
-                }
-                k_start = k_end;
-            }
-        }
+        sample_monotonic_run_profiles(
+            N,
+            [&](size_t k) { return phase_s_[k]; },
+            [&](size_t k) -> const SectionLimits& { return phase_lims_[k]; },
+            [&](size_t k) -> const WaypointBounds& { return phase_bounds_[k]; },
+            s_v0, s_a0, s_vf, s_af, false);
 
         auto run_scalar_dp = [&](bool local, double rad) -> bool {
             dp_v_[0] = s_v0; dp_a_[0] = s_a0; dp_count_[0] = 1;
@@ -3307,7 +3022,7 @@ struct WaypointsSolverCore {
         return std::isfinite(total);
     }
 
-    bool run_joint_bellman_sweep(size_t N, double step_rad, bool include_1d_blend, bool /*boost_chord*/, double& total_dur) {
+    bool run_joint_bellman_sweep(size_t N, double step_rad, bool include_1d_blend, double& total_dur) {
         const size_t S = N + 1;
         const size_t D = num_dofs_;
         j_count_[0] = 1;
@@ -3331,7 +3046,7 @@ struct WaypointsSolverCore {
             }
             double m0 = 0.0, mS = 0.0;
             for (size_t d : enabled_dofs_) {
-                solve_c2_spline_dof(N, d, seed_h_.data(), out_v.data(), out_a.data(), m0, mS);
+                solve_subchain_c2_spline_dof(0, S, d, S, seed_h_.data(), out_v.data(), out_a.data(), m0, mS);
             }
         };
 
@@ -3560,6 +3275,15 @@ struct WaypointsSolverCore {
             const double tk = synchronize_section_exact(k, &j_cur_blocks_[k * num_dofs_], 1);
             if (N >= 16 && t_sync_[k] > 1e-6 && tk > std::max(2.0 * t_sync_[k], 0.02)) {
                 return false;
+            }
+            if (!has_blocked_jump(k)) {
+                double cand_t_floor = min_dur_[k];
+                for (size_t d : enabled_dofs_) {
+                    cand_t_floor = std::max(cand_t_floor, j_cur_blocks_[k * num_dofs_ + d].t_min);
+                }
+                if (cand_t_floor > 1e-6 && tk > std::max(1.5 * cand_t_floor, cand_t_floor + 0.015)) {
+                    return false;
+                }
             }
             j_cur_tsync_[k] = tk;
             verified_dur += tk;
@@ -4297,6 +4021,105 @@ struct WaypointsSolverCore {
             return true;
         };
 
+        auto cleanup_blocked_jumps = [&]() -> bool {
+            for (int clean_pass = 0; clean_pass < 4; ++clean_pass) {
+                bool any_cleaned = false;
+                for (size_t k = 0; k < S; ++k) {
+                    if (!has_blocked_jump(k)) {
+                        continue;
+                    }
+                    const bool has_left = (k >= 1);
+                    const bool has_right = (k + 1 <= N);
+                    if (!has_left && !has_right) {
+                        continue;
+                    }
+                    if (has_left) {
+                        for (size_t d : enabled_dofs_) { sv_l_[d] = cv(k, d); sa_l_[d] = ca(k, d); }
+                    }
+                    if (has_right) {
+                        for (size_t d : enabled_dofs_) { sv_r_[d] = cv(k + 1, d); sa_r_[d] = ca(k + 1, d); }
+                    }
+                    const size_t k_lo = has_left ? (k - 1) : 0;
+                    const size_t k_hi = std::min(S, k + 2);
+                    double old_span = 0.0;
+                    for (size_t j = k_lo; j < k_hi; ++j) {
+                        old_span += t_sync_[j];
+                    }
+                    auto restore_saved = [&]() {
+                        if (has_left) {
+                            for (size_t d : enabled_dofs_) { cv(k, d) = sv_l_[d]; ca(k, d) = sa_l_[d]; }
+                        }
+                        if (has_right) {
+                            for (size_t d : enabled_dofs_) { cv(k + 1, d) = sv_r_[d]; ca(k + 1, d) = sa_r_[d]; }
+                        }
+                        recompute_section_range(k_lo, k_hi);
+                        for (size_t j = k_lo; j < k_hi; ++j) {
+                            size_t fd_j = 0;
+                            realize_single_section(j, sync, fd_j);
+                        }
+                    };
+                    auto test_gamma = [&](double gamma) -> bool {
+                        const double g2 = gamma * gamma;
+                        if (has_left) {
+                            for (size_t d : enabled_dofs_) {
+                                double v = gamma * sv_l_[d];
+                                double a = g2 * sa_l_[d];
+                                project_state(v, a, bnd_at(k, d));
+                                cv(k, d) = v;
+                                ca(k, d) = a;
+                            }
+                        }
+                        if (has_right) {
+                            for (size_t d : enabled_dofs_) {
+                                double v = gamma * sv_r_[d];
+                                double a = g2 * sa_r_[d];
+                                project_state(v, a, bnd_at(k + 1, d));
+                                cv(k + 1, d) = v;
+                                ca(k + 1, d) = a;
+                            }
+                        }
+                        if (!recompute_section_range(k_lo, k_hi)) {
+                            return false;
+                        }
+                        double new_span = 0.0;
+                        for (size_t j = k_lo; j < k_hi; ++j) {
+                            size_t fd_j = 0;
+                            const double tj = realize_single_section(j, sync, fd_j);
+                            if (tj < 0.0 || has_blocked_jump(j) || !section_ok(j, tj)) {
+                                return false;
+                            }
+                            new_span += tj;
+                        }
+                        return new_span <= old_span + 0.05;
+                    };
+                    if (test_gamma(0.0)) {
+                        double lo = 0.0;
+                        double hi = 1.0;
+                        for (int bi = 0; bi < 8; ++bi) {
+                            const double mid = 0.5 * (lo + hi);
+                            if (test_gamma(mid)) {
+                                lo = mid;
+                            } else {
+                                hi = mid;
+                            }
+                        }
+                        test_gamma(lo);
+                        any_cleaned = true;
+                    } else {
+                        restore_saved();
+                    }
+                }
+                if (!any_cleaned) {
+                    break;
+                }
+                size_t fs = 0, fd = 0;
+                if (!realize_trajectory(S, sync, final_dur, fs, fd)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
         bool all_compliant = true;
         for (size_t k = 0; k < S; ++k) {
             const double t_sec = out_cum_times_[k] - ((k > 0) ? out_cum_times_[k - 1] : 0.0);
@@ -4306,7 +4129,7 @@ struct WaypointsSolverCore {
             }
         }
         if (all_compliant) {
-            return true;
+            return cleanup_blocked_jumps();
         }
 
         if (N > 0 && has_path_dev_limit_ && enabled_dofs_.size() > 1 && detect_collinearity(S)) {
@@ -4476,7 +4299,7 @@ struct WaypointsSolverCore {
                 return false;
             }
             if (!any_viol) {
-                return true;
+                return cleanup_blocked_jumps();
             }
         }
 
@@ -4515,7 +4338,7 @@ struct WaypointsSolverCore {
                 }
             }
             if (!any_viol) {
-                return true;
+                return cleanup_blocked_jumps();
             }
             if (!any_changed) {
                 break;
@@ -4531,7 +4354,7 @@ struct WaypointsSolverCore {
                 return false;
             }
         }
-        return true;
+        return cleanup_blocked_jumps();
     }
 
     WaypointsSolveResult solve(const WaypointsSolveOptions& opt) {
@@ -5127,7 +4950,7 @@ struct WaypointsSolverCore {
             bool joint_helped = false;
             for (size_t j_it = 0; j_it < kUpfrontRad.size(); ++j_it) {
                 const double before_j = total_dur;
-                const bool j_ok = run_joint_bellman_sweep(N, kUpfrontRad[j_it], (j_it == 0) && has_stage1, j_it == 0, total_dur);
+                const bool j_ok = run_joint_bellman_sweep(N, kUpfrontRad[j_it], (j_it == 0) && has_stage1, total_dur);
                 const double rel_gain = (before_j - total_dur) / std::max(1.0, before_j);
                 if (j_ok && rel_gain > 1e-3) {
                     joint_helped = true;
@@ -5145,6 +4968,67 @@ struct WaypointsSolverCore {
                 const double zoom_start_dur = total_dur;
                 const size_t E = enabled_dofs_.size();
 
+                auto try_improve_dof_1d = [&](size_t d, int mode) -> bool {
+                    if (!dof_is_tight_[d]) {
+                        return false;
+                    }
+                    const double hr_tol = kDurTieTol * std::max(1.0, total_dur);
+                    const double headroom = build_other_envelope(S, d, z >= 1);
+                    if (headroom <= hr_tol) {
+                        return false;
+                    }
+
+                    build_local_lattice_1d(N, d, &cur_v_[d], &cur_a_[d], D, rad, mode, z >= 1, hr_tol);
+
+                    double new_d_dur = kInf, new_d_tie = kInf;
+                    bool moved = false;
+                    if (!solve_bellman_1d(N, d, true, new_d_dur, new_d_tie, moved, true) || !moved) {
+                        return false;
+                    }
+
+                    double cand_total = 0.0;
+                    for (size_t k = 0; k < S; ++k) {
+                        if (dp_path_[k] == 0 && dp_path_[k + 1] == 0) {
+                            trial_blocks_[k] = blk_at(k, d);
+                            trial_t_sync_[k] = t_sync_[k];
+                            cand_total += t_sync_[k];
+                            continue;
+                        }
+                        if (!compute_block_1d(k, d, trial_v_[k], trial_a_[k], trial_v_[k + 1], trial_a_[k + 1], trial_blocks_[k])) {
+                            return false;
+                        }
+                        const double cand_t_floor = std::max(t_other_min_[k], trial_blocks_[k].t_min);
+                        const double tk = next_unblocked_with_list(
+                            cand_t_floor,
+                            trial_blocks_[k],
+                            &other_iv_[k * (2 * D)],
+                            other_iv_count_[k]
+                        );
+                        if (N >= 16 && t_sync_[k] > 1e-6 && tk > std::max(2.0 * t_sync_[k], 0.02)) {
+                            return false;
+                        }
+                        if (!has_blocked_jump(k) && cand_t_floor > 1e-6 && tk > std::max(1.5 * cand_t_floor, cand_t_floor + 0.015)) {
+                            return false;
+                        }
+                        trial_t_sync_[k] = tk;
+                        cand_total += tk;
+                    }
+                    if (cand_total < total_dur - 1e-12 * std::max(1.0, total_dur)) {
+                        const double prev_total = total_dur;
+                        for (size_t k = 1; k <= N; ++k) {
+                            cv(k, d) = trial_v_[k];
+                            ca(k, d) = trial_a_[k];
+                        }
+                        for (size_t k = 0; k < S; ++k) {
+                            blk_at(k, d) = trial_blocks_[k];
+                            t_sync_[k] = trial_t_sync_[k];
+                        }
+                        total_dur = cand_total;
+                        return prev_total - cand_total > 1e-6 * std::max(1.0, prev_total);
+                    }
+                    return false;
+                };
+
                 for (size_t sw = 0; sw < max_sweeps[z]; ++sw) {
                     bool any_improved = false;
 
@@ -5156,106 +5040,16 @@ struct WaypointsSolverCore {
                         [&](size_t a, size_t b) { return dof_headroom_[a] > dof_headroom_[b]; });
 
                     const int mode = (z == 0 && sw == 0) ? 2 : 0;
-
                     for (size_t ei = 0; ei < E; ++ei) {
-                        const size_t d = dof_order_[ei];
-                        if (!dof_is_tight_[d]) {
-                            continue;
-                        }
-                        const double hr_tol = kDurTieTol * std::max(1.0, total_dur);
-                        const double headroom = build_other_envelope(S, d, z >= 1);
-                        if (headroom <= hr_tol) {
-                            continue;
-                        }
-
-                        build_local_lattice_1d(N, d, &cur_v_[d], &cur_a_[d], D, rad, mode, z >= 1, hr_tol);
-
-                        double new_d_dur = kInf, new_d_tie = kInf;
-                        bool moved = false;
-                        const bool dp_ok = solve_bellman_1d(N, d, true, new_d_dur, new_d_tie, moved, true);
-                        if (!dp_ok || !moved) {
-                            continue;
-                        }
-
-                        double cand_total = 0.0;
-                        bool ok = true;
-                        for (size_t k = 0; k < S; ++k) {
-                            if (dp_path_[k] == 0 && dp_path_[k + 1] == 0) {
-                                trial_blocks_[k] = blk_at(k, d);
-                                trial_t_sync_[k] = t_sync_[k];
-                                cand_total += t_sync_[k];
-                                continue;
-                            }
-                            if (!compute_block_1d(k, d, trial_v_[k], trial_a_[k], trial_v_[k + 1], trial_a_[k + 1], trial_blocks_[k])) {
-                                ok = false;
-                                break;
-                            }
-                            if (N >= 16 && t_sync_[k] > 1e-6 && trial_blocks_[k].t_min > std::max(2.0 * t_sync_[k], 0.02)) {
-                                ok = false;
-                                break;
-                            }
-                            const double tk = next_unblocked_with_list(
-                                std::max(t_other_min_[k], trial_blocks_[k].t_min),
-                                trial_blocks_[k],
-                                &other_iv_[k * (2 * D)],
-                                other_iv_count_[k]
-                            );
-                            trial_t_sync_[k] = tk;
-                            cand_total += tk;
-                        }
-                        if (ok && cand_total < total_dur - 1e-12 * std::max(1.0, total_dur)) {
-                            const double prev_total = total_dur;
-                            for (size_t k = 1; k <= N; ++k) {
-                                cv(k, d) = trial_v_[k];
-                                ca(k, d) = trial_a_[k];
-                            }
-                            for (size_t k = 0; k < S; ++k) {
-                                blk_at(k, d) = trial_blocks_[k];
-                                t_sync_[k] = trial_t_sync_[k];
-                            }
-                            total_dur = cand_total;
-                            if (prev_total - cand_total > 1e-6 * std::max(1.0, prev_total)) {
-                                any_improved = true;
-                            }
+                        if (try_improve_dof_1d(dof_order_[ei], mode)) {
+                            any_improved = true;
                         }
                     }
 
                     if (!any_improved && z <= 1) {
                         for (size_t ei = 0; ei < E; ++ei) {
-                            const size_t d = dof_order_[ei];
-                            if (!dof_is_tight_[d]) continue;
-                            const double hr_tol = kDurTieTol * std::max(1.0, total_dur);
-                            if (build_other_envelope(S, d, z >= 1) <= hr_tol) continue;
-                            build_local_lattice_1d(N, d, &cur_v_[d], &cur_a_[d], D, rad, 1, z >= 1, hr_tol);
-                            double nd = kInf, nt = kInf; bool mv = false;
-                            if (!solve_bellman_1d(N, d, true, nd, nt, mv, true) || !mv) continue;
-                            double ct = 0.0; bool ok = true;
-                            for (size_t k = 0; k < S; ++k) {
-                                if (dp_path_[k] == 0 && dp_path_[k + 1] == 0) {
-                                    trial_blocks_[k] = blk_at(k, d);
-                                    trial_t_sync_[k] = t_sync_[k];
-                                    ct += t_sync_[k];
-                                    continue;
-                                }
-                                if (!compute_block_1d(k, d, trial_v_[k], trial_a_[k], trial_v_[k + 1], trial_a_[k + 1], trial_blocks_[k])) {
-                                    ok = false; break;
-                                }
-                                if (N >= 16 && t_sync_[k] > 1e-6 && trial_blocks_[k].t_min > std::max(2.0 * t_sync_[k], 0.02)) {
-                                    ok = false; break;
-                                }
-                                trial_t_sync_[k] = next_unblocked_with_list(
-                                    std::max(t_other_min_[k], trial_blocks_[k].t_min),
-                                    trial_blocks_[k], &other_iv_[k * (2 * D)], other_iv_count_[k]);
-                                ct += trial_t_sync_[k];
-                            }
-                            if (ok && ct < total_dur - 1e-12 * std::max(1.0, total_dur)) {
-                                const double prev_total = total_dur;
-                                for (size_t k = 1; k <= N; ++k) { cv(k, d) = trial_v_[k]; ca(k, d) = trial_a_[k]; }
-                                for (size_t k = 0; k < S; ++k) { blk_at(k, d) = trial_blocks_[k]; t_sync_[k] = trial_t_sync_[k]; }
-                                total_dur = ct;
-                                if (prev_total - ct > 1e-6 * std::max(1.0, prev_total)) {
-                                    any_improved = true;
-                                }
+                            if (try_improve_dof_1d(dof_order_[ei], 1)) {
+                                any_improved = true;
                             }
                         }
                     }
@@ -5267,7 +5061,7 @@ struct WaypointsSolverCore {
 
                 if ((z == 0 && (joint_helped || N >= 8)) || (z <= 2 && joint_helped)) {
                     const double before_j = total_dur;
-                    const bool j_ok = run_joint_bellman_sweep(N, std::min(rad, 0.25), false, false, total_dur);
+                    const bool j_ok = run_joint_bellman_sweep(N, std::min(rad, 0.25), false, total_dur);
                     joint_helped = j_ok && (before_j - total_dur > 1e-3 * std::max(1.0, before_j));
                 }
 

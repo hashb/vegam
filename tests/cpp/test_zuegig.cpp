@@ -620,3 +620,137 @@ TEST(Zuegig, MetamorphicResamplingInvariance) {
                   (Vector(3) << 4.0, 5.0, 3.0).finished(),
                   (Vector(3) << 25.0, 30.0, 20.0).finished());
 }
+
+TEST(Zuegig, RegressionsParabolaHairpinAndBlockedReversals) {
+  auto countSmoothReversals = [](const Parameterizer& traj, const Vectors& wps) {
+    const Vector wp_t = traj.waypointTimes();
+    const std::size_t S = wps.size() - 1;
+    const int kSub = (S > 60) ? 6 : 12;
+    int revs = 0;
+    for (std::size_t k = 1; k + 1 < S; ++k) {
+      const double t0 = wp_t[static_cast<Eigen::Index>(k)];
+      const double t1 = wp_t[static_cast<Eigen::Index>(k + 1)];
+      const double dt = t1 - t0;
+      if (dt <= 1e-12) continue;
+      const Vector prev = wps[k] - wps[k - 1];
+      const Vector seg = wps[k + 1] - wps[k];
+      const Vector next = wps[k + 2] - wps[k + 1];
+      if (prev.norm() <= 1e-9 || seg.norm() <= 1e-4 || next.norm() <= 1e-9) continue;
+      const Vector dp = prev.normalized(), dc = seg.normalized(), dn = next.normalized();
+      if (dp.dot(dc) <= 0.85 || dc.dot(dn) <= 0.85) continue;
+      const double v_tol = std::max(0.05 * (seg.norm() / dt), 1e-3);
+      for (int j = 0; j <= kSub; ++j) {
+        const double tj = t0 + dt * static_cast<double>(j) / static_cast<double>(kSub);
+        if (traj.evalSingle(tj, 1).dot(dc) < -v_tol) {
+          ++revs;
+          break;
+        }
+      }
+    }
+    return revs;
+  };
+
+  // 1. Symmetric constant-acceleration parabola boundary (dp = 0, v0 = -v1, a0 = a1 != 0)
+  // on a smooth 6-DOF shoulder-singularity-like sweep (previously triggered a ~3.8x fallback).
+  {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr double kA2 = 0.45, kA3 = 0.40, kD1 = 0.40;
+    constexpr int kN = 68;
+    Vectors wps;
+    wps.reserve(kN);
+    for (int i = 0; i < kN; ++i) {
+      const double u = static_cast<double>(i) / static_cast<double>(kN - 1);
+      const double x = 0.40 * (2.0 * u - 1.0);
+      const double y = 0.015;
+      const double z = 0.50;
+      const double q1 = std::atan2(y, x);
+      const double rho = std::hypot(x, y);
+      const double h = -(z - kD1);
+      const double c3 =
+          std::clamp((rho * rho + h * h - kA2 * kA2 - kA3 * kA3) / (2.0 * kA2 * kA3), -1.0, 1.0);
+      const double s3 = std::sqrt(std::max(0.0, 1.0 - c3 * c3));
+      const double q3 = std::atan2(s3, c3);
+      const double q2 = std::atan2(h, rho) - std::atan2(kA3 * s3, kA2 + kA3 * c3);
+      Vector q(6);
+      q << q1, q2, q3, 0.2 * u, 0.7 + 0.1 * std::sin(kPi * u), -0.3 * u;
+      wps.push_back(q);
+    }
+    const Vector v = Vector::Constant(6, 3.8);
+    const Vector a = Vector::Constant(6, 14.0);
+    const Vector j = Vector::Constant(6, 120.0);
+    const LinearConstraintPtrs lims = makeLimits(v, a, j);
+    const auto blended = PiecewisePolyPath::blendedWaypoints(wps, 0.03);
+    const PlanResult t3 = plan(blended, lims, fastPlanOptions());
+    const PlanResult zr = planWaypoints(wps, lims);
+    ASSERT_TRUE(t3.ok());
+    check(zr, wps, v, a, j);
+    EXPECT_LE(zr.trajectory->duration(), 1.50 * t3.trajectory->duration() + 0.1);
+  }
+
+  // 2. Dense uniform-time resampling of a 2-DOF path with a 180-degree hairpin.
+  {
+    Vectors sparse(4, Vector(2));
+    sparse[0] << 0.0, 0.0;
+    sparse[1] << 0.8, 0.02;
+    sparse[2] << 0.02, 0.04;
+    sparse[3] << 0.6, 0.6;
+    const Vector v = (Vector(2) << 2.0, 2.0).finished();
+    const Vector a = (Vector(2) << 8.0, 8.0).finished();
+    const Vector j = (Vector(2) << 80.0, 80.0).finished();
+    const LinearConstraintPtrs lims = makeLimits(v, a, j);
+    const PlanResult base = planWaypoints(sparse, lims);
+    ASSERT_TRUE(base.ok());
+    const double t_base = base.trajectory->duration();
+
+    constexpr int kDense = 92;
+    Vectors dense;
+    dense.reserve(kDense);
+    for (int i = 0; i < kDense; ++i) {
+      dense.push_back(base.trajectory->evalSingle(
+          t_base * static_cast<double>(i) / static_cast<double>(kDense - 1), 0));
+    }
+    const PlanResult res = planWaypoints(dense, lims);
+    check(res, dense, v, a, j);
+    EXPECT_LE(res.trajectory->duration(), 1.20 * t_base + 0.02);
+    EXPECT_EQ(countSmoothReversals(*res.trajectory, dense), 0);
+  }
+
+  // 3. Dense 3D helix and dense path with a large branch jump + max_path_deviation.
+  {
+    constexpr double kPi = 3.14159265358979323846;
+    constexpr int kHelix = 188;
+    Vectors helix;
+    helix.reserve(kHelix);
+    for (int i = 0; i < kHelix; ++i) {
+      const double u = static_cast<double>(i) / static_cast<double>(kHelix - 1);
+      const double th = 6.0 * kPi * u;
+      Vector q(3);
+      q << 0.7 * std::cos(th), 0.7 * std::sin(th), 1.5 * u;
+      helix.push_back(q);
+    }
+    const Vector vh = Vector::Constant(3, 2.5);
+    const Vector ah = Vector::Constant(3, 8.0);
+    const Vector jh = Vector::Constant(3, 60.0);
+    const PlanResult hres = planWaypoints(helix, makeLimits(vh, ah, jh));
+    check(hres, helix, vh, ah, jh);
+    EXPECT_EQ(countSmoothReversals(*hres.trajectory, helix), 0);
+
+    Vectors jump_path;
+    for (int i = 0; i < 30; ++i) {
+      const double u = static_cast<double>(i) / 29.0;
+      const double jump = (i >= 12) ? 4.5 : 0.0;
+      Vector q(6);
+      q << 0.05 * i, -0.04 * i + jump, 0.03 * i, 0.02 * i, 0.01 * i, 0.5 * u;
+      jump_path.push_back(q);
+    }
+    const Vector vj = Vector::Constant(6, 3.5);
+    const Vector aj = Vector::Constant(6, 12.0);
+    const Vector jj = Vector::Constant(6, 100.0);
+    ZuegigOptions zopts;
+    zopts.max_path_deviation = 0.03;
+    const PlanResult jres = planWaypoints(jump_path, makeLimits(vj, aj, jj), zopts);
+    check(jres, jump_path, vj, aj, jj);
+    checkMaxPathDeviation(*jres.trajectory, jump_path, zopts.max_path_deviation);
+    EXPECT_EQ(countSmoothReversals(*jres.trajectory, jump_path), 0);
+  }
+}

@@ -455,7 +455,7 @@ void PositionThirdOrderStep1::time_none_two_step(ProfileIter& profile, double vM
 }
 
 bool PositionThirdOrderStep1::time_all_single_step(Profile* profile, double vMax, double vMin, double aMax, double aMin, double) const {
-    if (std::abs(af - a0) > DBL_EPSILON) {
+    if (std::abs(af - a0) > 1e-11 * std::max(1.0, std::abs(a0))) {
         return false;
     }
 
@@ -468,7 +468,11 @@ bool PositionThirdOrderStep1::time_all_single_step(Profile* profile, double vMax
     profile->t[6] = 0;
 
     if (std::abs(a0) > DBL_EPSILON) {
-        const double q = std::sqrt(2*a0*pd + v0_v0);
+        const double disc = 2 * a0 * pd + v0_v0;
+        if (disc < -1e-12 * std::max(1.0, v0_v0)) {
+            return false;
+        }
+        const double q = std::sqrt(std::max(0.0, disc));
 
         // Solution 1
         profile->t[3] = (-v0 + q) / a0;
@@ -601,6 +605,11 @@ bool PositionThirdOrderStep1::get_profile(const Profile& input, Block& block) {
         time_acc1_vel_two_step(profile, _vMax, _vMin, _aMax, _aMin, _jMax);
         if (profile > start) { goto return_block; }
         time_acc1_vel_two_step(profile, _vMin, _vMax, _aMin, _aMax, -_jMax);
+        if (profile == start) {
+            if (time_all_single_step(&(*profile), _vMax, _vMin, _aMax, _aMin, _jMax)) {
+                add_profile(profile);
+            }
+        }
     }
 
 return_block:
