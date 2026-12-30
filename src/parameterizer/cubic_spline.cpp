@@ -31,7 +31,7 @@ value_type resolveRate(const PiecewisePolyPathPtr& path, value_type duration) {
 
 }  // namespace
 
-CubicSpline::CubicSpline(PiecewisePolyPathPtr path, value_type duration)
+CubicSpline::CubicSpline(const PiecewisePolyPathPtr& path, value_type duration)
     : Parameterizer(path, breakpointGrid(path),
                     Vector::Constant(static_cast<Eigen::Index>(path->breakpoints().size()),
                                      resolveRate(path, duration))),

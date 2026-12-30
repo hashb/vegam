@@ -74,6 +74,9 @@ PiecewisePolyPath\.cubic_hermite_spline$:
 _init_toppra_spline$:
     def _init_toppra_spline(self: object, path: GeometricPath, gridpoints: numpy.typing.ArrayLike, velocities: numpy.typing.ArrayLike) -> numpy.typing.NDArray[numpy.float64]: ...
 
+_plan_waypoints$:
+    def _plan_waypoints(waypoints: numpy.typing.ArrayLike, constraints: Sequence[LinearConstraint], options: ZuegigOptions) -> PlanResult: ...
+
 # Set by module.cpp (m.attr), which stubgen does not list.
 _vegam\.__suffix__$:
     __version__: str
