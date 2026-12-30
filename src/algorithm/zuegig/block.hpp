@@ -78,16 +78,26 @@ public:
 
         // Only happens due to numerical issues
         } else if (valid_profile_counter == 4) {
-            const double s01 = std::max({1.0, std::abs(valid_profiles[0].t_sum.back()), std::abs(valid_profiles[1].t_sum.back())});
-            const double s23 = std::max({1.0, std::abs(valid_profiles[2].t_sum.back()), std::abs(valid_profiles[3].t_sum.back())});
-            const double s03 = std::max({1.0, std::abs(valid_profiles[0].t_sum.back()), std::abs(valid_profiles[3].t_sum.back())});
-            // Find "identical" profiles
-            if (std::abs(valid_profiles[0].t_sum.back() - valid_profiles[1].t_sum.back()) < 32 * std::numeric_limits<double>::epsilon() * s01 && valid_profiles[0].direction != valid_profiles[1].direction) {
-                remove_profile<N>(valid_profiles, valid_profile_counter, 1);
-            } else if (std::abs(valid_profiles[2].t_sum.back() - valid_profiles[3].t_sum.back()) < 256 * std::numeric_limits<double>::epsilon() * s23 && valid_profiles[2].direction != valid_profiles[3].direction) {
-                remove_profile<N>(valid_profiles, valid_profile_counter, 3);
-            } else if (std::abs(valid_profiles[0].t_sum.back() - valid_profiles[3].t_sum.back()) < 256 * std::numeric_limits<double>::epsilon() * s03 && valid_profiles[0].direction != valid_profiles[3].direction) {
-                remove_profile<N>(valid_profiles, valid_profile_counter, 3);
+            // Find the closest opposite-direction duplicate pair among all 4 profiles.
+            size_t best_j = N;
+            double best_rel = std::numeric_limits<double>::infinity();
+            for (size_t i = 0; i < 4; ++i) {
+                for (size_t j = i + 1; j < 4; ++j) {
+                    if (valid_profiles[i].direction == valid_profiles[j].direction) {
+                        continue;
+                    }
+                    const double ti = valid_profiles[i].t_sum.back();
+                    const double tj = valid_profiles[j].t_sum.back();
+                    const double scale = std::max({1.0, std::abs(ti), std::abs(tj)});
+                    const double rel = std::abs(ti - tj) / scale;
+                    if (rel < best_rel) {
+                        best_rel = rel;
+                        best_j = j;
+                    }
+                }
+            }
+            if (best_j < N && best_rel < 256 * std::numeric_limits<double>::epsilon()) {
+                remove_profile<N>(valid_profiles, valid_profile_counter, best_j);
             } else {
                 return false;
             }

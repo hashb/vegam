@@ -5,6 +5,8 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "algorithm/zuegig/block.hpp"
+
 using namespace vegam;
 
 namespace {
@@ -752,5 +754,85 @@ TEST(Zuegig, RegressionsParabolaHairpinAndBlockedReversals) {
     check(jres, jump_path, vj, aj, jj);
     checkMaxPathDeviation(*jres.trajectory, jump_path, zopts.max_path_deviation);
     EXPECT_EQ(countSmoothReversals(*jres.trajectory, jump_path), 0);
+  }
+}
+
+TEST(Zuegig, BlockCalculateHandlesAllOppositeDirectionPairs) {
+  auto makeProf = [](double t_end, zuegig::Profile::Direction dir) {
+    zuegig::Profile p;
+    p.t_sum.fill(t_end);
+    p.direction = dir;
+    return p;
+  };
+
+  // Duplicate opposite-direction pair at (1, 2) (seen in cart6:967011053).
+  {
+    std::array<zuegig::Profile, 4> profs{
+        makeProf(0.015718386400636483, zuegig::Profile::Direction::UP),
+        makeProf(0.022713719050840374, zuegig::Profile::Direction::UP),
+        makeProf(0.022713719050840346, zuegig::Profile::Direction::DOWN),
+        makeProf(0.086356248356354137, zuegig::Profile::Direction::DOWN),
+    };
+    zuegig::Block blk;
+    ASSERT_TRUE(zuegig::Block::calculate_block(blk, profs, 4));
+    EXPECT_NEAR(blk.t_min, 0.015718386400636483, 1e-15);
+    ASSERT_TRUE(blk.a.has_value());
+    if (blk.a) {
+      EXPECT_NEAR(blk.a->left, 0.022713719050840374, 1e-15);
+      EXPECT_NEAR(blk.a->right, 0.086356248356354137, 1e-15);
+    }
+  }
+
+  // Duplicate opposite-direction pair at (0, 2) (seen in cart6:190004335).
+  {
+    std::array<zuegig::Profile, 4> profs{
+        makeProf(0.013050891684293933, zuegig::Profile::Direction::UP),
+        makeProf(0.016427598571748695, zuegig::Profile::Direction::UP),
+        makeProf(0.013050891684293939, zuegig::Profile::Direction::DOWN),
+        makeProf(0.11393366263961219, zuegig::Profile::Direction::DOWN),
+    };
+    zuegig::Block blk;
+    ASSERT_TRUE(zuegig::Block::calculate_block(blk, profs, 4));
+    EXPECT_NEAR(blk.t_min, 0.013050891684293933, 1e-15);
+    ASSERT_TRUE(blk.a.has_value());
+    if (blk.a) {
+      EXPECT_NEAR(blk.a->left, 0.016427598571748695, 1e-15);
+      EXPECT_NEAR(blk.a->right, 0.11393366263961219, 1e-15);
+    }
+  }
+}
+
+TEST(Zuegig, DenseApproachBeforeBranchJumpDoesNotReverse) {
+  Vectors wps;
+  for (int i = 0; i < 35; ++i) {
+    Vector q(6);
+    const double s = 0.065 * static_cast<double>(i);
+    const double jump = (i >= 12) ? 4.65 : 0.0;
+    q << s, -0.3 * s + 0.1 * jump, 0.25 * s - 0.99 * jump, 0.05 * s, 0.04 * s, 0.03 * s;
+    wps.push_back(q);
+  }
+  const Vector v = Vector::Constant(6, 3.0);
+  const Vector a = Vector::Constant(6, 12.0);
+  const Vector j = Vector::Constant(6, 100.0);
+  ZuegigOptions zopts;
+  zopts.max_path_deviation = 0.03;
+  const PlanResult res = planWaypoints(wps, makeLimits(v, a, j), zopts);
+  check(res, wps, v, a, j);
+  checkMaxPathDeviation(*res.trajectory, wps, zopts.max_path_deviation);
+
+  const Vector wp_t = res.trajectory->waypointTimes();
+  for (std::size_t k = 1; k + 2 < wps.size(); ++k) {
+    const Vector prev = wps[k] - wps[k - 1];
+    const Vector seg = wps[k + 1] - wps[k];
+    const Vector next = wps[k + 2] - wps[k + 1];
+    if (prev.norm() <= 1e-9 || seg.norm() <= 1e-4 || next.norm() <= 1e-9) continue;
+    const Vector dp = prev.normalized(), dc = seg.normalized(), dn = next.normalized();
+    if (dp.dot(dc) <= 0.85 || dc.dot(dn) <= 0.85) continue;
+    const double dt = wp_t[static_cast<Eigen::Index>(k + 1)] - wp_t[static_cast<Eigen::Index>(k)];
+    const double v_tol = std::max(0.05 * (seg.norm() / dt), 1e-3);
+    for (int i = 0; i <= 12; ++i) {
+      const double tj = wp_t[static_cast<Eigen::Index>(k)] + dt * static_cast<double>(i) / 12.0;
+      EXPECT_GE(res.trajectory->evalSingle(tj, 1).dot(dc), -v_tol) << "seg=" << k << " i=" << i;
+    }
   }
 }
