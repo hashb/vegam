@@ -524,6 +524,118 @@ fn plan_options_fast_differs_from_struct_defaults() {
 }
 
 #[test]
+fn plan_waypoints_supports_options_duration_and_invalid_inputs() {
+    let poses = [[0.0, 0.0], [1.2, -0.5], [0.2, 0.8], [1.0, 0.0]];
+    let v_min = [-1.0, -1.2];
+    let v_max = [2.5, 1.5];
+    let a_min = [-3.0, -6.0];
+    let a_max = [6.0, 3.0];
+    let j = [35.0, 40.0];
+    let limits = [
+        Constraint::joint_velocity_bounds(&v_min, &v_max).unwrap(),
+        Constraint::joint_acceleration_bounds(&a_min, &a_max).unwrap(),
+        Constraint::joint_jerk(&j).unwrap(),
+    ];
+
+    let res = vegam::plan_waypoints(&poses, &limits).unwrap();
+    assert!(res.data.limits_satisfied);
+    assert!(!res.data.stationary);
+    let wp_times = res.trajectory.waypoint_times();
+    assert_eq!(wp_times.len(), poses.len());
+    close(wp_times[0], 0.0);
+    close(wp_times[poses.len() - 1], res.trajectory.duration());
+    for (p, &t) in poses.iter().zip(&wp_times) {
+        all_close(&res.trajectory.eval(t, 0).unwrap(), p);
+    }
+    for s in res.trajectory.sample_at_cycle(0.002).unwrap() {
+        for d in 0..2 {
+            assert!(s.qd[d] >= v_min[d] * (1.0 + 1e-5) && s.qd[d] <= v_max[d] * (1.0 + 1e-5));
+            assert!(s.qdd[d] >= a_min[d] * (1.0 + 1e-5) && s.qdd[d] <= a_max[d] * (1.0 + 1e-5));
+            assert!(s.qddd[d].abs() <= j[d] * (1.0 + 1e-5));
+        }
+    }
+
+    let corner = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+    let sym = [
+        Constraint::joint_velocity(&[2.0; 2]).unwrap(),
+        Constraint::joint_acceleration(&[5.0; 2]).unwrap(),
+        Constraint::joint_jerk(&[40.0; 2]).unwrap(),
+    ];
+    let opts = vegam::ZuegigOptions::default()
+        .with_max_path_deviation(0.05)
+        .with_lower_bound(vec![-0.05, -0.05])
+        .with_upper_bound(vec![1.05, 1.05]);
+    let bounded = vegam::plan_waypoints_with(&corner, &sym, &opts).unwrap();
+    let min_dur = bounded.trajectory.duration();
+    for s in bounded.trajectory.sample_at_cycle(0.002).unwrap() {
+        for &q in &s.q {
+            assert!((-0.05 - 1e-5..=1.05 + 1e-5).contains(&q));
+        }
+        let dist = |a: [f64; 2], b: [f64; 2]| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let u = (((s.q[0] - a[0]) * dx + (s.q[1] - a[1]) * dy) / (dx * dx + dy * dy))
+                .clamp(0.0, 1.0);
+            (s.q[0] - (a[0] + u * dx)).hypot(s.q[1] - (a[1] + u * dy))
+        };
+        assert!(dist(corner[0], corner[1]).min(dist(corner[1], corner[2])) <= 0.05 + 1e-5);
+    }
+
+    let target = min_dur * 1.5;
+    let timed = vegam::plan_waypoints_with(
+        &corner,
+        &sym,
+        &opts.clone().with_duration(target).with_cycle_time(0.004),
+    )
+    .unwrap();
+    assert!((target - 1e-12..target + 0.004 + 1e-12).contains(&timed.trajectory.duration()));
+    let ticks = timed.trajectory.duration() / 0.004;
+    assert!((ticks - ticks.round()).abs() < 1e-9);
+
+    let short =
+        vegam::plan_waypoints_with(&corner, &sym, &opts.with_duration(min_dur * 0.25)).unwrap_err();
+    assert_eq!(short.status, ReturnCode::TargetDuration);
+    close(
+        short.trajectory.unwrap().duration(),
+        short.data.minimum_duration.unwrap(),
+    );
+
+    let spline = Path::cubic_spline_with(&corner, &[], BoundaryCond::Clamped).unwrap();
+    let planned = plan(&spline, &sym).unwrap();
+    let spline_wp_times = planned.trajectory.waypoint_times();
+    assert_eq!(spline_wp_times.len(), corner.len());
+    for (p, &t) in corner.iter().zip(&spline_wp_times) {
+        all_close(&planned.trajectory.eval(t, 0).unwrap(), p);
+    }
+
+    let err = vegam::plan_waypoints(&corner, &sym[..2]).unwrap_err();
+    assert_eq!(err.status, ReturnCode::InvalidInput);
+    assert!(err.trajectory.is_none());
+
+    let varying = [
+        Constraint::joint_velocity_varying(2, |_| Ok(vec![2.0; 2])).unwrap(),
+        Constraint::joint_acceleration(&[5.0; 2]).unwrap(),
+        Constraint::joint_jerk(&[40.0; 2]).unwrap(),
+    ];
+    assert_eq!(
+        vegam::plan_waypoints(&corner, &varying).unwrap_err().status,
+        ReturnCode::InvalidInput
+    );
+
+    let with_tool = [
+        Constraint::joint_velocity(&[2.0; 2]).unwrap(),
+        Constraint::joint_acceleration(&[5.0; 2]).unwrap(),
+        Constraint::joint_jerk(&[40.0; 2]).unwrap(),
+        Constraint::tool_velocity(&[2.0; 2], |_, qd| Ok(qd.to_vec())).unwrap(),
+    ];
+    assert_eq!(
+        vegam::plan_waypoints(&corner, &with_tool)
+            .unwrap_err()
+            .status,
+        ReturnCode::InvalidInput
+    );
+}
+
+#[test]
 fn crate_version_matches_core() {
     assert_eq!(
         env!("CARGO_PKG_VERSION"),

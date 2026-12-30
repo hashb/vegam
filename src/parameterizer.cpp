@@ -1,6 +1,7 @@
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer.hpp>
 #include <vegam/parameterizer/const_accel.hpp>
+#include <vegam/parameterizer/cubic_spline.hpp>
 #include <vegam/parameterizer/quintic_spline.hpp>
 #include <vegam/parameterizer/stationary.hpp>
 
@@ -209,6 +210,8 @@ bool evalSingleNoThrow(const Parameterizer& traj, value_type t, bool isStationar
   value_type s = 0, sd = 0, sdd = 0, sddd = 0;
   if (const auto* ca = detail::exactCast<parameterizer::ConstAccel>(traj)) {
     detail::ParameterizerAccess::evalConstAccelSingle(*ca, t, interval, s, sd, sdd, sddd);
+  } else if (const auto* cs = detail::exactCast<parameterizer::CubicSpline>(traj)) {
+    detail::ParameterizerAccess::evalCubicSingle(*cs, t, interval, s, sd, sdd, sddd);
   } else if (const auto* qs = detail::exactCast<parameterizer::QuinticSpline>(traj)) {
     detail::ParameterizerAccess::evalQuinticSingle(*qs, t, interval, s, sd, sdd, sddd);
   } else if (isStationary) {
@@ -256,8 +259,8 @@ bool tryEvalMasked(const Parameterizer& traj, value_type t, unsigned mask, Eigen
   if (!std::isfinite(t)) return false;
   const bool isStationary = detail::isExactType<parameterizer::Stationary>(traj);
   const bool isBuiltin =
-      isStationary ||
-      detail::isAnyExactType<parameterizer::ConstAccel, parameterizer::QuinticSpline>(traj);
+      isStationary || detail::isAnyExactType<parameterizer::ConstAccel, parameterizer::CubicSpline,
+                                             parameterizer::QuinticSpline>(traj);
   Eigen::Index interval = -1;
   const Vector& ts = traj.times();
   if (intervalHint != nullptr && ts.size() >= 2)
@@ -404,6 +407,14 @@ Vector Parameterizer::timesAtPathPositions(const Vector& positions) const {
   return times;
 }
 
+Vector Parameterizer::waypointTimes() const {
+  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get())) {
+    const Vector& wp = pp->waypointPositions();
+    if (wp.size() > 0) return timesAtPathPositions(wp);
+  }
+  return Vector();
+}
+
 Eigen::Index Parameterizer::findInterval(value_type t) const {
   return findIntervalIn(times(), t, nullptr);
 }
@@ -460,6 +471,10 @@ void detail::ParameterizerAccess::evalPathPosition(const Parameterizer& traj,
   if (intervals != nullptr) {
     if (const auto* ca = detail::exactCast<parameterizer::ConstAccel>(traj)) {
       evalConstAccel(*ca, times, intervals, needSddd, scratch);
+      return;
+    }
+    if (const auto* cs = detail::exactCast<parameterizer::CubicSpline>(traj)) {
+      evalCubic(*cs, times, intervals, needSddd, scratch);
       return;
     }
     if (const auto* qs = detail::exactCast<parameterizer::QuinticSpline>(traj)) {
@@ -545,6 +560,10 @@ void detail::ParameterizerAccess::evalPathPositionSingleInInterval(
   if (interval >= 0) {
     if (const auto* ca = detail::exactCast<parameterizer::ConstAccel>(traj)) {
       evalConstAccelSingle(*ca, time, interval, s, sd, sdd, sddd);
+      return;
+    }
+    if (const auto* cs = detail::exactCast<parameterizer::CubicSpline>(traj)) {
+      evalCubicSingle(*cs, time, interval, s, sd, sdd, sddd);
       return;
     }
     if (const auto* qs = detail::exactCast<parameterizer::QuinticSpline>(traj)) {

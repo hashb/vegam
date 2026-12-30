@@ -1,0 +1,140 @@
+# Zuegig waypoint planning (experimental)
+
+Jointly optimize inter-waypoint joint-space motion and arrival times when you
+do not need to follow a fixed geometric path.
+
+:::{warning}
+`planWaypoints()` / `plan_waypoints()` is experimental; its interface, defaults,
+and results may change without notice. It is available in C++, Python, Rust, and
+[WebAssembly](../wasm.md#experimental-waypoint-planning).
+:::
+
+Unlike `plan()`, which parameterizes a fixed geometric path, `planWaypoints()`
+is backed by `zuegig`'s exact jerk-limited multi-waypoint solver. It jointly
+optimizes the waypoint velocities, accelerations, and section durations
+directly against exact single-segment time-optimal profiles. Because the
+inter-waypoint geometry is free, it can achieve shorter durations than
+parameterizing a fixed spline through the same waypoints.
+
+Properties of the solution:
+
+- returns the same `PlanResult` / `Plan` and `Parameterizer` / `Trajectory`
+  types as `plan()` (specifically `parameterizer::CubicSpline`, or
+  `parameterizer::Stationary` when duration is zero);
+- interpolates every waypoint exactly and reports each arrival time via
+  `trajectory->waypointTimes()` / `trajectory.waypoint_times` /
+  `trajectory.waypoint_times()`;
+- starts and ends at rest (zero velocity and acceleration);
+- is a $C^2$ cubic polynomial in time with piecewise-constant joint jerk;
+- satisfies constant `JointVelocity` and `JointAcceleration` constraints
+  (symmetric or asymmetric with `lower < 0 < upper`) and constant symmetric
+  `JointJerk` constraints across the full trajectory, plus optional
+  `max_path_deviation`, `lower_bound` / `upper_bound`, `duration`, and
+  `cycle_time`.
+
+## C++ example
+
+```cpp
+#include <vegam/all.hpp>
+
+using namespace vegam;
+
+Vectors waypoints;  // joint positions, one Vector per waypoint
+// ... fill waypoints ...
+const LinearConstraintPtrs constraints{
+    std::make_shared<constraint::JointVelocity>(Vector::Constant(6, 3.14)),
+    std::make_shared<constraint::JointAcceleration>(Vector::Constant(6, 20.0)),
+    std::make_shared<constraint::JointJerk>(Vector::Constant(6, 150.0)),
+};
+
+PlanResult result = planWaypoints(
+    waypoints, constraints,
+    ZuegigOptions().withMaxPathDeviation(0.05).withCycleTime(0.004));
+if (!result.ok()) {
+  // Handle result.status() and result.data.message
+}
+const double duration = result.trajectory->duration();
+const Vector arrivals = result.trajectory->waypointTimes();
+Vector q = result.trajectory->evalSingle(0.5);  // position at t = 0.5 s
+```
+
+## Python example
+
+```python
+import numpy as np
+from vegam import constraint, plan_waypoints
+
+waypoints = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
+limits = [
+    constraint.JointVelocity([2.0, 2.0]),
+    constraint.JointAcceleration([5.0, 5.0]),
+    constraint.JointJerk([40.0, 40.0]),
+]
+result = plan_waypoints(waypoints, limits, max_path_deviation=0.05, cycle_time=0.004)
+assert result.ok, result.data.message
+print(result.trajectory.duration, result.trajectory.waypoint_times)
+```
+
+## Rust example
+
+```rust
+use vegam::{plan_waypoints_with, Constraint, ZuegigOptions};
+
+let waypoints = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]];
+let limits = [
+    Constraint::joint_velocity(&[2.0; 2])?,
+    Constraint::joint_acceleration(&[5.0; 2])?,
+    Constraint::joint_jerk(&[40.0; 2])?,
+];
+let opts = ZuegigOptions::default()
+    .with_max_path_deviation(0.05)
+    .with_cycle_time(0.004);
+let result = plan_waypoints_with(&waypoints, &limits, &opts)?;
+println!("{} {:?}", result.trajectory.duration(), result.trajectory.waypoint_times());
+```
+
+## How it works
+
+`planWaypoints()` delegates the solve to `zuegig` (`src/algorithm/zuegig`), which
+uses coarse-to-fine finite-horizon Bellman dynamic programming in waypoint
+kinematic state space $(v_k, a_k)$:
+
+1. Warm-starts waypoint states with a coupled $C^2$ cubic-spline collocation
+   seed (with rest-to-rest fallback).
+2. Runs per-joint global 2D Bellman dynamic programming (budgeted by
+   `global_steps`), then coupled multi-axis local Bellman DP sweeps (budgeted
+   by `local_steps`) scored directly by exact third-order time-optimal
+   single-segment profiles.
+3. Optionally relaxes slack axes at zero duration cost (`smoothing_steps`).
+4. Realizes exact synchronized piecewise-constant-jerk profiles, enforces
+   optional joint position bounds and polyline path deviation limits, and
+   converts the resulting profiles directly into a `PiecewisePolyPath` wrapped
+   in `parameterizer::CubicSpline` (with exact uniform time-scaling when
+   `duration` or `cycle_time` extends the minimum duration).
+
+Each Bellman DP sweep is linear in waypoint count, though global optimality is
+not guaranteed across non-convex multi-axis couplings.
+
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `max_path_deviation` | `infty` | Maximum Euclidean deviation from the waypoint polyline (`>= 0`). |
+| `duplicate_tolerance` | `0` | L-infinity threshold for collapsing consecutive near-duplicate waypoints (`0` collapses exact duplicates only). |
+| `lower_bound` | `{}` | Optional per-joint lower position bounds (empty or size `dof`). |
+| `upper_bound` | `{}` | Optional per-joint upper position bounds (empty or size `dof`). |
+| `duration` | `0` | Target duration [s] (`0` = minimum time). Shorter targets return `ERR_TARGET_DURATION` with the unscaled trajectory. |
+| `cycle_time` | `0` | Controller period [s] to quantize duration up to (`0` = none). |
+| `global_steps` | `96` | Global per-joint DP search budget (`>= 0`). |
+| `local_steps` | `16` | Coupled local Bellman DP sweep budget (`>= 0`). |
+| `smoothing_steps` | `0` | Zero-duration-cost slack-axis smoothing passes (`>= 0`). |
+
+## Limitations
+
+- Only constant `JointVelocity` and `JointAcceleration` bounds (symmetric or
+  asymmetric with `lower < 0 < upper`) and constant symmetric `JointJerk`
+  bounds. Custom, Cartesian, torque, and path-varying constraints are not
+  supported.
+- Rest-to-rest only.
+- Collision checking is not performed.
+- Global optimality is not guaranteed across non-convex multi-axis couplings.

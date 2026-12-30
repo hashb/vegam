@@ -22,10 +22,10 @@
 #include <vegam/algorithm.hpp>
 #include <vegam/algorithm/toppra.hpp>
 #include <vegam/algorithm/toppra3.hpp>
-#include <vegam/algorithm/waypoint_solver.hpp>
 #include <vegam/planner.hpp>
 #include <vegam/parameterizer.hpp>
 #include <vegam/parameterizer/const_accel.hpp>
+#include <vegam/parameterizer/cubic_spline.hpp>
 #include <vegam/parameterizer/quintic_spline.hpp>
 #include <vegam/parameterizer/stationary.hpp>
 

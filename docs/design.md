@@ -21,9 +21,8 @@ runtime ISA dispatch).
 [Mehrotra (1992)](references.md#numerical-optimization-and-differential-geometry)
 predictor-corrector interior-point solver with optional
 [Gondzio (1996)](references.md#numerical-optimization-and-differential-geometry)
-multiple centrality correctors. It exploits the banded structure of
-`WaypointSolver` (`kWidth = 4` for constraint rows, `kCostWidth = 6` for L1 cost
-terms):
+multiple centrality correctors. It exploits the banded structure
+(`kWidth = 4` for constraint rows, `kCostWidth = 6` for L1 cost terms):
 
 - **Unit-diagonal banded $LDL^T$ factorization.** Factorizes the normal matrix
   with unit-diagonal $L$, stored inverse diagonal `m_invD` (eliminating `sqrt`),
@@ -47,7 +46,7 @@ terms):
   and reductions use 4-lane striped accumulators so Clang vectorizes even
   without `-ffinite-math-only`.
 - **Warm starts and early exits.** Supports shifted primal-dual `WarmStart`
-  (used per joint by `WaypointSolver`) and a feasibility-only early exit when
+  and a feasibility-only early exit when
   `fnorm == 0 && K == 0`.
 - **Robustness guards.** Rejects non-finite inputs (`b`, `f`, `x`) and
   overflow-to-NaN residuals with `Status::NumericalFailure` instead of

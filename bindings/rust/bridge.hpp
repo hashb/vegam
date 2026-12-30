@@ -15,6 +15,7 @@ struct Callback;
 struct LimitFn;
 struct RawPlanOptions;
 struct RawResult;
+struct ZuegigOptions;
 struct Sample;
 enum class Kind : std::uint8_t;
 
@@ -38,12 +39,17 @@ int constraint_order(const LinearConstraint& constraint);
 RawPlanOptions default_options();
 RawPlanOptions fast_plan_options();
 RawPlanOptions strict_plan_options();
+ZuegigOptions default_zuegig_options();
 RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> constraints,
                 const RawPlanOptions& options);
+RawResult plan_waypoints(rust::Slice<const Row> points, rust::Slice<const Constraint> constraints,
+                         const ZuegigOptions& options);
 
 std::size_t traj_dof(const Parameterizer& traj);
 double duration(const Parameterizer& traj);
+GeometricPathPtr geometric_path(const Parameterizer& traj);
 rust::Vec<double> times(const Parameterizer& traj);
+rust::Vec<double> waypoint_times(const Parameterizer& traj);
 rust::Vec<double> eval(const Parameterizer& traj, double time, int order);
 using Buffer = rust::Slice<double>;
 void eval_into(const Parameterizer& traj, double time, Buffer q, Buffer qd, Buffer qdd,
