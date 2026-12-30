@@ -787,9 +787,10 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
   const Eigen::Index M = ts.size();
   const Eigen::Index sub_n = std::min<Eigen::Index>(M, 121);
   if (spec.tool_chain != nullptr) {
+    const Eigen::Index sub_n_tool = std::min<Eigen::Index>(M, 501);
     bool tv_fail = false, ta_fail = false, tj_fail = false;
-    for (Eigen::Index k = 0; k < sub_n; ++k) {
-      const Eigen::Index idx = (sub_n > 1) ? ((M - 1) * k) / (sub_n - 1) : 0;
+    for (Eigen::Index k = 0; k < sub_n_tool; ++k) {
+      const Eigen::Index idx = (sub_n_tool > 1) ? ((M - 1) * k) / (sub_n_tool - 1) : 0;
       const vegam::Vector qk = q.col(idx), qdk = qd.col(idx), qddk = qdd.col(idx),
                           qdddk = qddd.col(idx);
       const auto st =

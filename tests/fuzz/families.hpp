@@ -36,6 +36,10 @@ inline const SerialChainKinematics& fr3Chain() {
   static const SerialChainKinematics c = makeFr3LikeChain();
   return c;
 }
+inline const SerialChainKinematics& sphericalWristChain() {
+  static const SerialChainKinematics c = makeSphericalWrist6DofChain();
+  return c;
+}
 inline const PlanarArmDynamics& dyn2Dof() {
   static const PlanarArmDynamics d(2);
   return d;
@@ -2698,6 +2702,500 @@ inline CaseReport genZuegig(uint64_t seed, bool force, SpecimenData* out_spec) {
   return r;
 }
 
+// ---------------------------------------------------------------------------
+// 20. cartesian_6dof_flips
+// ---------------------------------------------------------------------------
+inline double measureToolArcRatio(const SerialChainKinematics& chain,
+                                  const vegam::Parameterizer& traj, const vegam::Vectors& wps) {
+  if (wps.size() < 2) return 1.0;
+  const double T = traj.duration();
+  if (!std::isfinite(T) || !(T > 0.0)) return 1.0;
+  double l_poly = 0.0;
+  Eigen::Vector3d prev_p = chain.toolState(wps[0]).p;
+  for (std::size_t k = 1; k < wps.size(); ++k) {
+    const Eigen::Vector3d p = chain.toolState(wps[k]).p;
+    l_poly += (p - prev_p).norm();
+    prev_p = p;
+  }
+  if (!(l_poly > 1e-9)) return 1.0;
+  const int n_samp = std::clamp(static_cast<int>(4 * wps.size() + 1), 257, 601);
+  const vegam::Vector ts = vegam::Vector::LinSpaced(n_samp, 0.0, T);
+  const Eigen::Index dof = wps[0].size();
+  vegam::Matrix q(dof, n_samp), qd(dof, n_samp), qdd(dof, n_samp), qddd(dof, n_samp);
+  traj.evalDerivatives(ts, q, qd, qdd, qddd);
+  double l_traj = 0.0;
+  prev_p = chain.toolState(q.col(0)).p;
+  for (int i = 1; i < n_samp; ++i) {
+    const Eigen::Vector3d p = chain.toolState(q.col(i)).p;
+    l_traj += (p - prev_p).norm();
+    prev_p = p;
+  }
+  return l_traj / l_poly;
+}
+
+inline vegam::Vectors buildWristSingularityPath(std::mt19937_64& rng, int n_wp) {
+  constexpr double kPi = 3.141592653589793238462643383279;
+  const double r_w = uni(rng, 0.32, 0.56);
+  const double z_w = uni(rng, 0.35, 0.62);
+  const double phi = uni(rng, -kPi, kPi);
+  const double half_l = uni(rng, 0.10, 0.22);
+  const double eps = (bern(rng, 0.5) ? 1.0 : -1.0) * uni(rng, 0.015, 0.14);
+  const double alpha = uni(rng, 0.35, 0.85);
+  const int sh = bern(rng, 0.5) ? 1 : -1;
+  const int el = bern(rng, 0.5) ? 1 : -1;
+  const int wr = bern(rng, 0.5) ? 1 : -1;
+  const Eigen::Matrix3d Rz = rodrigues({0, 0, 1}, phi);
+  const Eigen::Vector3d pw_mid = Rz * Eigen::Vector3d(r_w, 0.0, z_w);
+  vegam::Vector q_mid;
+  if (!solveSphericalWrist6DofIK(pw_mid + Eigen::Vector3d(0.0, 0.0, 0.12),
+                                 Eigen::Matrix3d::Identity(), sh, el, wr, nullptr, q_mid)) {
+    return {};
+  }
+  const Eigen::Matrix3d R03_mid =
+      rodrigues({0, 0, 1}, q_mid[0]) * rodrigues({0, 1, 0}, q_mid[1] + q_mid[2]);
+  const Eigen::Matrix3d Rx_eps = rodrigues({1, 0, 0}, eps);
+  vegam::Vectors wps;
+  wps.reserve(static_cast<std::size_t>(n_wp));
+  for (int i = 0; i < n_wp; ++i) {
+    const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+    const Eigen::Vector3d pw = Rz * Eigen::Vector3d(r_w, half_l * (2.0 * u - 1.0), z_w);
+    const Eigen::Matrix3d R_tgt = R03_mid * Rx_eps * rodrigues({0, 1, 0}, alpha * (2.0 * u - 1.0));
+    const Eigen::Vector3d p_tcp = pw + 0.12 * R_tgt.col(2);
+    vegam::Vector q;
+    if (!solveSphericalWrist6DofIK(p_tcp, R_tgt, sh, el, wr, wps.empty() ? nullptr : &wps.back(),
+                                   q)) {
+      return {};
+    }
+    wps.push_back(q);
+  }
+  return wps;
+}
+
+inline vegam::Vectors buildShoulderSingularityPath(std::mt19937_64& rng, int n_wp) {
+  constexpr double kPi = 3.141592653589793238462643383279;
+  const double z0 = uni(rng, 0.58, 0.82);
+  const double half_l = uni(rng, 0.18, 0.32);
+  const double eps = (bern(rng, 0.5) ? 1.0 : -1.0) * uni(rng, 0.025, 0.12);
+  const double phi = uni(rng, -kPi, kPi);
+  const int sh = bern(rng, 0.5) ? 1 : -1;
+  const int el = bern(rng, 0.5) ? 1 : -1;
+  const int wr = bern(rng, 0.5) ? 1 : -1;
+  const Eigen::Matrix3d Rz = rodrigues({0, 0, 1}, phi);
+  const Eigen::Matrix3d R_tgt = Rz * rodrigues({0, 1, 0}, 0.5 * kPi);
+  vegam::Vectors wps;
+  wps.reserve(static_cast<std::size_t>(n_wp));
+  for (int i = 0; i < n_wp; ++i) {
+    const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+    const Eigen::Vector3d pw = Rz * Eigen::Vector3d(half_l * (2.0 * u - 1.0), eps, z0);
+    const Eigen::Vector3d p_tcp = pw + 0.12 * R_tgt.col(2);
+    vegam::Vector q;
+    if (!solveSphericalWrist6DofIK(p_tcp, R_tgt, sh, el, wr, wps.empty() ? nullptr : &wps.back(),
+                                   q)) {
+      return {};
+    }
+    wps.push_back(q);
+  }
+  return wps;
+}
+
+inline vegam::Vectors buildElbowSingularityPath(std::mt19937_64& rng, int n_wp) {
+  constexpr double kPi = 3.141592653589793238462643383279;
+  const double eps = uni(rng, 0.003, 0.04);
+  const double z_off = uni(rng, -0.08, 0.08);
+  const double r_max_lim = (1.0 - eps) * 0.85;
+  const double r_peak = std::sqrt(std::max(0.0, r_max_lim * r_max_lim - z_off * z_off));
+  const double r_end = std::min(uni(rng, 0.55, 0.70), r_peak - 0.05);
+  const double phi0 = uni(rng, -kPi, kPi);
+  const double dphi = uni(rng, -0.5, 0.5);
+  const int sh = bern(rng, 0.5) ? 1 : -1;
+  const int el = bern(rng, 0.5) ? 1 : -1;
+  const int wr = bern(rng, 0.5) ? 1 : -1;
+  const Eigen::Matrix3d R_tgt = rodrigues({0, 0, 1}, phi0) * rodrigues({1, 0, 0}, 0.85);
+  vegam::Vectors wps;
+  wps.reserve(static_cast<std::size_t>(n_wp));
+  for (int i = 0; i < n_wp; ++i) {
+    const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+    const double r = r_end + (r_peak - r_end) * std::sin(kPi * u);
+    const double phi = phi0 + dphi * (u - 0.5);
+    const Eigen::Vector3d pw(r * std::cos(phi), r * std::sin(phi), 0.40 + z_off);
+    const Eigen::Vector3d p_tcp = pw + 0.12 * R_tgt.col(2);
+    vegam::Vector q;
+    if (!solveSphericalWrist6DofIK(p_tcp, R_tgt, sh, el, wr, wps.empty() ? nullptr : &wps.back(),
+                                   q)) {
+      return {};
+    }
+    wps.push_back(q);
+  }
+  return wps;
+}
+
+inline vegam::Vectors buildSphericalCirclePath(std::mt19937_64& rng, int n_wp) {
+  constexpr double kPi = 3.141592653589793238462643383279;
+  const double r_c = uni(rng, 0.36, 0.52);
+  const double z_c = uni(rng, 0.38, 0.58);
+  const double rad = uni(rng, 0.08, 0.16);
+  const double phi = uni(rng, -kPi, kPi);
+  const int sh = bern(rng, 0.5) ? 1 : -1;
+  const int el = bern(rng, 0.5) ? 1 : -1;
+  const int wr = bern(rng, 0.5) ? 1 : -1;
+  const Eigen::Matrix3d Rz = rodrigues({0, 0, 1}, phi);
+  const Eigen::Matrix3d R_tgt = Rz * rodrigues({0, 1, 0}, 0.55);
+  vegam::Vectors wps;
+  wps.reserve(static_cast<std::size_t>(n_wp));
+  for (int i = 0; i < n_wp; ++i) {
+    const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+    const double th = 2.0 * kPi * u;
+    const Eigen::Vector3d pw =
+        Rz * Eigen::Vector3d(r_c, rad * std::cos(th), z_c + rad * std::sin(th));
+    const Eigen::Vector3d p_tcp = pw + 0.12 * R_tgt.col(2);
+    vegam::Vector q;
+    if (!solveSphericalWrist6DofIK(p_tcp, R_tgt, sh, el, wr, wps.empty() ? nullptr : &wps.back(),
+                                   q)) {
+      return {};
+    }
+    wps.push_back(q);
+  }
+  return wps;
+}
+
+inline vegam::Vectors buildIkBranchFlipPath(std::mt19937_64& rng, int n_wp) {
+  constexpr double kPi = 3.141592653589793238462643383279;
+  constexpr double kTwoPi = 6.283185307179586476925286766559;
+  const double r_w = uni(rng, 0.35, 0.52);
+  const double z_w = uni(rng, 0.35, 0.58);
+  const double phi = uni(rng, -kPi, kPi);
+  const double half_l = uni(rng, 0.12, 0.22);
+  int sh = bern(rng, 0.5) ? 1 : -1;
+  int el = bern(rng, 0.5) ? 1 : -1;
+  int wr = bern(rng, 0.5) ? 1 : -1;
+  const int flip_kind = randint(rng, 0, 4);
+  const int flip_idx = randint(rng, n_wp / 3, (2 * n_wp) / 3);
+  const int wrap_joint = randint(rng, 0, 6);
+  const double wrap_sign = bern(rng, 0.5) ? 1.0 : -1.0;
+
+  const Eigen::Matrix3d Rz = rodrigues({0, 0, 1}, phi);
+  const Eigen::Vector3d pw_mid = Rz * Eigen::Vector3d(r_w, 0.0, z_w);
+  vegam::Vector q_mid;
+  if (!solveSphericalWrist6DofIK(pw_mid + Eigen::Vector3d(0.0, 0.0, 0.12),
+                                 Eigen::Matrix3d::Identity(), sh, el, wr, nullptr, q_mid)) {
+    return {};
+  }
+  const Eigen::Matrix3d R03_mid =
+      rodrigues({0, 0, 1}, q_mid[0]) * rodrigues({0, 1, 0}, q_mid[1] + q_mid[2]);
+  const Eigen::Matrix3d R_tgt = R03_mid * rodrigues({0, 1, 0}, 0.55);
+
+  vegam::Vectors wps;
+  wps.reserve(static_cast<std::size_t>(n_wp));
+  for (int i = 0; i < n_wp; ++i) {
+    if (i == flip_idx) {
+      if (flip_kind == 0)
+        wr = -wr;
+      else if (flip_kind == 1)
+        el = -el;
+      else if (flip_kind == 2)
+        sh = -sh;
+    }
+    const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+    const Eigen::Vector3d pw = Rz * Eigen::Vector3d(r_w, half_l * (2.0 * u - 1.0), z_w);
+    const Eigen::Vector3d p_tcp = pw + 0.12 * R_tgt.col(2);
+    const vegam::Vector* q_prev = (i == 0 || i == flip_idx) ? nullptr : &wps.back();
+    vegam::Vector q;
+    if (!solveSphericalWrist6DofIK(p_tcp, R_tgt, sh, el, wr, q_prev, q)) return {};
+    if (flip_kind == 3 && i >= flip_idx) q[wrap_joint] += wrap_sign * kTwoPi;
+    wps.push_back(q);
+  }
+  return wps;
+}
+
+inline vegam::Vectors buildUr5CartesianShape(std::mt19937_64& rng, int n_wp, int shape_kind,
+                                             std::string& out_desc) {
+  constexpr double kPi = 3.141592653589793238462643383279;
+  const SerialChainKinematics& ur5 = ur5Chain();
+  vegam::Vector q0(6);
+  q0 << 0.2, -1.1, 1.2, -1.6, -1.5, 0.3;
+  q0 += randVec(rng, 6, -0.25, 0.25);
+  Eigen::Vector3d p0 = Eigen::Vector3d::Zero();
+  Eigen::Matrix3d R0 = Eigen::Matrix3d::Identity();
+  Eigen::Matrix<double, 6, Eigen::Dynamic> J0;
+  ur5.toolPoseAndJacobian(q0, p0, R0, J0);
+
+  const Eigen::Vector3d dir = randVec(rng, 3, -1.0, 1.0).normalized();
+  const Eigen::Vector3d axis_r = randVec(rng, 3, -1.0, 1.0).normalized();
+  const double line_len = uni(rng, 0.12, 0.30);
+  const double rot_amp = uni(rng, 0.15, 0.5);
+  const double sx = uni(rng, 0.06, 0.14);
+  const double sy = uni(rng, 0.06, 0.14);
+  const double rad = uni(rng, 0.06, 0.14);
+  const double arc_ang = uni(rng, 0.5 * kPi, 1.8 * kPi);
+
+  for (double sc : {1.0, 0.5, 0.25}) {
+    std::vector<Eigen::Vector3d> pts;
+    std::vector<Eigen::Matrix3d> rots;
+    pts.reserve(static_cast<std::size_t>(n_wp));
+    rots.reserve(static_cast<std::size_t>(n_wp));
+    if (shape_kind == 0) {
+      out_desc = "ur5_line_rot";
+      for (int i = 0; i < n_wp; ++i) {
+        const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+        pts.push_back(p0 + (sc * line_len * (u - 0.5)) * dir);
+        rots.push_back(rodrigues(axis_r, sc * rot_amp * (2.0 * u - 1.0)) * R0);
+      }
+    } else if (shape_kind == 1) {
+      out_desc = "ur5_rect3d";
+      vegam::Vectors verts(5, vegam::Vector(3));
+      verts[0] << -sc * sx, -sc * sy, 0.0;
+      verts[1] << sc * sx, -sc * sy, 0.0;
+      verts[2] << sc * sx, sc * sy, 0.04 * sc;
+      verts[3] << -sc * sx, sc * sy, -0.04 * sc;
+      verts[4] << -sc * sx, -sc * sy, 0.0;
+      const vegam::Vectors sampled = resamplePolylineUniform(verts, n_wp, false, rng);
+      for (const auto& dv : sampled) {
+        pts.push_back(p0 + R0 * dv);
+        rots.push_back(R0);
+      }
+    } else {
+      out_desc = "ur5_circle3d";
+      for (int i = 0; i < n_wp; ++i) {
+        const double u = static_cast<double>(i) / static_cast<double>(n_wp - 1);
+        const double th = arc_ang * u;
+        pts.push_back(p0 + R0 * Eigen::Vector3d(sc * rad * (std::cos(th) - 1.0),
+                                                sc * rad * std::sin(th), 0.03 * sc * std::sin(th)));
+        rots.push_back(R0);
+      }
+    }
+    vegam::Vectors wps;
+    if (solveCartesianPathDLS(ur5, q0, pts, rots, wps)) return wps;
+  }
+  return {};
+}
+
+inline CaseReport genCartesian6DofFlips(uint64_t seed, bool force, SpecimenData* out_spec) {
+  std::mt19937_64 rng(seed);
+  const int mode = static_cast<int>(seed % 6);
+  const int dof = 6;
+  CaseSpec spec;
+  spec.family = "cartesian_6dof_flips";
+  spec.seed = seed;
+  spec.dof = dof;
+
+  const SerialChainKinematics* chain = &sphericalWristChain();
+  vegam::Vectors wps;
+  std::string subkind;
+  std::string note;
+  bool check_tool_arc = true;
+  bool use_zuegig = false;
+  bool is_paired = (mode == 5);
+
+  if (mode == 0) {
+    subkind = "wrist_singularity_flip";
+    note = "6-DOF spherical wrist singularity flip";
+    wps = buildWristSingularityPath(rng, randint(rng, 35, 81));
+    use_zuegig = bern(rng, 0.5);
+  } else if (mode == 1) {
+    subkind = "shoulder_singularity_sweep";
+    note = "6-DOF shoulder singularity sweep";
+    wps = buildShoulderSingularityPath(rng, randint(rng, 35, 81));
+    use_zuegig = bern(rng, 0.5);
+  } else if (mode == 2) {
+    subkind = "elbow_singularity_graze";
+    note = "6-DOF elbow singularity graze";
+    wps = buildElbowSingularityPath(rng, randint(rng, 35, 81));
+    use_zuegig = bern(rng, 0.5);
+  } else if (mode == 3) {
+    subkind = "ik_branch_flip";
+    note = "6-DOF discrete IK branch/wrap flip";
+    wps = buildIkBranchFlipPath(rng, randint(rng, 18, 46));
+    use_zuegig = bern(rng, 0.5);
+    check_tool_arc = false;
+  } else if (mode == 4) {
+    chain = &ur5Chain();
+    subkind = "ur5_cartesian_shapes";
+    wps = buildUr5CartesianShape(rng, randint(rng, 25, 65), randint(rng, 0, 3), note);
+    use_zuegig = false;
+  } else {
+    subkind = "cartesian_6dof_zuegig_vs_toppra3";
+    const int pick = randint(rng, 0, 4);
+    if (pick == 0) {
+      wps = buildWristSingularityPath(rng, randint(rng, 35, 71));
+      note = "Paired wrist singularity";
+    } else if (pick == 1) {
+      wps = buildShoulderSingularityPath(rng, randint(rng, 35, 71));
+      note = "Paired shoulder singularity";
+    } else if (pick == 2) {
+      chain = &ur5Chain();
+      wps = buildUr5CartesianShape(rng, randint(rng, 30, 61), 1, note);
+    } else {
+      wps = buildSphericalCirclePath(rng, randint(rng, 35, 71));
+      note = "Paired spherical 3D circle";
+    }
+    use_zuegig = true;
+  }
+
+  CaseReport r;
+  r.family = spec.family;
+  r.seed = seed;
+  r.dof = dof;
+  r.subkind = subkind;
+  if (wps.size() < 2) {
+    r.outcome = Outcome::ORACLE_FAIL;
+    r.status = "IK_GEN_FAIL";
+    r.message = "Failed to generate valid 6-DOF Cartesian IK path";
+    r.failed_checks.push_back("ik_gen_fail");
+    return r;
+  }
+
+  const vegam::Vector vmax = randVec(rng, dof, 3.0, 4.5);
+  const vegam::Vector amax = randVec(rng, dof, 10.0, 18.0);
+  const vegam::Vector jmax = randVec(rng, dof, 80.0, 200.0);
+  setSymBounds(spec, vmax, &amax, &jmax);
+  spec.n_waypoints = static_cast<int>(wps.size());
+
+  const bool use_axis = bern(rng, 0.5);
+  const double tv_lim = uni(rng, 0.35, 1.5);
+  const double ta_lim = uni(rng, 2.0, 8.0);
+  const double tj_lim = uni(rng, 25.0, 140.0);
+  const vegam::Vector tv_vec = randVec(rng, 3, 0.35, 1.5);
+  const vegam::Vector ta_vec = randVec(rng, 3, 2.0, 8.0);
+  const vegam::Vector tj_vec = randVec(rng, 3, 25.0, 140.0);
+  const double blend_tol = uni(rng, 0.02, 0.1);
+
+  auto makeJointLimits = [&](bool include_jerk) {
+    vegam::LinearConstraintPtrs lims{
+        std::make_shared<vegam::constraint::JointVelocity>(vmax),
+        std::make_shared<vegam::constraint::JointAcceleration>(amax),
+    };
+    if (include_jerk) lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+    return lims;
+  };
+  auto makeJointAndToolLimits = [&](bool include_jerk) {
+    vegam::LinearConstraintPtrs lims = makeJointLimits(include_jerk);
+    const SerialChainKinematics* cptr = chain;
+    auto tv_fn = [cptr](const vegam::Vector& q, const vegam::Vector& qd) {
+      return cptr->toolVel(q, qd);
+    };
+    auto ta_fn = [cptr](const vegam::Vector& q, const vegam::Vector& qd, const vegam::Vector& qdd) {
+      return cptr->toolAcc(q, qd, qdd);
+    };
+    auto tj_fn = [cptr](const vegam::Vector& q, const vegam::Vector& qd, const vegam::Vector& qdd,
+                        const vegam::Vector& qddd) { return cptr->toolJerk(q, qd, qdd, qddd); };
+    if (use_axis) {
+      lims.push_back(std::make_shared<vegam::constraint::ToolVelocity>(tv_fn, tv_vec));
+      lims.push_back(std::make_shared<vegam::constraint::ToolAcceleration>(ta_fn, ta_vec));
+      if (include_jerk) {
+        lims.push_back(std::make_shared<vegam::constraint::ToolJerk>(tj_fn, tj_vec));
+      }
+    } else {
+      lims.push_back(std::make_shared<vegam::constraint::ToolVelocityNorm>(tv_fn, tv_lim));
+      lims.push_back(std::make_shared<vegam::constraint::ToolAccelerationNorm>(ta_fn, ta_lim));
+      if (include_jerk) {
+        lims.push_back(std::make_shared<vegam::constraint::ToolJerkNorm>(tj_fn, tj_lim));
+      }
+    }
+    return lims;
+  };
+
+  NativeTrace tr;
+  try {
+    if (use_zuegig) {
+      spec.algorithm = "zuegig";
+      vegam::ZuegigOptions zopts;
+      if (is_paired || bern(rng, 0.5)) zopts.max_path_deviation = blend_tol;
+      const vegam::LinearConstraintPtrs lims = makeJointLimits(true);
+      auto blended = vegam::PiecewisePolyPath::blendedWaypoints(wps, blend_tol);
+      const vegam::PlanResult t3_res = vegam::plan(blended, lims, makeOpts("toppra3"));
+      const auto t0 = std::chrono::steady_clock::now();
+      const vegam::PlanResult z_res = vegam::planWaypoints(wps, lims, zopts);
+      const double ms_z =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      const bool check_stop_all = (mode == 3);
+      r = verifyZuegigCase(wps, z_res, spec, ms_z, zopts, nullptr, check_stop_all,
+                           out_spec != nullptr, &tr);
+      r.subkind = subkind;
+      if (!t3_res.ok() || !t3_res.trajectory || !(t3_res.trajectory->duration() > 0.0)) {
+        r.outcome = Outcome::SOLVER_FAIL;
+        r.status = std::string("TOPPRA3:") + vegam::toString(t3_res.status());
+        r.message = "TOPPRA3 baseline failed: " + t3_res.data.message.substr(0, 200);
+      } else if (z_res.ok() && z_res.trajectory && std::isfinite(r.duration_s)) {
+        const double t3_dur = t3_res.trajectory->duration();
+        r.duration_ref_ratio = r.duration_s / std::max(t3_dur, 1e-9);
+        if (r.duration_s > 1.65 * t3_dur + 0.1) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("zuegig_vs_toppra3_slowdown");
+        }
+        if (r.rev_segs > 0) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("dense_reversal");
+        }
+        if (std::isfinite(r.arc_ratio) && r.arc_ratio > 1.25) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("arc_length_bloat");
+        }
+        if (check_tool_arc && measureToolArcRatio(*chain, *z_res.trajectory, wps) > 1.25) {
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("tool_arc_bloat");
+        }
+      }
+      if (out_spec && shouldCapture(r, force)) {
+        fillSpecimen(*out_spec, spec, r, false, true, "zuegig", wps, "", false, 0.0, nullptr, 0,
+                     note, tr);
+      }
+      return r;
+    }
+
+    const std::string algo = bern(rng, 0.55) ? "toppra3" : "toppra";
+    const bool use_blend = bern(rng, 0.5);
+    const bool include_jerk = (algo == "toppra3");
+    spec.algorithm = algo;
+    if (!include_jerk) spec.has_j = false;
+    spec.tool_chain = chain;
+    if (use_axis) {
+      spec.tool_v_vec = tv_vec;
+      spec.tool_a_vec = ta_vec;
+      if (include_jerk) spec.tool_j_vec = tj_vec;
+    } else {
+      spec.tool_v_lim = tv_lim;
+      spec.tool_a_lim = ta_lim;
+      spec.tool_j_lim = include_jerk ? tj_lim : 0.0;
+    }
+    spec.polyline_length = polylineLength(wps);
+    spec.is_blended_path = use_blend;
+    spec.check_jerk = include_jerk;
+    spec.expected_zero_end_accel = include_jerk;
+    spec.check_path_adherence = (mode != 3);
+    spec.aux_tol = 2e-2;
+
+    const char* bc = "clamped";
+    vegam::GeometricPathPtr path =
+        use_blend ? vegam::PiecewisePolyPath::blendedWaypoints(wps, blend_tol)
+                  : vegam::PiecewisePolyPath::cubicSpline(
+                        wps, {}, {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
+    const vegam::LinearConstraintPtrs lims = makeJointAndToolLimits(include_jerk);
+    double ms = 0.0;
+    const vegam::PlanResult res = planTimed(path, lims, makeOpts(algo), ms);
+    r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+    r.subkind = subkind;
+    if (check_tool_arc && res.ok() && res.trajectory && !r.stationary) {
+      const double tool_arc = measureToolArcRatio(*chain, *res.trajectory, wps);
+      const double lim = use_blend ? 1.15 : 1.25;
+      if (tool_arc > lim) {
+        r.outcome = Outcome::ORACLE_FAIL;
+        r.failed_checks.push_back("tool_arc_bloat");
+      }
+    }
+    if (out_spec && shouldCapture(r, force)) {
+      fillSpecimen(*out_spec, spec, r, false, true, use_blend ? "blended" : "spline", wps,
+                   use_blend ? "" : bc, use_blend, blend_tol, nullptr, 0,
+                   note + (use_axis ? " (per-axis)" : " (norm)"), tr);
+    }
+  } catch (const std::exception& exc) {
+    r.outcome = Outcome::EXCEPTION;
+    r.status = "std::exception";
+    r.message = std::string(exc.what()).substr(0, 220);
+    r.failed_checks.push_back("cart6_exception");
+  }
+  return r;
+}
+
 inline const std::vector<FamilyDef>& allFamilies() {
   static const std::vector<FamilyDef> kFams = {
       {0, "hairpin_reversals", "Hairpin reversals",
@@ -2775,6 +3273,10 @@ inline const std::vector<FamilyDef>& allFamilies() {
        "Exact waypoint interpolation, dense shapes, metamorphic resampling, and TOPPRA3 "
        "differential checks via zuegig.",
        false, 25000, genZuegig},
+      {19, "cartesian_6dof_flips", "6-DOF Cartesian & flips",
+       "6-DOF IK Cartesian paths with wrist/shoulder/elbow singularities, IK branch flips, tool "
+       "limits, and zuegig vs TOPPRA3 checks.",
+       false, 30000, genCartesian6DofFlips},
   };
   return kFams;
 }
