@@ -123,6 +123,32 @@ class SerialChainKinematics {
     return {p, v, a, j};
   }
 
+  void toolPoseAndJacobian(const vegam::Vector& q, Eigen::Vector3d& p_out, Eigen::Matrix3d& R_out,
+                           Eigen::Matrix<double, 6, Eigen::Dynamic>& J_out) const {
+    Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+    Eigen::Vector3d p = Eigen::Vector3d::Zero();
+    for (std::size_t i = 0; i < joints_.size(); ++i) {
+      const Joint& jt = joints_[i];
+      p += R * jt.xyz;
+      R = R * jt.R_fixed * rodrigues(jt.axis, q[static_cast<Eigen::Index>(i)]);
+    }
+    p_out = p + R * tool_xyz_;
+    R_out = R;
+
+    J_out.resize(6, static_cast<Eigen::Index>(joints_.size()));
+    R = Eigen::Matrix3d::Identity();
+    p = Eigen::Vector3d::Zero();
+    for (std::size_t i = 0; i < joints_.size(); ++i) {
+      const Joint& jt = joints_[i];
+      p += R * jt.xyz;
+      const Eigen::Matrix3d R_pre = R * jt.R_fixed;
+      const Eigen::Vector3d z = R_pre * jt.axis;
+      J_out.block<3, 1>(0, static_cast<Eigen::Index>(i)) = z.cross(p_out - p);
+      J_out.block<3, 1>(3, static_cast<Eigen::Index>(i)) = z;
+      R = R_pre * rodrigues(jt.axis, q[static_cast<Eigen::Index>(i)]);
+    }
+  }
+
   vegam::Vector toolVel(const vegam::Vector& q, const vegam::Vector& qd) const {
     return toolState(q, &qd).v;
   }
@@ -168,6 +194,127 @@ inline SerialChainKinematics makeFr3LikeChain() {
                                    {{0.088, 0.0, 0.0}, rpyToRot(kHalfPi, 0, 0), {0, 0, 1}},
                                },
                                {0.0, 0.0, 0.107});
+}
+
+inline SerialChainKinematics makeSphericalWrist6DofChain() {
+  return SerialChainKinematics("spherical_wrist_6dof",
+                               {
+                                   {{0.0, 0.0, 0.40}, Eigen::Matrix3d::Identity(), {0, 0, 1}},
+                                   {{0.0, 0.0, 0.0}, Eigen::Matrix3d::Identity(), {0, 1, 0}},
+                                   {{0.45, 0.0, 0.0}, Eigen::Matrix3d::Identity(), {0, 1, 0}},
+                                   {{0.40, 0.0, 0.0}, Eigen::Matrix3d::Identity(), {0, 0, 1}},
+                                   {{0.0, 0.0, 0.0}, Eigen::Matrix3d::Identity(), {0, 1, 0}},
+                                   {{0.0, 0.0, 0.0}, Eigen::Matrix3d::Identity(), {0, 0, 1}},
+                               },
+                               {0.0, 0.0, 0.12});
+}
+
+inline bool solveSphericalWrist6DofIK(const Eigen::Vector3d& p_tcp, const Eigen::Matrix3d& R_tgt,
+                                      int sh, int el, int wr, const vegam::Vector* q_prev,
+                                      vegam::Vector& q_out) {
+  constexpr double kD1 = 0.40;
+  constexpr double kA2 = 0.45;
+  constexpr double kA3 = 0.40;
+  constexpr double kDt = 0.12;
+  constexpr double kTwoPi = 6.283185307179586476925286766559;
+  constexpr double kPi = 3.141592653589793238462643383279;
+
+  const Eigen::Vector3d pw = p_tcp - kDt * R_tgt.col(2);
+  const double rho = std::hypot(pw.x(), pw.y());
+  double q1 = 0.0;
+  double r = 0.0;
+  if (rho < 1e-12) {
+    q1 = (q_prev != nullptr && q_prev->size() >= 6) ? (*q_prev)[0] : 0.0;
+    r = 0.0;
+  } else if (sh > 0) {
+    q1 = std::atan2(pw.y(), pw.x());
+    r = rho;
+  } else {
+    q1 = std::atan2(-pw.y(), -pw.x());
+    r = -rho;
+  }
+
+  const double h = -(pw.z() - kD1);
+  double c3 = (r * r + h * h - kA2 * kA2 - kA3 * kA3) / (2.0 * kA2 * kA3);
+  if (std::abs(c3) > 1.0 + 1e-9) return false;
+  c3 = std::clamp(c3, -1.0, 1.0);
+  const double s3 = static_cast<double>(el) * std::sqrt(std::max(0.0, 1.0 - c3 * c3));
+  const double q3 = std::atan2(s3, c3);
+  const double q2 = std::atan2(h, r) - std::atan2(kA3 * s3, kA2 + kA3 * c3);
+
+  const Eigen::Matrix3d R03 = rodrigues({0, 0, 1}, q1) * rodrigues({0, 1, 0}, q2 + q3);
+  const Eigen::Matrix3d R36 = R03.transpose() * R_tgt;
+  const double s5_mag = std::hypot(R36(0, 2), R36(1, 2));
+  const double q5 = std::atan2(static_cast<double>(wr) * s5_mag, R36(2, 2));
+  double q4 = 0.0;
+  double q6 = 0.0;
+  if (s5_mag > 1e-12) {
+    if (wr > 0) {
+      q4 = std::atan2(R36(1, 2), R36(0, 2));
+      q6 = std::atan2(R36(2, 1), -R36(2, 0));
+    } else {
+      q4 = std::atan2(-R36(1, 2), -R36(0, 2));
+      q6 = std::atan2(-R36(2, 1), R36(2, 0));
+    }
+  } else {
+    q4 = (q_prev != nullptr && q_prev->size() >= 6) ? (*q_prev)[3] : 0.0;
+    if (R36(2, 2) >= 0.0) {
+      q6 = std::atan2(R36(1, 0), R36(0, 0)) - q4;
+    } else {
+      q6 = q4 - std::atan2(R36(1, 0), -R36(0, 0));
+    }
+  }
+
+  q_out.resize(6);
+  q_out << q1, q2, q3, q4, q5, q6;
+  if (!q_out.allFinite()) return false;
+  if (q_prev != nullptr && q_prev->size() >= 6) {
+    for (int i = 0; i < 6; ++i) {
+      while (q_out[i] - (*q_prev)[i] > kPi) q_out[i] -= kTwoPi;
+      while (q_out[i] - (*q_prev)[i] < -kPi) q_out[i] += kTwoPi;
+    }
+  }
+  return true;
+}
+
+inline bool solveCartesianPathDLS(const SerialChainKinematics& chain, const vegam::Vector& q_start,
+                                  const std::vector<Eigen::Vector3d>& pos_targets,
+                                  const std::vector<Eigen::Matrix3d>& rot_targets,
+                                  vegam::Vectors& out_wps, double damping = 1e-2,
+                                  double pos_tol = 1e-3) {
+  if (pos_targets.empty() || pos_targets.size() != rot_targets.size()) return false;
+  const int dof = chain.dof();
+  if (q_start.size() != dof) return false;
+  out_wps.clear();
+  out_wps.reserve(pos_targets.size());
+  vegam::Vector q = q_start;
+  Eigen::Matrix<double, 6, Eigen::Dynamic> J;
+  const Eigen::MatrixXd damp_I = (damping * damping) * Eigen::MatrixXd::Identity(dof, dof);
+  for (std::size_t k = 0; k < pos_targets.size(); ++k) {
+    Eigen::Vector3d p = Eigen::Vector3d::Zero();
+    Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+    for (int it = 0; it < 25; ++it) {
+      chain.toolPoseAndJacobian(q, p, R, J);
+      const Eigen::Vector3d e_p = pos_targets[k] - p;
+      const Eigen::AngleAxisd aa(rot_targets[k] * R.transpose());
+      Eigen::Vector3d e_R = Eigen::Vector3d::Zero();
+      if (std::abs(aa.angle()) > 1e-12) e_R = aa.angle() * aa.axis();
+      if (e_p.norm() < 1e-7 && e_R.norm() < 1e-6) break;
+      Eigen::Matrix<double, 6, 1> e;
+      e.head<3>() = e_p;
+      e.tail<3>() = e_R;
+      const Eigen::MatrixXd A = J.transpose() * J + damp_I;
+      vegam::Vector dq = A.ldlt().solve(J.transpose() * e);
+      if (!dq.allFinite()) return false;
+      const double nrm = dq.norm();
+      if (nrm > 0.25) dq *= (0.25 / nrm);
+      q += dq;
+    }
+    chain.toolPoseAndJacobian(q, p, R, J);
+    if (!q.allFinite() || (pos_targets[k] - p).norm() > pos_tol) return false;
+    out_wps.push_back(q);
+  }
+  return true;
 }
 
 /// Exact analytical recursive 2D Newton-Euler inverse dynamics & torque rate for 2/3-DOF arms.

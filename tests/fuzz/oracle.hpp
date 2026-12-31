@@ -83,6 +83,10 @@ struct CaseSpec {
   bool expected_zero_end_accel = false;
   bool check_jerk = false;
   bool check_path_adherence = false;
+  double polyline_length = 0.0;
+  double max_arc_ratio = 0.0;
+  double max_tv_speed_ratio = 0.0;
+  bool is_blended_path = false;
   double limit_tol = 5e-3;
   double aux_tol = 2e-2;
 };
@@ -115,6 +119,11 @@ struct CaseReport {
   double fd_j_ratio = std::numeric_limits<double>::quiet_NaN();
   double aux_ratio = std::numeric_limits<double>::quiet_NaN();
   double end_accel_ratio = std::numeric_limits<double>::quiet_NaN();
+  double arc_ratio = std::numeric_limits<double>::quiet_NaN();
+  double tv_speed_ratio = std::numeric_limits<double>::quiet_NaN();
+  double max_path_dev = std::numeric_limits<double>::quiet_NaN();
+  double duration_ref_ratio = std::numeric_limits<double>::quiet_NaN();
+  int rev_segs = 0;
   double time_scaling = 1.0;
   bool slow_trajectory = false;
   bool stationary = false;
@@ -171,6 +180,186 @@ struct SpecimenData {
 
 inline bool allFinite(const vegam::Matrix& m) { return m.allFinite(); }
 inline bool allFinite(const vegam::Vector& v) { return v.allFinite(); }
+
+inline double sCurveMinTime1D(double dist, double v, double a, double j) {
+  if (!(dist > 0.0)) return 0.0;
+  if (!(v > 0.0 && a > 0.0 && j > 0.0)) return std::numeric_limits<double>::infinity();
+  if (v * j <= a * a) {
+    const double tj = std::sqrt(v / j);
+    const double dv = 2.0 * v * tj;
+    return dist <= dv ? 4.0 * std::cbrt(dist / (2.0 * j)) : dist / v + 2.0 * tj;
+  }
+  const double tj = a / j;
+  const double d1 = 2.0 * a * tj * tj;
+  const double d2 = v * (v / a + tj);
+  if (dist <= d1) return 4.0 * std::cbrt(dist / (2.0 * j));
+  if (dist >= d2) return dist / v + v / a + tj;
+  return tj + std::sqrt(4.0 * dist / a + tj * tj);
+}
+
+inline double stopAtEveryWaypointTime(const vegam::Vectors& wps, const vegam::Vector& v_lo,
+                                      const vegam::Vector& v_hi, const vegam::Vector& a_lo,
+                                      const vegam::Vector& a_hi, const vegam::Vector& jmax,
+                                      bool phase_sync = false) {
+  double total = 0.0;
+  for (std::size_t k = 0; k + 1 < wps.size(); ++k) {
+    if (phase_sync) {
+      const vegam::Vector dp = wps[k + 1] - wps[k];
+      const double L = dp.norm();
+      if (L > 0.0) {
+        double v_s = std::numeric_limits<double>::infinity();
+        double a_s = std::numeric_limits<double>::infinity();
+        double j_s = std::numeric_limits<double>::infinity();
+        for (Eigen::Index d = 0; d < v_hi.size(); ++d) {
+          const double u_d = std::abs(dp[d]) / L;
+          if (u_d > 1e-12) {
+            const double v_eff = (dp[d] >= 0.0) ? v_hi[d] : -v_lo[d];
+            const double a_eff = std::min(a_hi[d], -a_lo[d]);
+            v_s = std::min(v_s, v_eff / u_d);
+            a_s = std::min(a_s, a_eff / u_d);
+            j_s = std::min(j_s, jmax[d] / u_d);
+          }
+        }
+        total += sCurveMinTime1D(L, v_s, a_s, j_s);
+      }
+      continue;
+    }
+    double seg_t = 0.0;
+    for (Eigen::Index d = 0; d < v_hi.size(); ++d) {
+      const double dp = wps[k + 1][d] - wps[k][d];
+      const double v_eff = (dp >= 0.0) ? v_hi[d] : -v_lo[d];
+      const double a_eff = std::min(a_hi[d], -a_lo[d]);
+      seg_t = std::max(seg_t, sCurveMinTime1D(std::abs(dp), v_eff, a_eff, jmax[d]));
+    }
+    total += seg_t;
+  }
+  return total;
+}
+
+inline double stopAtEveryWaypointTime(const vegam::Vectors& wps, const vegam::Vector& vmax,
+                                      const vegam::Vector& amax, const vegam::Vector& jmax) {
+  return stopAtEveryWaypointTime(wps, -vmax, vmax, -amax, amax, jmax);
+}
+
+inline double polylineLength(const vegam::Vectors& wps) {
+  double len = 0.0;
+  for (std::size_t k = 0; k + 1 < wps.size(); ++k) len += (wps[k + 1] - wps[k]).norm();
+  return len;
+}
+
+inline double distanceToSegment(const vegam::Vector& p, const vegam::Vector& a,
+                                const vegam::Vector& b) {
+  const vegam::Vector ab = b - a;
+  const double len2 = ab.squaredNorm();
+  if (!(len2 > 0.0)) return (p - a).norm();
+  const double u = std::clamp((p - a).dot(ab) / len2, 0.0, 1.0);
+  return (p - (a + u * ab)).norm();
+}
+
+inline double computeSpeedTotalVariationRatio(const vegam::Vector& speeds) {
+  if (speeds.size() < 2) return 0.0;
+  const double v_peak = speeds.maxCoeff();
+  if (!(v_peak > 1e-9)) return 0.0;
+  double tv = 0.0;
+  for (Eigen::Index i = 0; i + 1 < speeds.size(); ++i) tv += std::abs(speeds[i + 1] - speeds[i]);
+  return tv / (2.0 * v_peak);
+}
+
+struct WaypointQualityMetrics {
+  double arc_ratio = 1.0;
+  double tv_speed_ratio = 0.0;
+  double max_path_dev = 0.0;
+  int rev_segs = 0;
+  double worst_seg_bloat = 1.0;
+};
+
+inline WaypointQualityMetrics measureWaypointQuality(const vegam::Parameterizer& traj,
+                                                     const vegam::Vectors& wps) {
+  WaypointQualityMetrics m;
+  if (wps.size() < 2) return m;
+  const double T = traj.duration();
+  if (!std::isfinite(T) || !(T > 0.0)) return m;
+  const vegam::Vector wp_times = traj.waypointTimes();
+  if (wp_times.size() != static_cast<Eigen::Index>(wps.size())) return m;
+
+  const std::size_t S = wps.size() - 1;
+  const Eigen::Index dof = wps[0].size();
+  const double l_poly = polylineLength(wps);
+  const int kSub = (S > 60) ? 6 : 12;
+
+  std::vector<double> ts_buf;
+  ts_buf.reserve(S * static_cast<std::size_t>(kSub + 1));
+  std::vector<Eigen::Index> seg_start(S, 0);
+  std::vector<int> seg_count(S, 0);
+  for (std::size_t k = 0; k < S; ++k) {
+    const double t0 = std::clamp(wp_times[static_cast<Eigen::Index>(k)], 0.0, T);
+    const double t1 = std::clamp(wp_times[static_cast<Eigen::Index>(k + 1)], 0.0, T);
+    if (t1 - t0 <= 1e-12) continue;
+    seg_start[k] = static_cast<Eigen::Index>(ts_buf.size());
+    seg_count[k] = kSub + 1;
+    for (int j = 0; j <= kSub; ++j) {
+      ts_buf.push_back(t0 + (t1 - t0) * static_cast<double>(j) / static_cast<double>(kSub));
+    }
+  }
+
+  double l_traj = 0.0;
+  if (!ts_buf.empty()) {
+    const Eigen::Index ns = static_cast<Eigen::Index>(ts_buf.size());
+    const vegam::Vector seg_ts = Eigen::Map<const vegam::Vector>(ts_buf.data(), ns);
+    vegam::Matrix sq(dof, ns), sqd(dof, ns), sqdd(dof, ns), sqddd(dof, ns);
+    traj.evalDerivatives(seg_ts, sq, sqd, sqdd, sqddd);
+
+    for (std::size_t k = 0; k < S; ++k) {
+      const int cnt = seg_count[k];
+      if (cnt <= 0) continue;
+      const Eigen::Index start = seg_start[k];
+      const double dt_k =
+          wp_times[static_cast<Eigen::Index>(k + 1)] - wp_times[static_cast<Eigen::Index>(k)];
+      const vegam::Vector seg = wps[k + 1] - wps[k];
+      const double seg_len = seg.norm();
+      double seg_traveled = 0.0;
+      for (int j = 0; j < cnt; ++j) {
+        if (j > 0) seg_traveled += (sq.col(start + j) - sq.col(start + j - 1)).norm();
+        m.max_path_dev =
+            std::max(m.max_path_dev, distanceToSegment(sq.col(start + j), wps[k], wps[k + 1]));
+      }
+      l_traj += seg_traveled;
+      if (seg_len > 1e-4) {
+        m.worst_seg_bloat = std::max(m.worst_seg_bloat, seg_traveled / seg_len);
+      }
+      if (k > 0 && k + 1 < S && seg_len > 1e-4 && dt_k > 1e-12) {
+        const vegam::Vector prev = wps[k] - wps[k - 1];
+        const vegam::Vector next = wps[k + 2] - wps[k + 1];
+        const double lp = prev.norm();
+        const double ln = next.norm();
+        if (lp > 1e-9 && ln > 1e-9) {
+          const vegam::Vector d_prev = prev / lp;
+          const vegam::Vector d_cur = seg / seg_len;
+          const vegam::Vector d_next = next / ln;
+          if (d_prev.dot(d_cur) > 0.85 && d_cur.dot(d_next) > 0.85) {
+            const double v_tol = std::max(0.05 * (seg_len / dt_k), 1e-3);
+            for (int j = 0; j < cnt; ++j) {
+              if (sqd.col(start + j).dot(d_cur) < -v_tol) {
+                ++m.rev_segs;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  m.arc_ratio = (l_poly > 1e-9) ? (l_traj / l_poly) : 1.0;
+
+  const int n_tv = std::clamp(static_cast<int>(4 * S + 1), 257, 1001);
+  const vegam::Vector tv_ts = vegam::Vector::LinSpaced(n_tv, 0.0, T);
+  vegam::Matrix tq(dof, n_tv), tqd(dof, n_tv), tqdd(dof, n_tv), tqddd(dof, n_tv);
+  traj.evalDerivatives(tv_ts, tq, tqd, tqdd, tqddd);
+  vegam::Vector speeds(n_tv);
+  for (int i = 0; i < n_tv; ++i) speeds[i] = tqd.col(i).norm();
+  m.tv_speed_ratio = computeSpeedTotalVariationRatio(speeds);
+  return m;
+}
 
 inline std::pair<double, int> maxBoundRatio(const vegam::Matrix& vals, const vegam::Vector& lo,
                                             const vegam::Vector& hi, const vegam::Vector* s_vals,
@@ -385,6 +574,38 @@ inline CaseReport verifyRejection(const CaseSpec& spec, const std::string* exc_t
   return r;
 }
 
+/// Whether position, velocity or (with `check_acc`) acceleration jump between two pieces of the
+/// trajectory, which samples of the trajectory cannot see.
+inline bool hasJump(const vegam::Parameterizer& traj, const CaseSpec& spec, bool check_acc) {
+  const double T = traj.duration();
+  const vegam::Vector& knots = traj.times();
+  const Eigen::Index n = knots.size() - 2;
+  if (n <= 0 || !(T > 0.0)) return false;
+  const double h = 1e-9 * T;
+  vegam::Vector ts(2 * n);
+  for (Eigen::Index i = 0; i < n; ++i) {
+    ts[2 * i] = std::max(knots[i + 1] - h, 0.0);
+    ts[2 * i + 1] = std::min(knots[i + 1] + h, T);
+  }
+  vegam::Matrix q(spec.dof, 2 * n), qd(spec.dof, 2 * n), qdd(spec.dof, 2 * n),
+      qddd(spec.dof, 2 * n);
+  traj.evalDerivatives(ts, q, qd, qdd, qddd);
+  // Up to twice the change at the largest rate, plus rounding errors
+  auto jumps = [&](const vegam::Matrix& x, const vegam::Matrix& rate, const vegam::Vector& tol) {
+    const vegam::Vector max_rate = rate.cwiseAbs().rowwise().maxCoeff();
+    for (Eigen::Index i = 0; i < 2 * n; i += 2) {
+      const vegam::Vector change = (x.col(i + 1) - x.col(i)).cwiseAbs();
+      if (!(change.array() <= (2.0 * (ts[i + 1] - ts[i]) * max_rate + tol).array()).all())
+        return true;
+    }
+    return false;
+  };
+  const vegam::Vector q_tol = vegam::Vector::Constant(spec.dof, 1e-6);
+  const vegam::Vector v_tol = spec.has_v ? (1e-6 * (spec.v_hi - spec.v_lo)).eval() : q_tol;
+  const vegam::Vector a_tol = spec.has_a ? (1e-6 * (spec.a_hi - spec.a_lo)).eval() : q_tol;
+  return jumps(q, qd, q_tol) || jumps(qd, qdd, v_tol) || (check_acc && jumps(qdd, qddd, a_tol));
+}
+
 inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
                                    const vegam::PlanResult& result, const CaseSpec& spec,
                                    double solve_ms, bool capture_trace,
@@ -561,6 +782,8 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
     if (spec.check_jerk && jr > 1.0 + spec.limit_tol) r.failed_checks.push_back("jerk_limit");
   }
 
+  if (hasJump(traj, spec, spec.check_jerk)) r.failed_checks.push_back("discontinuity");
+
   // Check 6: Controller-tick finite-difference realizability
   if (spec.cycle_time > 0.0 && T >= spec.cycle_time && T / spec.cycle_time < 50000.0) {
     try {
@@ -628,9 +851,10 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
   const Eigen::Index M = ts.size();
   const Eigen::Index sub_n = std::min<Eigen::Index>(M, 121);
   if (spec.tool_chain != nullptr) {
+    const Eigen::Index sub_n_tool = std::min<Eigen::Index>(M, 501);
     bool tv_fail = false, ta_fail = false, tj_fail = false;
-    for (Eigen::Index k = 0; k < sub_n; ++k) {
-      const Eigen::Index idx = (sub_n > 1) ? ((M - 1) * k) / (sub_n - 1) : 0;
+    for (Eigen::Index k = 0; k < sub_n_tool; ++k) {
+      const Eigen::Index idx = (sub_n_tool > 1) ? ((M - 1) * k) / (sub_n_tool - 1) : 0;
       const vegam::Vector qk = q.col(idx), qdk = qd.col(idx), qddk = qdd.col(idx),
                           qdddk = qddd.col(idx);
       const auto st =
@@ -795,6 +1019,31 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
   if (spec.target_duration > 0.0) {
     if (std::abs(T - spec.target_duration) > std::max(1e-3 * spec.target_duration, 1e-4)) {
       r.failed_checks.push_back("target_duration_mismatch");
+    }
+  }
+
+  // Check 11: Motion-quality & chatter metrics
+  if (spec.polyline_length > 1e-9) {
+    double traj_len = 0.0;
+    for (Eigen::Index i = 0; i + 1 < M; ++i) {
+      traj_len += (q.col(i + 1) - q.col(i)).norm();
+    }
+    r.arc_ratio = traj_len / spec.polyline_length;
+    if (spec.max_arc_ratio > 0.0 && r.arc_ratio > spec.max_arc_ratio) {
+      r.failed_checks.push_back("arc_length_bloat");
+    } else if (spec.is_blended_path && r.arc_ratio > 1.03) {
+      r.failed_checks.push_back("blended_arc_bloat");
+    }
+  }
+  {
+    vegam::Vector speeds(M);
+    for (Eigen::Index i = 0; i < M; ++i) speeds[i] = qd.col(i).norm();
+    r.tv_speed_ratio = computeSpeedTotalVariationRatio(speeds);
+    if (spec.max_tv_speed_ratio > 0.0 && r.tv_speed_ratio > spec.max_tv_speed_ratio) {
+      r.failed_checks.push_back("speed_chatter");
+    } else if (spec.max_tv_speed_ratio == 0.0 &&
+               r.tv_speed_ratio > std::max(30.0, 12.0 * std::max(spec.n_waypoints, 4))) {
+      r.failed_checks.push_back("speed_chatter");
     }
   }
 

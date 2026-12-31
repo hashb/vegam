@@ -16,7 +16,8 @@
 #   asan                   Build and run the C++ tests in build-asan/ under
 #                          AddressSanitizer and UndefinedBehaviorSanitizer.
 #   fuzz                   Build and run vegam_fuzz_1m in build-fuzz/
-#                          (FUZZ_TOTAL=6000, FUZZ_SEED=777000000, FUZZ_THREADS=4).
+#                          (FUZZ_TOTAL=6000, FUZZ_SEED=777000000, FUZZ_THREADS=4,
+#                          FUZZ_PLANNERS="mixed zuegig").
 #   asan-fuzz              Build and run vegam_fuzz_1m in build-asan-fuzz/
 #                          under ASan and UBSan (FUZZ_TOTAL=4000, FUZZ_THREADS=2).
 #   tsan                   Build and run the concurrency tests in build-tsan/
@@ -90,9 +91,12 @@ cmd_fuzz() {
   run cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DVEGAM_BUILD_EXAMPLES=OFF -DVEGAM_WARNINGS_AS_ERRORS=ON
   run cmake --build build-fuzz --target vegam_fuzz_1m
-  run build-fuzz/tests/fuzz/vegam_fuzz_1m \
-    --total "$total" --seed "$seed" --threads "$threads" \
-    "$preset" --skip-narrow-drops --output-dir "$out" ${1+"$@"}
+  local planner
+  for planner in ${FUZZ_PLANNERS:-mixed zuegig}; do
+    run build-fuzz/tests/fuzz/vegam_fuzz_1m --planner "$planner" \
+      --total "$total" --seed "$seed" --threads "$threads" \
+      "$preset" --skip-narrow-drops --output-dir "$out/$planner" ${1+"$@"}
+  done
 }
 
 cmd_asan_fuzz() {
