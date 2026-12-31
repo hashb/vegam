@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use vegam in your research, please cite it as below."
+title: "vegam: Time-optimal path parameterization for robots"
+type: software
+authors:
+  - family-names: Chenna
+    given-names: Kautilya
+    email: chenna@outlook.com
+repository-code: "https://github.com/hashb/vegam"
+url: "https://docs.vegam.fyi/"
+license:
+  - MIT
+  - Apache-2.0
+keywords:
+  - robotics
+  - motion planning
+  - trajectory optimization
+  - time-optimal path parameterization
+  - TOPP-RA
+references:
+  - type: article
+    title: "A New Approach to Time-Optimal Path Parameterization Based on Reachability Analysis"
+    authors:
+      - family-names: Pham
+        given-names: Hung
+      - family-names: Pham
+        given-names: Quang-Cuong
+    journal: "IEEE Transactions on Robotics"
+    volume: 34
+    issue: 3
+    start: 645
+    end: 659
+    year: 2018
+    doi: "10.1109/TRO.2018.2819195"
