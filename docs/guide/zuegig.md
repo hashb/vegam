@@ -116,7 +116,9 @@ println!("{} {:?}", result.trajectory.duration(), result.trajectory.waypoint_tim
    trajectory longer, a coarse-to-fine Bellman dynamic programming search in the
    waypoint states runs as well (per-joint budget `global_steps`, coupled budget
    `local_steps`), and the shorter trajectory is returned. Collinear waypoints
-   and paths with zero allowed deviation always use this search.
+   and paths with zero allowed deviation always use this search. With zero
+   deviation, the motion stops at every corner, and the straight lines between
+   the corners are solved separately.
    `smoothing_steps` relaxes joints that do not limit the duration, at no cost
    in time.
 4. The profiles are converted directly into a `PiecewisePolyPath` wrapped in

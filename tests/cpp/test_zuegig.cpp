@@ -98,14 +98,15 @@ Vectors resamplePolyline(const Vectors& poly, std::size_t n_wp) {
   return out;
 }
 
-void checkMaxPathDeviation(const Parameterizer& traj, const Vectors& poses, double max_dev) {
+void checkMaxPathDeviation(const Parameterizer& traj, const Vectors& poses, double max_dev,
+                           int samples = 10) {
   const Vector wp_times = traj.waypointTimes();
   ASSERT_EQ(wp_times.size(), static_cast<Eigen::Index>(poses.size()));
   for (std::size_t k = 0; k + 1 < poses.size(); ++k) {
     const double t0 = wp_times[static_cast<Eigen::Index>(k)];
     const double t1 = wp_times[static_cast<Eigen::Index>(k + 1)];
-    for (int j = 0; j <= 10; ++j) {
-      const double t = t0 + (t1 - t0) * static_cast<double>(j) / 10.0;
+    for (int j = 0; j <= samples; ++j) {
+      const double t = t0 + (t1 - t0) * static_cast<double>(j) / samples;
       const Vector q = traj.evalSingle(t);
       EXPECT_LE(distanceToSegment(q, poses[k], poses[k + 1]), max_dev + 1e-6);
     }
@@ -201,6 +202,36 @@ TEST(Zuegig, PathDeviationLimit) {
   }
 }
 
+TEST(Zuegig, ZeroPathDeviation) {
+  using Point = Eigen::Vector2d;
+  const ZuegigOptions options = ZuegigOptions().withMaxPathDeviation(0.0);
+  const Point v(2, 2), a(5, 5), j(40, 40);
+
+  // Stops at the corner and at the reversal, but not at the waypoint within a straight line
+  Vectors poses{Point(0, 0), Point(0.4, 0.2), Point(1, 0.5), Point(1, 1), Point(1, 0.3)};
+  const PlanResult result = planWaypoints(poses, makeLimits(v, a, j), options);
+  check(result, poses, v, a, j);
+  checkMaxPathDeviation(*result.trajectory, poses, 0.0, 200);
+  const Vector times = result.trajectory->waypointTimes();
+  EXPECT_GT(result.trajectory->evalSingle(times[1], 1).norm(), 0.1);
+  EXPECT_LT(result.trajectory->evalSingle(times[2], 1).norm(), 1e-9);
+  EXPECT_LT(result.trajectory->evalSingle(times[3], 1).norm(), 1e-9);
+}
+
+TEST(Zuegig, PathDeviationOfSingleJoint) {
+  // The path reverses shortly after a waypoint, a small speed there leads to a short overshoot
+  Vectors poses;
+  for (double q : {0.0, 0.48, 0.625, 0.627, -0.296, -0.295, -0.96, -1.227})
+    poses.push_back(Vector::Constant(1, q));
+  const Vector one = Vector::Ones(1);
+  for (double max_dev : {0.0, 1e-5}) {
+    const PlanResult result = planWaypoints(poses, makeLimits(one, 4 * one, 30 * one),
+                                            ZuegigOptions().withMaxPathDeviation(max_dev));
+    check(result, poses, one, 4 * one, 30 * one);
+    checkMaxPathDeviation(*result.trajectory, poses, max_dev, 1000);
+  }
+}
+
 TEST(Zuegig, PositionBounds) {
   using Point = Eigen::Vector2d;
   Vectors poses{Point(0.0, 0.0), Point(0.9, 0.2), Point(0.1, 0.9), Point(0.8, 0.8)};
@@ -232,6 +263,27 @@ TEST(Zuegig, DuplicateToleranceAndSmoothingSteps) {
   EXPECT_EQ(wp_times[1], wp_times[2]);
   EXPECT_LT((dup.trajectory->evalSingle(wp_times[1]) - poses[1]).norm(), 1e-9);
   EXPECT_LT((dup.trajectory->evalSingle(wp_times[2]) - poses[2]).norm(), 2e-5);
+
+  // Near-duplicates at both ends: the first and the last waypoint are reached exactly
+  const Vectors ends{Point(0, 0), Point(1e-5, 0), Point(0.5, 0.2), Point(1, 1e-5), Point(1, 0)};
+  const PlanResult merged =
+      planWaypoints(ends, makeLimits(v, a, j), ZuegigOptions().withDuplicateTolerance(1e-4));
+  ASSERT_TRUE(merged.ok()) << merged.data.message;
+  const Vector end_times = merged.trajectory->waypointTimes();
+  ASSERT_EQ(end_times.size(), 5);
+  EXPECT_EQ(end_times[0], end_times[1]);
+  EXPECT_EQ(end_times[3], end_times[4]);
+  EXPECT_LT((merged.trajectory->evalSingle(0.0) - ends.front()).norm(), 1e-12);
+  EXPECT_LT((merged.trajectory->evalSingle(end_times[4]) - ends.back()).norm(), 1e-9);
+
+  // All waypoints are close to each other, but the ends still differ
+  const Vectors close{Point(0, 0), Point(1e-5, 0), Point(2e-5, 0), Point(3e-5, 0)};
+  const PlanResult short_move =
+      planWaypoints(close, makeLimits(v, a, j), ZuegigOptions().withDuplicateTolerance(1e-4));
+  ASSERT_TRUE(short_move.ok()) << short_move.data.message;
+  const double short_duration = short_move.trajectory->duration();
+  EXPECT_GT(short_duration, 0.0);
+  EXPECT_LT((short_move.trajectory->evalSingle(short_duration) - close.back()).norm(), 1e-12);
 
   const PlanResult base = planWaypoints(poses, makeLimits(v, a, j));
   const PlanResult smooth =
