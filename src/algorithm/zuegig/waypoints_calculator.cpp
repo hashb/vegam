@@ -265,6 +265,8 @@ struct WaypointsSolver {
 
     // Realization
     std::vector<Profile> out_profiles_;        // [S * D]
+    Trajectory saved_;                         // Sections of save_sections()
+    std::vector<Profile> saved_profiles_;
     std::vector<double> out_cum_times_;        // [S]
     std::vector<uint8_t> force_phase_sec_;     // [S] sections to realize as a straight line
     std::vector<Block> sec_full_blocks_;       // [D]
@@ -2776,6 +2778,19 @@ struct WaypointsSolver {
                 if (ts > 0.0 && ts < t_sec) {
                     dev_times_.push_back(ts);
                 }
+                // Turning points, since the uniform samples might miss a short overshoot at a waypoint
+                const double v = p.v[m], a = p.a[m], j = p.j[m];
+                const double disc = a * a - 2.0 * j * v;
+                if (disc < 0.0) {
+                    continue;
+                }
+                const double q = -(a + std::copysign(std::sqrt(disc), a));
+                for (const double dt : {(j != 0.0) ? q / j : -1.0, (q != 0.0) ? 2.0 * v / q : -1.0}) {
+                    const double tt = ts - p.t[m] + dt;
+                    if (dt > 0.0 && dt < p.t[m] && tt < t_sec) {
+                        dev_times_.push_back(tt);
+                    }
+                }
             }
         }
         std::sort(dev_times_.begin(), dev_times_.end());
@@ -3179,6 +3194,30 @@ struct WaypointsSolver {
         }
     }
 
+    //! Remember the states, blocks, durations and profiles of the sections k_lo..k_hi-1 for restore_sections()
+    void save_sections(size_t k_lo, size_t k_hi) {
+        const auto copy = [](const auto& from, auto& to, size_t first, size_t last) {
+            to.assign(from.begin() + static_cast<std::ptrdiff_t>(first), from.begin() + static_cast<std::ptrdiff_t>(last));
+        };
+        const size_t D = num_dofs_;
+        copy(cur_.v, saved_.v, k_lo * D, (k_hi + 1) * D);
+        copy(cur_.a, saved_.a, k_lo * D, (k_hi + 1) * D);
+        copy(cur_.blocks, saved_.blocks, k_lo * D, k_hi * D);
+        copy(cur_.t_sync, saved_.t_sync, k_lo, k_hi);
+        copy(out_profiles_, saved_profiles_, k_lo * D, k_hi * D);
+    }
+
+    void restore_sections(size_t k_lo) {
+        const auto copy = [](const auto& from, auto& to, size_t first) {
+            std::copy(from.begin(), from.end(), to.begin() + static_cast<std::ptrdiff_t>(first));
+        };
+        copy(saved_.v, cur_.v, k_lo * num_dofs_);
+        copy(saved_.a, cur_.a, k_lo * num_dofs_);
+        copy(saved_.blocks, cur_.blocks, k_lo * num_dofs_);
+        copy(saved_.t_sync, cur_.t_sync, k_lo);
+        copy(saved_profiles_, out_profiles_, k_lo * num_dofs_);
+    }
+
     //! Slow down the saved states at the internal waypoints of section k, and update the adjacent sections
     bool scale_section_states(size_t k, size_t N, double gamma) {
         const auto scale = [&](size_t wk, const std::vector<double>& saved_v, const std::vector<double>& saved_a) {
@@ -3227,6 +3266,7 @@ struct WaypointsSolver {
                     old_span += cur_.t_sync[j];
                 }
                 save_section_states(k);
+                save_sections(k_lo, k_hi);
                 const auto test_gamma = [&](double gamma) -> bool {
                     if (!scale_section_states(k, N, gamma)) {
                         return false;
@@ -3251,10 +3291,8 @@ struct WaypointsSolver {
                     apply_largest_scale(0.0, 8, test_gamma);
                     any_cleaned = true;
                 } else {
-                    scale_section_states(k, N, 1.0);
-                    for (size_t j = k_lo; j < k_hi; ++j) {
-                        realize_single_section(j);
-                    }
+                    // Solving the sections again could give other durations than the ones in out_cum_times_
+                    restore_sections(k_lo);
                 }
             }
             if (!any_cleaned) {
@@ -3405,11 +3443,11 @@ struct WaypointsSolver {
             if (!any_viol) {
                 return cleanup_reversals_and_blocked_jumps(N, final_dur, section_ok_base);
             }
-            if (!any_changed) {
-                break;
-            }
             if (!realize_trajectory(S, final_dur, fail_sec)) {
                 return false;
+            }
+            if (!any_changed) {
+                break;
             }
         }
 

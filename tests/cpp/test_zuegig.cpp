@@ -218,6 +218,17 @@ TEST(Zuegig, ZeroPathDeviation) {
   EXPECT_LT(result.trajectory->evalSingle(times[3], 1).norm(), 1e-9);
 }
 
+TEST(Zuegig, PathDeviationOfShortOvershoot) {
+  // The overshoot at the reversal is shorter than the sample spacing of the deviation check
+  using Point = Eigen::Vector2d;
+  const Vectors poses{Point(0.07, 0.07), Point(-0.13, -0.13), Point(0.52, 0.52)};
+  const Point v(1.3, 1.3), a(19, 19), j(100, 100);
+  const PlanResult result =
+      planWaypoints(poses, makeLimits(v, a, j), ZuegigOptions().withMaxPathDeviation(1e-4));
+  check(result, poses, v, a, j);
+  checkMaxPathDeviation(*result.trajectory, poses, 1e-4, 1000);
+}
+
 TEST(Zuegig, PathDeviationOfSingleJoint) {
   // The path reverses shortly after a waypoint, a small speed there leads to a short overshoot
   Vectors poses;
@@ -433,6 +444,22 @@ TEST(Zuegig, SteppedAndVaryingLimits) {
     EXPECT_LE(qdd.cwiseQuotient(scale * a).cwiseAbs().maxCoeff(), 1.0001);
     EXPECT_LE(qddd.cwiseQuotient(scale * j).cwiseAbs().maxCoeff(), 1.0001);
   }
+}
+
+TEST(Zuegig, SteppedLimitsKeepSectionTimesConsistent) {
+  // A failed attempt to speed up a section used to change its profiles, but not the arrival times
+  const auto value = [](double x) { return Vector(Vector::Constant(1, x)); };
+  const Vectors poses{value(-0.05), value(-0.10), value(-0.15), value(0.0)};
+  const Vector positions = (Vector(4) << 0.0, 1.0 / 3.0, 1.0 / 3.0, 1.0).finished();
+  const Vector factors = (Vector(4) << 0.2, 0.2, 1.0, 1.0).finished();
+  const auto limits = [&](double limit) {
+    return constraint::Limits(value(limit)).scaled(positions, factors);
+  };
+  const PlanResult result =
+      planWaypoints(poses, {std::make_shared<constraint::JointVelocity>(limits(2.0)),
+                            std::make_shared<constraint::JointAcceleration>(limits(19.0)),
+                            std::make_shared<constraint::JointJerk>(limits(340.0))});
+  check(result, poses, value(2.0), value(19.0), value(340.0));
 }
 
 TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {

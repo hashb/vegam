@@ -5,6 +5,11 @@ Changelog for package vegam
 Forthcoming
 -----------
 
+* Replace the experimental ``algorithm::WaypointSolver`` (WebAssembly:
+  ``solveWaypoints``) with ``planWaypoints()``, which returns a ``PlanResult``
+  and is also available in Python and Rust (``plan_waypoints``). Its output is
+  the new ``parameterizer::CubicSpline``, and ``waypointTimes()`` /
+  ``waypoint_times`` give the arrival times at the waypoints.
 * Optimize all waypoint states and section durations of ``planWaypoints()``
   jointly with a structured interior-point method before falling back to the
   Bellman search. On 19 dense two-joint shapes, trajectories are 13% shorter
