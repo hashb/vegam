@@ -2152,6 +2152,29 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
     }
   }
 
+  // The samples below cannot see a jump between two pieces of the trajectory
+  const auto pp = std::dynamic_pointer_cast<const vegam::PiecewisePolyPath>(traj.geometricPath());
+  if (!pp) {
+    r.failed_checks.push_back("not_piecewise_polynomial");
+  } else {
+    double jump = 0.0;
+    const double rate = pp->length() / T;
+    for (std::size_t i = 0; i + 1 < pp->numSegments(); ++i) {
+      const double h = pp->breakpoints()[i + 1] - pp->breakpoints()[i];
+      const auto c0 = pp->segmentCoefficients(i), c1 = pp->segmentCoefficients(i + 1);
+      for (int d = 0; d < spec.dof; ++d) {
+        const double q1 = c0(3, d) + h * (c0(2, d) + h * (c0(1, d) + h * c0(0, d)));
+        const double v1 = c0(2, d) + h * (2.0 * c0(1, d) + h * 3.0 * c0(0, d));
+        const double a1 = 2.0 * c0(1, d) + h * 6.0 * c0(0, d);
+        jump =
+            std::max({jump, std::abs(q1 - c1(3, d)),
+                      rate * std::abs(v1 - c1(2, d)) / (spec.v_hi[d] - spec.v_lo[d]),
+                      rate * rate * std::abs(a1 - 2.0 * c1(1, d)) / (spec.a_hi[d] - spec.a_lo[d])});
+      }
+    }
+    if (!(jump <= 1e-6)) r.failed_checks.push_back("discontinuity");
+  }
+
   const int n_eval = std::max(501, 4 * n_wp);
   const vegam::Vector ts = vegam::Vector::LinSpaced(n_eval, 0.0, T);
   vegam::Matrix q(spec.dof, n_eval), qd(spec.dof, n_eval), qdd(spec.dof, n_eval),
@@ -2230,7 +2253,7 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
   r.max_path_dev = qm.max_path_dev;
   r.rev_segs = qm.rev_segs;
 
-  if (std::isfinite(opts.max_path_deviation) && r.max_path_dev > opts.max_path_deviation + 2e-3) {
+  if (std::isfinite(opts.max_path_deviation) && r.max_path_dev > opts.max_path_deviation + 2e-6) {
     r.failed_checks.push_back("path_deviation_limit");
   }
   if (opts.cycle_time > 0.0) {
@@ -2287,15 +2310,25 @@ inline CaseReport genZuegig(uint64_t seed, bool force, SpecimenData* out_spec) {
   auto makeLimits = [&]() {
     vegam::LinearConstraintPtrs lims;
     if (has_seg_scales) {
-      const vegam::Vector ks =
-          (vegam::Vector(6) << 0.0, 1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 1.0).finished();
-      const double lo_sc = uni(rng, 0.3, 0.6);
-      const vegam::Vector kv =
-          (vegam::Vector(6) << lo_sc, lo_sc, 1.0, 1.0, lo_sc, lo_sc).finished();
-      const std::size_t S = wps.size() - 1;
-      seg_scales.resize(S);
-      for (std::size_t k = 0; k < S; ++k) {
-        seg_scales[k] = (k >= S / 3 && k < (2 * S) / 3) ? 1.0 : lo_sc;
+      vegam::Vector ks, kv;
+      if (seg_scales.empty()) {
+        ks = (vegam::Vector(6) << 0.0, 1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 1.0).finished();
+        const double lo_sc = uni(rng, 0.3, 0.6);
+        kv = (vegam::Vector(6) << lo_sc, lo_sc, 1.0, 1.0, lo_sc, lo_sc).finished();
+        const std::size_t S = wps.size() - 1;
+        seg_scales.resize(S);
+        for (std::size_t k = 0; k < S; ++k) {
+          seg_scales[k] = (k >= S / 3 && k < (2 * S) / 3) ? 1.0 : lo_sc;
+        }
+      } else {
+        const Eigen::Index S = static_cast<Eigen::Index>(seg_scales.size());
+        ks.resize(2 * S);
+        kv.resize(2 * S);
+        for (Eigen::Index k = 0; k < S; ++k) {
+          ks[2 * k] = static_cast<double>(k) / static_cast<double>(S);
+          ks[2 * k + 1] = static_cast<double>(k + 1) / static_cast<double>(S);
+          kv[2 * k] = kv[2 * k + 1] = seg_scales[static_cast<std::size_t>(k)];
+        }
       }
       lims.push_back(std::make_shared<vegam::constraint::JointVelocity>(
           vegam::constraint::Limits(vmax).scaled(ks, kv)));
@@ -2519,6 +2552,21 @@ inline CaseReport genZuegig(uint64_t seed, bool force, SpecimenData* out_spec) {
     if (stepped) {
       has_seg_scales = true;
       note = "Zuegig stepped limits";
+      if (bern(rng, 0.5)) {
+        // Jagged random walk with a random limit step at every waypoint
+        note = "Zuegig stepped limits, random walk";
+        dof = randint(rng, 1, 4);
+        const int n_walk = randint(rng, 4, 17);
+        const double lo_sc = uni(rng, 0.1, 0.5);
+        wps.assign(1, vegam::Vector::Zero(dof));
+        while (static_cast<int>(wps.size()) < n_walk) {
+          wps.push_back(wps.back() + randVec(rng, dof, -0.5, 0.5));
+          seg_scales.push_back(bern(rng, 0.5) ? 1.0 : lo_sc);
+        }
+        vmax = randVec(rng, dof, 0.5, 3.0);
+        amax = randVec(rng, dof, 1.0, 20.0);
+        jmax = randVec(rng, dof, 10.0, 500.0);
+      }
     } else {
       vegam::Vector lb = wps[0], ub = wps[0];
       for (const auto& q : wps) {
