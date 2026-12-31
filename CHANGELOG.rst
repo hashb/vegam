@@ -2,9 +2,19 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.7 (2026-12-31)
+------------------
 
+* **Breaking:** Control fast-mode heuristics and torque/tool curve interpolation
+  via an explicit ``fast_mode`` flag on ``PlanOptions`` (``withFastMode()`` in
+  C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` / ``fast_plan_options()`` /
+  ``strict_plan_options()`` in Python, ``fast_mode`` / ``with_fast_mode()`` in
+  Rust, and ``fastMode`` in WebAssembly; ``true`` in fast presets, ``false`` in
+  struct defaults and strict presets) instead of inferring fast mode from
+  ``tolerance >= 5e-4``. Callers constructing ``PlanOptions`` by hand with
+  ``tolerance >= 5e-4`` must now set ``fast_mode = true`` (or start from
+  ``fastPlanOptions()`` / ``fast_plan_options()`` / ``PlanOptions::fast()``) to
+  enable fast mode.
 * Replace the experimental ``algorithm::WaypointSolver`` (WebAssembly:
   ``solveWaypoints``) with ``planWaypoints()``, which returns a ``PlanResult``
   and is also available in Python and Rust (``plan_waypoints``). Its output is
@@ -23,16 +33,32 @@ Forthcoming
   time-scaling warm starting, 2-level coarse-to-fine multigrid warm starts on
   long grids, dynamic active working sets, and incremental ``O(|W|)``
   local-window enforcement retries.
-* **Breaking:** Control fast-mode heuristics and torque/tool curve interpolation
-  via an explicit ``fast_mode`` flag on ``PlanOptions`` (``withFastMode()`` in
-  C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` / ``fast_plan_options()`` /
-  ``strict_plan_options()`` in Python, ``fast_mode`` / ``with_fast_mode()`` in
-  Rust, and ``fastMode`` in WebAssembly; ``true`` in fast presets, ``false`` in
-  struct defaults and strict presets) instead of inferring fast mode from
-  ``tolerance >= 5e-4``. Callers constructing ``PlanOptions`` by hand with
-  ``tolerance >= 5e-4`` must now set ``fast_mode = true`` (or start from
-  ``fastPlanOptions()`` / ``fast_plan_options()`` / ``PlanOptions::fast()``) to
-  enable fast mode.
+* Add real-time-safe trajectory evaluation: ``Parameterizer::evalInto()`` for a
+  single derivative order, and ``noexcept`` ``tryEvalInto()`` /
+  ``tryEvalDerivativesSingle()``, which return ``false`` instead of throwing or
+  allocating on invalid input and take an optional interval hint for O(1)
+  lookup on sequential controller ticks. ``CorrectedPath::evalInto()`` no
+  longer allocates above 16 DOF, and C++ path and trajectory evaluation now
+  rejects ``NaN`` / ``Inf`` times and path positions, as the Rust bindings
+  already did.
+* Speed up ``TOPPRA3`` with torque and tool limits by ~1.1--1.3x on the
+  constraint benchmarks, with slightly shorter trajectories: torque and tool
+  curves are fitted once per path instead of being rebuilt on each grid
+  refinement, ``TorqueCurve`` supports more than 8 DOF, ``ToolCurve`` supports
+  ``ToolJerk`` without ``ToolAcceleration``, and both are also used by
+  second-order ``TOPPRA`` in fast mode. Also fix over-tightened asymmetric
+  ``ToolJerk`` limits and slow fallbacks on wide nonuniform spline segments.
+* Improve portability: exact-type constraint checks work across shared-library
+  boundaries (``RTLD_LOCAL``, hidden visibility),
+  ``PiecewisePolyPath::serialize()`` / ``deserialize()`` ignore the global C++
+  locale, and sorts used during planning break ties deterministically so results
+  do not depend on the standard library. CI now also runs the C++ tests with
+  Clang on Linux.
+* Extend the ``vegam_fuzz_1m`` harness with motion-quality checks (arc-length
+  bloat and speed chatter), metamorphic resampling and ``planWaypoints()`` vs.
+  ``TOPPRA3`` differential families, and a 6-DOF Cartesian family that sweeps
+  wrist, elbow, and shoulder singularities and IK branch flips.
+* Add ``CITATION.cff`` and a "Citing vegam" section to the README.
 
 0.0.6 (2026-12-26)
 ------------------
