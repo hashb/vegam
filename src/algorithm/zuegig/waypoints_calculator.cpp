@@ -3348,6 +3348,259 @@ struct WaypointsSolverCore {
         return false;
     }
 
+    std::vector<double> polish_dev_;
+    std::vector<double> polish_rad_;
+    std::vector<LightBlock> polish_blk_l_, polish_blk_r_, polish_blk_tmp_;
+
+    //! Stage 3.2: per-waypoint coordinate polish (adaptive local refinement of the (v, a) states).
+    //! Adaptive pattern search on each (waypoint, DoF) state (v, a): a (2G+1)^2 neighbourhood is scored
+    //! exactly on the two adjacent sections (synchronized time incl. blocked intervals), with admissible
+    //! closed-form pruning. The best strictly improving candidate is realized and accepted only if it
+    //! neither exceeds the incumbent's realized max path-deviation envelope (gains never come from corner
+    //! cutting) nor introduces a velocity reversal on a smooth section. Each (waypoint, DoF) keeps its own
+    //! radius: kept after a boundary move, shrunk after an interior move, halved after a failure, and
+    //! re-opened when a neighbour moves. Sweeps alternate direction; total work is capped by `max_sweeps`.
+    void polish_waypoint_states(size_t N, Synchronization sync, size_t max_sweeps, double& total_dur) {
+        const size_t S = N + 1;
+        const size_t D = num_dofs_;
+        if (N == 0 || max_sweeps == 0 || enabled_dofs_.empty()) {
+            return;
+        }
+
+        // Realize the incumbent once to obtain the per-section deviation reference.
+        polish_dev_.assign(S, 0.0);
+        double dev_env = 0.0;
+        for (size_t k = 0; k < S; ++k) {
+            size_t fd = 0;
+            const double ts = realize_single_section(k, sync, fd);
+            if (ts < 0.0) {
+                return;
+            }
+            polish_dev_[k] = eval_section_max_deviation(k, ts);
+            dev_env = std::max(dev_env, polish_dev_[k]);
+        }
+        total_dur = 0.0;
+        for (size_t k = 0; k < S; ++k) {
+            total_dur += t_sync_[k];
+        }
+
+        auto dev_cap = [&](size_t k) {
+            double cap = dev_env;
+            if (std::isfinite(dev_lim_[k])) {
+                cap = std::min(cap, dev_lim_[k]);
+            }
+            return std::max(cap, polish_dev_[k]) * (1.0 + 1e-9) + 1e-12;
+        };
+
+        polish_blk_l_.resize(D);
+        polish_blk_r_.resize(D);
+        polish_blk_tmp_.resize(D);
+
+        constexpr int kGrid = 2;                 // (2*kGrid+1)^2 - 1 candidates per (waypoint, DoF)
+        constexpr double kRadV = 0.08;           // initial radius, fraction of half the velocity range
+        constexpr double kRadA = 0.25;           // initial radius, fraction of half the acceleration range
+        constexpr double kShrinkInterior = 0.6;
+        constexpr double kShrinkFail = 0.5;
+        constexpr double kMinRad = 0.06;
+        constexpr double kReopenRad = 0.25;
+        constexpr size_t kMaxCands = 3;
+
+        struct Cand {
+            double gain, v, a;
+            bool boundary;
+        };
+        std::array<Cand, kMaxCands> cands {};
+
+        polish_rad_.assign((N + 2) * D, 1.0);
+        auto rad_at = [&](size_t k, size_t d) -> double& { return polish_rad_[k * D + d]; };
+
+        // Synchronized section time with DoF d removed (lower bound for any move of d alone).
+        auto t_without = [&](size_t s, size_t d) {
+            for (size_t e : enabled_dofs_) {
+                polish_blk_tmp_[e] = (e == d) ? LightBlock {} : blk_at(s, e);
+            }
+            return synchronize_section_exact(s, polish_blk_tmp_.data(), 1);
+        };
+
+        // Returns true if the (k, d) state moved.
+        auto polish_one = [&](size_t k, size_t d) -> bool {
+            double& rad = rad_at(k, d);
+            const double old_l = t_sync_[k - 1];
+            const double old_r = t_sync_[k];
+            const double old_pair = old_l + old_r;
+            const double tol = 1e-9 * std::max(1.0, old_pair);
+            const double lb_l = t_without(k - 1, d);
+            const double lb_r = t_without(k, d);
+            if (lb_l >= old_l - tol && lb_r >= old_r - tol) {
+                rad = 0.0;  // d is not limiting either section; re-opened if a neighbour moves
+                return false;
+            }
+
+            const auto& b = bnd_at(k, d);
+            const double half_v = 0.5 * (b.v_max - b.v_min);
+            const double half_a = 0.5 * (b.a_max - b.a_min);
+            if (!std::isfinite(half_v) || !std::isfinite(half_a) || half_v <= 0.0) {
+                rad = 0.0;
+                return false;
+            }
+            const double step_v = kRadV * rad * half_v / kGrid;
+            const double step_a = kRadA * rad * half_a / kGrid;
+            const double v0 = cv(k, d);
+            const double a0 = ca(k, d);
+
+            const auto& lim_l = lim_at(k - 1, d);
+            const auto& lim_r = lim_at(k, d);
+            const double brk_l = (k == 1) ? brake_profiles_[d].duration : 0.0;
+            const double dp_l = pos_at(k, d) - ((k == 1) ? pb_[d] : pos_at(k - 1, d));
+            const double dp_r = pos_at(k + 1, d) - pos_at(k, d);
+
+            for (size_t e : enabled_dofs_) {
+                polish_blk_l_[e] = blk_at(k - 1, e);
+                polish_blk_r_[e] = blk_at(k, e);
+            }
+
+            size_t n_c = 0;
+            double worst_kept = tol;
+            for (int iv = -kGrid; iv <= kGrid; ++iv) {
+                for (int ia = -kGrid; ia <= kGrid; ++ia) {
+                    if (iv == 0 && ia == 0) {
+                        continue;
+                    }
+                    double v = v0 + iv * step_v;
+                    double a = a0 + ia * step_a;
+                    project_state(v, a, b);
+                    if (v == v0 && a == a0) {
+                        continue;
+                    }
+                    // Admissible closed-form pruning before the exact profile computations.
+                    const double lbd_l = brk_l + lower_bound_1d(dp_l, cv(k - 1, d), ca(k - 1, d), v, a, lim_l);
+                    const double lbd_r = lower_bound_1d(dp_r, v, a, cv(k + 1, d), ca(k + 1, d), lim_r);
+                    if (old_pair - (std::max(lb_l, lbd_l) + std::max(lb_r, lbd_r)) <= worst_kept) {
+                        continue;
+                    }
+                    if (!compute_block_1d(k - 1, d, cv(k - 1, d), ca(k - 1, d), v, a, polish_blk_l_[d])) {
+                        continue;
+                    }
+                    const double tl = synchronize_section_exact(k - 1, polish_blk_l_.data(), 1);
+                    if (old_pair - (tl + std::max(lb_r, lbd_r)) <= worst_kept) {
+                        continue;
+                    }
+                    if (!compute_block_1d(k, d, v, a, cv(k + 1, d), ca(k + 1, d), polish_blk_r_[d])) {
+                        continue;
+                    }
+                    const double tr = synchronize_section_exact(k, polish_blk_r_.data(), 1);
+                    const double gain = old_pair - (tl + tr);
+                    if (gain <= worst_kept) {
+                        continue;
+                    }
+                    size_t pos = std::min(n_c, kMaxCands - 1);
+                    if (n_c < kMaxCands) {
+                        ++n_c;
+                    }
+                    cands[pos] = {gain, v, a, std::max(std::abs(iv), std::abs(ia)) == kGrid};
+                    while (pos > 0 && cands[pos].gain > cands[pos - 1].gain) {
+                        std::swap(cands[pos], cands[pos - 1]);
+                        --pos;
+                    }
+                    if (n_c == kMaxCands) {
+                        worst_kept = std::max(tol, cands[kMaxCands - 1].gain);
+                    }
+                }
+            }
+
+            if (n_c == 0) {
+                rad *= kShrinkFail;
+                return false;
+            }
+
+            const LightBlock save_bl = blk_at(k - 1, d);
+            const LightBlock save_br = blk_at(k, d);
+            const bool rev_l_before = has_smooth_section_reversal(k - 1, S, old_l);
+            const bool rev_r_before = has_smooth_section_reversal(k, S, old_r);
+            for (size_t ci = 0; ci < n_c; ++ci) {
+                const Cand& c = cands[ci];
+                cv(k, d) = c.v;
+                ca(k, d) = c.a;
+                bool ok = compute_block_1d(k - 1, d, cv(k - 1, d), ca(k - 1, d), c.v, c.a, blk_at(k - 1, d))
+                    && compute_block_1d(k, d, c.v, c.a, cv(k + 1, d), ca(k + 1, d), blk_at(k, d));
+                if (ok) {
+                    t_sync_[k - 1] = synchronize_section_from_incumbent(k - 1);
+                    t_sync_[k] = synchronize_section_from_incumbent(k);
+                    size_t fd = 0;
+                    const double rl = realize_single_section(k - 1, sync, fd);
+                    const double rr = (rl >= 0.0) ? realize_single_section(k, sync, fd) : -1.0;
+                    ok = rl >= 0.0 && rr >= 0.0 && old_pair - (rl + rr) > tol;
+                    if (ok) {
+                        const double dl = eval_section_max_deviation(k - 1, rl);
+                        const double dr = eval_section_max_deviation(k, rr);
+                        ok = dl <= dev_cap(k - 1) && dr <= dev_cap(k)
+                            && (rev_l_before || !has_smooth_section_reversal(k - 1, S, rl))
+                            && (rev_r_before || !has_smooth_section_reversal(k, S, rr));
+                        if (ok) {
+                            polish_dev_[k - 1] = dl;
+                            polish_dev_[k] = dr;
+                            total_dur -= old_pair - (rl + rr);
+                            if (!c.boundary) {
+                                rad *= kShrinkInterior;
+                            }
+                            return true;
+                        }
+                    }
+                }
+                cv(k, d) = v0;
+                ca(k, d) = a0;
+                blk_at(k - 1, d) = save_bl;
+                blk_at(k, d) = save_br;
+                t_sync_[k - 1] = old_l;
+                t_sync_[k] = old_r;
+            }
+            // Keep the incumbent's realized profiles valid for subsequent reversal/deviation checks.
+            size_t fd = 0;
+            realize_single_section(k - 1, sync, fd);
+            realize_single_section(k, sync, fd);
+            t_sync_[k - 1] = old_l;
+            t_sync_[k] = old_r;
+            rad *= kShrinkFail;
+            return false;
+        };
+
+        for (size_t sweep = 0; sweep < max_sweeps; ++sweep) {
+            bool any_active = false;
+            for (size_t i = 1; i <= N; ++i) {
+                const size_t k = (sweep % 2 == 0) ? i : (N + 1 - i);
+                if (force_phase_sec_[k - 1] != 0 || force_phase_sec_[k] != 0) {
+                    continue;
+                }
+                bool moved_k = false;
+                for (size_t d : enabled_dofs_) {
+                    if (rad_at(k, d) < kMinRad) {
+                        continue;
+                    }
+                    any_active = true;
+                    moved_k = polish_one(k, d) || moved_k;
+                }
+                if (moved_k) {
+                    // Neighbouring sections changed: re-open the adjacent waypoints.
+                    for (size_t kn : {k - 1, k + 1}) {
+                        if (kn >= 1 && kn <= N) {
+                            for (size_t d : enabled_dofs_) {
+                                rad_at(kn, d) = std::max(rad_at(kn, d), kReopenRad);
+                            }
+                        }
+                    }
+                }
+            }
+            if (!any_active) {
+                break;
+            }
+        }
+
+        total_dur = 0.0;
+        for (size_t k = 0; k < S; ++k) {
+            total_dur += t_sync_[k];
+        }
+    }
+
     void smooth_slack_axes(size_t N, size_t max_passes) {
         if (enabled_dofs_.size() <= 1 || max_passes == 0) {
             return;
@@ -5142,6 +5395,12 @@ struct WaypointsSolverCore {
                     break;
                 }
             }
+        }
+
+        // Stage 3.2: Per-waypoint coordinate polish (dense (v, a) neighbourhoods, deviation envelope)
+        if (!locked_collinear_phase && opt.synchronization == Synchronization::Time && opt.number_local_steps > 0) {
+            const size_t polish_sweeps = std::clamp<size_t>(2 * opt.number_local_steps, 8, 64);
+            polish_waypoint_states(N, opt.synchronization, polish_sweeps, total_dur);
         }
 
         // Stage 3.5: Zero-duration-cost slack-axis smoothing

@@ -548,6 +548,39 @@ TEST(Zuegig, DenseSpiralAndTrianglePathFollowing) {
   }
 }
 
+TEST(Zuegig, DenseGearPathFollowing) {
+  // 12-tooth gear (r_outer = 1.0, r_inner = 0.7), resampled to 200 evenly spaced waypoints.
+  constexpr int kTeeth = 12;
+  constexpr double kPi = 3.14159265358979323846;
+  const double fr[4] = {0.30, 0.20, 0.30, 0.20};  // land, falling flank, valley, rising flank
+  Vectors poly;
+  for (int k = 0; k < kTeeth; ++k) {
+    const double period = 2.0 * kPi / kTeeth;
+    double ang = k * period;
+    const double radii[4] = {1.0, 1.0, 0.7, 0.7};
+    for (int i = 0; i < 4; ++i) {
+      Vector q(2);
+      q << radii[i] * std::cos(ang), radii[i] * std::sin(ang);
+      poly.push_back(q);
+      ang += fr[i] * period;
+    }
+  }
+  poly.push_back(poly.front());
+  const Vectors gear = resamplePolyline(poly, 200);
+
+  const Vector v = Vector::Constant(2, 1.0);
+  const Vector a = Vector::Constant(2, 2.0);
+  const Vector j = Vector::Constant(2, 5.0);
+
+  for (double max_dev : {infty, 0.05}) {
+    const ZuegigOptions options = ZuegigOptions().withMaxPathDeviation(max_dev);
+    const PlanResult res = planWaypoints(gear, makeLimits(v, a, j), options);
+    check(res, gear, v, a, j);
+    EXPECT_LT(res.trajectory->duration(), 40.0);
+    if (std::isfinite(max_dev)) checkMaxPathDeviation(*res.trajectory, gear, max_dev);
+  }
+}
+
 TEST(Zuegig, MetamorphicResamplingInvariance) {
   auto verifyResampled = [](const Vectors& sparse, const Vector& v, const Vector& a,
                             const Vector& j) {
