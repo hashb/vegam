@@ -118,6 +118,4 @@ at your option.
 
 See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for additional attributions.
 
-Unless you explicitly state otherwise, any contribution intentionally
-submitted for inclusion in vegam by you, as defined in the Apache-2.0 license,
-shall be dual licensed as above, without any additional terms or conditions.
+If you use vegam, please let me know. I would love to add a "_Used by_" section here.
