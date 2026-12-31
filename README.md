@@ -100,7 +100,7 @@ provides APA and BibTeX formats, or use:
 
 ```bibtex
 @software{vegam,
-  author  = {Kautilya, Chenna},
+  author  = {Chenna, Kautilya},
   title   = {vegam: Time-optimal path parameterization for robots},
   url     = {https://github.com/hashb/vegam},
   year    = {2026},

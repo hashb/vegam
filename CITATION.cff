@@ -3,8 +3,8 @@ message: "If you use vegam in your research, please cite it as below."
 title: "vegam: Time-optimal path parameterization for robots"
 type: software
 authors:
-  - family-names: Kautilya
-    given-names: Chenna
+  - family-names: Chenna
+    given-names: Kautilya
     email: chenna@outlook.com
 repository-code: "https://github.com/hashb/vegam"
 url: "https://docs.vegam.fyi/"
