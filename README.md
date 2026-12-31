@@ -108,9 +108,6 @@ provides APA and BibTeX formats, or use:
 }
 ```
 
-This DOI covers all versions. To cite the version you used, take its DOI from
-the [Zenodo page](https://doi.org/10.5281/zenodo.25845258).
-
 ## License
 
 vegam is licensed under either of
