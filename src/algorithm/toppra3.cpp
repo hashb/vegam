@@ -2642,17 +2642,17 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
   bool restFeasible = true;
 
   if (m_options.max_iterations == 0) {
-    if (!limitsEnforced()) {
-      m_messages << "TOPPRA3: max_iterations = 0 skips the jerk refinement. Raise "
-                    "TOPPRA3Options::max_iterations or enable the limit enforcement.\n";
-      return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-    }
     if (seedFromSecondOrder(x, a) != ReturnCode::OK) {
       buildFlatProblem();
       buildInitialGuess(x, a, restFeasible);
     }
     m_data.path_velocities_squared = x;
     m_data.path_accelerations = a;
+    if (!limitsEnforced()) {
+      m_messages << "TOPPRA3: max_iterations = 0 skips the jerk refinement. Raise "
+                    "TOPPRA3Options::max_iterations or enable the limit enforcement.\n";
+      return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+    }
     return ReturnCode::OK;
   }
 

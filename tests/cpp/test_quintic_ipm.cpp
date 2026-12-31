@@ -995,7 +995,10 @@ TEST(QuinticIPM, BoundaryGridAndOptionCases) {
     ASSERT_TRUE(checked.ok()) << checked.data.message;
     EXPECT_LE(sampleJointRatios(*checked.trajectory, vlim, alim, jlim, 2001).j, 1.005);
     opts.enforcement.enabled = false;
-    EXPECT_EQ(plan(path, cs, opts).status(), ReturnCode::ERR_FAIL_JERK_REFINEMENT);
+    const PlanResult unchecked = plan(path, cs, opts);
+    EXPECT_EQ(unchecked.status(), ReturnCode::ERR_FAIL_JERK_REFINEMENT);
+    // The diagnostics still hold the second-order profile.
+    EXPECT_GT(unchecked.data.path_velocities_squared.maxCoeff(), 0.0);
     opts.enforcement = LimitEnforcementOptions();
     opts.enforcement.max_iterations = 0;
     EXPECT_EQ(plan(path, cs, opts).status(), ReturnCode::ERR_FAIL_JERK_REFINEMENT);
