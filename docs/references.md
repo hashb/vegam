@@ -17,9 +17,6 @@ If you use vegam in your research, please cite it:
 }
 ```
 
-[doi:10.5281/zenodo.25845258](https://doi.org/10.5281/zenodo.25845258) covers
-all versions. To cite the version you used, take its DOI from that page.
-
 ## Foundations of TOPP and TOPP-RA
 
 - **Bobrow, J. E., Dubowsky, S., & Gibson, J. S. (1985).** *Time-Optimal
