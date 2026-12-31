@@ -2,6 +2,13 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* Add the Zenodo DOI for all versions, `10.5281/zenodo.25845258
+  <https://doi.org/10.5281/zenodo.25845258>`_, to the README, ``CITATION.cff``,
+  and the documentation.
+
 0.0.8 (2027-01-01)
 ------------------
 
