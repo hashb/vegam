@@ -2,6 +2,28 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* Replace ``TOPPRA3``'s outer sequential linear programming (SLP) stack with a
+  direct ``QuinticSpline`` band-3/band-5 nonlinear primal-dual interior-point
+  solver (``solver::QuinticIPM`` + ``Band3Cholesky`` / ``Band5Cholesky``)
+  optimizing nodal ``(x_k, a_k)`` directly over exact Hermite kinematics with
+  smooth Euclidean norm constraints when ``ToolCurve`` is active, exact 1-step
+  time-scaling warm starting, 2-level coarse-to-fine multigrid warm starts on
+  long grids, dynamic active working sets, and incremental ``O(|W|)``
+  local-window enforcement retries.
+* **Breaking:** Control fast-mode heuristics and torque/tool curve interpolation
+  via an explicit ``fast_mode`` flag on ``PlanOptions`` (``withFastMode()`` in
+  C++, ``fast_mode`` on ``PlanOptions`` / ``plan()`` / ``fast_plan_options()`` /
+  ``strict_plan_options()`` in Python, ``fast_mode`` / ``with_fast_mode()`` in
+  Rust, and ``fastMode`` in WebAssembly; ``true`` in fast presets, ``false`` in
+  struct defaults and strict presets) instead of inferring fast mode from
+  ``tolerance >= 5e-4``. Callers constructing ``PlanOptions`` by hand with
+  ``tolerance >= 5e-4`` must now set ``fast_mode = true`` (or start from
+  ``fastPlanOptions()`` / ``fast_plan_options()`` / ``PlanOptions::fast()``) to
+  enable fast mode.
+
 0.0.6 (2026-12-26)
 ------------------
 

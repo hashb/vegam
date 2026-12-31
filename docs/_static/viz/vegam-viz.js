@@ -330,7 +330,7 @@
       ["Stage rows", "constraints in (u, x)", "Evaluate each canonical constraint at the gridpoints and compile per-stage linear inequalities in path acceleration u = s̈ and squared path velocity x = ṡ²."],
       ["Backward pass", "controllable sets", "Propagate controllable sets Kᵢ backward from x_N = 0 via one allocation-free 2D LP per stage."],
       ["Forward pass", "greedy integration", "Integrate forward from x_0 = 0, choosing the maximum admissible uᵢ with x_{i+1} ∈ K_{i+1} to obtain the time-optimal second-order profile (TOPP-RA)."],
-      ["Jerk refinement", "TOPPRA3: SLP", "When third-order constraints are present, TOPPRA3 jointly optimizes (x_k, a_k) at gridpoints via banded sequential linear programming."],
+      ["Jerk refinement", "TOPPRA3: IPM", "When third-order constraints are present, TOPPRA3 optimizes QuinticSpline nodal (x_k, a_k) directly via a banded nonlinear interior-point solver."],
       ["Limit enforcement", "sampled verification", "Sample the continuous output trajectory between gridpoints; detected violations trigger local tightening, collocation insertion, grid refinement, or uniform slowdown."],
       ["Trajectory", "q(t) within limits", "Return a path-exact Parameterizer satisfying the checked limits: ConstAccel for TOPPRA, QuinticSpline for TOPPRA3."],
     ];
@@ -729,7 +729,7 @@
     }, { speed: 1, hold: 0, start: 9 * STEPS * per, reducedPos: 9 * STEPS * per + STEPS * per - 0.1, rangeLabel: "Stage and step" });
   };
 
-  // The SLP iterations of TOPPRA3.
+  // The direct QuinticIPM iterations of TOPPRA3.
   VIZ.refine = function (root, D) {
     const g = D.gridpoints, F = D.frames;
     const ymax = 1.12 * Math.max.apply(null, F.map((fr) => max(fr.sd)));
@@ -774,7 +774,7 @@
       f.caption.innerHTML = "<b>" + show.label + ".</b> Duration " + show.duration.toFixed(3) + " s, largest jerk " + show.max_jerk.toFixed(2) + "× the limit. " +
         (show === F[0]
           ? "The second-order profile jumps in acceleration: its jerk exceeds the limits (red bands)."
-          : "Each iteration solves a banded linear program over the velocities and accelerations of all gridpoints, with the third-order limits linearized in a trust region.");
+          : "Each iteration takes a primal-dual interior-point Newton step over the velocities and accelerations of all gridpoints on the exact QuinticSpline parameterization.");
     }, { reducedPos: total, rangeLabel: "Iteration" });
   };
 

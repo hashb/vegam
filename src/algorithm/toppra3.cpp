@@ -1,59 +1,345 @@
-// Ideas from intrinsic-core (https://github.com/intrinsic-ai/intrinsic-core):
-// the iterative limit enforcement, which tightens the overshooting limits and solves again.
-// No code from intrinsic-core is included.
-
 #include "algorithm/toppra3_core.hpp"
+
 #include "algorithm/tool_curve.hpp"
 #include "algorithm/torque_curve.hpp"
 #include "constraint/bounds_helpers.hpp"
+#include "constraint/path_derivative_cache.hpp"
+#include "constraint/raw_params.hpp"
 #include "exact_type.hpp"
 #include "log_internal.hpp"
 #include "parameterizer/quintic_helpers.hpp"
-#include "solver/banded_lp.hpp"
 #include "tolerances.hpp"
-#include "toppra3_types.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vegam/constraint/joint_acceleration.hpp>
 #include <vegam/constraint/joint_jerk.hpp>
+#include <vegam/constraint/joint_torque.hpp>
+#include <vegam/constraint/joint_torque_rate.hpp>
+#include <vegam/constraint/joint_velocity.hpp>
+#include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/parameterizer/quintic_spline.hpp>
 
 namespace vegam {
 namespace algorithm {
 
 namespace {
-constexpr value_type kUBoundInactive = 1e11;
-constexpr value_type kSampleSpacing = 0.02;
-constexpr value_type kVelocityDrop = 0.81;  // > 10% drop in path velocity sd
-}  // namespace
+using V3 = Eigen::Vector3d;
+using vegam::detail::ToolCurve;
+using vegam::detail::TorqueCurve;
 
-Toppra3Core::ProfilePoint Toppra3Core::makePoint(value_type t) {
-  const value_type t2 = t * t, t3 = t2 * t, t4 = t3 * t;
-  return {t,
-          2 * t3 - 3 * t2 + 1,
-          -2 * t3 + 3 * t2,
-          t3 - 2 * t2 + t,
-          t3 - t2,
-          6 * t * (1 - t),
-          3 * t2 - 4 * t + 1,
-          3 * t2 - 2 * t,
-          6 - 12 * t,
-          6 * t - 4,
-          6 * t - 2,
-          t4 / 2 - t3 + t,
-          t3 - t4 / 2,
-          t4 / 4 - 2 * t3 / 3 + t2 / 2,
-          t4 / 4 - t3 / 3};
+constexpr value_type kSampleSpacing = 0.02;
+
+inline value_type tightenedHeadroom(value_type scaleLimit, value_type tight, value_type g,
+                                    value_type fc) {
+  const value_type head = g - fc;
+  return head > 0.0 ? (tight * scaleLimit * head) : head;
 }
 
+inline value_type safeInvScale(value_type room, value_type refMag) {
+  const value_type sc = room > 0.0 ? room : std::max<value_type>(refMag, 1.0);
+  return 1.0 / std::max<value_type>(sc, 1e-15);
+}
+
+inline void evalPolyDerivs(const PiecewisePolyPath& pp, std::size_t seg, value_type s, Vector& dq,
+                           Vector& ddq, Vector& dddq) {
+  const auto& breaks = pp.breakpoints();
+  if (s < breaks[seg] || s > breaks[seg + 1]) {
+    auto it = std::upper_bound(breaks.begin() + 1, breaks.end() - 1, s);
+    seg = static_cast<std::size_t>(it - breaks.begin()) - 1;
+  }
+  const auto coef = pp.segmentCoefficients(seg);
+  const Eigen::Index deg = coef.rows() - 1;
+  const Eigen::Index dof = coef.cols();
+  const value_type tau = s - breaks[seg];
+  if (deg == 3) {
+    const auto c3 = coef.row(0), c2 = coef.row(1), c1 = coef.row(2);
+    for (Eigen::Index j = 0; j < dof; ++j) {
+      const value_type a3 = c3[j], a2 = c2[j], a1 = c1[j];
+      dq[j] = (3.0 * a3 * tau + 2.0 * a2) * tau + a1;
+      ddq[j] = 6.0 * a3 * tau + 2.0 * a2;
+      dddq[j] = 6.0 * a3;
+    }
+    return;
+  }
+  dq.setZero(dof);
+  ddq.setZero(dof);
+  dddq.setZero(dof);
+  for (Eigen::Index j = 0; j < dof; ++j) {
+    value_type d1 = 0.0, d2 = 0.0, d3 = 0.0;
+    for (Eigen::Index r = 0; r < deg; ++r) {
+      const value_type k = static_cast<value_type>(deg - r);
+      const value_type c = coef(r, j);
+      d1 = d1 * tau + k * c;
+      if (deg - r >= 2) d2 = d2 * tau + k * (k - 1.0) * c;
+      if (deg - r >= 3) d3 = d3 * tau + k * (k - 1.0) * (k - 2.0) * c;
+    }
+    dq[j] = d1;
+    ddq[j] = d2;
+    dddq[j] = d3;
+  }
+}
+
+// Scalar velocity bound for 1..3-axis tool box constraints without constructing
+// temporary Eigen::VectorXd objects from Eigen::Vector3d::head(m) (avoids heap
+// allocations and GCC 15 AVX -Werror=array-bounds on 24-byte Vector3d).
+inline Bound boxVelocityBound(const V3& w, const V3& lower, const V3& upper, Eigen::Index count) {
+  value_type sdmin = -infty, sdmax = infty;
+  for (Eigen::Index k = 0; k < count; ++k) {
+    if (w[k] > 0.0) {
+      sdmax = std::min(upper[k] / w[k], sdmax);
+      sdmin = std::max(lower[k] / w[k], sdmin);
+    } else if (w[k] < 0.0) {
+      sdmax = std::min(lower[k] / w[k], sdmax);
+      sdmin = std::max(upper[k] / w[k], sdmin);
+    } else if (upper[k] < 0.0 || lower[k] > 0.0) {
+      return Bound(infty, 0.0);
+    }
+  }
+  return Bound(sdmin > 0.0 ? sdmin * sdmin : 0.0, sdmax > 0.0 ? sdmax * sdmax : 0.0);
+}
+
+inline value_type readToolNormAtKnot(const ToolCurve& curve, ToolCurve::Quantity q, Eigen::Index k,
+                                     Eigen::Index N, value_type sK,
+                                     const detail::LimitSteps& steps) {
+  if (curve.hasCachedNorm(q)) {
+    const Eigen::Index kL = std::max<Eigen::Index>(0, k - 1);
+    const Eigen::Index kR = std::min<Eigen::Index>(N - 1, k);
+    return std::min(curve.cachedNormLimit(q, kL), curve.cachedNormLimit(q, kR));
+  }
+  if (steps.stepsAt(k))
+    return std::min(curve.normLimitAt(q, steps.before(k)), curve.normLimitAt(q, steps.after(k)));
+  return curve.normLimitAt(q, sK);
+}
+
+inline void readToolBoxAtKnot(const ToolCurve& curve, ToolCurve::Quantity q, Eigen::Index k,
+                              Eigen::Index N, value_type sK, const detail::LimitSteps& steps,
+                              V3& loV, V3& hiV) {
+  const auto* box = curve.box(q);
+  const Eigen::Index m = box->count();
+  loV = V3::Constant(-infty);
+  hiV = V3::Constant(infty);
+  if (curve.hasCachedBox(q)) {
+    const Eigen::Index kL = std::max<Eigen::Index>(0, k - 1);
+    const Eigen::Index kR = std::min<Eigen::Index>(N - 1, k);
+    const auto& bL = curve.cachedBoxLimit(q, kL);
+    const auto& bR = curve.cachedBoxLimit(q, kR);
+    for (Eigen::Index j = 0; j < m; ++j) {
+      const unsigned bit = 1u << j;
+      if ((bL.hiMask | bR.hiMask) & bit)
+        hiV[j] = ((bL.hiMask & bit) && (bR.hiMask & bit)) ? std::min(bL.hi[j], bR.hi[j])
+                 : (bL.hiMask & bit)                      ? bL.hi[j]
+                                                          : bR.hi[j];
+      if ((bL.loMask | bR.loMask) & bit)
+        loV[j] = ((bL.loMask & bit) && (bR.loMask & bit)) ? std::max(bL.lo[j], bR.lo[j])
+                 : (bL.loMask & bit)                      ? bL.lo[j]
+                                                          : bR.lo[j];
+    }
+    return;
+  }
+  if (steps.stepsAt(k)) {
+    V3 lo2 = V3::Constant(-infty), hi2 = V3::Constant(infty);
+    box->limitsInto(steps.before(k), loV.head(m), hiV.head(m));
+    box->limitsInto(steps.after(k), lo2.head(m), hi2.head(m));
+    for (Eigen::Index j = 0; j < m; ++j) {
+      loV[j] = std::max(loV[j], lo2[j]);
+      hiV[j] = std::min(hiV[j], hi2[j]);
+    }
+  } else {
+    box->limitsInto(sK, loV.head(m), hiV.head(m));
+  }
+}
+
+// Shrink nodal accelerations so QuinticSpline interval kinematics (disc > 0, P1 > 0, P2 > 0)
+// hold strictly on every interval.
+inline void clampIntervalAccelerations(const Vector& deltas, const Vector& v,
+                                       const std::vector<char>* freeA, Vector& a, int maxPasses) {
+  const Eigen::Index N = deltas.size();
+  for (int pass = 0; pass < maxPasses; ++pass) {
+    bool shrunk = false;
+    for (Eigen::Index k = 0; k < N; ++k) {
+      const value_type D = deltas[k], v0 = v[k], v1 = v[k + 1];
+      const value_type beta = 0.5 * (v0 + v1);
+      const value_type disc = beta * beta + (a[k] - a[k + 1]) * D / 3.0;
+      bool ok = disc > 0.2 * beta * beta;
+      if (ok) {
+        const value_type T = 2.0 * D / (beta + std::sqrt(disc));
+        if (k > 0 && v0 + a[k] * T / 3.0 < 0.2 * v0) ok = false;
+        if (k + 1 < N && v1 - a[k + 1] * T / 3.0 < 0.2 * v1) ok = false;
+      }
+      if (!ok) {
+        if (k > 0 && (!freeA || (*freeA)[static_cast<std::size_t>(k)])) a[k] *= 0.5;
+        if (k + 1 < N && (!freeA || (*freeA)[static_cast<std::size_t>(k + 1)])) a[k + 1] *= 0.5;
+        shrunk = true;
+      }
+    }
+    if (!shrunk) break;
+  }
+}
+
+inline void pushBox2(std::vector<solver::FlatBox2>& out, value_type a, value_type b, value_type sc,
+                     value_type tight, value_type loRaw, value_type hiRaw, value_type fc) {
+  const bool hasHi = std::isfinite(hiRaw), hasLo = std::isfinite(loRaw);
+  if (!hasHi && !hasLo) return;
+  if (a == 0.0 && b == 0.0) {
+    const value_type hiTol =
+        vegam::detail::kRelativeZero * std::max<value_type>({1.0, std::abs(hiRaw), std::abs(fc)});
+    const value_type loTol =
+        vegam::detail::kRelativeZero * std::max<value_type>({1.0, std::abs(loRaw), std::abs(fc)});
+    if ((!hasHi || fc <= hiRaw + hiTol) && (!hasLo || -fc <= loRaw + loTol)) return;
+  }
+  const value_type hi = hasHi ? tightenedHeadroom(sc, tight, hiRaw, fc) : 0.0;
+  const value_type lo = hasLo ? tightenedHeadroom(sc, tight, loRaw, -fc) : 0.0;
+  const value_type invHi = hasHi ? safeInvScale(hi, std::max(std::abs(hiRaw), std::abs(fc))) : 0.0;
+  const value_type invLo = hasLo ? safeInvScale(lo, std::max(std::abs(loRaw), std::abs(fc))) : 0.0;
+  out.push_back({a, b, lo, hi, invLo, invHi});
+}
+
+inline void pushBox3(std::vector<solver::FlatBox3>& out, value_type a, value_type b, value_type c,
+                     value_type e, value_type sc, value_type tight, value_type loRaw,
+                     value_type hiRaw, value_type fc) {
+  const bool hasHi = std::isfinite(hiRaw), hasLo = std::isfinite(loRaw);
+  if (!hasHi && !hasLo) return;
+  if (a == 0.0 && b == 0.0 && c == 0.0 && e == 0.0) {
+    const value_type hiTol =
+        vegam::detail::kRelativeZero * std::max<value_type>({1.0, std::abs(hiRaw), std::abs(fc)});
+    const value_type loTol =
+        vegam::detail::kRelativeZero * std::max<value_type>({1.0, std::abs(loRaw), std::abs(fc)});
+    if ((!hasHi || fc <= hiRaw + hiTol) && (!hasLo || -fc <= loRaw + loTol)) return;
+  }
+  const value_type hi = hasHi ? tightenedHeadroom(sc, tight, hiRaw, fc) : 0.0;
+  const value_type lo = hasLo ? tightenedHeadroom(sc, tight, loRaw, -fc) : 0.0;
+  const value_type invHi = hasHi ? safeInvScale(hi, std::max(std::abs(hiRaw), std::abs(fc))) : 0.0;
+  const value_type invLo = hasLo ? safeInvScale(lo, std::max(std::abs(loRaw), std::abs(fc))) : 0.0;
+  out.push_back({a, b, c, e, lo, hi, invLo, invHi});
+}
+
+inline void pushNorm2(std::vector<solver::FlatNorm2>& out, const V3& p1, const V3& p2,
+                      value_type rawR, value_type sc, value_type tight) {
+  if (!std::isfinite(rawR)) return;
+  if (rawR >= 0.0 && p1.isZero(0.0) && p2.isZero(0.0)) return;
+  const value_type R = tight * sc * rawR;
+  const value_type invR2 = R > 0.0 ? (1.0 / (R * R)) : -1.0;
+  out.push_back({{p1[0], p1[1], p1[2]}, {p2[0], p2[1], p2[2]}, invR2});
+}
+
+inline void pushNorm3(std::vector<solver::FlatNorm3>& out, const V3& p1, const V3& p2, const V3& p3,
+                      value_type rawR, value_type sc, value_type tight) {
+  if (!std::isfinite(rawR)) return;
+  if (rawR >= 0.0 && p1.isZero(0.0) && p2.isZero(0.0) && p3.isZero(0.0)) return;
+  const value_type R = tight * sc * rawR;
+  const value_type invR2 = R > 0.0 ? (1.0 / (R * R)) : -1.0;
+  out.push_back({{p1[0], p1[1], p1[2]}, {p2[0], p2[1], p2[2]}, {p3[0], p3[1], p3[2]}, invR2});
+}
+
+// Rigorous 2D Fourier-Motzkin polygon bound + ToolAccelerationNorm cross-product bound
+// in (x, a) with x >= 0, returning tightened (xUb, aMin, aMax) and pruning provably-inactive
+// FlatBox2 sides (guaranteed slack > 0.15 at every feasible point).
+inline void tightenAndPruneBox2(std::vector<solver::FlatBox2>& boxes, std::uint32_t bBeg,
+                                const std::vector<solver::FlatNorm2>& norms, std::uint32_t nBeg,
+                                value_type& xUb, value_type aLoBound, value_type aHiBound,
+                                value_type& aMinOut, value_type& aMaxOut) {
+  // 1. Exact cross-product curvature cap from 3D ellipsoids ||p1 * a + p2 * x|| <= R:
+  //    ||p1 x p2|| * x <= ||p1|| * R.
+  for (std::uint32_t r = nBeg; r < norms.size(); ++r) {
+    const auto& n = norms[r];
+    if (!(n.invR2 > 0.0)) return;
+    const value_type R = 1.0 / std::sqrt(n.invR2);
+    const value_type n1 = std::sqrt(n.p1[0] * n.p1[0] + n.p1[1] * n.p1[1] + n.p1[2] * n.p1[2]);
+    const value_type c0 = n.p1[1] * n.p2[2] - n.p1[2] * n.p2[1];
+    const value_type c1 = n.p1[2] * n.p2[0] - n.p1[0] * n.p2[2];
+    const value_type c2 = n.p1[0] * n.p2[1] - n.p1[1] * n.p2[0];
+    const value_type cx = std::sqrt(c0 * c0 + c1 * c1 + c2 * c2);
+    if (cx > 1e-12) {
+      xUb = std::min(xUb, (n1 * R) / cx);
+    } else if (n1 == 0.0) {
+      const value_type n2 = std::sqrt(n.p2[0] * n.p2[0] + n.p2[1] * n.p2[1] + n.p2[2] * n.p2[2]);
+      if (n2 > 0.0) xUb = std::min(xUb, R / n2);
+    }
+  }
+
+  // 2. Collect half-planes a <= alpha_i * x + beta_i (upper) and a >= gamma_j * x + delta_j (lower).
+  struct Line {
+    value_type slope, intercept;
+  };
+  std::array<Line, 48> up{}, lo{};
+  std::size_t nUp = 0, nLo = 0;
+  auto addHalfPlane = [&](value_type ca, value_type cb, value_type h) {
+    if (ca > 1e-15) {
+      if (nUp < up.size()) up[nUp++] = {-cb / ca, h / ca};
+    } else if (ca < -1e-15) {
+      if (nLo < lo.size()) lo[nLo++] = {-cb / ca, h / ca};
+    } else if (cb > 1e-15 && h >= 0.0) {
+      xUb = std::min(xUb, h / cb);
+    }
+  };
+  if (std::isfinite(aHiBound)) up[nUp++] = {0.0, aHiBound};
+  if (std::isfinite(aLoBound)) lo[nLo++] = {0.0, aLoBound};
+  for (std::uint32_t r = bBeg; r < boxes.size(); ++r) {
+    const auto& b = boxes[r];
+    if (b.invHi > 0.0) addHalfPlane(b.a, b.b, b.hi);
+    if (b.invLo > 0.0) addHalfPlane(-b.a, -b.b, b.lo);
+  }
+  // Also include per-component norm relaxations |p1_c * a + p2_c * x| <= R for tighter FM bounds.
+  for (std::uint32_t r = nBeg; r < norms.size(); ++r) {
+    const auto& n = norms[r];
+    const value_type R = 1.0 / std::sqrt(n.invR2);
+    for (int c = 0; c < 3; ++c) {
+      addHalfPlane(n.p1[c], n.p2[c], R);
+      addHalfPlane(-n.p1[c], -n.p2[c], R);
+    }
+  }
+
+  // Exact Fourier-Motzkin pair elimination on a: (gamma_j - alpha_i) * x <= beta_i - delta_j.
+  for (std::size_t i = 0; i < nUp; ++i) {
+    for (std::size_t j = 0; j < nLo; ++j) {
+      const value_type denom = lo[j].slope - up[i].slope;
+      if (denom > 1e-12) {
+        const value_type num = up[i].intercept - lo[j].intercept;
+        if (num < 0.0) return;  // empty/infeasible polygon: skip pruning safely
+        xUb = std::min(xUb, num / denom);
+      }
+    }
+  }
+  if (!std::isfinite(xUb) || xUb < 0.0) return;
+
+  // 3. Tight [aMin, aMax] over x in [0, xUb].
+  value_type aMax = infty, aMin = -infty;
+  for (std::size_t i = 0; i < nUp; ++i)
+    aMax = std::min(aMax, up[i].intercept + std::max<value_type>(up[i].slope, 0.0) * xUb);
+  for (std::size_t j = 0; j < nLo; ++j)
+    aMin = std::max(aMin, lo[j].intercept + std::min<value_type>(lo[j].slope, 0.0) * xUb);
+  if (!std::isfinite(aMin) || !std::isfinite(aMax) || aMin > aMax + 1e-9) return;
+  aMinOut = aMin;
+  aMaxOut = aMax;
+
+  // 4. Prune provably-inactive FlatBox2 sides (guaranteed slack > 0.15 for all feasible (x, a)).
+  std::uint32_t wr = bBeg;
+  for (std::uint32_t r = bBeg; r < boxes.size(); ++r) {
+    auto row = boxes[r];
+    const value_type aPos = std::max(row.a * aMin, row.a * aMax);
+    const value_type aNeg = std::max(-row.a * aMin, -row.a * aMax);
+    const value_type maxPos = aPos + std::max<value_type>(row.b, 0.0) * xUb;
+    const value_type maxNeg = aNeg + std::max<value_type>(-row.b, 0.0) * xUb;
+    if (row.invHi > 0.0 && row.hi > 0.0 && maxPos < 0.85 * row.hi) row.invHi = 0.0;
+    if (row.invLo > 0.0 && row.lo > 0.0 && maxNeg < 0.85 * row.lo) row.invLo = 0.0;
+    if (row.invHi > 0.0 || row.invLo > 0.0) boxes[wr++] = row;
+  }
+  boxes.resize(wr);
+}
+
+}  // namespace
+
+// ============================================================================
+// Toppra3Core construction, configuration, and constraint setup
+// ============================================================================
+
 Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs constraints)
-    : ToppraCore(path, std::move(constraints), true),
-      m_interiorCache(std::make_unique<InteriorCache>()),
-      m_lp(std::make_unique<solver::BandedLP>()) {
+    : ToppraCore(path, std::move(constraints), true) {
   if (!m_inputError.empty()) return;
   try {
     const bool isPoly = dynamic_cast<const PiecewisePolyPath*>(m_path.get()) != nullptr;
@@ -63,7 +349,16 @@ Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs cons
           (vegam::detail::isToolConstraint(lc) ||
            detail::isAnyExactType<constraint::JointTorque, constraint::JointTorqueRate>(lc)))
         m_hasCurveConstraints = true;
-      if (lc.order() < 3) continue;
+      if (lc.order() == 2) {
+        if (const auto* vel = detail::exactCast<constraint::JointVelocity>(lc)) {
+          constraint::checkDof(vel->dof(), m_path->dof(), "JointVelocity");
+          m_jointVelConstraints.push_back(c);
+        } else if (const auto* acc = detail::exactCast<constraint::JointAcceleration>(lc)) {
+          constraint::checkDof(acc->dof(), m_path->dof(), "JointAcceleration");
+          m_jointAccConstraints.push_back(c);
+        }
+        continue;
+      }
       if (lc.order() > 3)
         throw std::invalid_argument("TOPPRA3 only supports second- and third-order constraints.");
       if (const auto* jerk = detail::exactCast<constraint::JointJerk>(lc)) {
@@ -89,32 +384,63 @@ void Toppra3Core::setTOPPRA3Options(const TOPPRA3Options& options) {
     throw std::invalid_argument("TOPPRA3: max_iterations must be nonnegative.");
   if (!std::isfinite(options.tolerance) || options.tolerance < 0)
     throw std::invalid_argument("TOPPRA3: tolerance must be finite and nonnegative.");
-  const bool oldFast = fastMode(), fast = options.tolerance >= 5e-4;
-  const value_type targetJerk = m_customRegularization ? m_jerkRegularization : kJerkRegularization;
-  const value_type targetAccel =
-      m_customRegularization ? m_accelerationRegularization : kAccelerationRegularization;
   const int targetEndpoint = m_customEndpointRefinement
                                  ? m_endpointRefinement
-                                 : (fast ? kFastEndpointRefinement : kEndpointRefinement);
-  if (options != m_options || targetJerk != m_jerkRegularization ||
-      targetAccel != m_accelerationRegularization || targetEndpoint != m_endpointRefinement) {
+                                 : (fastMode() ? kFastEndpointRefinement : kEndpointRefinement);
+  if (options != m_options || targetEndpoint != m_endpointRefinement) {
     m_options = options;
-    m_jerkRegularization = targetJerk;
-    m_accelerationRegularization = targetAccel;
     m_endpointRefinement = targetEndpoint;
-    if (oldFast != fast)
-      invalidateGrid();
-    else {
-      m_initialized = false;
-      invalidateResult();
-    }
+    m_initialized = false;
+    invalidateResult();
   }
+}
+
+const std::vector<const ToolCurve*>& Toppra3Core::toolCurves() const {
+  static const std::vector<const ToolCurve*> none;
+  return m_toolCurves && hasThirdOrderConstraints() ? m_toolCurves->ready() : none;
+}
+
+bool Toppra3Core::onToolCurve(std::size_t cid) const {
+  return m_toolCurves && hasThirdOrderConstraints() && m_toolCurves->find(cid) != nullptr;
+}
+
+const TorqueCurve* Toppra3Core::torqueCurve() const {
+  return m_torqueCurve && m_torqueCurve->ready() && hasThirdOrderConstraints() ? m_torqueCurve.get()
+                                                                               : nullptr;
+}
+
+bool Toppra3Core::onTorqueCurve(std::size_t cid) const {
+  const TorqueCurve* curve = torqueCurve();
+  return curve && curve->hasTorque() && curve->constraintId() == cid;
+}
+
+bool Toppra3Core::onTorqueRate(std::size_t cid) const {
+  const TorqueCurve* curve = torqueCurve();
+  return curve && curve->hasRate() && curve->rateId() == cid;
+}
+
+bool Toppra3Core::handlesSecondOrderDirectly(std::size_t cid) const {
+  if (!hasThirdOrderConstraints()) return false;
+  const LinearConstraint& lc = *m_constraints[cid];
+  if (detail::isAnyExactType<constraint::JointVelocity, constraint::JointAcceleration>(lc))
+    return true;
+  return onToolCurve(cid) || onTorqueCurve(cid);
+}
+
+value_type Toppra3Core::modelMargin() const {
+  if (!limitsEnforced()) return 5e-4;
+  if (fastMode()) return 1.5e-3;
+  return m_gridRefinement >= 2 ? 2e-3 : 5e-4;
+}
+
+bool Toppra3Core::zeroDerivativeEnd(Eigen::Index e) const {
+  const Vector& g = m_data.gridpoints;
+  return m_dq[e].cwiseAbs().maxCoeff() <= 1e-6 * (g[m_N] - g[0]) * m_ddq[e].cwiseAbs().maxCoeff();
 }
 
 void Toppra3Core::evaluateThirdOrderConstraints(
     const vegam::detail::PathDerivativeCache& pathData) {
   m_thirdOrderParams.clear();
-  m_hasLinearThirdOrder = false;
   if (!hasThirdOrderConstraints()) return;
   const Eigen::Index N = m_N, dof = m_path->dof();
   const Vector& g = m_data.gridpoints;
@@ -138,19 +464,8 @@ void Toppra3Core::evaluateThirdOrderConstraints(
   const std::size_t n2 = static_cast<std::size_t>(2 * N);
   for (std::size_t c : m_generalThirdOrderConstraints) {
     const LinearConstraint& lc = *m_constraints[c];
-    if (onToolCurve(c)) continue;
-    if (onTorqueRate(c)) {
-      const vegam::detail::TorqueCurve& tc = *torqueCurve();
-      for (Eigen::Index k = 0; k < N && !m_hasLinearThirdOrder; ++k)
-        for (std::size_t blk = 0; blk < tc.numBlocks() && !m_hasLinearThirdOrder; ++blk) {
-          const Eigen::Index nb = tc.blockCount(blk);
-          if ((tc.rateStart(k, blk).r.head(nb) != 0).any() ||
-              (tc.rateEnd(k, blk).r.head(nb) != 0).any())
-            m_hasLinearThirdOrder = true;
-        }
-      continue;
-    }
-    ThirdOrderConstraintParams p;
+    if (onToolCurve(c) || onTorqueRate(c)) continue;
+    ThirdOrderParams p;
     p.cid = c;
     lc.computeThirdOrderIntervalParams(*m_path, m_limitSteps->tighterSides(c), q, m_dq, m_ddq,
                                        m_dddqStart, m_dddqEnd, p.Fa, p.Fb, p.Fc, p.Fe, p.Fd, p.G);
@@ -184,7 +499,6 @@ void Toppra3Core::evaluateThirdOrderConstraints(
         throw std::invalid_argument(name +
                                     ": third-order row count differs between interval ends.");
       if ((p.Fd[i].array() != 0).any()) m_hasStaticPart[c] = 1;
-      if ((p.Fe[i].array() != 0).any()) m_hasLinearThirdOrder = true;
     }
     m_thirdOrderParams.push_back(std::move(p));
   }
@@ -206,6 +520,77 @@ value_type Toppra3Core::stationaryRowRatio(std::size_t cid, Eigen::Index i) cons
   return -1;
 }
 
+void Toppra3Core::checkModelRows(const Parameterizer& trajectory, std::size_t cid,
+                                 value_type& worst) {
+  if (m_constraints[cid]->order() == 2) return ToppraCore::checkModelRows(trajectory, cid, worst);
+  const Vector& knots = trajectory.times();
+  const int segments = std::max({2, m_enforcement.samples_per_segment, 17});
+  for (const ThirdOrderParams& prm : m_thirdOrderParams) {
+    if (prm.cid != cid) continue;
+    for (Eigen::Index k = 0; k < m_N; ++k) {
+      const std::size_t i0 = static_cast<std::size_t>(2 * k), i1 = i0 + 1;
+      Vector times = Vector::LinSpaced(segments + 1, knots[k], knots[k + 1]);
+      times[segments] = std::nextafter(knots[k + 1], knots[k]);
+      Vector s, v, a, j;
+      trajectory.evalPathPosition(times, s, v, a, j);
+      const Eigen::Index nrows = prm.G[i0].size();
+      for (Eigen::Index i = 0; i < times.size(); ++i) {
+        const value_type lam =
+            i == 0          ? 0.0
+            : i == segments ? 1.0
+                            : std::clamp((s[i] - m_data.gridpoints[k]) / m_deltas[k], 0.0, 1.0);
+        for (Eigen::Index r = 0; r < nrows; ++r) {
+          const value_type g0 = prm.G[i0][r], g1 = prm.G[i1][r];
+          if (g0 == -infty || g1 == -infty) {
+            noteLimitRatio(cid, s[i], infty, worst);
+            continue;
+          }
+          if (!std::isfinite(g0) || !std::isfinite(g1)) {
+            if (lam != 0.0 && lam != 1.0) continue;
+            const std::size_t end = lam == 0.0 ? i0 : i1;
+            if (!std::isfinite(prm.G[end][r])) continue;
+            const value_type rhs = prm.G[end][r] - prm.Fd[end][r];
+            const value_type sc = rhs > 0 ? rhs
+                                          : std::max<value_type>({std::abs(prm.G[end][r]),
+                                                                  std::abs(prm.Fd[end][r]), 1.0});
+            const value_type lhs = prm.Fa[end][r] * j[i] + prm.Fb[end][r] * v[i] * a[i] +
+                                   prm.Fc[end][r] * v[i] * v[i] * v[i] + prm.Fe[end][r] * v[i];
+            const value_type ratio = std::isfinite(lhs) ? 1.0 + (lhs - rhs) / sc : infty;
+            noteLimitRatio(cid, s[i], std::max<value_type>(0.0, ratio), worst);
+            continue;
+          }
+          const value_type fa = prm.Fa[i0][r] + lam * (prm.Fa[i1][r] - prm.Fa[i0][r]);
+          const value_type fb = prm.Fb[i0][r] + lam * (prm.Fb[i1][r] - prm.Fb[i0][r]);
+          const value_type fc = prm.Fc[i0][r] + lam * (prm.Fc[i1][r] - prm.Fc[i0][r]);
+          const value_type fe = prm.Fe[i0][r] + lam * (prm.Fe[i1][r] - prm.Fe[i0][r]);
+          const value_type rhs0 = g0 - prm.Fd[i0][r], rhs1 = g1 - prm.Fd[i1][r];
+          const value_type sc0 =
+              rhs0 > 0 ? rhs0 : std::max<value_type>({std::abs(g0), std::abs(prm.Fd[i0][r]), 1.0});
+          const value_type sc1 =
+              rhs1 > 0 ? rhs1 : std::max<value_type>({std::abs(g1), std::abs(prm.Fd[i1][r]), 1.0});
+          const value_type rhs = rhs0 + lam * (rhs1 - rhs0);
+          const value_type sc = sc0 + lam * (sc1 - sc0);
+          const value_type lhs = fa * j[i] + fb * v[i] * a[i] + fc * v[i] * v[i] * v[i] + fe * v[i];
+          const value_type ratio = std::isfinite(lhs) ? 1.0 + (lhs - rhs) / sc : infty;
+          noteLimitRatio(cid, s[i], std::max<value_type>(0.0, ratio), worst);
+        }
+      }
+    }
+  }
+}
+
+value_type Toppra3Core::duration(const Vector& x, const Vector& a) const {
+  value_type T = 0;
+  for (Eigen::Index k = 0; k < m_N; ++k) {
+    const value_type Tk =
+        vegam::detail::intervalDuration(m_deltas[k], std::sqrt(std::max(x[k], 0.0)),
+                                        std::sqrt(std::max(x[k + 1], 0.0)), a[k], a[k + 1]);
+    if (!std::isfinite(Tk) || !(Tk > 0)) return infty;
+    T += Tk;
+  }
+  return T;
+}
+
 ParameterizerPtr Toppra3Core::makeParameterizer() const {
   if (m_data.stationary) return makeStationaryParameterizer();
   if (m_outputType == OutputType::ConstAccel) return ToppraCore::makeParameterizer();
@@ -225,226 +610,2364 @@ value_type Toppra3Core::currentDuration() const {
   return makeParameterizer()->duration();
 }
 
+bool Toppra3Core::handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) {
+  if (!hasThirdOrderConstraints() || m_sampleBegin.size() != static_cast<std::size_t>(m_N) + 1)
+    return false;
+  if (!(theta > 0.0 && theta < 1.0)) return false;
+  const LinearConstraint& lc = *m_constraints[c];
+  const bool curves = curveMode();
+  bool nearExisting = false;
+  for (Eigen::Index p = m_sampleBegin[static_cast<std::size_t>(k)];
+       p < m_sampleBegin[static_cast<std::size_t>(k) + 1]; ++p)
+    if (std::abs(m_samples[static_cast<std::size_t>(p)].theta - theta) < kSampleSpacing) {
+      nearExisting = true;
+      break;
+    }
+  const bool lastRetry =
+      (m_solveIndex + 2 >= m_enforcement.max_iterations) &&
+      (m_solveIndex > 0 ||
+       (m_gridRefinement > 0 && m_gridRefinement >= std::min(2, m_enforcement.grid_refinements)));
+  if (nearExisting) {
+    // On solve 0, interior samples were evaluated at uniform s_k + theta * D instead of the
+    // actual s(theta). Re-evaluating this interval at s(theta) on solve 1 resolves large
+    // position-shift violations without over-tightening m_limitScale across neighboring knots.
+    if (m_solveIndex == 0 && !lastRetry && r > 1.0 + 2e-3) {
+      if (k >= 0 && k < m_N && m_intervalSampleAdded.size() == static_cast<std::size_t>(m_N))
+        m_intervalSampleAdded[static_cast<std::size_t>(k)] = 1;
+      return true;
+    }
+    return false;
+  }
+  if (m_pendingSamples.size() != static_cast<std::size_t>(m_N))
+    m_pendingSamples.assign(static_cast<std::size_t>(m_N), {{{0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}}});
+  const std::size_t bucket = theta < (1.0 / 3.0) ? 0u : (theta < (2.0 / 3.0) ? 1u : 2u);
+  auto& slot = m_pendingSamples[static_cast<std::size_t>(k)][bucket];
+  if (r > slot.second) slot = {theta, r};
+  if (lastRetry) return false;
+  if (fastMode()) return m_solveIndex == 0 && r > 1.0 + 2e-3;
+  if (lc.order() != 3)
+    return (m_solveIndex == 0 || (m_solveIndex == 1 && !isPureXBound(c) && k > 0 && k + 1 < m_N)) &&
+           r > 1.0 + 2e-3;
+  return m_solveIndex == 0 && (r > 1.0 + 2e-3 || (!curves && r > 1.0 + 1e-3));
+}
+
 void Toppra3Core::buildSamplePoints() {
   const Eigen::Index N = m_N;
-  m_points.clear();
-  m_pointBegin.assign(N + 1, 0);
-  m_interiorBegin.assign(N + 1, 0);
-  m_interiorOfPoint.clear();
-  m_interiorInterval.clear();
+  m_samples.clear();
+  m_sampleBegin.assign(static_cast<std::size_t>(N) + 1, 0);
+  m_interiorOfSample.clear();
+  m_numInteriorSamples = 0;
   std::vector<value_type> thetas;
-  Eigen::Index nInterior = 0;
-  const int endpointSamples = curveSolve()  ? kCurveEndpointJerkSamples
-                              : fastSolve() ? kFastEndpointJerkSamples
-                                            : kEndpointJerkSamples;
+  const Eigen::Index denseEnds = fastMode() ? 1 : 2;
+  const bool twoInterior =
+      limitsEnforced() || (!curveMode() && m_limitSteps && !m_limitSteps->positions().empty());
   for (Eigen::Index k = 0; k < N; ++k) {
-    const Eigen::Index fromEnd = std::min(k, N - 1 - k);
-    int n = kJerkSamples;
-    if (fromEnd < 30) n = std::max(n, ((endpointSamples - 1) >> static_cast<int>(fromEnd)) + 1);
+    const bool nearStep =
+        m_limitSteps &&
+        (m_limitSteps->stepsAt(k) || m_limitSteps->stepsAt(k + 1) ||
+         (k > 0 && m_limitSteps->stepsAt(k - 1)) || (k + 2 <= N && m_limitSteps->stepsAt(k + 2)));
     thetas.clear();
-    for (int p = 0; p < n; ++p) thetas.push_back(value_type(p) / (n - 1));
-    thetas.insert(thetas.end(), m_extraSamples[k].begin(), m_extraSamples[k].end());
+    thetas.push_back(0.0);
+    if (k < denseEnds || k >= N - denseEnds) {
+      if (k == 0 && !fastMode()) thetas.push_back(0.125);
+      thetas.push_back(0.25);
+      if (k == 0 && m_freeA0) thetas.push_back(0.375);
+      thetas.push_back(0.5);
+      if (k == N - 1 && m_freeAN) thetas.push_back(0.625);
+      thetas.push_back(0.75);
+      if (k == N - 1 && !fastMode()) thetas.push_back(0.875);
+    } else if (!fastMode() && m_gridRefinement > 0 && twoInterior) {
+      // Refined grids include the midpoint 1/2 to eliminate quadratic sdd / |dq| arches.
+      thetas.push_back(0.25);
+      thetas.push_back(0.5);
+      thetas.push_back(0.75);
+    } else if (twoInterior || nearStep) {
+      // Two interior points (1/3, 2/3) bound quadratic sdd(theta) and cubic sd^3 tightly.
+      thetas.push_back(1.0 / 3.0);
+      thetas.push_back(2.0 / 3.0);
+    } else {
+      thetas.push_back(0.5);
+    }
+    thetas.push_back(1.0);
+    const auto& extra = m_extraSamples[static_cast<std::size_t>(k)];
+    thetas.insert(thetas.end(), extra.begin(), extra.end());
     std::sort(thetas.begin(), thetas.end());
-    m_pointBegin[k] = static_cast<Eigen::Index>(m_points.size());
-    m_interiorBegin[k] = nInterior;
+    m_sampleBegin[static_cast<std::size_t>(k)] = static_cast<Eigen::Index>(m_samples.size());
     for (value_type th : thetas) {
-      m_points.push_back(makePoint(th));
-      if (th > 0 && th < 1) {
-        m_interiorOfPoint.push_back(nInterior++);
-        m_interiorInterval.push_back(k);
-      } else {
-        m_interiorOfPoint.push_back(-1);
+      m_samples.push_back(solver::QuinticBasis::make(th));
+      if (th > 0.0 && th < 1.0)
+        m_interiorOfSample.push_back(m_numInteriorSamples++);
+      else
+        m_interiorOfSample.push_back(-1);
+    }
+  }
+  m_sampleBegin[static_cast<std::size_t>(N)] = static_cast<Eigen::Index>(m_samples.size());
+  m_samplesDirty = false;
+}
+
+// ============================================================================
+// Model preparation and flat contiguous table construction
+// ============================================================================
+
+ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
+  const Eigen::Index N = m_N, dof = m_path->dof();
+  const Vector& g = m_data.gridpoints;
+
+  m_freeA0 = !m_options.zero_end_acceleration || zeroDerivativeEnd(0);
+  m_freeAN = !m_options.zero_end_acceleration || zeroDerivativeEnd(N);
+  if (!sameGrid || m_intervalSampleAdded.size() != static_cast<std::size_t>(N))
+    m_intervalSampleAdded.assign(static_cast<std::size_t>(N), 0);
+
+  if (!sameGrid) {
+    m_extraSamples.assign(static_cast<std::size_t>(N), {});
+    m_pendingSamples.clear();
+    m_genericInterior.clear();
+    m_genericThirdInterior.clear();
+    m_genericInteriorS.resize(0);
+    m_genericInteriorIvBegin.clear();
+    m_samplesDirty = true;
+
+    m_polyPath = detail::exactCast<PiecewisePolyPath>(*m_path);
+    m_polySeg.clear();
+    if (m_polyPath) {
+      const auto& breaks = m_polyPath->breakpoints();
+      m_polySeg.resize(static_cast<std::size_t>(N));
+      std::size_t seg = 0;
+      for (Eigen::Index k = 0; k < N; ++k) {
+        const value_type mid = 0.5 * (g[k] + g[k + 1]);
+        while (seg + 1 < m_polyPath->numSegments() && breaks[seg + 1] <= mid) ++seg;
+        m_polySeg[static_cast<std::size_t>(k)] = seg;
+      }
+    }
+
+    auto buildTables = [&](const std::vector<std::size_t>& ids, std::vector<BoxLimitTable>& out,
+                           bool needKnots) -> ReturnCode {
+      out.clear();
+      out.reserve(ids.size());
+      Vector lo(dof), hi(dof), lo2(dof), hi2(dof);
+      for (std::size_t cid : ids) {
+        const auto* box =
+            static_cast<const constraint::ComponentwiseConstraint*>(m_constraints[cid].get());
+        BoxLimitTable tab;
+        tab.cid = cid;
+        tab.box = box;
+        tab.constant = !box->isPositionDependent();
+        tab.constantInIntervals = tab.constant || m_limitSteps->constantInIntervals(cid);
+        if (tab.constant) {
+          box->limitsInto(g[0], lo, hi);
+          tab.ivLo = lo;
+          tab.ivHi = hi;
+          if (needKnots) {
+            tab.knotLo = lo;
+            tab.knotHi = hi;
+          }
+          if ((lo.array() > hi.array()).any()) return ReturnCode::ERR_FAIL_CONTROLLABLE;
+        } else if (tab.constantInIntervals) {
+          tab.ivLo.resize(dof, N);
+          tab.ivHi.resize(dof, N);
+          for (Eigen::Index k = 0; k < N; ++k) {
+            box->limitsInto(0.5 * (g[k] + g[k + 1]), lo, hi);
+            tab.ivLo.col(k) = lo;
+            tab.ivHi.col(k) = hi;
+            if ((lo.array() > hi.array()).any()) return ReturnCode::ERR_FAIL_CONTROLLABLE;
+          }
+          if (needKnots) {
+            tab.knotLo.resize(dof, N + 1);
+            tab.knotHi.resize(dof, N + 1);
+            for (Eigen::Index k = 0; k <= N; ++k) {
+              const Eigen::Index kL = std::max<Eigen::Index>(0, k - 1),
+                                 kR = std::min<Eigen::Index>(N - 1, k);
+              tab.knotLo.col(k) = tab.ivLo.col(kL).cwiseMax(tab.ivLo.col(kR));
+              tab.knotHi.col(k) = tab.ivHi.col(kL).cwiseMin(tab.ivHi.col(kR));
+            }
+          }
+        } else if (needKnots) {
+          const Vector at = m_limitSteps->tighterSides(cid);
+          tab.knotLo.resize(dof, N + 1);
+          tab.knotHi.resize(dof, N + 1);
+          for (Eigen::Index k = 0; k <= N; ++k) {
+            box->limitsInto(at[k], lo, hi);
+            tab.knotLo.col(k) = lo;
+            tab.knotHi.col(k) = hi;
+          }
+          for (const Eigen::Index k : m_limitSteps->mixedGridSteps(cid)) {
+            box->limitsInto(m_limitSteps->after(k), lo2, hi2);
+            tab.knotLo.col(k) = tab.knotLo.col(k).cwiseMax(lo2);
+            tab.knotHi.col(k) = tab.knotHi.col(k).cwiseMin(hi2);
+          }
+        }
+        out.push_back(std::move(tab));
+      }
+      return ReturnCode::OK;
+    };
+
+    if (buildTables(m_jointVelConstraints, m_velTables, true) != ReturnCode::OK) {
+      m_messages << "TOPPRA3: infeasible joint velocity limits.\n";
+      return ReturnCode::ERR_FAIL_CONTROLLABLE;
+    }
+    if (buildTables(m_jointAccConstraints, m_accTables, true) != ReturnCode::OK) {
+      m_messages << "TOPPRA3: infeasible joint acceleration limits.\n";
+      return ReturnCode::ERR_FAIL_CONTROLLABLE;
+    }
+    if (buildTables(m_jointJerkConstraints, m_jrkTables, false) != ReturnCode::OK) {
+      m_messages << "TOPPRA3: infeasible joint jerk limits.\n";
+      return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+    }
+
+    for (const BoxLimitTable& tab : m_jrkTables) {
+      if (tab.constant) {
+        for (Eigen::Index j = 0; j < dof; ++j)
+          if (tab.ivLo(j, 0) == 0.0 && tab.ivHi(j, 0) == 0.0 &&
+              std::any_of(m_dq.begin(), m_dq.end(),
+                          [j](const Vector& dq) { return dq[j] != 0.0; })) {
+            m_messages << "Joint " << j << " moves but its jerk limit is zero.\n";
+            return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+          }
+      }
+    }
+    for (const ThirdOrderParams& prm : m_thirdOrderParams)
+      for (std::size_t i = 0; i < prm.G.size(); ++i)
+        for (Eigen::Index r = 0; r < prm.G[i].size(); ++r) {
+          const value_type gv = prm.G[i][r];
+          if (std::isinf(gv) && gv < 0.0) {
+            m_messages << "TOPPRA3: infeasible third-order constraint.\n";
+            return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+          }
+          if (prm.Fa[i][r] == 0.0 && prm.Fb[i][r] == 0.0 && prm.Fc[i][r] == 0.0 &&
+              prm.Fe[i][r] == 0.0) {
+            const value_type fd = prm.Fd[i][r];
+            if (gv - fd < -vegam::detail::kRelativeZero *
+                              std::max<value_type>({1.0, std::abs(gv), std::abs(fd)})) {
+              m_messages << "TOPPRA3: infeasible third-order constraint "
+                            "(static offset exceeds limit).\n";
+              return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+            }
+          }
+        }
+  }
+
+  // Incorporate pending interior violation samples added by handleViolation().
+  if (m_pendingSamples.size() == static_cast<std::size_t>(N)) {
+    for (Eigen::Index k = 0; k < N; ++k) {
+      for (const auto& entry : m_pendingSamples[static_cast<std::size_t>(k)]) {
+        if (!(entry.second > 0.0)) continue;
+        const value_type th = entry.first;
+        bool dup = false;
+        for (Eigen::Index p = m_sampleBegin[static_cast<std::size_t>(k)];
+             p < m_sampleBegin[static_cast<std::size_t>(k) + 1]; ++p)
+          if (std::abs(m_samples[static_cast<std::size_t>(p)].theta - th) < kSampleSpacing)
+            dup = true;
+        for (value_type ex : m_extraSamples[static_cast<std::size_t>(k)])
+          if (std::abs(ex - th) < kSampleSpacing) dup = true;
+        if (!dup) {
+          m_extraSamples[static_cast<std::size_t>(k)].push_back(th);
+          m_intervalSampleAdded[static_cast<std::size_t>(k)] = 1;
+          m_samplesDirty = true;
+        }
+      }
+    }
+    m_pendingSamples.clear();
+  }
+  if (m_samplesDirty) buildSamplePoints();
+
+  // Knot velocity margin keeps cruise segments chatter-free (5e-4 fast; 0 strict until refined).
+  const value_type tightVel =
+      fastMode() ? (1.0 - 5e-4) : (m_gridRefinement >= 2 ? (1.0 - modelMargin()) : 1.0);
+  m_vLo.setZero(N + 1);
+  m_vHi.setConstant(N + 1, infty);
+  m_aLo.setConstant(N + 1, -infty);
+  m_aHi.setConstant(N + 1, infty);
+
+  for (const BoxLimitTable& tab : m_velTables) {
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      const Eigen::Index col = tab.constant ? 0 : k;
+      const value_type sc = limitScale(tab.cid, k) * tightVel;
+      const Bound xb = detail::ConstraintAccess::velocityBound(
+          m_dq[static_cast<std::size_t>(k)], tab.knotLo.col(col), tab.knotHi.col(col));
+      m_vLo[k] = std::max(m_vLo[k], sc * std::sqrt(std::max<value_type>(xb[0], 0.0)));
+      if (std::isfinite(xb[1]))
+        m_vHi[k] = std::min(m_vHi[k], sc * std::sqrt(std::max<value_type>(xb[1], 0.0)));
+    }
+  }
+  for (const ToolCurve* curve : toolCurves()) {
+    if (!curve->hasVelocity()) continue;
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      if (curve->velocity()) {
+        const std::size_t cid = curve->constraintId(ToolCurve::kVelocity);
+        const value_type rawLim =
+            readToolNormAtKnot(*curve, ToolCurve::kVelocity, k, N, g[k], *m_limitSteps);
+        const value_type n1 = curve->d1(k).norm();
+        if (std::isfinite(rawLim) && n1 > 0.0)
+          m_vHi[k] = std::min(m_vHi[k], tightVel * limitScale(cid, k) * rawLim / n1);
+      }
+      if (const auto* box = curve->box(ToolCurve::kVelocity)) {
+        const std::size_t cid = curve->boxConstraintId(ToolCurve::kVelocity);
+        const value_type sc = tightVel * limitScale(cid, k);
+        V3 loV, hiV;
+        readToolBoxAtKnot(*curve, ToolCurve::kVelocity, k, N, g[k], *m_limitSteps, loV, hiV);
+        const Bound xb = boxVelocityBound(curve->d1(k), loV, hiV, box->count());
+        m_vLo[k] = std::max(m_vLo[k], sc * std::sqrt(std::max<value_type>(xb[0], 0.0)));
+        if (std::isfinite(xb[1]))
+          m_vHi[k] = std::min(m_vHi[k], sc * std::sqrt(std::max<value_type>(xb[1], 0.0)));
       }
     }
   }
-  m_pointBegin[N] = static_cast<Eigen::Index>(m_points.size());
-  m_interiorBegin[N] = nInterior;
-  m_interiorCache->valid = m_interiorCache->constraintsValid = m_samplesDirty = false;
+  for (const auto& prm : m_params) {
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      const value_type sc = limitScale(prm.cid, k);
+      if (prm.hasXbounds) {
+        const value_type scV = sc * tightVel;
+        const Bound& xb = prm.xbound[static_cast<std::size_t>(k)];
+        m_vLo[k] = std::max(m_vLo[k], scV * std::sqrt(std::max<value_type>(xb[0], 0.0)));
+        if (std::isfinite(xb[1]))
+          m_vHi[k] = std::min(m_vHi[k], scV * std::sqrt(std::max<value_type>(xb[1], 0.0)));
+      }
+      if (prm.hasUbounds) {
+        const Bound& ub = prm.ubound[static_cast<std::size_t>(k)];
+        if (std::isfinite(ub[0])) m_aLo[k] = std::max(m_aLo[k], sc * ub[0]);
+        if (std::isfinite(ub[1])) m_aHi[k] = std::min(m_aHi[k], sc * ub[1]);
+      }
+    }
+  }
+
+  if (m_vLo[0] > 1e-6 || m_vHi[0] < -1e-9) {
+    m_messages << "Zero start velocity violates the velocity bounds at the start of the path.\n";
+    m_data.failure_position = g[0];
+    return ReturnCode::ERR_FAIL_CONTROLLABLE;
+  }
+  if (m_vLo[N] > 1e-6 || m_vHi[N] < -1e-9) {
+    m_messages << "Zero end velocity violates the velocity bounds at the end of the path.\n";
+    m_data.failure_position = g[N];
+    return ReturnCode::ERR_FAIL_CONTROLLABLE;
+  }
+  if (m_freeA0)
+    m_aLo[0] = std::max<value_type>(m_aLo[0], 0.0);
+  else if (m_aLo[0] > 1e-9 || m_aHi[0] < -1e-9) {
+    m_messages << "Zero start acceleration violates path acceleration bounds.\n";
+    m_data.failure_position = g[0];
+    return ReturnCode::ERR_FAIL_CONTROLLABLE;
+  }
+  if (m_freeAN)
+    m_aHi[N] = std::min<value_type>(m_aHi[N], 0.0);
+  else if (m_aLo[N] > 1e-9 || m_aHi[N] < -1e-9) {
+    m_messages << "Zero end acceleration violates path acceleration bounds.\n";
+    m_data.failure_position = g[N];
+    return ReturnCode::ERR_FAIL_CONTROLLABLE;
+  }
+  for (Eigen::Index k = 1; k < N; ++k) {
+    if (m_vLo[k] > m_vHi[k] * (1.0 + detail::kRelTol) + 1e-12 || !(m_vHi[k] > 0.0) ||
+        m_aLo[k] > m_aHi[k] + 1e-12) {
+      m_messages << "Empty velocity or acceleration bounds at gridpoint " << k << " (s = " << g[k]
+                 << ").\n";
+      m_data.failure_position = g[k];
+      return ReturnCode::ERR_FAIL_CONTROLLABLE;
+    }
+  }
+
+  std::vector<value_type> finiteV;
+  finiteV.reserve(static_cast<std::size_t>(N));
+  for (Eigen::Index k = 1; k < N; ++k)
+    if (std::isfinite(m_vHi[k]) && m_vHi[k] > 0.0) finiteV.push_back(m_vHi[k]);
+  value_type vFromVel = infty;
+  if (!finiteV.empty()) {
+    std::nth_element(finiteV.begin(), finiteV.begin() + finiteV.size() / 2, finiteV.end());
+    vFromVel = finiteV[finiteV.size() / 2];
+  }
+  value_type vEst = vFromVel;
+  {
+    const value_type L = g[N] - g[0];
+    value_type aEst = infty, jEst = infty;
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      const Vector& dq = m_dq[static_cast<std::size_t>(k)];
+      for (const BoxLimitTable& tab : m_accTables) {
+        const Eigen::Index col = tab.constant ? 0 : k;
+        for (Eigen::Index j = 0; j < dof; ++j)
+          if (std::abs(dq[j]) > 0.0) {
+            const value_type lim = std::max(tab.knotHi(j, col), -tab.knotLo(j, col));
+            if (std::isfinite(lim) && lim > 0.0) aEst = std::min(aEst, lim / std::abs(dq[j]));
+          }
+      }
+      if (k < N)
+        for (const BoxLimitTable& tab : m_jrkTables) {
+          if (!tab.constantInIntervals) continue;
+          const Eigen::Index col = tab.constant ? 0 : k;
+          for (Eigen::Index j = 0; j < dof; ++j)
+            if (std::abs(dq[j]) > 0.0) {
+              const value_type lim = std::max(tab.ivHi(j, col), -tab.ivLo(j, col));
+              if (std::isfinite(lim) && lim > 0.0) jEst = std::min(jEst, lim / std::abs(dq[j]));
+            }
+        }
+    }
+    value_type vDyn = infty;
+    if (std::isfinite(aEst) && aEst > 0.0) vDyn = std::min(vDyn, std::sqrt(aEst * L));
+    if (std::isfinite(jEst) && jEst > 0.0) vDyn = std::min(vDyn, std::cbrt(jEst * L * L));
+    if (!std::isfinite(vFromVel) || (std::isfinite(vDyn) && vDyn < 0.25 * vFromVel)) vEst = vDyn;
+  }
+  m_vScale = (std::isfinite(vEst) && vEst > 0.0) ? vEst : 1.0;
+  m_xScale = m_vScale * m_vScale;
+  return ReturnCode::OK;
 }
 
-bool Toppra3Core::handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) {
-  if (!hasThirdOrderConstraints() || m_pointBegin.size() != static_cast<std::size_t>(m_N) + 1)
-    return false;
-  const LinearConstraint& lc = *m_constraints[c];
-  if (lc.order() != 3) {
-    bool interiorRows = lc.hasLinearInequalities();
-    for (const ConstraintParams& p : m_params)
-      if (p.cid == c) {
-        interiorRows = p.hasLinear();
+void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool incremental,
+                                   const std::vector<char>* extraIvDirty) {
+  const Eigen::Index N = m_N, dof = m_path->dof();
+  const Vector& g = m_data.gridpoints;
+  const value_type tight = 1.0 - modelMargin();
+  const TorqueCurve* tc = torqueCurve();
+  const auto& toolList = toolCurves();
+
+  const bool doInc = incremental && m_problem.N == N && N > 25 &&
+                     m_previousLimitScale.size() == m_limitScale.size();
+  std::vector<char> knotDirty, ivDirty;
+  bool carryWS = false;
+  if (doInc) {
+    std::swap(m_problem, m_prevProblem);
+    m_problem.knotBox2.reserve(m_prevProblem.knotBox2.size() + 64);
+    m_problem.knotNorm2.reserve(m_prevProblem.knotNorm2.size() + 16);
+    m_problem.samples.reserve(m_prevProblem.samples.size() + 64);
+    m_problem.sampBox2.reserve(m_prevProblem.sampBox2.size() + 256);
+    m_problem.sampNorm2.reserve(m_prevProblem.sampNorm2.size() + 32);
+    m_problem.sampBox3.reserve(m_prevProblem.sampBox3.size() + 256);
+    m_problem.sampNorm3.reserve(m_prevProblem.sampNorm3.size() + 32);
+    knotDirty.assign(static_cast<std::size_t>(N) + 1, 0);
+    for (std::size_t c = 0; c < m_limitScale.size(); ++c) {
+      if (m_previousLimitScale[c].size() != m_limitScale[c].size()) {
+        std::fill(knotDirty.begin(), knotDirty.end(), 1);
         break;
       }
-    if (!interiorRows || theta <= 0 || theta >= 1 ||
-        (!curveSolve() && r <= 1 + kFeasibilityTolerance))
-      return false;
+      for (Eigen::Index k = 0; k <= N; ++k)
+        if (m_limitScale[c][k] != m_previousLimitScale[c][k])
+          knotDirty[static_cast<std::size_t>(k)] = 1;
+    }
+    ivDirty.assign(static_cast<std::size_t>(N), 0);
+    for (Eigen::Index k = 0; k < N; ++k) {
+      const std::size_t uk = static_cast<std::size_t>(k);
+      if (m_intervalSampleAdded[uk] || knotDirty[uk] || knotDirty[uk + 1] ||
+          (uk < m_violatedIntervals.size() && m_violatedIntervals[uk] != 0) ||
+          (extraIvDirty && uk < extraIvDirty->size() && (*extraIvDirty)[uk]))
+        ivDirty[uk] = 1;
+    }
+    carryWS = m_fullWS.matches(m_prevProblem);
+    if (carryWS) {
+      m_retryWS.clear();
+      m_retryWS.k2.reserve(m_fullWS.k2.size() + 128);
+      m_retryWS.kn2.reserve(m_fullWS.kn2.size() + 32);
+      m_retryWS.s2.reserve(m_fullWS.s2.size() + 512);
+      m_retryWS.sn2.reserve(m_fullWS.sn2.size() + 64);
+      m_retryWS.s3.reserve(m_fullWS.s3.size() + 512);
+      m_retryWS.sn3.reserve(m_fullWS.sn3.size() + 64);
+      m_retryWS.knotDirty = knotDirty;
+      m_retryWS.ivDirty = ivDirty;
+    }
   }
-  for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p)
-    if (std::abs(m_points[p].theta - theta) < kSampleSpacing) return false;
-  if (m_pendingSamples.size() != static_cast<std::size_t>(m_N))
-    m_pendingSamples.assign(m_N, {{{0, 0}, {0, 0}}});
-  const bool curves = curveSolve();
-  auto& slot = m_pendingSamples[k][curves && theta >= 0.5 ? 1 : 0];
-  if (r > slot.second) slot = {theta, r};
-  return !(curves && r <= 1 + kFeasibilityTolerance &&
-           (m_solveIndex >= 2 || (m_solveIndex >= 1 && lc.order() == 3)));
+  m_hasRetryWS = doInc && carryWS;
+
+  m_problem.N = N;
+  m_problem.vScale = m_vScale;
+  m_problem.pathLength = g[N] - g[0];
+  m_problem.deltas = m_deltas;
+  m_problem.xLo = m_vLo.cwiseAbs2();
+  m_problem.xHi.resize(N + 1);
+  for (Eigen::Index k = 0; k <= N; ++k)
+    m_problem.xHi[k] = std::isfinite(m_vHi[k]) ? (m_vHi[k] * m_vHi[k]) : infty;
+  m_problem.aLo = m_aLo;
+  m_problem.aHi = m_aHi;
+  m_problem.freeX.assign(static_cast<std::size_t>(N) + 1, 1);
+  m_problem.freeX[0] = 0;
+  m_problem.freeX[static_cast<std::size_t>(N)] = 0;
+  m_problem.freeA.assign(static_cast<std::size_t>(N) + 1, 1);
+  m_problem.freeA[0] = m_freeA0 ? 1 : 0;
+  m_problem.freeA[static_cast<std::size_t>(N)] = m_freeAN ? 1 : 0;
+
+  m_problem.clearPools();
+  m_problem.knotBox2Begin.resize(static_cast<std::size_t>(N) + 1);
+  m_problem.knotBox2End.resize(static_cast<std::size_t>(N) + 1);
+  m_problem.knotNorm2Begin.resize(static_cast<std::size_t>(N) + 1);
+  m_problem.knotNorm2End.resize(static_cast<std::size_t>(N) + 1);
+  m_problem.sampleBegin.resize(static_cast<std::size_t>(N) + 1);
+
+  // ---- 1. Pack per-knot 2nd-order linear & norm^2 constraints (incremental on retries) ----
+  Vector xUbKnot = Vector::Constant(N + 1, infty);
+  Vector aUb = Vector::Constant(N + 1, infty);
+  for (Eigen::Index k = 0; k <= N; ++k) {
+    const std::size_t uk = static_cast<std::size_t>(k);
+    m_problem.knotBox2Begin[uk] = static_cast<std::uint32_t>(m_problem.knotBox2.size());
+    m_problem.knotNorm2Begin[uk] = static_cast<std::uint32_t>(m_problem.knotNorm2.size());
+    if (doInc && !knotDirty[uk]) {
+      const std::uint32_t kb0 = m_prevProblem.knotBox2Begin[uk],
+                          kb1 = m_prevProblem.knotBox2End[uk];
+      const std::uint32_t kn0 = m_prevProblem.knotNorm2Begin[uk],
+                          kn1 = m_prevProblem.knotNorm2End[uk];
+      m_problem.knotBox2.insert(m_problem.knotBox2.end(), m_prevProblem.knotBox2.begin() + kb0,
+                                m_prevProblem.knotBox2.begin() + kb1);
+      m_problem.knotNorm2.insert(m_problem.knotNorm2.end(), m_prevProblem.knotNorm2.begin() + kn0,
+                                 m_prevProblem.knotNorm2.begin() + kn1);
+      m_problem.knotBox2End[uk] = static_cast<std::uint32_t>(m_problem.knotBox2.size());
+      m_problem.knotNorm2End[uk] = static_cast<std::uint32_t>(m_problem.knotNorm2.size());
+      if (carryWS) {
+        m_retryWS.k2.insert(m_retryWS.k2.end(), m_fullWS.k2.begin() + kb0,
+                            m_fullWS.k2.begin() + kb1);
+        m_retryWS.kn2.insert(m_retryWS.kn2.end(), m_fullWS.kn2.begin() + kn0,
+                             m_fullWS.kn2.begin() + kn1);
+      }
+      continue;
+    }
+    xUbKnot[k] = m_problem.freeX[uk] ? m_problem.xHi[k] : 0.0;
+    const value_type aLoB = m_problem.freeA[uk] ? m_aLo[k] : 0.0;
+    const value_type aHiB = m_problem.freeA[uk] ? m_aHi[k] : 0.0;
+    if (!m_problem.freeA[uk]) aUb[k] = 0.0;
+    if (m_problem.freeX[uk] || m_problem.freeA[uk]) {
+      const Vector& dq = m_dq[uk];
+      const Vector& ddq = m_ddq[uk];
+      const Eigen::Index kL = std::max<Eigen::Index>(0, k - 1),
+                         kR = std::min<Eigen::Index>(N - 1, k);
+
+      for (const BoxLimitTable& tab : m_accTables) {
+        const value_type sc = limitScale(tab.cid, k);
+        const Eigen::Index col = tab.constant ? 0 : k;
+        const value_type* loCol = tab.knotLo.col(col).data();
+        const value_type* hiCol = tab.knotHi.col(col).data();
+        for (Eigen::Index j = 0; j < dof; ++j)
+          pushBox2(m_problem.knotBox2, dq[j], ddq[j], sc, tight, -loCol[j], hiCol[j], 0.0);
+      }
+      if (tc && tc->hasTorque()) {
+        const value_type sc = limitScale(tc->constraintId(), k);
+        for (std::size_t blk = 0; blk < tc->numBlocks(); ++blk) {
+          const Eigen::Index nb = tc->blockCount(blk);
+          const auto& ta = tc->a(k, blk);
+          const auto& tb = tc->b(k, blk);
+          const auto& tc0 = tc->c(k, blk);
+          const auto& limL = tc->limits(kL, blk);
+          const auto& limR = tc->limits(kR, blk);
+          for (Eigen::Index i = 0; i < nb; ++i) {
+            const unsigned bit = 1u << i;
+            const bool hiL = (limL.hiMask & bit) != 0, hiR = (limR.hiMask & bit) != 0;
+            const bool loL = (limL.loMask & bit) != 0, loR = (limR.loMask & bit) != 0;
+            const value_type hiRaw = (hiL && hiR) ? std::min(limL.upper[i], limR.upper[i])
+                                     : hiL        ? limL.upper[i]
+                                     : hiR        ? limR.upper[i]
+                                                  : infty;
+            const value_type loRaw = (loL && loR) ? std::min(-limL.lower[i], -limR.lower[i])
+                                     : loL        ? -limL.lower[i]
+                                     : loR        ? -limR.lower[i]
+                                                  : infty;
+            pushBox2(m_problem.knotBox2, ta[i], tb[i], sc, tight, loRaw, hiRaw, tc0[i]);
+          }
+        }
+      }
+      for (const ToolCurve* curve : toolList) {
+        if (!curve->hasAcceleration()) continue;
+        const V3& p1 = curve->d1(k);
+        const V3& p2 = curve->d2(k);
+        if (curve->acceleration()) {
+          const std::size_t cid = curve->constraintId(ToolCurve::kAcceleration);
+          const value_type rawR =
+              readToolNormAtKnot(*curve, ToolCurve::kAcceleration, k, N, g[k], *m_limitSteps);
+          pushNorm2(m_problem.knotNorm2, p1, p2, rawR, limitScale(cid, k), tight);
+        }
+        if (const auto* box = curve->box(ToolCurve::kAcceleration)) {
+          const std::size_t cid = curve->boxConstraintId(ToolCurve::kAcceleration);
+          const value_type sc = limitScale(cid, k);
+          V3 loV, hiV;
+          readToolBoxAtKnot(*curve, ToolCurve::kAcceleration, k, N, g[k], *m_limitSteps, loV, hiV);
+          for (Eigen::Index j = 0; j < box->count(); ++j)
+            pushBox2(m_problem.knotBox2, p1[j], p2[j], sc, tight, -loV[j], hiV[j], 0.0);
+        }
+      }
+      for (const auto& prm : m_params) {
+        if (!prm.hasLinear()) continue;
+        const value_type sc = limitScale(prm.cid, k);
+        const value_type* fa = prm.Fa.col(k).data();
+        const value_type* fb = prm.Fb.col(k).data();
+        const value_type* fc = prm.hasStaticFc() ? prm.Fc.col(k).data() : nullptr;
+        const value_type* gv = prm.G.col(k).data();
+        for (Eigen::Index r = 0; r < prm.G.rows(); ++r)
+          if (!(std::isinf(gv[r]) && gv[r] > 0.0))
+            pushBox2(m_problem.knotBox2, fa[r], fb[r], sc, tight, infty, gv[r], fc ? fc[r] : 0.0);
+      }
+
+      if (N <= 25) {
+        value_type aMinK = -infty, aMaxK = infty;
+        tightenAndPruneBox2(m_problem.knotBox2, m_problem.knotBox2Begin[uk], m_problem.knotNorm2,
+                            m_problem.knotNorm2Begin[uk], xUbKnot[k], aLoB, aHiB, aMinK, aMaxK);
+        if (std::isfinite(aMinK) && std::isfinite(aMaxK))
+          aUb[k] = std::max(std::abs(aMinK), std::abs(aMaxK));
+      }
+    }
+    m_problem.knotBox2End[uk] = static_cast<std::uint32_t>(m_problem.knotBox2.size());
+    m_problem.knotNorm2End[uk] = static_cast<std::uint32_t>(m_problem.knotNorm2.size());
+    if (carryWS) {
+      m_retryWS.k2.resize(m_problem.knotBox2.size(), 0);
+      m_retryWS.kn2.resize(m_problem.knotNorm2.size(), 0);
+    }
+  }
+
+  // ---- 2. Pack per-interval collocation samples ----
+  Vector dqBuf(dof), ddqBuf(dof), dddqBuf(dof), loBuf(dof), hiBuf(dof);
+  const bool needPathInterior =
+      !m_jrkTables.empty() || !m_velTables.empty() || !m_accTables.empty();
+  const value_type tightVel =
+      fastMode() ? (1.0 - 4e-4) : (m_gridRefinement >= 2 ? tight : (1.0 - 5e-4));
+
+  for (Eigen::Index k = 0; k < N; ++k) {
+    const std::size_t uk = static_cast<std::size_t>(k);
+    m_problem.sampleBegin[uk] = static_cast<std::uint32_t>(m_problem.samples.size());
+    if (doInc && !ivDirty[uk]) {
+      const std::uint32_t sp0 = m_prevProblem.sampleBegin[uk],
+                          sp1 = m_prevProblem.sampleBegin[uk + 1];
+      if (sp0 < sp1) {
+        const std::uint32_t b20 = m_prevProblem.samples[sp0].box2Begin;
+        const std::uint32_t b21 = m_prevProblem.samples[sp1 - 1].box2End;
+        const std::uint32_t n20 = m_prevProblem.samples[sp0].norm2Begin;
+        const std::uint32_t n21 = m_prevProblem.samples[sp1 - 1].norm2End;
+        const std::uint32_t b30 = m_prevProblem.samples[sp0].box3Begin;
+        const std::uint32_t b31 = m_prevProblem.samples[sp1 - 1].box3End;
+        const std::uint32_t n30 = m_prevProblem.samples[sp0].norm3Begin;
+        const std::uint32_t n31 = m_prevProblem.samples[sp1 - 1].norm3End;
+        const std::uint32_t newB2 = static_cast<std::uint32_t>(m_problem.sampBox2.size());
+        const std::uint32_t newN2 = static_cast<std::uint32_t>(m_problem.sampNorm2.size());
+        const std::uint32_t newB3 = static_cast<std::uint32_t>(m_problem.sampBox3.size());
+        const std::uint32_t newN3 = static_cast<std::uint32_t>(m_problem.sampNorm3.size());
+        m_problem.sampBox2.insert(m_problem.sampBox2.end(), m_prevProblem.sampBox2.begin() + b20,
+                                  m_prevProblem.sampBox2.begin() + b21);
+        m_problem.sampNorm2.insert(m_problem.sampNorm2.end(), m_prevProblem.sampNorm2.begin() + n20,
+                                   m_prevProblem.sampNorm2.begin() + n21);
+        m_problem.sampBox3.insert(m_problem.sampBox3.end(), m_prevProblem.sampBox3.begin() + b30,
+                                  m_prevProblem.sampBox3.begin() + b31);
+        m_problem.sampNorm3.insert(m_problem.sampNorm3.end(), m_prevProblem.sampNorm3.begin() + n30,
+                                   m_prevProblem.sampNorm3.begin() + n31);
+        for (std::uint32_t p = sp0; p < sp1; ++p) {
+          solver::FlatSample dst = m_prevProblem.samples[p];
+          dst.box2Begin = newB2 + (dst.box2Begin - b20);
+          dst.box2End = newB2 + (dst.box2End - b20);
+          dst.norm2Begin = newN2 + (dst.norm2Begin - n20);
+          dst.norm2End = newN2 + (dst.norm2End - n20);
+          dst.box3Begin = newB3 + (dst.box3Begin - b30);
+          dst.box3End = newB3 + (dst.box3End - b30);
+          dst.norm3Begin = newN3 + (dst.norm3Begin - n30);
+          dst.norm3End = newN3 + (dst.norm3End - n30);
+          m_problem.samples.push_back(dst);
+        }
+        if (carryWS) {
+          m_retryWS.s2.insert(m_retryWS.s2.end(), m_fullWS.s2.begin() + b20,
+                              m_fullWS.s2.begin() + b21);
+          m_retryWS.sn2.insert(m_retryWS.sn2.end(), m_fullWS.sn2.begin() + n20,
+                               m_fullWS.sn2.begin() + n21);
+          m_retryWS.s3.insert(m_retryWS.s3.end(), m_fullWS.s3.begin() + b30,
+                              m_fullWS.s3.begin() + b31);
+          m_retryWS.sn3.insert(m_retryWS.sn3.end(), m_fullWS.sn3.begin() + n30,
+                               m_fullWS.sn3.begin() + n31);
+        }
+      }
+      continue;
+    }
+    const value_type D = m_deltas[k], s0 = g[k];
+
+    // Precompute interval duration T if reference profile (refX, refA) is supplied.
+    value_type refT = 0.0, refV0 = 0.0, refV1 = 0.0, refA0 = 0.0, refA1 = 0.0;
+    bool hasRefT = false;
+    if (refX && refA) {
+      refV0 = std::sqrt(std::max<value_type>((*refX)[k], 0.0));
+      refV1 = std::sqrt(std::max<value_type>((*refX)[k + 1], 0.0));
+      refA0 = (*refA)[k];
+      refA1 = (*refA)[k + 1];
+      refT = vegam::detail::intervalDuration(D, refV0, refV1, refA0, refA1);
+      hasRefT = std::isfinite(refT) && refT > 0.0;
+    }
+
+    for (Eigen::Index p = m_sampleBegin[uk]; p < m_sampleBegin[uk + 1]; ++p) {
+      const solver::QuinticBasis& basis = m_samples[static_cast<std::size_t>(p)];
+      const value_type theta = basis.theta;
+      const bool isInterior = theta > 0.0 && theta < 1.0;
+
+      // Exact/S-curve path position for interior samples.
+      value_type uPos = 0.0;
+      if (theta >= 1.0) {
+        uPos = D;
+      } else if (isInterior) {
+        if (hasRefT) {
+          uPos = refT * (basis.sv0 * refV0 + basis.sv1 * refV1) +
+                 refT * refT * (basis.sa0 * refA0 + basis.sa1 * refA1);
+        } else if (k == 0) {
+          uPos = (m_freeA0 ? (theta * theta) : (theta * theta * theta)) * D;
+        } else if (k == N - 1) {
+          const value_type om = 1.0 - theta;
+          uPos = (1.0 - (m_freeAN ? (om * om) : (om * om * om))) * D;
+        } else {
+          uPos = theta * D;
+        }
+        uPos = vegam::detail::insideInterval(uPos, D);
+      }
+      const value_type sPos = s0 + uPos;
+      const value_type lam = uPos / D;
+      auto scaleAt = [&](std::size_t cid) {
+        const value_type k0 = limitScale(cid, k), k1 = limitScale(cid, k + 1);
+        return k0 + lam * (k1 - k0);
+      };
+
+      solver::FlatSample smp;
+      smp.basis = basis;
+      smp.box2Begin = static_cast<std::uint32_t>(m_problem.sampBox2.size());
+      smp.norm2Begin = static_cast<std::uint32_t>(m_problem.sampNorm2.size());
+      smp.box3Begin = static_cast<std::uint32_t>(m_problem.sampBox3.size());
+      smp.norm3Begin = static_cast<std::uint32_t>(m_problem.sampNorm3.size());
+
+      const Vector *dqPtr = nullptr, *ddqPtr = nullptr, *dddqPtr = nullptr;
+      if (!m_jrkTables.empty() || (isInterior && needPathInterior)) {
+        if (theta <= 0.0) {
+          dqPtr = &m_dq[uk];
+          ddqPtr = &m_ddq[uk];
+          dddqPtr = &m_dddqStart[uk];
+        } else if (theta >= 1.0) {
+          dqPtr = &m_dq[uk + 1];
+          ddqPtr = &m_ddq[uk + 1];
+          dddqPtr = &m_dddqEnd[uk];
+        } else if (m_polyPath) {
+          evalPolyDerivs(*m_polyPath, m_polySeg[uk], sPos, dqBuf, ddqBuf, dddqBuf);
+          dqPtr = &dqBuf;
+          ddqPtr = &ddqBuf;
+          dddqPtr = &dddqBuf;
+        } else {
+          m_path->evalInto(sPos, 1, dqBuf);
+          m_path->evalInto(sPos, 2, ddqBuf);
+          m_path->evalInto(sPos, 3, dddqBuf);
+          dqPtr = &dqBuf;
+          ddqPtr = &ddqBuf;
+          dddqPtr = &dddqBuf;
+        }
+      }
+
+      auto loadBoxPtrs = [&](const BoxLimitTable& tab, const value_type*& loP,
+                             const value_type*& hiP) {
+        if (tab.constant) {
+          loP = tab.ivLo.col(0).data();
+          hiP = tab.ivHi.col(0).data();
+        } else if (tab.constantInIntervals) {
+          loP = tab.ivLo.col(k).data();
+          hiP = tab.ivHi.col(k).data();
+        } else {
+          tab.box->limitsInto(sPos, loBuf, hiBuf);
+          loP = loBuf.data();
+          hiP = hiBuf.data();
+        }
+      };
+
+      // ---- Interior 1st-order (collapsed to 1 scalar [vMin, vMax]) & 2nd-order ----
+      if (isInterior) {
+        for (const BoxLimitTable& tab : m_velTables) {
+          const value_type sc = scaleAt(tab.cid) * tightVel;
+          const value_type *loP = nullptr, *hiP = nullptr;
+          loadBoxPtrs(tab, loP, hiP);
+          const Eigen::Map<const Vector> loM(loP, dof), hiM(hiP, dof);
+          const Bound xb = detail::ConstraintAccess::velocityBound(*dqPtr, loM, hiM);
+          if (xb[0] > xb[1] + 1e-12) {
+            smp.vMax = -1.0;
+          } else {
+            smp.vMin = std::max(smp.vMin, sc * std::sqrt(std::max<value_type>(xb[0], 0.0)));
+            if (std::isfinite(xb[1]))
+              smp.vMax = std::min(smp.vMax, sc * std::sqrt(std::max<value_type>(xb[1], 0.0)));
+          }
+        }
+        for (const BoxLimitTable& tab : m_accTables) {
+          const value_type sc = scaleAt(tab.cid);
+          const value_type *loP = nullptr, *hiP = nullptr;
+          loadBoxPtrs(tab, loP, hiP);
+          const Vector &dq = *dqPtr, &ddq = *ddqPtr;
+          for (Eigen::Index j = 0; j < dof; ++j)
+            pushBox2(m_problem.sampBox2, dq[j], ddq[j], sc, tight, -loP[j], hiP[j], 0.0);
+        }
+        const Eigen::Index intIdx = m_interiorOfSample[static_cast<std::size_t>(p)];
+        if (intIdx >= 0 && !m_genericInterior.empty()) {
+          const std::size_t iu = static_cast<std::size_t>(intIdx);
+          for (const auto& gp : m_genericInterior) {
+            const auto& prm = m_params[gp.paramIdx];
+            const value_type sc = scaleAt(prm.cid);
+            if (gp.hasXbounds) {
+              const Bound& xb = gp.xbound[iu];
+              if (xb[0] > xb[1] + 1e-12) {
+                smp.vMax = -1.0;
+              } else {
+                const value_type scV = sc * tightVel;
+                smp.vMin = std::max(smp.vMin, scV * std::sqrt(std::max<value_type>(xb[0], 0.0)));
+                if (std::isfinite(xb[1]))
+                  smp.vMax = std::min(smp.vMax, scV * std::sqrt(std::max<value_type>(xb[1], 0.0)));
+              }
+            }
+            if (gp.hasLinear) {
+              const Vector &Fa = gp.Fa[iu], &Fb = gp.Fb[iu], &Fc = gp.Fc[iu], &G = gp.G[iu];
+              for (Eigen::Index r = 0; r < G.size(); ++r)
+                if (!(std::isinf(G[r]) && G[r] > 0.0))
+                  pushBox2(m_problem.sampBox2, Fa[r], Fb[r], sc, tight, infty, G[r], Fc[r]);
+            }
+          }
+        } else {
+          for (const auto& prm : m_params) {
+            if (!prm.hasXbounds) continue;
+            const value_type x0 = prm.xbound[uk][1], x1 = prm.xbound[uk + 1][1];
+            if (!std::isfinite(x0) || !std::isfinite(x1)) continue;
+            const value_type v0 = std::sqrt(std::max<value_type>(x0, 0.0));
+            const value_type v1 = std::sqrt(std::max<value_type>(x1, 0.0));
+            smp.vMax = std::min(smp.vMax, tightVel * scaleAt(prm.cid) * (v0 + lam * (v1 - v0)));
+          }
+        }
+      }
+
+      // ---- TorqueCurve (interior torque + all 3rd-order torque rate) ----
+      if (tc) {
+        const bool doTorque = isInterior && tc->hasTorque();
+        const bool doRate = tc->hasRate();
+        if (doTorque || doRate) {
+          const TorqueCurve::Location loc =
+              isInterior ? tc->locate(k, uPos) : TorqueCurve::Location{};
+          const value_type scT = doTorque ? scaleAt(tc->constraintId()) : 1.0;
+          const value_type scR = doRate ? scaleAt(tc->rateId()) : 1.0;
+          for (std::size_t blk = 0; blk < tc->numBlocks(); ++blk) {
+            const Eigen::Index nb = tc->blockCount(blk);
+            TorqueCurve::Coefficients f;
+            TorqueCurve::RateCoefficients rf;
+            if (isInterior)
+              tc->evalBlock(loc, blk, doTorque ? &f : nullptr, nullptr, doRate ? &rf : nullptr,
+                            nullptr);
+            else
+              rf = theta <= 0.0 ? tc->rateStart(k, blk) : tc->rateEnd(k, blk);
+            if (doTorque) {
+              const auto& lim = tc->limits(k, blk);
+              for (Eigen::Index i = 0; i < nb; ++i) {
+                const value_type hiRaw = (lim.hiMask & (1u << i)) ? lim.upper[i] : infty;
+                const value_type loRaw = (lim.loMask & (1u << i)) ? -lim.lower[i] : infty;
+                pushBox2(m_problem.sampBox2, f.a[i], f.b[i], scT, tight, loRaw, hiRaw, f.c[i]);
+              }
+            }
+            if (doRate) {
+              const auto& lim = tc->rateLimits(k, blk);
+              for (Eigen::Index i = 0; i < nb; ++i) {
+                const value_type hiRaw = (lim.hiMask & (1u << i)) ? lim.upper[i] : infty;
+                const value_type loRaw = (lim.loMask & (1u << i)) ? -lim.lower[i] : infty;
+                pushBox3(m_problem.sampBox3, rf.a[i], rf.p[i], rf.q[i], rf.r[i], scR, tight, loRaw,
+                         hiRaw, 0.0);
+              }
+            }
+          }
+        }
+      }
+
+      // ---- ToolCurves (interior vel/acc + endpoint/dense jerk, exact smooth norm^2) ----
+      for (const ToolCurve* curve : toolList) {
+        const bool doVel = isInterior && curve->hasVelocity();
+        const bool doAcc = isInterior && curve->hasAcceleration();
+        const bool doJrk = curve->hasJerk();
+        if (!doVel && !doAcc && !doJrk) continue;
+        ToolCurve::Point pt;
+        curve->evalAt(k, theta, uPos, pt);
+        if (doVel) {
+          if (curve->velocity()) {
+            const std::size_t cid = curve->constraintId(ToolCurve::kVelocity);
+            const value_type rawR = curve->hasCachedNorm(ToolCurve::kVelocity)
+                                        ? curve->cachedNormLimit(ToolCurve::kVelocity, k)
+                                        : curve->normLimitAt(ToolCurve::kVelocity, sPos);
+            const value_type n1 = pt.d1.norm();
+            if (std::isfinite(rawR) && n1 > 0.0)
+              smp.vMax = std::min(smp.vMax, tightVel * scaleAt(cid) * rawR / n1);
+          }
+          if (const auto* box = curve->box(ToolCurve::kVelocity)) {
+            const std::size_t cid = curve->boxConstraintId(ToolCurve::kVelocity);
+            const value_type sc = tightVel * scaleAt(cid);
+            ToolCurve::BoxLimit scratch;
+            const ToolCurve::BoxLimit& lim = curve->hasCachedBox(ToolCurve::kVelocity)
+                                                 ? curve->cachedBoxLimit(ToolCurve::kVelocity, k)
+                                                 : (scratch.fill(*box, sPos), scratch);
+            const Eigen::Index m = box->count();
+            V3 loV = V3::Constant(-infty), hiV = V3::Constant(infty);
+            for (Eigen::Index j = 0; j < m; ++j) {
+              if (lim.hiMask & (1u << j)) hiV[j] = lim.hi[j];
+              if (lim.loMask & (1u << j)) loV[j] = lim.lo[j];
+            }
+            const Bound xb = boxVelocityBound(pt.d1, loV, hiV, m);
+            if (xb[0] > xb[1] + 1e-12) {
+              smp.vMax = -1.0;
+            } else {
+              smp.vMin = std::max(smp.vMin, sc * std::sqrt(std::max<value_type>(xb[0], 0.0)));
+              if (std::isfinite(xb[1]))
+                smp.vMax = std::min(smp.vMax, sc * std::sqrt(std::max<value_type>(xb[1], 0.0)));
+            }
+          }
+        }
+        if (doAcc) {
+          if (curve->acceleration()) {
+            const std::size_t cid = curve->constraintId(ToolCurve::kAcceleration);
+            const value_type rawR = curve->hasCachedNorm(ToolCurve::kAcceleration)
+                                        ? curve->cachedNormLimit(ToolCurve::kAcceleration, k)
+                                        : curve->normLimitAt(ToolCurve::kAcceleration, sPos);
+            pushNorm2(m_problem.sampNorm2, pt.d1, pt.d2, rawR, scaleAt(cid), tight);
+          }
+          if (const auto* box = curve->box(ToolCurve::kAcceleration)) {
+            const std::size_t cid = curve->boxConstraintId(ToolCurve::kAcceleration);
+            const value_type sc = scaleAt(cid);
+            ToolCurve::BoxLimit scratch;
+            const ToolCurve::BoxLimit& lim =
+                curve->hasCachedBox(ToolCurve::kAcceleration)
+                    ? curve->cachedBoxLimit(ToolCurve::kAcceleration, k)
+                    : (scratch.fill(*box, sPos), scratch);
+            const Eigen::Index m = box->count();
+            for (Eigen::Index j = 0; j < m; ++j) {
+              const value_type hiRaw = (lim.hiMask & (1u << j)) ? lim.hi[j] : infty;
+              const value_type loRaw = (lim.loMask & (1u << j)) ? -lim.lo[j] : infty;
+              pushBox2(m_problem.sampBox2, pt.d1[j], pt.d2[j], sc, tight, loRaw, hiRaw, 0.0);
+            }
+          }
+        }
+        if (doJrk) {
+          if (curve->jerk()) {
+            const std::size_t cid = curve->constraintId(ToolCurve::kJerk);
+            const value_type rawR = curve->hasCachedNorm(ToolCurve::kJerk)
+                                        ? curve->cachedNormLimit(ToolCurve::kJerk, k)
+                                        : curve->normLimitAt(ToolCurve::kJerk, sPos);
+            pushNorm3(m_problem.sampNorm3, pt.d1, pt.d2, pt.d3, rawR, scaleAt(cid), tight);
+          }
+          if (const auto* box = curve->box(ToolCurve::kJerk)) {
+            const std::size_t cid = curve->boxConstraintId(ToolCurve::kJerk);
+            const value_type sc = scaleAt(cid);
+            ToolCurve::BoxLimit scratch;
+            const ToolCurve::BoxLimit& lim = curve->hasCachedBox(ToolCurve::kJerk)
+                                                 ? curve->cachedBoxLimit(ToolCurve::kJerk, k)
+                                                 : (scratch.fill(*box, sPos), scratch);
+            const Eigen::Index m = box->count();
+            for (Eigen::Index j = 0; j < m; ++j) {
+              const value_type hiRaw = (lim.hiMask & (1u << j)) ? lim.hi[j] : infty;
+              const value_type loRaw = (lim.loMask & (1u << j)) ? -lim.lo[j] : infty;
+              pushBox3(m_problem.sampBox3, pt.d1[j], 3.0 * pt.d2[j], pt.d3[j], 0.0, sc, tight,
+                       loRaw, hiRaw, 0.0);
+            }
+          }
+        }
+      }
+
+      // ---- Direct JointJerk ----
+      if (!m_jrkTables.empty()) {
+        const Vector &dq = *dqPtr, &ddq = *ddqPtr, &dddq = *dddqPtr;
+        for (const BoxLimitTable& tab : m_jrkTables) {
+          const value_type sc = scaleAt(tab.cid);
+          const value_type *loP = nullptr, *hiP = nullptr;
+          loadBoxPtrs(tab, loP, hiP);
+          for (Eigen::Index j = 0; j < dof; ++j)
+            pushBox3(m_problem.sampBox3, dq[j], 3.0 * ddq[j], dddq[j], 0.0, sc, tight, -loP[j],
+                     hiP[j], 0.0);
+        }
+      }
+
+      // ---- Generic 3rd-order constraints ----
+      if (!m_thirdOrderParams.empty()) {
+        const Eigen::Index intIdx = m_interiorOfSample[static_cast<std::size_t>(p)];
+        if (isInterior && intIdx >= 0 && !m_genericThirdInterior.empty()) {
+          const std::size_t iu = static_cast<std::size_t>(intIdx);
+          for (const auto& gt : m_genericThirdInterior) {
+            const ThirdOrderParams& prm = m_thirdOrderParams[gt.paramIdx];
+            const value_type sc = scaleAt(prm.cid);
+            const Vector &Fa = gt.Fa[iu], &Fb = gt.Fb[iu], &Fc = gt.Fc[iu], &Fe = gt.Fe[iu],
+                         &Fd = gt.Fd[iu], &G = gt.G[iu];
+            for (Eigen::Index r = 0; r < G.size(); ++r) {
+              if (!std::isfinite(G[r])) continue;
+              pushBox3(m_problem.sampBox3, Fa[r], Fb[r], Fc[r], Fe[r], sc, tight, infty, G[r],
+                       Fd[r]);
+            }
+          }
+        } else {
+          const std::size_t i0 = static_cast<std::size_t>(2 * k), i1 = i0 + 1;
+          for (const ThirdOrderParams& prm : m_thirdOrderParams) {
+            const value_type k0 = limitScale(prm.cid, k), k1 = limitScale(prm.cid, k + 1);
+            const Vector &Fa0 = prm.Fa[i0], &Fa1 = prm.Fa[i1], &Fb0 = prm.Fb[i0], &Fb1 = prm.Fb[i1],
+                         &Fc0 = prm.Fc[i0], &Fc1 = prm.Fc[i1], &Fe0 = prm.Fe[i0], &Fe1 = prm.Fe[i1],
+                         &Fd0 = prm.Fd[i0], &Fd1 = prm.Fd[i1], &G0 = prm.G[i0], &G1 = prm.G[i1];
+            for (Eigen::Index r = 0; r < G0.size(); ++r) {
+              if (!std::isfinite(G0[r]) || !std::isfinite(G1[r])) {
+                if (isInterior) continue;
+                const std::size_t end = theta <= 0.0 ? i0 : i1;
+                if (!std::isfinite(prm.G[end][r])) continue;
+                pushBox3(m_problem.sampBox3, prm.Fa[end][r], prm.Fb[end][r], prm.Fc[end][r],
+                         prm.Fe[end][r], theta <= 0.0 ? k0 : k1, tight, infty, prm.G[end][r],
+                         prm.Fd[end][r]);
+                continue;
+              }
+              const value_type fa = Fa0[r] + lam * (Fa1[r] - Fa0[r]);
+              const value_type fb = Fb0[r] + lam * (Fb1[r] - Fb0[r]);
+              const value_type fc = Fc0[r] + lam * (Fc1[r] - Fc0[r]);
+              const value_type fe = Fe0[r] + lam * (Fe1[r] - Fe0[r]);
+              const value_type refMag = std::max(
+                  {std::abs(G0[r]), std::abs(G1[r]), std::abs(Fd0[r]), std::abs(Fd1[r]), 1.0});
+              if (fa == 0.0 && fb == 0.0 && fc == 0.0 && fe == 0.0) {
+                const value_type gInt = G0[r] + lam * (G1[r] - G0[r]);
+                const value_type fdInt = Fd0[r] + lam * (Fd1[r] - Fd0[r]);
+                if (fdInt <= gInt + vegam::detail::kRelativeZero * refMag) continue;
+              }
+              const value_type hi0 = tightenedHeadroom(k0, tight, G0[r], Fd0[r]);
+              const value_type hi1 = tightenedHeadroom(k1, tight, G1[r], Fd1[r]);
+              const value_type hi = hi0 + lam * (hi1 - hi0);
+              m_problem.sampBox3.push_back(
+                  {fa, fb, fc, fe, 0.0, hi, 0.0, safeInvScale(hi, refMag)});
+            }
+          }
+        }
+      }
+
+      // Rigorous 2D polygon + 3rd-order pruning only on tiny problems (solved without Working-Set);
+      // on larger problems Working-Set IPM skips inactive rows in O(m) without O(m^2) FM pairs.
+      if (N <= 25) {
+        value_type vUb = infty, aUbSmp = infty;
+        if (!isInterior) {
+          const Eigen::Index kk = theta <= 0.0 ? k : k + 1;
+          if (std::isfinite(xUbKnot[kk])) vUb = std::sqrt(std::max<value_type>(xUbKnot[kk], 0.0));
+          aUbSmp = aUb[kk];
+        } else {
+          value_type xUbS =
+              (std::isfinite(smp.vMax) && smp.vMax > 0.0) ? (smp.vMax * smp.vMax) : infty;
+          value_type aMinS = -infty, aMaxS = infty;
+          tightenAndPruneBox2(m_problem.sampBox2, smp.box2Begin, m_problem.sampNorm2,
+                              smp.norm2Begin, xUbS, -infty, infty, aMinS, aMaxS);
+          if (std::isfinite(xUbS) && xUbS >= 0.0) vUb = std::sqrt(xUbS);
+          if (std::isfinite(aMinS) && std::isfinite(aMaxS))
+            aUbSmp = std::max(std::abs(aMinS), std::abs(aMaxS));
+        }
+        if (std::isfinite(vUb) && std::isfinite(aUbSmp)) {
+          const value_type vUb3 = vUb * vUb * vUb;
+          const value_type vA = vUb * aUbSmp;
+          value_type jUb = infty;
+          for (std::uint32_t r = smp.box3Begin; r < m_problem.sampBox3.size(); ++r) {
+            const auto& b = m_problem.sampBox3[r];
+            if (std::abs(b.a) > 0.0 && b.invHi > 0.0 && b.invLo > 0.0 && b.hi > 0.0 && b.lo > 0.0) {
+              const value_type num = std::max(b.hi, b.lo) + std::abs(b.b) * vA +
+                                     std::abs(b.c) * vUb3 + std::abs(b.e) * vUb;
+              jUb = std::min(jUb, num / std::abs(b.a));
+            }
+          }
+          for (std::uint32_t r = smp.norm3Begin; r < m_problem.sampNorm3.size(); ++r) {
+            const auto& n = m_problem.sampNorm3[r];
+            if (n.invR2 > 0.0) {
+              const value_type n1 =
+                  std::sqrt(n.p1[0] * n.p1[0] + n.p1[1] * n.p1[1] + n.p1[2] * n.p1[2]);
+              const value_type n2 =
+                  std::sqrt(n.p2[0] * n.p2[0] + n.p2[1] * n.p2[1] + n.p2[2] * n.p2[2]);
+              const value_type n3 =
+                  std::sqrt(n.p3[0] * n.p3[0] + n.p3[1] * n.p3[1] + n.p3[2] * n.p3[2]);
+              if (n1 > 0.0)
+                jUb = std::min(jUb, (1.0 / std::sqrt(n.invR2) + 3.0 * n2 * vA + n3 * vUb3) / n1);
+            }
+          }
+          if (std::isfinite(jUb)) {
+            std::uint32_t wr = smp.box3Begin;
+            for (std::uint32_t r = smp.box3Begin; r < m_problem.sampBox3.size(); ++r) {
+              auto row = m_problem.sampBox3[r];
+              const value_type base = std::abs(row.a) * jUb + std::abs(row.b) * vA;
+              const value_type maxPos = base + std::max<value_type>(row.c, 0.0) * vUb3 +
+                                        std::max<value_type>(row.e, 0.0) * vUb;
+              const value_type maxNeg = base + std::max<value_type>(-row.c, 0.0) * vUb3 +
+                                        std::max<value_type>(-row.e, 0.0) * vUb;
+              if (row.invHi > 0.0 && row.hi > 0.0 && maxPos < 0.85 * row.hi) row.invHi = 0.0;
+              if (row.invLo > 0.0 && row.lo > 0.0 && maxNeg < 0.85 * row.lo) row.invLo = 0.0;
+              if (row.invHi > 0.0 || row.invLo > 0.0) m_problem.sampBox3[wr++] = row;
+            }
+            m_problem.sampBox3.resize(wr);
+          }
+        }
+      }
+
+      smp.box2End = static_cast<std::uint32_t>(m_problem.sampBox2.size());
+      smp.norm2End = static_cast<std::uint32_t>(m_problem.sampNorm2.size());
+      smp.box3End = static_cast<std::uint32_t>(m_problem.sampBox3.size());
+      smp.norm3End = static_cast<std::uint32_t>(m_problem.sampNorm3.size());
+      m_problem.samples.push_back(smp);
+    }
+    if (carryWS) {
+      m_retryWS.s2.resize(m_problem.sampBox2.size(), 0);
+      m_retryWS.sn2.resize(m_problem.sampNorm2.size(), 0);
+      m_retryWS.s3.resize(m_problem.sampBox3.size(), 0);
+      m_retryWS.sn3.resize(m_problem.sampNorm3.size(), 0);
+    }
+  }
+  m_problem.sampleBegin[static_cast<std::size_t>(N)] =
+      static_cast<std::uint32_t>(m_problem.samples.size());
+  if (!fastMode() && N > 1) {
+    // Ratio-capped Bernstein degree-4 velocity hull: uses exact (w0, w1) on smooth segments
+    // while capping the cross-endpoint weight ratio so C1/C3 never over-constrain a fast knot
+    // next to a tight neighbor on coarse grids or across velocity limit steps.
+    Vector wKnot = Vector::Zero(N + 1);
+    for (Eigen::Index k = 0; k <= N; ++k)
+      if (std::isfinite(m_vHi[k]) && m_vHi[k] > 0.0) wKnot[k] = 1.0 / m_vHi[k];
+    m_problem.velW0.setZero(N);
+    m_problem.velW1.setZero(N);
+    constexpr value_type kMaxWeightRatio = 1.12;
+    for (Eigen::Index k = 0; k < N; ++k) {
+      value_type w0 = wKnot[k], w1 = wKnot[k + 1];
+      if (w0 > 0.0 && w1 > 0.0) {
+        w0 = std::min(w0, kMaxWeightRatio * w1);
+        w1 = std::min(w1, kMaxWeightRatio * w0);
+        m_problem.velW0[k] = w0;
+        m_problem.velW1[k] = w1;
+      }
+    }
+
+    // Dimensionless C^3 knot jerk-jump smoothness (Band-5 pseudo-Huber) + tiny quadratic
+    // acceleration bulge penalty (path-unit and time-scale invariant): eliminates knot chatter
+    // and inter-knot velocity bulges without distorting bang-bang durations.
+    Vector wA = Vector::Zero(N + 1);
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      const std::size_t uk = static_cast<std::size_t>(k);
+      if (std::isfinite(m_aHi[k]) && m_aHi[k] > 0.0) wA[k] = std::max(wA[k], 1.0 / m_aHi[k]);
+      if (std::isfinite(m_aLo[k]) && m_aLo[k] < 0.0) wA[k] = std::max(wA[k], -1.0 / m_aLo[k]);
+      for (std::uint32_t r = m_problem.knotBox2Begin[uk]; r < m_problem.knotBox2End[uk]; ++r) {
+        const auto& b = m_problem.knotBox2[r];
+        const value_type aa = std::abs(b.a);
+        if (b.invHi > 0.0 && b.hi > 0.0) wA[k] = std::max(wA[k], aa * b.invHi);
+        if (b.invLo > 0.0 && b.lo > 0.0) wA[k] = std::max(wA[k], aa * b.invLo);
+      }
+      for (std::uint32_t r = m_problem.knotNorm2Begin[uk]; r < m_problem.knotNorm2End[uk]; ++r) {
+        const auto& n = m_problem.knotNorm2[r];
+        if (n.invR2 > 0.0) {
+          const value_type n1 =
+              std::sqrt(n.p1[0] * n.p1[0] + n.p1[1] * n.p1[1] + n.p1[2] * n.p1[2]);
+          wA[k] = std::max(wA[k], n1 * std::sqrt(n.invR2));
+        }
+      }
+    }
+    m_problem.bulgeWeight.resize(N);
+    m_problem.knotJumpScale.setZero(N + 1);
+    const value_type invV = 1.0 / std::max<value_type>(m_vScale, 1e-12);
+    const value_type tScale = (g[N] - g[0]) * invV;
+    auto accumWJ = [&](std::uint32_t p, Eigen::Index kKnot) {
+      const auto& smp = m_problem.samples[p];
+      value_type& wj = m_problem.knotJumpScale[kKnot];
+      for (std::uint32_t r = smp.box3Begin; r < smp.box3End; ++r) {
+        const auto& b = m_problem.sampBox3[r];
+        const value_type aa = std::abs(b.a);
+        if (b.invHi > 0.0 && b.hi > 0.0) wj = std::max(wj, aa * b.invHi);
+        if (b.invLo > 0.0 && b.lo > 0.0) wj = std::max(wj, aa * b.invLo);
+      }
+      for (std::uint32_t r = smp.norm3Begin; r < smp.norm3End; ++r) {
+        const auto& n = m_problem.sampNorm3[r];
+        if (n.invR2 > 0.0) {
+          const value_type n1 =
+              std::sqrt(n.p1[0] * n.p1[0] + n.p1[1] * n.p1[1] + n.p1[2] * n.p1[2]);
+          wj = std::max(wj, n1 * std::sqrt(n.invR2));
+        }
+      }
+    };
+    for (Eigen::Index k = 0; k < N; ++k) {
+      const std::size_t uk = static_cast<std::size_t>(k);
+      const std::uint32_t sb = m_problem.sampleBegin[uk], se = m_problem.sampleBegin[uk + 1];
+      if (sb < se) {
+        if (k > 0) accumWJ(sb, k);
+        if (k + 1 < N) accumWJ(se - 1, k + 1);
+      }
+      const value_type tIv = m_deltas[k] * invV;
+      const value_type wAk = std::max(wA[k], wA[k + 1]);
+      m_problem.bulgeWeight[k] = 5e-4 * tIv * wAk * wAk;
+    }
+    m_problem.knotJumpPenalty = 3e-4 * tScale;
+    m_problem.knotJumpHuber = std::max<value_type>(2e-2, 5e-5 * static_cast<value_type>(N));
+  } else {
+    m_problem.velW0.resize(0);
+    m_problem.velW1.resize(0);
+    m_problem.bulgeWeight.resize(0);
+    m_problem.knotJumpScale.resize(0);
+    m_problem.knotJumpPenalty = 0.0;
+  }
 }
 
-bool Toppra3Core::zeroDerivativeEnd(Eigen::Index e) const {
-  const Vector& g = m_data.gridpoints;
-  return m_dq[e].cwiseAbs().maxCoeff() <= 1e-6 * (g[m_N] - g[0]) * m_ddq[e].cwiseAbs().maxCoeff();
-}
+void Toppra3Core::refreshGenericInterior(const Vector* x, const Vector* a, bool sameGrid,
+                                         const std::vector<char>* extraIvDirty) {
+  bool anyGeneric2 = false;
+  for (const auto& prm : m_params)
+    if (prm.hasLinear() || prm.hasXbounds) {
+      anyGeneric2 = true;
+      break;
+    }
+  const bool anyGeneric3 = !m_thirdOrderParams.empty();
+  if ((!anyGeneric2 && !anyGeneric3) || m_numInteriorSamples == 0) {
+    m_genericInterior.clear();
+    m_genericThirdInterior.clear();
+    m_genericInteriorS.resize(0);
+    m_genericInteriorIvBegin.clear();
+    return;
+  }
 
-template <typename F>
-void Toppra3Core::forEachThirdOrderBound(Eigen::Index k, Eigen::Index iv, bool startSide,
-                                         bool intervalScale, F&& visit) const {
-  const value_type tight = 1 - modelMargin(), s = m_data.gridpoints[k];
-  auto scaleOf = [&](std::size_t cid) {
-    return intervalScale ? std::min(limitScale(cid, iv), limitScale(cid, iv + 1))
-                         : limitScale(cid, k);
-  };
-  if (intervalScale && !m_jointJerkConstraints.empty())
-    for (Eigen::Index j = 0; j < m_dq[k].size(); ++j)
-      visit(m_dq[k][j], 3 * m_ddq[k][j], m_jhi(iv, j), -m_jlo(iv, j));
-  const std::size_t idx = static_cast<std::size_t>(2 * iv + (startSide ? 0 : 1));
-  for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams) {
-    const value_type kappa = scaleOf(prm.cid);
-    const Vector &Fa = prm.Fa[idx], &Fb = prm.Fb[idx], &Fd = prm.Fd[idx], &G = prm.G[idx];
-    for (Eigen::Index r = 0; r < G.size(); ++r) {
-      if (!std::isfinite(G[r])) continue;
-      const value_type head = scaledHeadroom(kappa, G[r], Fd[r]) * tight;
-      if (intervalScale ||
-          head > vegam::detail::kRelativeZero * std::max<value_type>(1.0, std::abs(G[r])))
-        visit(Fa[r], Fb[r], head, infty);
-    }
-  }
-  if (const vegam::detail::TorqueCurve* tc = torqueCurve(); tc && tc->hasRate()) {
-    const value_type kappa = scaleOf(tc->rateId()) * tight;
-    for (std::size_t blk = 0; blk < tc->numBlocks(); ++blk) {
-      const auto& rc = startSide ? tc->rateStart(iv, blk) : tc->rateEnd(iv, blk);
-      const auto& lim = tc->rateLimits(iv, blk);
-      for (Eigen::Index j = 0; j < tc->blockCount(blk); ++j)
-        visit(rc.a[j], rc.p[j], (lim.hiMask & (1u << j)) ? kappa * lim.upper[j] : infty,
-              (lim.loMask & (1u << j)) ? kappa * (-lim.lower[j]) : infty);
-    }
-  }
-  for (const vegam::detail::ToolCurve* curve : toolCurves()) {
-    if (curve->jerk()) {
-      const value_type head = scaleOf(curve->constraintId(vegam::detail::ToolCurve::kJerk)) *
-                              tight * curve->jerk()->limitAt(s);
-      visit(curve->d1(k).norm(), 3 * curve->d2(k).norm(), head, head);
-    }
-    if (const auto* box = curve->box(vegam::detail::ToolCurve::kJerk)) {
-      const value_type kappa =
-          scaleOf(curve->boxConstraintId(vegam::detail::ToolCurve::kJerk)) * tight;
-      Eigen::Vector3d lo, hi;
-      const Eigen::Index m = box->count();
-      box->limitsInto(s, lo.head(m), hi.head(m));
-      for (Eigen::Index j = 0; j < m; ++j)
-        visit(curve->d1(k)[j], 3 * curve->d2(k)[j], kappa * hi[j], kappa * (-lo[j]));
-    }
-  }
-}
-
-void Toppra3Core::initialPoint(Vector& x, Vector& a) const {
   const Eigen::Index N = m_N;
   const Vector& g = m_data.gridpoints;
-  // At clamped ends (q' == 0), cap initial x by the S-curve sd^2 = 2.25 K^(2/3) |s - s_e|^(2/3).
-  for (int end = 0; end < 2; ++end) {
-    const Eigen::Index e = end == 0 ? 0 : N, k = end == 0 ? 0 : N - 1;
-    if (!hasThirdOrderConstraints() || !zeroDerivativeEnd(e)) continue;
-    value_type K = infty;
-    const value_type sign = end == 0 ? 1.0 : -1.0;
-    forEachThirdOrderBound(e, k, end == 0, true,
-                           [&](value_type, value_type fb, value_type hi, value_type lo) {
-                             if (sign * fb > 0 && hi > 0) K = std::min(K, hi / (sign * fb));
-                             if (-sign * fb > 0 && lo > 0) K = std::min(K, lo / (-sign * fb));
-                           });
-    if (!std::isfinite(K)) continue;
-    const value_type C = 2.25 * std::pow(K, 2.0 / 3.0);
-    const Eigen::Index step = end == 0 ? 1 : -1;
-    for (Eigen::Index i = e + step; i > 0 && i < N; i += step) {
-      const value_type cap = C * std::pow(std::abs(g[i] - g[e]), 2.0 / 3.0);
-      if (!(cap < x[i])) break;
-      x[i] = cap;
+  const std::size_t nInt = static_cast<std::size_t>(m_numInteriorSamples);
+  std::vector<Eigen::Index> newIvBegin(static_cast<std::size_t>(N) + 1, 0);
+  for (Eigen::Index k = 0; k < N; ++k) {
+    Eigen::Index cnt = 0;
+    for (Eigen::Index p = m_sampleBegin[static_cast<std::size_t>(k)];
+         p < m_sampleBegin[static_cast<std::size_t>(k) + 1]; ++p)
+      if (m_interiorOfSample[static_cast<std::size_t>(p)] >= 0) ++cnt;
+    newIvBegin[static_cast<std::size_t>(k) + 1] = newIvBegin[static_cast<std::size_t>(k)] + cnt;
+  }
+
+  const bool have2 = !anyGeneric2 || !m_genericInterior.empty();
+  const bool have3 = !anyGeneric3 || !m_genericThirdInterior.empty();
+  const bool canInc = sameGrid && have2 && have3 &&
+                      m_genericInteriorIvBegin.size() == static_cast<std::size_t>(N) + 1 &&
+                      m_genericInteriorS.size() == m_genericInteriorIvBegin.back();
+
+  Vector sNext(m_numInteriorSamples);
+  std::vector<Eigen::Index> oldMap(nInt, -1);  // >= 0: reuse from old cache; -1: evaluate
+  std::vector<Eigen::Index> dirtyNewIdx;
+  for (Eigen::Index k = 0; k < N; ++k) {
+    const std::size_t uk = static_cast<std::size_t>(k);
+    const Eigen::Index nb0 = newIvBegin[uk], nb1 = newIvBegin[uk + 1];
+    const bool ivDirty =
+        !canInc || m_intervalSampleAdded[uk] ||
+        (uk < m_violatedIntervals.size() && m_violatedIntervals[uk] != 0) ||
+        (extraIvDirty && uk < extraIvDirty->size() && (*extraIvDirty)[uk]) ||
+        (m_genericInteriorIvBegin[uk + 1] - m_genericInteriorIvBegin[uk] != nb1 - nb0);
+    if (!ivDirty) {
+      const Eigen::Index ob0 = m_genericInteriorIvBegin[uk];
+      for (Eigen::Index off = 0; off < nb1 - nb0; ++off) {
+        sNext[nb0 + off] = m_genericInteriorS[ob0 + off];
+        oldMap[static_cast<std::size_t>(nb0 + off)] = ob0 + off;
+      }
+      continue;
+    }
+    const value_type D = m_deltas[k];
+    value_type v0 = 0.0, v1 = 0.0, a0 = 0.0, a1 = 0.0, T = 0.0;
+    bool okT = false;
+    if (x && a) {
+      v0 = std::sqrt(std::max<value_type>((*x)[k], 0.0));
+      v1 = std::sqrt(std::max<value_type>((*x)[k + 1], 0.0));
+      a0 = (*a)[k];
+      a1 = (*a)[k + 1];
+      T = vegam::detail::intervalDuration(D, v0, v1, a0, a1);
+      okT = std::isfinite(T) && T > 0.0;
+    }
+    for (Eigen::Index p = m_sampleBegin[uk]; p < m_sampleBegin[uk + 1]; ++p) {
+      const Eigen::Index intIdx = m_interiorOfSample[static_cast<std::size_t>(p)];
+      if (intIdx < 0) continue;
+      const auto& b = m_samples[static_cast<std::size_t>(p)];
+      value_type pos = 0.0;
+      if (okT) {
+        pos = T * (b.sv0 * v0 + b.sv1 * v1) + T * T * (b.sa0 * a0 + b.sa1 * a1);
+      } else if (k == 0) {
+        pos = (m_freeA0 ? (b.theta * b.theta) : (b.theta * b.theta * b.theta)) * D;
+      } else if (k == N - 1) {
+        const value_type om = 1.0 - b.theta;
+        pos = (1.0 - (m_freeAN ? (om * om) : (om * om * om))) * D;
+      } else {
+        pos = b.theta * D;
+      }
+      sNext[intIdx] = g[k] + vegam::detail::insideInterval(pos, D);
+      dirtyNewIdx.push_back(intIdx);
     }
   }
-  // Forward and backward jerk-limited S-curve sweeps out of rest-to-rest ends (and interior
-  // drops when no second-order acceleration constraint bounds the profile).
-  const bool hasHigherOrderCurve =
-      torqueCurve() != nullptr ||
-      std::any_of(toolCurves().begin(), toolCurves().end(), [](const vegam::detail::ToolCurve* c) {
-        return c->hasAcceleration() || c->hasJerk();
-      });
-  if (curveSolve() && hasHigherOrderCurve && m_jerkWeight.size() == N + 1) {
-    const bool interiorSweep =
-        m_knotRows.empty() &&
-        std::none_of(toolCurves().begin(), toolCurves().end(),
-                     [](const vegam::detail::ToolCurve* c) { return c->hasAcceleration(); });
-    for (const bool forward : {true, false}) {
-      const bool startZeroA =
-          m_options.zero_end_acceleration && !zeroDerivativeEnd(forward ? 0 : N);
-      if (!startZeroA && !interiorSweep) continue;
-      value_type acc = startZeroA ? value_type(0) : infty;
-      for (Eigen::Index step = 0; step < N; ++step) {
-        const Eigen::Index cur = forward ? step : N - step, nxt = forward ? step + 1 : N - 1 - step,
-                           k = forward ? step : N - 1 - step;
-        const value_type h = g[k + 1] - g[k], w = std::min(m_jerkWeight[cur], m_jerkWeight[nxt]);
-        if (!(std::isfinite(acc) && w > 0 && h > 0)) {
-          if (!interiorSweep) break;
-          acc = h > 0 ? std::max<value_type>(0.0, (x[nxt] - x[cur]) / (2 * h)) : 0;
-          continue;
-        }
-        const value_type K = 1 / w, v0 = std::sqrt(std::max(x[cur], 0.0));
-        value_type t = std::min({std::cbrt(6 * h / K), v0 > 0 ? h / v0 : infty,
-                                 acc > 0 ? std::sqrt(2 * h / acc) : infty});
-        for (int it = 0; it < 5; ++it)
-          if (const value_type df = (0.5 * K * t + acc) * t + v0; df > 0)
-            t -= (((K / 6 * t + 0.5 * acc) * t + v0) * t - h) / df;
-        const value_type vCap = v0 + (acc + 0.5 * K * t) * t, xCap = vCap * vCap;
-        if (std::isfinite(xCap) && xCap < x[nxt]) {
-          x[nxt] = xCap;
-          acc += K * t;
-        } else if (!interiorSweep) {
-          break;
-        } else {
-          acc = std::min(acc + K * t, std::max<value_type>(0.0, (x[nxt] - x[cur]) / (2 * h)));
-        }
+
+  if (canInc && dirtyNewIdx.empty()) return;
+
+  const std::size_t nDirty = dirtyNewIdx.size();
+  Vector sDirty(static_cast<Eigen::Index>(nDirty));
+  for (std::size_t d = 0; d < nDirty; ++d)
+    sDirty[static_cast<Eigen::Index>(d)] = sNext[dirtyNewIdx[d]];
+
+  const vegam::detail::PathDerivativeCache pathData(*m_path, sDirty);
+  const vegam::detail::PathDerivativeCacheScope cacheScope(&pathData);
+
+  if (anyGeneric2) {
+    std::vector<GenericInteriorParam> prev2 = std::move(m_genericInterior);
+    m_genericInterior.clear();
+    Vectors aBuf, bBuf, cBuf, gBuf;
+    Matrices FBuf;
+    Bounds uBuf, xBuf;
+    std::size_t prevSlot = 0;
+    for (std::size_t idx = 0; idx < m_params.size(); ++idx) {
+      const auto& prm = m_params[idx];
+      if (!prm.hasLinear() && !prm.hasXbounds) continue;
+      vegam::detail::computeRawParams(*m_constraints[prm.cid], *m_path, sDirty, aBuf, bBuf, cBuf,
+                                      FBuf, gBuf, uBuf, xBuf);
+      const GenericInteriorParam* oldP =
+          (canInc && prevSlot < prev2.size()) ? &prev2[prevSlot] : nullptr;
+      ++prevSlot;
+      GenericInteriorParam gp;
+      gp.paramIdx = idx;
+      gp.constantF = prm.constantF;
+      gp.hasLinear = prm.hasLinear();
+      gp.hasXbounds = prm.hasXbounds;
+      if (gp.hasXbounds) {
+        if (xBuf.size() != nDirty)
+          throw std::invalid_argument("Constraint " + std::to_string(prm.cid) +
+                                      ": wrong number of interior velocity bounds.");
+        gp.xbound.resize(nInt);
+        if (oldP)
+          for (std::size_t i = 0; i < nInt; ++i)
+            if (oldMap[i] >= 0) gp.xbound[i] = oldP->xbound[static_cast<std::size_t>(oldMap[i])];
+        for (std::size_t d = 0; d < nDirty; ++d)
+          gp.xbound[static_cast<std::size_t>(dirtyNewIdx[d])] = xBuf[d];
       }
-    }
-    bool smooth = interiorSweep;
-    const value_type L = g[N] - g[0], wMin = m_jerkWeight.minCoeff();
-    if (m_options.zero_end_acceleration && x[0] == 0 && x[N] == 0 && !zeroDerivativeEnd(0) &&
-        !zeroDerivativeEnd(N) && L > 0 && wMin > 0)
-      if (const value_type xCap = std::pow(0.3 * L * L / wMin, 2.0 / 3.0); std::isfinite(xCap))
-        for (Eigen::Index k = 1; k < N; ++k)
-          if (xCap < x[k]) {
-            x[k] = xCap;
-            smooth = true;
+      if (gp.hasLinear) {
+        const std::size_t nF = prm.constantF ? 1 : nDirty;
+        if (aBuf.size() != nDirty || bBuf.size() != nDirty || cBuf.size() != nDirty ||
+            FBuf.size() != nF || gBuf.size() != nF)
+          throw std::invalid_argument("Constraint " + std::to_string(prm.cid) +
+                                      ": wrong number of interior parameters.");
+        gp.Fa.resize(nInt);
+        gp.Fb.resize(nInt);
+        gp.Fc.resize(nInt);
+        gp.G.resize(nInt);
+        if (oldP) {
+          for (std::size_t i = 0; i < nInt; ++i) {
+            if (oldMap[i] < 0) continue;
+            const std::size_t oi = static_cast<std::size_t>(oldMap[i]);
+            gp.Fa[i] = std::move(prev2[prevSlot - 1].Fa[oi]);
+            gp.Fb[i] = std::move(prev2[prevSlot - 1].Fb[oi]);
+            gp.Fc[i] = std::move(prev2[prevSlot - 1].Fc[oi]);
+            gp.G[i] = std::move(prev2[prevSlot - 1].G[oi]);
           }
-    for (int pass = 0; smooth && pass < 16; ++pass) {
-      bool changed = false;
-      for (Eigen::Index step = 1; step < N; ++step) {
-        const Eigen::Index k = (pass & 1) == 0 ? step : N - step;
-        const value_type w = m_jerkWeight[k], hL = g[k] - g[k - 1], hR = g[k + 1] - g[k];
-        if (!(w > 0 && x[k] > 0)) continue;
-        const value_type avg = (hR * x[k - 1] + hL * x[k + 1]) / (hL + hR);
-        if (const value_type cap = avg + (2 / w) * hL * hR / std::sqrt(x[k]);
-            avg < x[k] && cap < x[k]) {
-          x[k] = cap;
-          changed = true;
+        }
+        for (std::size_t d = 0; d < nDirty; ++d) {
+          const std::size_t fk = prm.constantF ? 0 : d;
+          if (!aBuf[d].allFinite() || !bBuf[d].allFinite() || !cBuf[d].allFinite() ||
+              !FBuf[fk].allFinite() || gBuf[fk].hasNaN())
+            throw std::invalid_argument("Constraint " + std::to_string(prm.cid) +
+                                        ": interior parameter is not finite.");
+          const std::size_t dst = static_cast<std::size_t>(dirtyNewIdx[d]);
+          gp.Fa[dst].noalias() = FBuf[fk] * aBuf[d];
+          gp.Fb[dst].noalias() = FBuf[fk] * bBuf[d];
+          gp.Fc[dst].noalias() = FBuf[fk] * cBuf[d];
+          gp.G[dst] = gBuf[fk];
         }
       }
-      if (!changed) break;
+      m_genericInterior.push_back(std::move(gp));
     }
   }
-  a = vegam::detail::computePathAccelerations(g, x, m_options.zero_end_acceleration);
+  if (anyGeneric3) {
+    std::vector<GenericThirdInterior> prev3 = std::move(m_genericThirdInterior);
+    m_genericThirdInterior.clear();
+    const Vectors& qInt = pathData.eval(0);
+    const Vectors& dqInt = pathData.eval(1);
+    const Vectors& ddqInt = pathData.eval(2);
+    const Vectors dddqInt = m_path->eval(sDirty, 3);
+    for (std::size_t idx = 0; idx < m_thirdOrderParams.size(); ++idx) {
+      const LinearConstraint& lc = *m_constraints[m_thirdOrderParams[idx].cid];
+      GenericThirdInterior gt;
+      gt.paramIdx = idx;
+      gt.Fa.resize(nInt);
+      gt.Fb.resize(nInt);
+      gt.Fc.resize(nInt);
+      gt.Fe.resize(nInt);
+      gt.Fd.resize(nInt);
+      gt.G.resize(nInt);
+      if (canInc && idx < prev3.size()) {
+        for (std::size_t i = 0; i < nInt; ++i) {
+          if (oldMap[i] < 0) continue;
+          const std::size_t oi = static_cast<std::size_t>(oldMap[i]);
+          gt.Fa[i] = std::move(prev3[idx].Fa[oi]);
+          gt.Fb[i] = std::move(prev3[idx].Fb[oi]);
+          gt.Fc[i] = std::move(prev3[idx].Fc[oi]);
+          gt.Fe[i] = std::move(prev3[idx].Fe[oi]);
+          gt.Fd[i] = std::move(prev3[idx].Fd[oi]);
+          gt.G[i] = std::move(prev3[idx].G[oi]);
+        }
+      }
+      for (std::size_t d = 0; d < nDirty; ++d) {
+        const std::size_t dst = static_cast<std::size_t>(dirtyNewIdx[d]);
+        lc.computeThirdOrderParams(sDirty[static_cast<Eigen::Index>(d)], qInt[d], dqInt[d],
+                                   ddqInt[d], dddqInt[d], gt.Fa[dst], gt.Fb[dst], gt.Fc[dst],
+                                   gt.Fe[dst], gt.Fd[dst], gt.G[dst]);
+        if (!gt.Fa[dst].allFinite() || !gt.Fb[dst].allFinite() || !gt.Fc[dst].allFinite() ||
+            !gt.Fe[dst].allFinite() || !gt.Fd[dst].allFinite() || gt.G[dst].hasNaN())
+          throw std::invalid_argument("Constraint " + std::to_string(m_thirdOrderParams[idx].cid) +
+                                      ": interior third-order parameter is not finite.");
+      }
+      m_genericThirdInterior.push_back(std::move(gt));
+    }
+  }
+  m_genericInteriorS = std::move(sNext);
+  m_genericInteriorIvBegin = std::move(newIvBegin);
+}
+
+ReturnCode Toppra3Core::buildInitialGuess(Vector& x, Vector& a, bool& restFeasible) const {
+  const Eigen::Index N = m_N;
+  const Vector& g = m_data.gridpoints;
+  const solver::QuinticProblem& prob = m_problem;
+
+  // 1. O(m) zero-allocation local speed, acceleration, and jerk caps directly from m_problem.
+  Vector v = Vector::Constant(N + 1, infty);
+  Vector aCap = Vector::Constant(N + 1, infty);
+  Vector jCap = Vector::Constant(N + 1, infty);
+  v[0] = 0.0;
+  v[N] = 0.0;
+
+  for (Eigen::Index k = 0; k <= N; ++k) {
+    const std::size_t uk = static_cast<std::size_t>(k);
+    if (k > 0 && k < N) {
+      if (std::isfinite(prob.xHi[k]) && prob.xHi[k] > 0.0)
+        v[k] = std::min(v[k], std::sqrt(prob.xHi[k]));
+      v[k] = std::min(v[k], m_vHi[k]);
+    }
+    if (std::isfinite(prob.aHi[k]) && prob.aHi[k] > 0.0) aCap[k] = std::min(aCap[k], prob.aHi[k]);
+    if (std::isfinite(prob.aLo[k]) && prob.aLo[k] < 0.0) aCap[k] = std::min(aCap[k], -prob.aLo[k]);
+    for (std::uint32_t r = prob.knotBox2Begin[uk]; r < prob.knotBox2End[uk]; ++r) {
+      const auto& b = prob.knotBox2[r];
+      const value_type aa = std::abs(b.a);
+      if (aa > 1e-15) {
+        if (b.invHi > 0.0 && b.hi > 0.0) aCap[k] = std::min(aCap[k], b.hi / aa);
+        if (b.invLo > 0.0 && b.lo > 0.0) aCap[k] = std::min(aCap[k], b.lo / aa);
+      }
+      if (k > 0 && k < N && std::abs(b.b) > 1e-15) {
+        if (b.b > 0.0 && b.invHi > 0.0 && b.hi > 0.0) v[k] = std::min(v[k], std::sqrt(b.hi / b.b));
+        if (b.b < 0.0 && b.invLo > 0.0 && b.lo > 0.0)
+          v[k] = std::min(v[k], std::sqrt(b.lo / (-b.b)));
+      }
+    }
+    for (std::uint32_t r = prob.knotNorm2Begin[uk]; r < prob.knotNorm2End[uk]; ++r) {
+      const auto& n = prob.knotNorm2[r];
+      if (!(n.invR2 > 0.0)) continue;
+      const value_type R = 1.0 / std::sqrt(n.invR2);
+      const value_type n1 = std::sqrt(n.p1[0] * n.p1[0] + n.p1[1] * n.p1[1] + n.p1[2] * n.p1[2]);
+      if (n1 > 1e-15) aCap[k] = std::min(aCap[k], R / n1);
+      if (k > 0 && k < N) {
+        const value_type n2 = std::sqrt(n.p2[0] * n.p2[0] + n.p2[1] * n.p2[1] + n.p2[2] * n.p2[2]);
+        if (n2 > 1e-15) v[k] = std::min(v[k], std::sqrt(R / n2));
+      }
+    }
+  }
+
+  for (Eigen::Index k = 0; k < N; ++k) {
+    const std::size_t uk = static_cast<std::size_t>(k);
+    for (std::uint32_t p = prob.sampleBegin[uk]; p < prob.sampleBegin[uk + 1]; ++p) {
+      const auto& smp = prob.samples[p];
+      if (std::isfinite(smp.vMax) && smp.vMax > 0.0) {
+        if (k > 0 && smp.basis.theta <= 0.5) v[k] = std::min(v[k], smp.vMax);
+        if (k + 1 < N && smp.basis.theta >= 0.5) v[k + 1] = std::min(v[k + 1], smp.vMax);
+      }
+      if (smp.basis.theta > 0.0 && smp.basis.theta < 1.0) continue;
+      const Eigen::Index kn = smp.basis.theta <= 0.0 ? k : (k + 1);
+      for (std::uint32_t r = smp.box3Begin; r < smp.box3End; ++r) {
+        const auto& b = prob.sampBox3[r];
+        const value_type aa = std::abs(b.a);
+        if (aa > 1e-15) {
+          if (b.invHi > 0.0 && b.hi > 0.0) jCap[kn] = std::min(jCap[kn], b.hi / aa);
+          if (b.invLo > 0.0 && b.lo > 0.0) jCap[kn] = std::min(jCap[kn], b.lo / aa);
+        }
+        if (kn > 0 && kn < N && (std::isfinite(v[kn]) || std::isfinite(aCap[kn])) &&
+            std::abs(b.c) > 1e-15) {
+          if (b.c > 0.0 && b.invHi > 0.0 && b.hi > 0.0)
+            v[kn] = std::min(v[kn], std::cbrt(b.hi / b.c));
+          if (b.c < 0.0 && b.invLo > 0.0 && b.lo > 0.0)
+            v[kn] = std::min(v[kn], std::cbrt(b.lo / (-b.c)));
+        }
+      }
+      for (std::uint32_t r = smp.norm3Begin; r < smp.norm3End; ++r) {
+        const auto& n = prob.sampNorm3[r];
+        if (!(n.invR2 > 0.0)) continue;
+        const value_type R = 1.0 / std::sqrt(n.invR2);
+        const value_type n1 = std::sqrt(n.p1[0] * n.p1[0] + n.p1[1] * n.p1[1] + n.p1[2] * n.p1[2]);
+        if (n1 > 1e-15) jCap[kn] = std::min(jCap[kn], R / n1);
+        if (kn > 0 && kn < N && (std::isfinite(v[kn]) || std::isfinite(aCap[kn]))) {
+          const value_type n3 =
+              std::sqrt(n.p3[0] * n.p3[0] + n.p3[1] * n.p3[1] + n.p3[2] * n.p3[2]);
+          if (n3 > 1e-15) v[kn] = std::min(v[kn], std::cbrt(R / n3));
+        }
+      }
+    }
+  }
+  if (N >= 2) {
+    aCap[0] = std::min(aCap[0], aCap[1]);
+    aCap[N] = std::min(aCap[N], aCap[N - 1]);
+  }
+
+  // 2. Forward & backward 2nd-order kinematic acceleration sweep (verifies path velocity is bounded).
+  for (Eigen::Index k = 0; k < N; ++k) {
+    const value_type ak = std::min(aCap[k], aCap[k + 1]);
+    if (std::isfinite(ak) && ak > 0.0)
+      v[k + 1] = std::min(v[k + 1], std::sqrt(v[k] * v[k] + 2.0 * ak * m_deltas[k]));
+  }
+  for (Eigen::Index k = N - 1; k >= 1; --k) {
+    const value_type ak = std::min(aCap[k], aCap[k + 1]);
+    if (std::isfinite(ak) && ak > 0.0)
+      v[k] = std::min(v[k], std::sqrt(v[k + 1] * v[k + 1] + 2.0 * ak * m_deltas[k]));
+  }
+
+  for (Eigen::Index k = 1; k < N; ++k) {
+    if (std::isfinite(v[k]) && v[k] > 0.0) continue;
+    if (!dynamic_cast<const PiecewisePolyPath*>(m_path.get()) &&
+        std::all_of(m_dq.begin(), m_dq.end(), [](const Vector& dq) { return dq.isZero(0); }))
+      throw std::invalid_argument(
+          "The custom path has zero first derivative at every gridpoint. If it holds one "
+          "configuration over the entire interval, set is_constant = True in Python or "
+          "override isConstant() to return true in C++. Otherwise, check the path derivatives "
+          "and refine the grid to capture the motion.");
+    if (!std::isfinite(v[k])) {
+      if (!m_thirdOrderParams.empty() || (torqueCurve() && torqueCurve()->hasRate())) {
+        v[k] = m_vScale;
+      } else {
+        std::ostringstream oss;
+        oss << "No constraint bounds the path velocity at s = " << g[k] << " (gridpoint " << k
+            << "): the fastest motion there is infinitely fast. Add a velocity or an acceleration "
+               "limit on a joint that moves there.";
+        throw std::invalid_argument(oss.str());
+      }
+    }
+  }
+
+  // 3. Apply constant-jerk S-curve endpoint speed caps for a tighter third-order initial profile.
+  for (Eigen::Index k = 0; k < N; ++k) {
+    const value_type jk = std::min(jCap[k], jCap[k + 1]);
+    if (std::isfinite(jk) && jk > 0.0 && !m_freeA0)
+      v[k + 1] = std::min(v[k + 1], std::cbrt(4.5 * jk) * std::pow(g[k + 1] - g[0], 2.0 / 3.0));
+  }
+  for (Eigen::Index k = N - 1; k >= 1; --k) {
+    const value_type jk = std::min(jCap[k], jCap[k + 1]);
+    if (std::isfinite(jk) && jk > 0.0 && !m_freeAN)
+      v[k] = std::min(v[k], std::cbrt(4.5 * jk) * std::pow(g[N] - g[k], 2.0 / 3.0));
+  }
+
+  const value_type vFloor = std::max<value_type>(1e-5 * m_vScale, 1e-12);
+  for (Eigen::Index k = 1; k < N; ++k) v[k] = std::max(v[k], vFloor);
+
+  const Eigen::Index skipEnd = std::min<Eigen::Index>(m_endpointRefinement + 1, N / 4);
+  Vector vSm = v;
+  for (int pass = 0; pass < 2; ++pass) {
+    for (Eigen::Index k = 1; k < N; ++k) {
+      if ((k <= skipEnd && !m_freeA0) || (k >= N - skipEnd && !m_freeAN)) continue;
+      const value_type hL = m_deltas[k - 1], hR = m_deltas[k];
+      const value_type avg = (hR * v[k - 1] + hL * v[k + 1]) / (hL + hR);
+      vSm[k] = std::min(v[k], 0.5 * (v[k] + avg));
+    }
+    v.swap(vSm);
+  }
+  // Clamp a_k to strictly satisfy P1 > 0, P2 > 0, disc > 0 on every interval and a bounds.
+  auto sanitizeProfile = [&]() {
+    v[0] = 0.0;
+    v[N] = 0.0;
+    x = v.cwiseAbs2();
+    a = vegam::detail::computePathAccelerations(g, x, !m_freeA0 && !m_freeAN);
+    if (!m_freeA0) {
+      a[0] = 0.0;
+      if (N >= 2) {
+        const value_type aS1 = (2.0 / 3.0) * x[1] / m_deltas[0];
+        a[1] = std::min(aS1, std::isfinite(aCap[1]) ? 0.9 * aCap[1] : aS1);
+      }
+    } else {
+      a[0] = std::max<value_type>(std::abs(a[0]), 0.35 * x[1] / m_deltas[0]);
+      if (std::isfinite(aCap[0])) a[0] = std::min(a[0], 0.9 * aCap[0]);
+    }
+    if (!m_freeAN) {
+      a[N] = 0.0;
+      if (N >= 2) {
+        const value_type aSN1 = (2.0 / 3.0) * x[N - 1] / m_deltas[N - 1];
+        a[N - 1] = -std::min(aSN1, std::isfinite(aCap[N - 1]) ? 0.9 * aCap[N - 1] : aSN1);
+      }
+    } else {
+      a[N] = -std::max<value_type>(std::abs(a[N]), 0.35 * x[N - 1] / m_deltas[N - 1]);
+      if (std::isfinite(aCap[N])) a[N] = std::max(a[N], -0.9 * aCap[N]);
+    }
+    if (N >= 6) {
+      Vector aSm = a;
+      for (int pass = 0; pass < 2; ++pass) {
+        for (Eigen::Index k = 2; k <= N - 2; ++k) {
+          if ((k <= skipEnd && !m_freeA0) || (k >= N - skipEnd && !m_freeAN)) continue;
+          aSm[k] = 0.25 * a[k - 1] + 0.5 * a[k] + 0.25 * a[k + 1];
+        }
+        a.swap(aSm);
+      }
+    }
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      if (!prob.freeA[static_cast<std::size_t>(k)]) {
+        a[k] = 0.0;
+        continue;
+      }
+      if (std::isfinite(m_aLo[k]) && m_aLo[k] < 0.0 && a[k] < 0.8 * m_aLo[k]) a[k] = 0.8 * m_aLo[k];
+      if (std::isfinite(m_aHi[k]) && m_aHi[k] > 0.0 && a[k] > 0.8 * m_aHi[k]) a[k] = 0.8 * m_aHi[k];
+    }
+    clampIntervalAccelerations(m_deltas, v, &prob.freeA, a, 6);
+  };
+
+  sanitizeProfile();
+
+  // Local per-interval damping only on small grids (large grids N >= 100 use coarse-to-fine MG).
+  Vector ivGamma(N);
+  value_type gamma = m_ipm.computeMaxFeasibleScale(m_problem, x, a, restFeasible, &ivGamma);
+  value_type bestFeasF = (restFeasible && std::isfinite(gamma) && gamma > 0.0)
+                             ? (duration(x, a) / std::min<value_type>(gamma, 1.0))
+                             : infty;
+  const int maxDampPasses = (N >= 100) ? 0 : 3;
+  for (int pass = 0;
+       pass < maxDampPasses && restFeasible && std::isfinite(gamma) && gamma > 0.0 && gamma < 0.85;
+       ++pass) {
+    Vector vMul = Vector::Ones(N + 1);
+    bool modified = false;
+    const value_type thresh = std::min<value_type>(0.95, gamma + 0.25);
+    for (Eigen::Index k = 0; k < N; ++k) {
+      if (!(ivGamma[k] < thresh)) continue;
+      const value_type fac = std::max<value_type>(0.94 * ivGamma[k], 0.35);
+      if (k >= 1) vMul[k] = std::min(vMul[k], fac);
+      if (k + 1 < N) vMul[k + 1] = std::min(vMul[k + 1], fac);
+      modified = true;
+    }
+    if (!modified) break;
+    Vector xTry(N + 1);
+    xTry[0] = 0.0;
+    xTry[N] = 0.0;
+    for (Eigen::Index k = 1; k < N; ++k) {
+      const value_type vk = std::max(vFloor, v[k] * vMul[k]);
+      xTry[k] = vk * vk;
+    }
+    Vector xSm = xTry;
+    for (int sm = 0; sm < 3; ++sm) {
+      for (Eigen::Index k = 1; k < N; ++k) {
+        if ((k <= skipEnd && !m_freeA0) || (k >= N - skipEnd && !m_freeAN)) continue;
+        const value_type hL = m_deltas[k - 1], hR = m_deltas[k];
+        const value_type lin = (hR * xTry[k - 1] + hL * xTry[k + 1]) / (hL + hR);
+        xSm[k] = std::min(xTry[k], 0.5 * (xTry[k] + lin));
+      }
+      xTry.swap(xSm);
+    }
+    Vector vTry(N + 1);
+    vTry[0] = 0.0;
+    vTry[N] = 0.0;
+    for (Eigen::Index k = 1; k < N; ++k)
+      vTry[k] = std::max(vFloor, std::sqrt(std::max<value_type>(xTry[k], 0.0)));
+    // Propagate acceleration smoothness across neighbors so damped knots stay consistent.
+    for (Eigen::Index k = 0; k < N; ++k) {
+      const value_type ak = std::min(aCap[k], aCap[k + 1]);
+      if (std::isfinite(ak) && ak > 0.0)
+        vTry[k + 1] = std::min(vTry[k + 1], std::sqrt(vTry[k] * vTry[k] + 2.0 * ak * m_deltas[k]));
+    }
+    for (Eigen::Index k = N - 1; k >= 1; --k) {
+      const value_type ak = std::min(aCap[k], aCap[k + 1]);
+      if (std::isfinite(ak) && ak > 0.0)
+        vTry[k] = std::min(vTry[k], std::sqrt(vTry[k + 1] * vTry[k + 1] + 2.0 * ak * m_deltas[k]));
+    }
+    Vector xPrev = x, aPrev = a, vPrev = v;
+    v.swap(vTry);
+    sanitizeProfile();
+    bool rfTry = true;
+    Vector ivTry(N);
+    const value_type gTry = m_ipm.computeMaxFeasibleScale(m_problem, x, a, rfTry, &ivTry);
+    const value_type feasTry = (rfTry && std::isfinite(gTry) && gTry > 0.0)
+                                   ? (duration(x, a) / std::min<value_type>(gTry, 1.0))
+                                   : infty;
+    if (feasTry < 0.98 * bestFeasF) {
+      bestFeasF = feasTry;
+      gamma = gTry;
+      restFeasible = rfTry;
+      ivGamma.swap(ivTry);
+    } else {
+      v.swap(vPrev);
+      x.swap(xPrev);
+      a.swap(aPrev);
+      break;
+    }
+  }
+
+  // Exact 1-step time scaling projection: (x -> g^2 x, a -> g^2 a).
+  // Also scale down when !restFeasible so all upper velocity/accel/jerk limits start feasible
+  // before Phase-I resolves the few zero/negative-headroom rows.
+  if (std::isfinite(gamma) && gamma > 0.0 && (restFeasible || gamma < 1.0)) {
+    const value_type gSafe = 0.94 * std::min<value_type>(gamma, 1.0);
+    const value_type g2 = gSafe * gSafe;
+    x *= g2;
+    a *= g2;
+  }
+  return ReturnCode::OK;
+}
+
+namespace {
+bool projectFeasibleWithLocalNotch(const solver::QuinticIPM& ipm,
+                                   const solver::QuinticProblem& prob, Vector& x, Vector& a,
+                                   value_type safety, value_type notchBelow, value_type minGamma,
+                                   value_type minLocGamma, value_type minGain, bool& restFeasible,
+                                   value_type& gEffOut) {
+  auto totalDur = [&](const Vector& xx, const Vector& aa) {
+    value_type tot = 0.0;
+    for (Eigen::Index k = 0; k < prob.N; ++k) {
+      const value_type T = vegam::detail::intervalDuration(
+          prob.deltas[k], std::sqrt(std::max<value_type>(xx[k], 0.0)),
+          std::sqrt(std::max<value_type>(xx[k + 1], 0.0)), aa[k], aa[k + 1]);
+      if (!std::isfinite(T) || !(T > 0.0)) return infty;
+      tot += T;
+    }
+    return tot;
+  };
+  Vector ivG;
+  const value_type gamma = ipm.computeMaxFeasibleScale(prob, x, a, restFeasible, &ivG);
+  if (!restFeasible || !std::isfinite(gamma) || !(gamma > minGamma)) return false;
+  const value_type gSafe = safety * std::min<value_type>(gamma, 1.0);
+  if (gamma < notchBelow) {
+    const Eigen::Index N = prob.N;
+    Vector gKnot = Vector::Ones(N + 1);
+    for (Eigen::Index k = 0; k < N; ++k) {
+      if (ivG[k] < 1.0) {
+        gKnot[k] = std::min(gKnot[k], ivG[k]);
+        gKnot[k + 1] = std::min(gKnot[k + 1], ivG[k]);
+      }
+    }
+    constexpr value_type kMaxSlope = 0.05;
+    for (Eigen::Index k = 1; k <= N; ++k) gKnot[k] = std::min(gKnot[k], gKnot[k - 1] + kMaxSlope);
+    for (Eigen::Index k = N - 1; k >= 0; --k)
+      gKnot[k] = std::min(gKnot[k], gKnot[k + 1] + kMaxSlope);
+    Vector xLoc = x, aLoc = a;
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      const value_type g2 = gKnot[k] * gKnot[k];
+      xLoc[k] *= g2;
+      aLoc[k] *= g2;
+    }
+    bool rfLoc = true;
+    const value_type gLoc = ipm.computeMaxFeasibleScale(prob, xLoc, aLoc, rfLoc);
+    if (rfLoc && std::isfinite(gLoc) && gLoc > minLocGamma) {
+      const value_type gsLoc = safety * std::min<value_type>(gLoc, 1.0);
+      xLoc *= gsLoc * gsLoc;
+      aLoc *= gsLoc * gsLoc;
+      const value_type fOrig = totalDur(x, a), fLoc = totalDur(xLoc, aLoc);
+      if (fLoc < minGain * (fOrig / gSafe)) {
+        x.swap(xLoc);
+        a.swap(aLoc);
+        gEffOut = fOrig / fLoc;
+        return true;
+      }
+    }
+  }
+  const value_type g2 = gSafe * gSafe;
+  x *= g2;
+  a *= g2;
+  gEffOut = gamma;
+  return true;
+}
+}  // namespace
+
+bool Toppra3Core::coarseWarmStart(Vector& x, Vector& a, bool& restFeasible, value_type& gFineOut) {
+  gFineOut = 0.0;
+  const Eigen::Index N = m_N;
+  if (N < 100 || !restFeasible || m_options.max_iterations <= 2) return false;
+  const Vector& g = m_data.gridpoints;
+  const solver::QuinticProblem& fine = m_problem;
+
+  // 1. Select coarse knots (adaptive stride capped to preserve accuracy on large grids).
+  const Eigen::Index stride = std::clamp<Eigen::Index>(N / 128, 4, 12);
+  std::vector<Eigen::Index> idx;
+  idx.reserve(static_cast<std::size_t>(N / stride + 16));
+  idx.push_back(0);
+  for (Eigen::Index k = 1; k < N; ++k) {
+    const bool isStep = m_limitSteps && m_limitSteps->stepsAt(k);
+    if (isStep || (k - idx.back() >= stride && N - k >= 2)) idx.push_back(k);
+  }
+  idx.push_back(N);
+  const Eigen::Index Nc = static_cast<Eigen::Index>(idx.size()) - 1;
+  if (Nc < 8 || Nc * 2 >= N) return false;
+
+  // 2. Assemble coarse QuinticProblem directly from m_problem (no robot/curve callbacks).
+  solver::QuinticProblem& cp = m_coarseProb;
+  cp.N = Nc;
+  cp.pathLength = fine.pathLength;
+  cp.vScale = fine.vScale;
+  cp.deltas.resize(Nc);
+  cp.xLo.resize(Nc + 1);
+  cp.xHi.resize(Nc + 1);
+  cp.aLo.resize(Nc + 1);
+  cp.aHi.resize(Nc + 1);
+  cp.freeX.resize(static_cast<std::size_t>(Nc) + 1);
+  cp.freeA.resize(static_cast<std::size_t>(Nc) + 1);
+  cp.knotBox2Begin.resize(static_cast<std::size_t>(Nc) + 1);
+  cp.knotBox2End.resize(static_cast<std::size_t>(Nc) + 1);
+  cp.knotNorm2Begin.resize(static_cast<std::size_t>(Nc) + 1);
+  cp.knotNorm2End.resize(static_cast<std::size_t>(Nc) + 1);
+  cp.sampleBegin.resize(static_cast<std::size_t>(Nc) + 1);
+  cp.velW0.resize(0);
+  cp.velW1.resize(0);
+  cp.bulgeWeight.resize(0);
+  cp.knotJumpScale.resize(0);
+  cp.knotJumpPenalty = 0.0;
+  cp.clearPools();
+
+  for (Eigen::Index c = 0; c <= Nc; ++c) {
+    const std::size_t uc = static_cast<std::size_t>(c);
+    const Eigen::Index kf = idx[uc];
+    const std::size_t ukf = static_cast<std::size_t>(kf);
+    cp.xLo[c] = fine.xLo[kf];
+    cp.xHi[c] = fine.xHi[kf];
+    cp.aLo[c] = fine.aLo[kf];
+    cp.aHi[c] = fine.aHi[kf];
+    cp.freeX[uc] = fine.freeX[ukf];
+    cp.freeA[uc] = fine.freeA[ukf];
+    cp.knotBox2Begin[uc] = static_cast<std::uint32_t>(cp.knotBox2.size());
+    cp.knotBox2.insert(cp.knotBox2.end(), fine.knotBox2.begin() + fine.knotBox2Begin[ukf],
+                       fine.knotBox2.begin() + fine.knotBox2End[ukf]);
+    cp.knotBox2End[uc] = static_cast<std::uint32_t>(cp.knotBox2.size());
+    cp.knotNorm2Begin[uc] = static_cast<std::uint32_t>(cp.knotNorm2.size());
+    cp.knotNorm2.insert(cp.knotNorm2.end(), fine.knotNorm2.begin() + fine.knotNorm2Begin[ukf],
+                        fine.knotNorm2.begin() + fine.knotNorm2End[ukf]);
+    cp.knotNorm2End[uc] = static_cast<std::uint32_t>(cp.knotNorm2.size());
+  }
+
+  static const solver::QuinticBasis kB0 = solver::QuinticBasis::make(0.0);
+  static const solver::QuinticBasis kBM = solver::QuinticBasis::make(0.5);
+  static const solver::QuinticBasis kB1 = solver::QuinticBasis::make(1.0);
+  for (Eigen::Index c = 0; c < Nc; ++c) {
+    const std::size_t uc = static_cast<std::size_t>(c);
+    const Eigen::Index kA = idx[uc], kB = idx[uc + 1];
+    cp.deltas[c] = g[kB] - g[kA];
+    cp.sampleBegin[uc] = static_cast<std::uint32_t>(cp.samples.size());
+
+    auto copySmpEnd = [&](Eigen::Index kf, bool atEnd, const solver::QuinticBasis& basis) {
+      const std::size_t ukf = static_cast<std::size_t>(kf);
+      const std::uint32_t sb = fine.sampleBegin[ukf], se = fine.sampleBegin[ukf + 1];
+      if (sb >= se) return;
+      const solver::FlatSample& src = fine.samples[atEnd ? (se - 1) : sb];
+      solver::FlatSample dst;
+      dst.basis = basis;
+      dst.box2Begin = dst.box2End = static_cast<std::uint32_t>(cp.sampBox2.size());
+      dst.norm2Begin = dst.norm2End = static_cast<std::uint32_t>(cp.sampNorm2.size());
+      dst.box3Begin = static_cast<std::uint32_t>(cp.sampBox3.size());
+      cp.sampBox3.insert(cp.sampBox3.end(), fine.sampBox3.begin() + src.box3Begin,
+                         fine.sampBox3.begin() + src.box3End);
+      dst.box3End = static_cast<std::uint32_t>(cp.sampBox3.size());
+      dst.norm3Begin = static_cast<std::uint32_t>(cp.sampNorm3.size());
+      cp.sampNorm3.insert(cp.sampNorm3.end(), fine.sampNorm3.begin() + src.norm3Begin,
+                          fine.sampNorm3.begin() + src.norm3End);
+      dst.norm3End = static_cast<std::uint32_t>(cp.sampNorm3.size());
+      if (dst.box3Begin < dst.box3End || dst.norm3Begin < dst.norm3End) cp.samples.push_back(dst);
+    };
+
+    copySmpEnd(kA, false, kB0);
+    // Midpoint sample: aggregate velocity bounds across [kA, kB] + 2nd/3rd-order at kMid.
+    {
+      const Eigen::Index kMid = (kA + kB) / 2;
+      const std::size_t uMid = static_cast<std::size_t>(kMid);
+      solver::FlatSample dst;
+      dst.basis = kBM;
+      for (Eigen::Index k = kA + 1; k < kB; ++k)
+        if (std::isfinite(fine.xHi[k]) && fine.xHi[k] > 0.0)
+          dst.vMax = std::min(dst.vMax, std::sqrt(fine.xHi[k]));
+      for (Eigen::Index k = kA; k < kB; ++k) {
+        const std::size_t uk = static_cast<std::size_t>(k);
+        for (std::uint32_t p = fine.sampleBegin[uk]; p < fine.sampleBegin[uk + 1]; ++p) {
+          dst.vMin = std::max(dst.vMin, fine.samples[p].vMin);
+          dst.vMax = std::min(dst.vMax, fine.samples[p].vMax);
+        }
+      }
+      dst.box2Begin = static_cast<std::uint32_t>(cp.sampBox2.size());
+      cp.sampBox2.insert(cp.sampBox2.end(), fine.knotBox2.begin() + fine.knotBox2Begin[uMid],
+                         fine.knotBox2.begin() + fine.knotBox2End[uMid]);
+      dst.box2End = static_cast<std::uint32_t>(cp.sampBox2.size());
+      dst.norm2Begin = static_cast<std::uint32_t>(cp.sampNorm2.size());
+      cp.sampNorm2.insert(cp.sampNorm2.end(), fine.knotNorm2.begin() + fine.knotNorm2Begin[uMid],
+                          fine.knotNorm2.begin() + fine.knotNorm2End[uMid]);
+      dst.norm2End = static_cast<std::uint32_t>(cp.sampNorm2.size());
+      dst.box3Begin = static_cast<std::uint32_t>(cp.sampBox3.size());
+      dst.norm3Begin = static_cast<std::uint32_t>(cp.sampNorm3.size());
+      if (kMid < N) {
+        const std::uint32_t sb = fine.sampleBegin[uMid], se = fine.sampleBegin[uMid + 1];
+        if (sb < se) {
+          const solver::FlatSample& src = fine.samples[sb];
+          cp.sampBox3.insert(cp.sampBox3.end(), fine.sampBox3.begin() + src.box3Begin,
+                             fine.sampBox3.begin() + src.box3End);
+          cp.sampNorm3.insert(cp.sampNorm3.end(), fine.sampNorm3.begin() + src.norm3Begin,
+                              fine.sampNorm3.begin() + src.norm3End);
+        }
+      }
+      dst.box3End = static_cast<std::uint32_t>(cp.sampBox3.size());
+      dst.norm3End = static_cast<std::uint32_t>(cp.sampNorm3.size());
+      cp.samples.push_back(dst);
+    }
+    copySmpEnd(kB - 1, true, kB1);
+  }
+  cp.sampleBegin[static_cast<std::size_t>(Nc)] = static_cast<std::uint32_t>(cp.samples.size());
+
+  // 3. Seed coarse (xC, aC) from fine x (re-normalized so one bad fine endpoint never crushes xC).
+  Vector gC(Nc + 1), xC(Nc + 1), aC(Nc + 1);
+  value_type xMaxC = 0.0;
+  for (Eigen::Index c = 0; c <= Nc; ++c) {
+    const Eigen::Index kf = idx[static_cast<std::size_t>(c)];
+    gC[c] = g[kf];
+    xC[c] = x[kf];
+    xMaxC = std::max(xMaxC, xC[c]);
+  }
+  const value_type xScaleUp = (xMaxC > 0.0 && xMaxC < 0.25 * m_vScale * m_vScale)
+                                  ? (0.25 * m_vScale * m_vScale / xMaxC)
+                                  : 1.0;
+  if (xScaleUp > 1.0) xC *= xScaleUp;
+  aC = vegam::detail::computePathAccelerations(gC, xC, !m_freeA0 && !m_freeAN);
+  if (!m_freeA0) aC[0] = 0.0;
+  if (!m_freeAN) aC[Nc] = 0.0;
+  Vector vC = xC.cwiseMax(0.0).cwiseSqrt();
+  clampIntervalAccelerations(cp.deltas, vC, &cp.freeA, aC, 6);
+  bool rfC = true;
+  const value_type gScaleC = m_coarseIpm.computeMaxFeasibleScale(cp, xC, aC, rfC);
+  if (!rfC || !std::isfinite(gScaleC) || !(gScaleC > 0.0)) return false;
+  if (gScaleC < 1.0) {
+    const value_type gs = 0.94 * gScaleC;
+    xC *= gs * gs;
+    aC *= gs * gs;
+  }
+
+  solver::QuinticIPM::Options cOpts;
+  cOpts.max_iterations = fastMode() ? 28 : 35;
+  cOpts.tolerance = fastMode() ? 3e-2 : 1.5e-2;
+  cOpts.warm_start = false;
+  const auto cStatus = m_coarseIpm.solve(cp, xC, aC, cOpts);
+  if (cStatus != solver::QuinticIPM::Status::Optimal &&
+      !(cStatus == solver::QuinticIPM::Status::MaxIterations && m_coarseIpm.finalGap() < 0.10))
+    return false;
+
+  // 4. Exact C^2 QuinticSpline prolongation from coarse knots to fine knots.
+  Vector xTry(N + 1), aTry(N + 1);
+  for (Eigen::Index c = 0; c <= Nc; ++c) {
+    const Eigen::Index kf = idx[static_cast<std::size_t>(c)];
+    xTry[kf] = xC[c];
+    aTry[kf] = aC[c];
+  }
+  for (Eigen::Index c = 0; c < Nc; ++c) {
+    const Eigen::Index kA = idx[static_cast<std::size_t>(c)],
+                       kB = idx[static_cast<std::size_t>(c + 1)];
+    if (kB <= kA + 1) continue;
+    const value_type D = g[kB] - g[kA];
+    const value_type v0 = std::sqrt(std::max<value_type>(xC[c], 0.0));
+    const value_type v1 = std::sqrt(std::max<value_type>(xC[c + 1], 0.0));
+    const value_type a0 = aC[c], a1 = aC[c + 1];
+    const value_type T = vegam::detail::intervalDuration(D, v0, v1, a0, a1);
+    if (!std::isfinite(T) || !(T > 0.0)) return false;
+    const value_type dv = (v1 - v0) / T;
+    for (Eigen::Index k = kA + 1; k < kB; ++k) {
+      const value_type uTarget = g[k] - g[kA];
+      value_type th = std::clamp<value_type>(uTarget / D, 0.02, 0.98);
+      for (int nt = 0; nt < 4; ++nt) {
+        const auto b = solver::QuinticBasis::make(th);
+        const value_type sVal = T * (b.sv0 * v0 + b.sv1 * v1) + T * T * (b.sa0 * a0 + b.sa1 * a1);
+        const value_type sd = b.h00 * v0 + b.h01 * v1 + T * (b.h10 * a0 + b.h11 * a1);
+        if (!(sd > 1e-12)) break;
+        th = std::clamp<value_type>(th - (sVal - uTarget) / (T * sd), 1e-6, 1.0 - 1e-6);
+      }
+      const auto b = solver::QuinticBasis::make(th);
+      const value_type sd = b.h00 * v0 + b.h01 * v1 + T * (b.h10 * a0 + b.h11 * a1);
+      const value_type sdd = b.cd * dv + b.cb0 * a0 + b.cb1 * a1;
+      if (!std::isfinite(sd) || !(sd > 0.0) || !std::isfinite(sdd)) return false;
+      xTry[k] = sd * sd;
+      aTry[k] = sdd;
+    }
+  }
+
+  // 5. Project prolonged profile strictly inside fine m_problem (local notch if 1-2 bad intervals).
+  bool rfFine = true;
+  value_type gFine = 0.0;
+  if (!projectFeasibleWithLocalNotch(m_ipm, fine, xTry, aTry, 0.95, 0.92, 0.25, 0.30, 0.98, rfFine,
+                                     gFine))
+    return false;
+  const value_type fOld = duration(x, a), fNew = duration(xTry, aTry);
+  if (!(fNew < 0.95 * fOld)) return false;
+  x.swap(xTry);
+  a.swap(aTry);
+  gFineOut = gFine;
+  return true;
+}
+
+ReturnCode Toppra3Core::seedFromSecondOrder(Vector& x, Vector& a) {
+  auto savedParams = std::move(m_params);
+  struct Guard {
+    Toppra3Core* self;
+    bool prev;
+    decltype(savedParams)* saved;
+    ~Guard() {
+      self->m_computingFeasibleSets = prev;
+      self->m_params = std::move(*saved);
+      self->m_data.controllable_sets.resize(0, 0);
+    }
+  } guard{this, m_computingFeasibleSets, &savedParams};
+  m_computingFeasibleSets = true;
+  evaluateSecondOrderConstraints();
+  const Eigen::Index N1 = m_data.gridpoints.size();
+  m_stageRowOffset.assign(static_cast<std::size_t>(N1), 0);
+  m_stageNbRows.assign(static_cast<std::size_t>(N1), 0);
+  m_stageCoeffInfeasible.assign(static_cast<std::size_t>(N1), 0);
+  m_stageInfeasible.assign(static_cast<std::size_t>(N1), 0);
+  m_stageRestFeasible.assign(static_cast<std::size_t>(N1), 0);
+  m_stageDirty.assign(static_cast<std::size_t>(N1), 1);
+  m_stagesCompiled = false;
+  m_xBounds.assign(static_cast<std::size_t>(N1), Bound(0, infty));
+  m_uBounds.assign(static_cast<std::size_t>(N1), Bound(-infty, infty));
+  estimateVelocityScale();
+  const ReturnCode rc = solveSecondOrder();
+  if (rc != ReturnCode::OK) return rc;
+  x = m_data.path_velocities_squared;
+  const value_type xFloor = std::max<value_type>(1e-10 * m_xScale, 1e-24);
+  for (Eigen::Index k = 1; k < m_N; ++k) x[k] = std::max(x[k], xFloor);
+  x[0] = 0.0;
+  x[m_N] = 0.0;
+  a = vegam::detail::computePathAccelerations(m_data.gridpoints, x, !m_freeA0 && !m_freeAN);
+  if (!m_freeA0)
+    a[0] = 0.0;
+  else
+    a[0] = std::max<value_type>(a[0], 0.25 * x[1] / m_deltas[0]);
+  if (!m_freeAN)
+    a[m_N] = 0.0;
+  else
+    a[m_N] = std::min<value_type>(a[m_N], -0.25 * x[m_N - 1] / m_deltas[m_N - 1]);
+  // Sanitize accelerations so QuinticSpline interval kinematics (disc > 0, P1 > 0, P2 > 0) hold
+  // strictly on every interval before Phase-I starts.
+  Vector vSeed = x.cwiseMax(0.0).cwiseSqrt();
+  clampIntervalAccelerations(m_deltas, vSeed, nullptr, a, 10);
+  return ReturnCode::OK;
+}
+
+bool Toppra3Core::relaxedStart(const solver::QuinticIPM::Options& options, Vector& x, Vector& a) {
+  const solver::QuinticProblem full = m_problem;
+  auto dropRowsWithoutHeadroom = [](auto& rows) {
+    for (auto& row : rows) {
+      if (!(row.hi > 0.0)) row.invHi = 0.0;
+      if (!(row.lo > 0.0)) row.invLo = 0.0;
+    }
+  };
+  m_problem.xLo.setZero();
+  for (solver::FlatSample& sample : m_problem.samples) sample.vMin = 0.0;
+  dropRowsWithoutHeadroom(m_problem.knotBox2);
+  dropRowsWithoutHeadroom(m_problem.sampBox2);
+  dropRowsWithoutHeadroom(m_problem.sampBox3);
+
+  bool restFeasible = true, solved = false;
+  if (buildInitialGuess(x, a, restFeasible) == ReturnCode::OK && restFeasible) {
+    solver::QuinticIPM::Options relaxed = options;
+    relaxed.tolerance = std::max<value_type>(options.tolerance, 1e-3);
+    relaxed.warm_start = false;
+    const auto status = m_ipm.solve(m_problem, x, a, relaxed);
+    m_ipmIterations += static_cast<std::size_t>(m_ipm.iterations());
+    solved = status == solver::QuinticIPM::Status::Optimal ||
+             status == solver::QuinticIPM::Status::MaxIterations;
+  }
+  m_problem = full;
+  return solved;
+}
+
+ReturnCode Toppra3Core::solveQuinticIpm() {
+  const Eigen::Index N = m_N;
+  const bool sameGrid = m_solveIndex > 0 && m_sampleBegin.size() == static_cast<std::size_t>(N) + 1;
+  if (const ReturnCode prep = prepareModel(sameGrid); prep != ReturnCode::OK) return prep;
+
+  Vector x, a;
+  bool warmRetry = sameGrid && m_previousX.size() == N + 1 && m_previousA.size() == N + 1;
+  bool restFeasible = true;
+
+  if (m_options.max_iterations == 0) {
+    if (seedFromSecondOrder(x, a) != ReturnCode::OK) {
+      buildFlatProblem();
+      buildInitialGuess(x, a, restFeasible);
+    }
+    m_data.path_velocities_squared = x;
+    m_data.path_accelerations = a;
+    if (!limitsEnforced()) {
+      m_messages << "TOPPRA3: max_iterations = 0 skips the jerk refinement. Raise "
+                    "TOPPRA3Options::max_iterations or enable the limit enforcement.\n";
+      return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+    }
+    return ReturnCode::OK;
+  }
+
+  if (!sameGrid) {
+    m_fullWS.clear();
+    m_prevProblem.N = 0;
+    m_hasRetryWS = false;
+  }
+
+  // Precompute local-window mask before refreshGenericInterior/buildFlatProblem so intervals
+  // modified by a local resolve refresh their interior sample positions at the actual s(theta).
+  std::vector<char> fullFreeX(static_cast<std::size_t>(N) + 1, 1);
+  fullFreeX[0] = 0;
+  fullFreeX[static_cast<std::size_t>(N)] = 0;
+  std::vector<char> fullFreeA(static_cast<std::size_t>(N) + 1, 1);
+  fullFreeA[0] = m_freeA0 ? 1 : 0;
+  fullFreeA[static_cast<std::size_t>(N)] = m_freeAN ? 1 : 0;
+  std::vector<char> locFreeX, locFreeA, locIvMask;
+  Eigen::Index activeCount = 0;
+  const Eigen::Index kSampleRad = std::max<Eigen::Index>(
+      m_tuning.local_resolve_window, fastMode() ? kFastLocalResolveWindow : (N >= 200 ? 6 : 4));
+  const Eigen::Index maxLocalActive = (N >= 100) ? (N / 3) : ((3 * N) / 4);
+  auto markWindow = [&](Eigen::Index kCenter, Eigen::Index rad) {
+    const Eigen::Index lo = std::max<Eigen::Index>(0, kCenter - rad);
+    const Eigen::Index hi = std::min<Eigen::Index>(N, kCenter + 1 + rad);
+    for (Eigen::Index j = lo; j <= hi; ++j) {
+      const std::size_t uj = static_cast<std::size_t>(j);
+      if (fullFreeX[uj]) locFreeX[uj] = 1;
+      if (fullFreeA[uj]) locFreeA[uj] = 1;
+    }
+  };
+  auto countActive = [&]() {
+    Eigen::Index cnt = 0;
+    for (Eigen::Index k = 0; k < N; ++k) {
+      const std::size_t uk = static_cast<std::size_t>(k);
+      if (locFreeX[uk] || locFreeA[uk] || locFreeX[uk + 1] || locFreeA[uk + 1]) ++cnt;
+    }
+    return cnt;
+  };
+  if (warmRetry && m_tuning.local_resolve_window > 0 &&
+      m_previousLimitScale.size() == m_limitScale.size()) {
+    locFreeX.assign(static_cast<std::size_t>(N) + 1, 0);
+    locFreeA.assign(static_cast<std::size_t>(N) + 1, 0);
+    for (Eigen::Index k = 0; k < N; ++k)
+      if (m_intervalSampleAdded[static_cast<std::size_t>(k)] ||
+          (static_cast<std::size_t>(k) < m_violatedIntervals.size() && m_violatedIntervals[k] != 0))
+        markWindow(k, kSampleRad);
+    for (std::size_t c = 0; c < m_limitScale.size(); ++c) {
+      if (m_previousLimitScale[c].size() != m_limitScale[c].size()) continue;
+      for (Eigen::Index k = 0; k <= N; ++k)
+        if (m_limitScale[c][k] != m_previousLimitScale[c][k]) markWindow(std::min(k, N - 1), 1);
+    }
+    activeCount = countActive();
+    if (activeCount > 0 && activeCount <= maxLocalActive) {
+      locIvMask.assign(static_cast<std::size_t>(N), 0);
+      for (Eigen::Index k = 0; k < N; ++k) {
+        const std::size_t uk = static_cast<std::size_t>(k);
+        if (locFreeX[uk] || locFreeA[uk] || locFreeX[uk + 1] || locFreeA[uk + 1]) locIvMask[uk] = 1;
+      }
+    }
+  }
+
+  const std::vector<char>* dirtyMask = locIvMask.empty() ? nullptr : &locIvMask;
+  if (!m_params.empty() || !m_thirdOrderParams.empty()) {
+    // Also mark intervals whose knot limitScale changed so full-grid retries refresh them.
+    std::vector<char> genDirty;
+    if (dirtyMask) {
+      genDirty = *dirtyMask;
+    } else if (warmRetry && m_previousLimitScale.size() == m_limitScale.size()) {
+      genDirty.assign(static_cast<std::size_t>(N), 0);
+      for (std::size_t c = 0; c < m_limitScale.size(); ++c) {
+        if (m_previousLimitScale[c].size() != m_limitScale[c].size()) {
+          std::fill(genDirty.begin(), genDirty.end(), 1);
+          break;
+        }
+        for (Eigen::Index k = 0; k <= N; ++k) {
+          if (m_limitScale[c][k] != m_previousLimitScale[c][k]) {
+            if (k > 0) genDirty[static_cast<std::size_t>(k - 1)] = 1;
+            if (k < N) genDirty[static_cast<std::size_t>(k)] = 1;
+          }
+        }
+      }
+    }
+    refreshGenericInterior(warmRetry ? &m_previousX : nullptr, warmRetry ? &m_previousA : nullptr,
+                           sameGrid, genDirty.empty() ? nullptr : &genDirty);
+  }
+
+  buildFlatProblem(warmRetry ? &m_previousX : nullptr, warmRetry ? &m_previousA : nullptr,
+                   warmRetry, dirtyMask);
+
+  solver::QuinticIPM::Options ipmOpts;
+  ipmOpts.max_iterations = m_options.max_iterations >= 30
+                               ? std::max(m_options.max_iterations, N >= 800 ? 80 : 50)
+                               : m_options.max_iterations;
+  const bool fastDefaultTol = fastMode() && m_options.tolerance >= 1e-4;
+  ipmOpts.tolerance = fastDefaultTol
+                          ? std::max<value_type>(m_options.tolerance,
+                                                 (limitsEnforced() && !warmRetry) ? 2.0e-3 : 1.0e-3)
+                          : m_options.tolerance;
+  ipmOpts.warm_start = warmRetry;
+  ipmOpts.stop_at_first_valid = m_options.stop_at_first_valid;
+
+  // ---- Fast O(|W|) local-window warm retry when only a small subset of intervals changed ----
+  bool solvedLocally = false;
+  solver::QuinticIPM::Status status = solver::QuinticIPM::Status::InitialInfeasible;
+  if (!locIvMask.empty()) {
+    m_problem.freeX = locFreeX;
+    m_problem.freeA = locFreeA;
+    x = m_previousX;
+    a = m_previousA;
+
+    std::vector<char> violMark;
+    const int phMaxIt = fastMode() ? 12 : 28;
+    const int maxWiden = fastMode() ? 1 : 2;
+    auto ph = m_ipm.solvePhaseI(m_problem, x, a, phMaxIt, &violMark);
+    for (int widen = 0; widen < maxWiden && !ph.feasible && ph.worstKnot >= 0; ++widen) {
+      // Widen all blocking boundary knots simultaneously (using fullFreeX/fullFreeA) and retry.
+      const Eigen::Index wRad = kSampleRad + 2 + 2 * widen;
+      bool expanded = false;
+      for (Eigen::Index k = 0; k <= N; ++k) {
+        if (static_cast<std::size_t>(k) < violMark.size() &&
+            violMark[static_cast<std::size_t>(k)]) {
+          markWindow(std::min(k, N - 1), wRad);
+          expanded = true;
+        }
+      }
+      if (!expanded) markWindow(std::min(ph.worstKnot, N - 1), wRad);
+      activeCount = countActive();
+      if (activeCount > maxLocalActive) break;
+      m_problem.freeX = locFreeX;
+      m_problem.freeA = locFreeA;
+      ph = m_ipm.solvePhaseI(m_problem, x, a, phMaxIt, &violMark);
+    }
+    if (ph.feasible) {
+      ++m_ipmSolves;
+      ++m_localIpmSolves;
+      solver::QuinticIPM::Options locOpts = ipmOpts;
+      locOpts.warm_start = true;
+      status = m_ipm.solve(m_problem, x, a, locOpts);
+      m_ipmIterations += static_cast<std::size_t>(m_ipm.iterations());
+      if (status == solver::QuinticIPM::Status::Optimal ||
+          (status == solver::QuinticIPM::Status::MaxIterations && m_ipm.finalGap() < 0.05)) {
+        solvedLocally = true;
+        m_fullWS.clear();
+      }
+    }
+    m_problem.freeX = fullFreeX;
+    m_problem.freeA = fullFreeA;
+  }
+
+  // ---- Full-grid solve (cold start or full-grid warm retry fallback) ----
+  if (!solvedLocally) {
+    value_type warmEffG = 1.0;
+    if (warmRetry) {
+      x = m_previousX;
+      a = m_previousA;
+      const value_type gamma = m_ipm.computeMaxFeasibleScale(m_problem, x, a, restFeasible);
+      if (restFeasible && std::isfinite(gamma) && gamma > 0.30) {
+        const value_type gSafe = 0.985 * std::min<value_type>(gamma, 1.0);
+        const value_type g2 = gSafe * gSafe;
+        x *= g2;
+        a *= g2;
+        warmEffG = gSafe;
+      } else {
+        warmRetry = false;
+      }
+    }
+
+    bool mgWarm = false;
+    value_type mgGFine = 0.0;
+    if (!warmRetry) {
+      if (const ReturnCode rc = buildInitialGuess(x, a, restFeasible); rc != ReturnCode::OK)
+        return rc;
+      if (!restFeasible) {
+        const Vector xSmooth = x, aSmooth = a;
+        constexpr int kPhaseIIterations = 120;
+        solver::QuinticIPM::PhaseIResult ph;
+        Vector xSeed, aSeed;
+        auto repairSeed = [&]() {
+          if (!m_params.empty() || !m_thirdOrderParams.empty()) {
+            refreshGenericInterior(&xSeed, &aSeed, false);
+            buildFlatProblem(&xSeed, &aSeed);
+          }
+          x = std::move(xSeed);
+          a = std::move(aSeed);
+          ph = m_ipm.solvePhaseI(m_problem, x, a, kPhaseIIterations);
+        };
+        const bool relaxedSolved = relaxedStart(ipmOpts, xSeed, aSeed);
+        if (relaxedSolved || seedFromSecondOrder(xSeed, aSeed) == ReturnCode::OK) repairSeed();
+        if (!ph.feasible && !relaxedSolved) {
+          x = xSmooth;
+          a = aSmooth;
+          if (!m_params.empty() || !m_thirdOrderParams.empty()) {
+            refreshGenericInterior(&x, &a, false);
+            buildFlatProblem(&x, &a);
+          }
+          ph = m_ipm.solvePhaseI(m_problem, x, a, kPhaseIIterations);
+        }
+        if (!ph.feasible) {
+          if (ph.worstKnot >= 0 && ph.worstKnot <= N)
+            m_data.failure_position = m_data.gridpoints[ph.worstKnot];
+          m_messages << "TOPPRA3: could not find a feasible third-order profile.\n";
+          return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+        }
+      } else {
+        mgWarm = coarseWarmStart(x, a, restFeasible, mgGFine);
+      }
+    }
+
+    ipmOpts.warm_start = warmRetry;
+    ipmOpts.init_barrier = warmRetry ? (warmEffG < 0.90 ? 0.05 : 0.0)
+                                     : (mgWarm ? (mgGFine >= 0.85 ? 0.15 : 0.25) : 0.0);
+    ipmOpts.warm_active_set = (warmRetry && m_hasRetryWS) ? &m_retryWS : nullptr;
+    ++m_ipmSolves;
+    status = m_ipm.solve(m_problem, x, a, ipmOpts);
+    m_ipmIterations += static_cast<std::size_t>(m_ipm.iterations());
+    if (status == solver::QuinticIPM::Status::Optimal ||
+        status == solver::QuinticIPM::Status::MaxIterations)
+      m_ipm.exportActiveSet(m_fullWS);
+
+    if ((status == solver::QuinticIPM::Status::InitialInfeasible ||
+         status == solver::QuinticIPM::Status::NumericalFailure) &&
+        warmRetry) {
+      if (buildInitialGuess(x, a, restFeasible) != ReturnCode::OK)
+        return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+      if (!restFeasible) {
+        const auto ph = m_ipm.solvePhaseI(m_problem, x, a, 50);
+        if (!ph.feasible) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+      }
+      ipmOpts.warm_start = false;
+      ++m_ipmSolves;
+      status = m_ipm.solve(m_problem, x, a, ipmOpts);
+      m_ipmIterations += static_cast<std::size_t>(m_ipm.iterations());
+    }
+
+    // Refresh generic interior constraints once if sample positions shifted for non-constantF
+    // or position-dependent generic constraints (skipped for pure constantF identity kinematics).
+    bool needGenericRefresh = false;
+    for (const auto& gp : m_genericInterior)
+      if ((gp.hasLinear && !gp.constantF) ||
+          m_constraints[m_params[gp.paramIdx].cid]->isPositionDependent())
+        needGenericRefresh = true;
+    for (const auto& gt : m_genericThirdInterior)
+      if (m_constraints[m_thirdOrderParams[gt.paramIdx].cid]->isPositionDependent())
+        needGenericRefresh = true;
+    if (status == solver::QuinticIPM::Status::Optimal && needGenericRefresh && !fastMode() &&
+        !limitsEnforced()) {
+      const Vector prevS = m_genericInteriorS;
+      refreshGenericInterior(&x, &a, false);
+      if (prevS.size() == m_genericInteriorS.size() &&
+          (prevS - m_genericInteriorS).cwiseAbs().maxCoeff() >
+              0.03 * (m_data.gridpoints[N] - m_data.gridpoints[0]) / static_cast<value_type>(N)) {
+        buildFlatProblem(&x, &a);
+        bool rf2 = true;
+        const value_type g2 = m_ipm.computeMaxFeasibleScale(m_problem, x, a, rf2);
+        if (rf2 && g2 > 0.0 && g2 < 1.0) {
+          const value_type gs = 0.98 * g2;
+          x *= gs * gs;
+          a *= gs * gs;
+        }
+        if (!rf2) m_ipm.solvePhaseI(m_problem, x, a, 20);
+        ipmOpts.warm_start = true;
+        ipmOpts.max_iterations = std::min(m_options.max_iterations, 15);
+        ++m_ipmSolves;
+        status = m_ipm.solve(m_problem, x, a, ipmOpts);
+        m_ipmIterations += static_cast<std::size_t>(m_ipm.iterations());
+      }
+    }
+  }
+
+  if (vegam::detail::logEnabled(LogLevel::Debug)) {
+    std::ostringstream dbg;
+    dbg << "TOPPRA3: solve " << m_solveIndex << (solvedLocally ? " (local)" : "") << " N=" << N
+        << " ipm its=" << m_ipm.iterations() << " gap=" << m_ipm.finalGap()
+        << " T=" << m_ipm.finalObjective();
+    vegam::detail::log(LogLevel::Debug, dbg.str());
+  }
+
+  if (status == solver::QuinticIPM::Status::InitialInfeasible ||
+      status == solver::QuinticIPM::Status::NumericalFailure) {
+    m_messages << "TOPPRA3: the jerk refinement found no profile within the third-order limits.\n";
+    return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+  }
+  if (status == solver::QuinticIPM::Status::MaxIterations && !limitsEnforced() &&
+      m_ipm.finalGap() > 0.35) {
+    m_messages << "TOPPRA3: the jerk refinement found no profile within the third-order limits "
+                  "(iterations: "
+               << m_ipm.iterations() << ", relative gap " << m_ipm.finalGap()
+               << "). Raise TOPPRA3Options::max_iterations or enable the limit enforcement.\n";
+    return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+  }
+
+  m_data.path_velocities_squared = x;
+  m_data.path_accelerations = a;
+  m_previousX = x;
+  m_previousA = a;
+  m_previousLimitScale = m_limitScale;
+  std::fill(m_intervalSampleAdded.begin(), m_intervalSampleAdded.end(), 0);
+
+  if (!constantAccelerationOutput()) {
+    try {
+      m_validatedTrajectory = makeParameterizer();
+    } catch (const std::invalid_argument& error) {
+      m_validatedTrajectory.reset();
+      m_messages << "TOPPRA3: " << error.what() << '\n';
+      return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+    }
+  }
+  return ReturnCode::OK;
 }
 
 ReturnCode Toppra3Core::refine() {
-  const Vector x = m_data.path_velocities_squared, a = m_data.path_accelerations;
-  const vegam::detail::MessageLog messages = m_messages;
-  auto refineChecked = [&](bool allowLocal) {
-    const ReturnCode status = refineImpl(allowLocal);
-    if (status != ReturnCode::OK) return status;
+  if (!hasThirdOrderConstraints()) {
+    m_data.path_accelerations = vegam::detail::computePathAccelerations(
+        m_data.gridpoints, m_data.path_velocities_squared, m_options.zero_end_acceleration);
     if (!constantAccelerationOutput()) {
       try {
         m_validatedTrajectory = makeParameterizer();
@@ -454,640 +2977,9 @@ ReturnCode Toppra3Core::refine() {
         return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
       }
     }
-    m_previousX = m_data.path_velocities_squared;
-    m_previousA = m_data.path_accelerations;
-    m_previousLimitScale = m_limitScale;
-    return ReturnCode::OK;
-  };
-  auto restore = [&] {
-    m_messages = messages;
-    m_data.path_velocities_squared = x;
-    m_data.path_accelerations = a;
-  };
-  ReturnCode rc = refineChecked(true);
-  if (rc != ReturnCode::OK && m_localResolve) {
-    restore();
-    rc = refineChecked(false);
-  }
-  if (rc != ReturnCode::OK && fastMode() && !m_customRegularization) {
-    restore();
-    struct StrictGuard {
-      Toppra3Core* self;
-      ~StrictGuard() {
-        self->m_strictFallback = false;
-        self->m_samplesDirty = true;
-      }
-    } guard{this};
-    m_strictFallback = m_samplesDirty = true;
-    rc = refineChecked(false);
-  }
-  return rc;
-}
-
-ReturnCode Toppra3Core::prepareRefinementModel() {
-  const Eigen::Index N = m_N, dof = m_path->dof();
-  const bool freeA0 = !m_options.zero_end_acceleration || zeroDerivativeEnd(0);
-  const bool freeAN = !m_options.zero_end_acceleration || zeroDerivativeEnd(N);
-  m_colOf.assign(2 * (N + 1), -1);
-  Eigen::Index ncols = 0;
-  for (Eigen::Index g = 0; g < 2 * (N + 1); ++g) {
-    const Eigen::Index k = g / 2;
-    const bool is_x = (g % 2) == 0;
-    if (!((k == 0 && (is_x || !freeA0)) || (k == N && (is_x || !freeAN)))) m_colOf[g] = ncols++;
-  }
-
-  const bool sameGrid = m_solveIndex > 0 && m_pointBegin.size() == static_cast<std::size_t>(N + 1);
-  if (!sameGrid) {
-    m_extraSamples.assign(N, {});
-    m_pendingSamples.clear();
-    m_samplesDirty = true;
-  }
-  m_newSampleIntervals.assign(N, 0);
-  if (m_pendingSamples.size() == static_cast<std::size_t>(N)) {
-    auto addSample = [&](Eigen::Index k, value_type th) {
-      for (Eigen::Index p = m_pointBegin[k]; p < m_pointBegin[k + 1]; ++p)
-        if (std::abs(m_points[p].theta - th) < kSampleSpacing) return;
-      for (value_type ex : m_extraSamples[k])
-        if (std::abs(ex - th) < kSampleSpacing) return;
-      m_extraSamples[k].push_back(th);
-      m_samplesDirty = true;
-    };
-    for (Eigen::Index k = 0; k < N; ++k) {
-      const auto& pair = m_pendingSamples[k];
-      if (!(pair[0].second > 0) && !(pair[1].second > 0)) continue;
-      m_newSampleIntervals[k] = 1;
-      if (pair[0].second > 0) addSample(k, pair[0].first);
-      if (pair[1].second > 0) addSample(k, pair[1].first);
-    }
-    if (curveSolve()) {
-      for (Eigen::Index k = 0; k < N; ++k) {
-        const auto& pair = m_pendingSamples[k];
-        if (pair[0].second > 1 + kFeasibilityTolerance && pair[0].first < 0.35 && k > 0)
-          addSample(k - 1, 0.75);
-        if (pair[1].second > 1 + kFeasibilityTolerance && pair[1].first > 0.65 && k + 1 < N)
-          addSample(k + 1, 0.25);
-      }
-    }
-    m_pendingSamples.clear();
-  }
-  const bool rebuiltSamples = m_samplesDirty;
-  if (m_samplesDirty) buildSamplePoints();
-  const bool hasPrevScale = sameGrid && m_previousLimitScale.size() == m_constraints.size();
-  auto scaleChanged = [&](std::size_t c) {
-    return !hasPrevScale || m_previousLimitScale[c].size() != N + 1 ||
-           m_limitScale[c] != m_previousLimitScale[c];
-  };
-  bool anyScaleChanged = !hasPrevScale;
-  for (std::size_t c = 0; !anyScaleChanged && c < m_constraints.size(); ++c)
-    anyScaleChanged = scaleChanged(c);
-  if (!sameGrid || rebuiltSamples)
-    m_interiorCache->valid = m_interiorCache->constraintsValid = false;
-  if (!anyScaleChanged) return ReturnCode::OK;
-
-  if (!sameGrid) {
-    m_interiorCache->directAccels.clear();
-    m_interiorCache->evals.clear();
-    for (std::size_t idx = 0; idx < m_params.size(); ++idx) {
-      const ConstraintParams& prm = m_params[idx];
-      if (!prm.hasLinear() || onToolCurve(prm.cid) || onTorqueCurve(prm.cid)) continue;
-      const LinearConstraint& lc = *m_constraints[prm.cid];
-      if (const auto* acc = detail::exactCast<constraint::JointAcceleration>(lc);
-          acc && (prm.constantF || m_limitSteps->constantInIntervals(prm.cid))) {
-        DirectAccelEval da{idx, prm.constantF, {}};
-        if (!prm.constantF) {
-          da.intervalG.resize(2 * dof, N);
-          Vector lo(dof), hi(dof);
-          for (Eigen::Index k = 0; k < N; ++k) {
-            acc->limitsInto(m_data.gridpoints[k] + 0.5 * m_deltas[k], lo, hi);
-            da.intervalG.col(k) << hi, -lo;
-          }
-        }
-        m_interiorCache->directAccels.push_back(std::move(da));
-        continue;
-      }
-      m_interiorCache->evals.push_back({idx, prm.constantF, {}, {}, {}, {}});
-    }
-  }
-  const bool rebuildJerk = !sameGrid || std::any_of(m_jointJerkConstraints.begin(),
-                                                    m_jointJerkConstraints.end(), scaleChanged);
-  if (!m_jointJerkConstraints.empty() && rebuildJerk) {
-    m_jlo.setConstant(N, dof, -infty);
-    m_jhi.setConstant(N, dof, infty);
-    Vector lo0(dof), hi0(dof), lom(dof), him(dof), lo1(dof), hi1(dof);
-    for (std::size_t c : m_jointJerkConstraints) {
-      const auto& jc = static_cast<const constraint::JointJerk&>(*m_constraints[c]);
-      const bool fixed = !jc.isPositionDependent(),
-                 constIn = fixed || m_limitSteps->constantInIntervals(c);
-      if (fixed) jc.limitsInto(m_data.gridpoints[0], lo0, hi0);
-      for (Eigen::Index k = 0; k < N; ++k) {
-        const value_type kappa =
-            (1 - modelMargin()) * std::min(limitScale(c, k), limitScale(c, k + 1));
-        if (!fixed) {
-          if (constIn) {
-            jc.limitsInto(m_data.gridpoints[k] + 0.5 * m_deltas[k], lo0, hi0);
-          } else {
-            const value_type s0 = m_data.gridpoints[k], s1 = m_data.gridpoints[k + 1];
-            jc.limitsInto(s0, lo0, hi0);
-            jc.limitsInto(0.5 * (s0 + s1), lom, him);
-            jc.limitsInto(s1, lo1, hi1);
-            lo0 = lo0.cwiseMax(lom).cwiseMax(lo1);
-            hi0 = hi0.cwiseMin(him).cwiseMin(hi1);
-          }
-        }
-        for (Eigen::Index j = 0; j < dof; ++j) {
-          m_jlo(k, j) = std::max(m_jlo(k, j), lo0[j] < 0 ? kappa * lo0[j] : lo0[j]);
-          m_jhi(k, j) = std::min(m_jhi(k, j), hi0[j] > 0 ? kappa * hi0[j] : hi0[j]);
-        }
-      }
-    }
-    for (Eigen::Index k = 0; k < N; ++k)
-      if ((m_jlo.row(k).array() > m_jhi.row(k).array()).any()) {
-        m_messages << "TOPPRA3: infeasible joint jerk limits.\n";
-        return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-      }
-    for (Eigen::Index j = 0; j < dof; ++j)
-      if (m_jlo.col(j).isZero(0) && m_jhi.col(j).isZero(0) &&
-          std::any_of(m_dq.begin(), m_dq.end(), [j](const Vector& dq) { return dq[j] != 0; })) {
-        m_messages << "Joint " << j << " moves but its jerk limit is zero.\n";
-        return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-      }
-  }
-  if (!sameGrid)
-    for (const ThirdOrderConstraintParams& prm : m_thirdOrderParams)
-      for (std::size_t i = 0; i < prm.G.size(); ++i)
-        for (Eigen::Index r = 0; r < prm.G[i].size(); ++r) {
-          const value_type g = prm.G[i][r];
-          if (std::isinf(g) && g < 0) {
-            m_messages << "TOPPRA3: infeasible third-order constraint.\n";
-            return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-          }
-          if (prm.Fa[i][r] == 0 && prm.Fb[i][r] == 0 && prm.Fc[i][r] == 0 && prm.Fe[i][r] == 0) {
-            const value_type fd = prm.Fd[i][r];
-            if (g - fd < -vegam::detail::kRelativeZero *
-                             std::max<value_type>({1.0, std::abs(g), std::abs(fd)})) {
-              m_messages << "TOPPRA3: infeasible third-order constraint "
-                            "(static offset exceeds limit).\n";
-              return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-            }
-          }
-        }
-
-  if (!sameGrid && (m_jerkRegularization > 0 || curveSolve())) {
-    m_jerkWeight.setZero(N + 1);
-    for (Eigen::Index k = 0; k <= N; ++k) {
-      if (!m_jointJerkConstraints.empty()) {
-        const Eigen::Index i = std::min(k, N - 1);
-        for (Eigen::Index j = 0; j < dof; ++j)
-          if (const value_type head = std::max(m_jhi(i, j), -m_jlo(i, j));
-              head > 0 && std::isfinite(head))
-            m_jerkWeight[k] = std::max(m_jerkWeight[k], std::abs(m_dq[k][j]) / head);
-      }
-      auto accum = [&](Eigen::Index iv, bool startSide) {
-        forEachThirdOrderBound(k, iv, startSide, false,
-                               [&](value_type fa, value_type, value_type hi, value_type lo) {
-                                 const value_type afa = std::abs(fa);
-                                 if (hi > 0 && std::isfinite(hi))
-                                   m_jerkWeight[k] = std::max(m_jerkWeight[k], afa / hi);
-                                 if (lo > 0 && std::isfinite(lo))
-                                   m_jerkWeight[k] = std::max(m_jerkWeight[k], afa / lo);
-                               });
-      };
-      if (k < N) accum(k, true);
-      if (k > 0) accum(k - 1, false);
-    }
-  } else if (!sameGrid && m_accelerationRegularization > 0) {
-    m_jerkWeight.setZero(N + 1);
-  }
-
-  const bool rebuildKnots =
-      !sameGrid || std::any_of(m_params.begin(), m_params.end(), [&](const ConstraintParams& p) {
-        return scaleChanged(p.cid) && ((p.hasLinear() && !onToolCurve(p.cid)) || p.hasUbounds);
-      });
-  if (rebuildKnots) {
-    m_knotRows.clear();
-    m_knotRowBegin.assign(static_cast<std::size_t>(N) + 2, 0);
-    for (Eigen::Index k = 0; k <= N; ++k) {
-      m_knotRowBegin[static_cast<std::size_t>(k)] = m_knotRows.size();
-      for (const ConstraintParams& p : m_params) {
-        if (!p.hasLinear() || onToolCurve(p.cid)) continue;
-        const value_type kappa = limitScale(p.cid, k);
-        const value_type *fa = p.Fa.col(k).data(), *fb = p.Fb.col(k).data(),
-                         *fc = p.hasStaticFc() ? p.Fc.col(k).data() : nullptr,
-                         *g = p.G.col(k).data();
-        for (Eigen::Index r = 0; r < p.G.rows(); ++r)
-          m_knotRows.push_back({fb[r], fa[r], scaledHeadroom(kappa, g[r], fc ? fc[r] : 0.0),
-                                std::abs(kappa * g[r]), k});
-      }
-      if (m_uBounds[k][0] > -kUBoundInactive)
-        m_knotRows.push_back({0, -1, -m_uBounds[k][0], std::abs(m_uBounds[k][0]), k});
-      if (m_uBounds[k][1] < kUBoundInactive)
-        m_knotRows.push_back({0, 1, m_uBounds[k][1], std::abs(m_uBounds[k][1]), k});
-    }
-    m_knotRowBegin[static_cast<std::size_t>(N) + 1] = m_knotRows.size();
-  }
-
-  if (!sameGrid && m_accelerationRegularization > 0) {
-    m_accelWeight.setZero(N + 1);
-    Vector lo = Vector::Constant(N + 1, -infty), hi = Vector::Constant(N + 1, infty);
-    for (const KnotRow& row : m_knotRows) {
-      if (row.ca > 0)
-        hi[row.k] = std::min(hi[row.k], row.rhs / row.ca);
-      else if (row.ca < 0)
-        lo[row.k] = std::max(lo[row.k], row.rhs / row.ca);
-    }
-    for (Eigen::Index k = 0; k <= N; ++k)
-      if (std::isfinite(hi[k] - lo[k]) && hi[k] > lo[k]) m_accelWeight[k] = 2 / (hi[k] - lo[k]);
-  } else if (!sameGrid && m_jerkRegularization > 0) {
-    m_accelWeight.setZero(N + 1);
-  }
-  if (!sameGrid || std::any_of(m_params.begin(), m_params.end(), [&](const ConstraintParams& p) {
-        return p.hasXbounds && scaleChanged(p.cid);
-      }))
-    buildVelocityHulls();
-  return ReturnCode::OK;
-}
-
-struct Toppra3Core::RefinementState {
-  Vector xbest, abest, xfeas, afeas, xnew, anew;
-  value_type Cbest = infty, Vbest = infty, Cfeas = infty, initThirdOrderViolation = -1, rho = 0.5;
-  int it = 0;
-  bool converged = false;
-};
-
-void Toppra3Core::initializeWarmStart(Vector& xbest, Vector& abest,
-                                      std::vector<value_type>* initViolations,
-                                      value_type* initThirdOrderViolation) {
-  const Eigen::Index N = m_N;
-  m_liftedStops.clear();
-  if (initViolations) initViolations->clear();
-  if (initThirdOrderViolation) *initThirdOrderViolation = -1;
-  xbest = m_data.path_velocities_squared;
-  if (m_solveIndex == 0 || m_previousX.size() != xbest.size()) {
-    initialPoint(xbest, abest);
-    if (m_colOf[1] < 0) abest[0] = 0;
-    if (m_colOf[2 * N + 1] < 0) abest[N] = 0;
-    return;
-  }
-  std::vector<char> dropped(N + 1, 0);
-  auto prep = [&](const Vector& x, Vector& a) {
-    bool any = false;
-    for (Eigen::Index k = 0; k <= N; ++k) {
-      dropped[k] = x[k] < kVelocityDrop * m_previousX[k];
-      any = any || dropped[k];
-    }
-    vegam::detail::limitPathAccelerations(m_data.gridpoints, x, a, dropped);
-    if (m_colOf[1] < 0) a[0] = 0;
-    if (m_colOf[2 * N + 1] < 0) a[N] = 0;
-    return any;
-  };
-  Vector xClamp = xbest.cwiseMin(m_previousX), aClamp = m_previousA;
-  const bool anyDropped = prep(xClamp, aClamp);
-  Vector xVel = m_previousX.cwiseMin(m_xUpperAtGridpoints);
-  if ((xVel - xClamp).cwiseAbs().maxCoeff() == 0) {
-    xbest = std::move(xClamp);
-    abest = std::move(aClamp);
-    return;
-  }
-  Vector aVel = m_previousA;
-  prep(xVel, aVel);
-  std::vector<value_type> velViol;
-  value_type velV3 = -1;
-  const value_type vVel = modelViolation(xVel, aVel, true, &velViol, &velV3);
-  bool useVel = std::isfinite(vVel);
-  if (useVel && (anyDropped || !(vVel <= 0.25))) {
-    std::vector<value_type> clampViol;
-    value_type clampV3 = -1;
-    if (modelViolation(xClamp, aClamp, true, &clampViol, &clampV3) < vVel) {
-      useVel = false;
-      if (initViolations) *initViolations = std::move(clampViol);
-      if (initThirdOrderViolation) *initThirdOrderViolation = clampV3;
-    }
-  }
-  if (useVel) {
-    if (anyDropped) {
-      const value_type stop = ToppraCore::velocityDipThreshold();
-      for (Eigen::Index k = 1; k < N; ++k)
-        if (xClamp[k] <= stop * std::min(xClamp[k - 1], xClamp[k + 1]) && xVel[k] > xClamp[k])
-          m_liftedStops.push_back(k);
-    }
-    xbest = std::move(xVel);
-    abest = std::move(aVel);
-    if (initViolations) *initViolations = std::move(velViol);
-    if (initThirdOrderViolation) *initThirdOrderViolation = velV3;
-  } else {
-    xbest = std::move(xClamp);
-    abest = std::move(aClamp);
-  }
-}
-
-void Toppra3Core::setLocalRadii(const Vector& x, const Vector& a, const Vector& x0,
-                                const Vector& a0) {
-  Vector step(m_N + 1);
-  for (Eigen::Index k = 0; k <= m_N; ++k) {
-    const Eigen::Index cx = m_colOf[2 * k], ca = m_colOf[2 * k + 1];
-    step[k] = std::max(cx < 0 ? 0 : std::abs(x[k] - x0[k]) / m_scale[cx],
-                       ca < 0 ? 0 : std::abs(a[k] - a0[k]) / m_scale[ca]);
-  }
-  m_localRadius.resize(m_N + 1);
-  for (Eigen::Index k = 0; k <= m_N; ++k) {
-    value_type top = step[k];
-    if (k > 0) top = std::max(top, step[k - 1]);
-    if (k < m_N) top = std::max(top, step[k + 1]);
-    m_localRadius[k] = std::max(kMinLocalRadius, kLocalRadiusFactor * top);
-  }
-}
-
-bool Toppra3Core::solveSubproblemChecked(const Vector& xbar, const Vector& abar,
-                                         const SubproblemParams& params, Vector& xnew,
-                                         Vector& anew) {
-  if (solveSubproblem(xbar, abar, params, xnew, anew)) return true;
-  if (m_localRadius.size() == 0) return false;
-  m_localRadius.resize(0);
-  return solveSubproblem(xbar, abar, params, xnew, anew);
-}
-
-ReturnCode Toppra3Core::runContinuationPhase(RefinementState& st, value_type tolV,
-                                             value_type tolT) {
-  value_type lambda =
-      1 + (st.initThirdOrderViolation >= 0 ? st.initThirdOrderViolation
-                                           : modelViolation(st.xbest, st.abest, false));
-  value_type hull = velocityHullViolation(st.xbest, st.abest);
-  const bool fast = fastSolve(), curves = curveSolve();
-  value_type kappa = curves ? kCurveContinuationFactor
-                     : fast ? kFastContinuationFactor
-                            : kContinuationFactor;
-  while (lambda > 1 + tolV && st.it < m_options.max_iterations) {
-    ++st.it;
-    const value_type target = std::max(1.0, lambda / kappa);
-    const value_type shrinkExp = m_hasLinearThirdOrder ? -2.0 : -2.0 / 3.0;
-    const value_type radius = m_adaptedGrid.size() > 0 && m_enforcementSolves == 0 && target == 1
-                                  ? std::min(st.rho, kTrustRegion * std::sqrt(lambda - 1))
-                                  : st.rho;
-    const bool shrinkFloor =
-        curves || (m_gridRefinement > 0 && radius < 0.05 && lambda <= 1 + 2 * tolV);
-    const value_type rho1 =
-        std::max(radius, 1 - (shrinkFloor ? 1.0 : 0.9) * std::pow(lambda / target, shrinkExp));
-    const value_type targetOneTol =
-        limitsEnforced() ? value_type(5e-3) : std::min<value_type>(1e-3, 0.25 * tolV);
-    const value_type lpTol =
-        (curves && st.rho >= kTrustRegion)
-            ? (target > 1.1 ? 1e-1 : (target > 1.0 ? 5e-2 : targetOneTol))
-            : ((fast && st.rho >= kTrustRegion) ? (target > 1.0 ? 1e-2 : 1e-3)
-                                                : (target > 1.0 ? 1e-5 : 1e-6));
-    SubproblemParams params{
-        rho1, target, 1.0, 1.0, false, lpTol, curves && target > 1.1 && st.rho >= kTrustRegion};
-    bool solved = solveSubproblemChecked(st.xbest, st.abest, params, st.xnew, st.anew);
-    if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-    if (!solved) {
-      params.elastic = true;
-      params.skipInterior = false;
-      params.lpTolerance = std::min<value_type>(params.lpTolerance, fast ? 1e-5 : 1e-6);
-      solved = solveSubproblem(st.xbest, st.abest, params, st.xnew, st.anew);
-    }
-    const value_type hullNew = solved ? velocityHullViolation(st.xnew, st.anew) : infty;
-    value_type v3New = infty, vFullNew = infty;
-    if (solved && hullNew <= std::max(tolV, hull) + 0.02) {
-      if (target == 1.0)
-        vFullNew = modelViolation(st.xnew, st.anew, true, nullptr, &v3New);
-      else
-        v3New = modelViolation(st.xnew, st.anew, false);
-    }
-    const value_type R = std::isfinite(v3New) ? 1 + v3New : infty;
-    VEGAM_LOG_DEBUG("SLP continuation it " << st.it << " lambda " << lambda << " target " << target
-                                           << " R " << R << " lp its " << m_lp->iterations()
-                                           << " rows " << m_lp->nbRows());
-    if (R < lambda) {
-      const value_type C = objective(st.xnew, st.anew);
-      const bool stalled = target == 1 && lambda <= 1 + 10 * tolV && st.Cbest < infty &&
-                           std::abs(st.Cbest - C) < tolT * st.Cbest;
-      const Vector prevX = st.xbest, prevA = st.abest;
-      st.xbest = st.xnew;
-      st.abest = st.anew;
-      st.Cbest = C;
-      st.Vbest = R - 1;
-      hull = hullNew;
-      lambda = std::max(1.0, R);
-      st.rho = std::min(1.5 * st.rho, kMaxTrustRegion);
-      if (R <= 1 + tolV) {
-        st.Vbest = target == 1.0 ? vFullNew : modelViolation(st.xnew, st.anew, true);
-        if (curves && target == 1 && st.Vbest <= std::max(tolV, kFeasibilityTolerance))
-          setLocalRadii(st.xnew, st.anew, prevX, prevA);
-        if (st.Vbest <= tolV) {
-          st.Cfeas = C;
-          st.xfeas = st.xnew;
-          st.afeas = st.anew;
-          const bool shorten = params.elastic && curves;
-          if (stalled || (m_solveIndex > 0 && !shorten) || m_options.stop_at_first_valid)
-            st.converged = true;
-        }
-      }
-    } else {
-      kappa = std::max(1.0, std::sqrt(kappa));
-      st.rho *= 0.5;
-      if (st.rho < kMinTrustRegion) {
-        m_messages << "TOPPRA3: could not find a jerk-feasible profile (violation ratio " << lambda
-                   << ").\n";
-        return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-      }
-    }
-  }
-  return ReturnCode::OK;
-}
-
-ReturnCode Toppra3Core::runOptimizationPhase(RefinementState& st, value_type tolV,
-                                             value_type tolT) {
-  auto merit = [&](value_type C, value_type V) { return C * (1 + std::max(0.0, V - tolV)); };
-  const Eigen::Index N = m_N;
-  const bool fast = fastSolve(), curves = curveSolve();
-  st.rho = std::clamp(st.rho, kTrustRegion, kMaxTrustRegion);
-  const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
-  const value_type fallbackCap = fast ? 1e-5 : 1e-7;
-  bool first = st.Cbest == infty;
-  value_type prevC = st.Cbest;
-  for (; !st.converged && st.it < m_options.max_iterations; ++st.it) {
-    const bool nearConv =
-        !first && st.Vbest <= tolV && std::abs(prevC - st.Cbest) < 10 * tolT * st.Cbest;
-    const value_type curveTol = canTightenMore
-                                    ? value_type(5e-3)
-                                    : std::min<value_type>(nearConv ? 5e-5 : 2e-4, 0.1 * tolV);
-    const value_type lpTol =
-        curves ? (st.rho >= kTrustRegion
-                      ? curveTol
-                      : (st.rho >= 0.05 ? std::min<value_type>(curveTol, 1e-4)
-                                        : (canTightenMore ? 1e-6 : (nearConv ? 1e-8 : 1e-7))))
-               : ((fast && st.rho >= kTrustRegion)
-                      ? (canTightenMore ? 1e-4 : (nearConv ? 1e-8 : 1e-7))
-                      : (canTightenMore ? 1e-6 : (nearConv ? 1e-8 : 1e-7)));
-    bool solved = solveSubproblemChecked(st.xbest, st.abest, {st.rho, 1.0, 0.5, 1.0, false, lpTol},
-                                         st.xnew, st.anew);
-    if (!solved && m_localResolve) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-    if (!solved)
-      solved = solveSubproblem(st.xbest, st.abest,
-                               {st.rho, 1 + tolV, 0.5, 0.5, false, std::min(lpTol, fallbackCap)},
-                               st.xnew, st.anew);
-    if (!solved)
-      solved = solveSubproblem(st.xbest, st.abest,
-                               {st.rho, 1.0, 0.5, 1.0, true, std::min(lpTol, fallbackCap)}, st.xnew,
-                               st.anew);
-    if (!solved) {
-      st.rho *= 0.5;
-      if (st.rho < kMinTrustRegion) break;
-      continue;
-    }
-    value_type C = objective(st.xnew, st.anew), V = modelViolation(st.xnew, st.anew, true);
-    bool backtracked = false;
-    if (!first && st.Vbest <= tolV && V > tolV && C < st.Cbest &&
-        (curves ? (merit(C, V) >= merit(st.Cbest, st.Vbest) || st.Cbest - C < tolT * st.Cbest)
-                : (st.Cbest - C < tolT * st.Cbest && merit(C, V) >= merit(st.Cbest, st.Vbest)))) {
-      const Vector dx = st.xnew - st.xbest, da = st.anew - st.abest;
-      for (value_type alpha = 0.5; alpha >= 1.0 / 32; alpha *= 0.5) {
-        Vector x = st.xbest + alpha * dx, a = st.abest + alpha * da;
-        const value_type cost = objective(x, a);
-        if (!(cost < st.Cbest)) continue;
-        const value_type v = modelViolation(x, a, true);
-        if (!(v <= tolV)) continue;
-        st.xnew = std::move(x);
-        st.anew = std::move(a);
-        C = cost;
-        V = v;
-        st.rho *= alpha;
-        backtracked = true;
-        break;
-      }
-    }
-    VEGAM_LOG_DEBUG("SLP it " << st.it << " rho " << st.rho << " cost " << C << " V " << V
-                              << " lp its " << m_lp->iterations() << " rows " << m_lp->nbRows());
-    if (V <= tolV && C < st.Cfeas) {
-      st.Cfeas = C;
-      st.xfeas = st.xnew;
-      st.afeas = st.anew;
-    }
-    const bool better = first || (curves && V <= tolV && st.Vbest > tolV) ||
-                        merit(C, V) < merit(st.Cbest, st.Vbest);
-    st.converged = (!first && V <= tolV && std::abs(st.Cbest - C) < tolT * st.Cbest) ||
-                   ((m_solveIndex > 0 || m_options.stop_at_first_valid) && V <= tolV);
-    if (better) {
-      prevC = st.Cbest;
-      if (curves && V <= std::max(tolV, kFeasibilityTolerance))
-        setLocalRadii(st.xnew, st.anew, st.xbest, st.abest);
-      st.xbest = st.xnew;
-      st.abest = st.anew;
-      st.Cbest = C;
-      st.Vbest = V;
-      if (!backtracked && (V <= 0.25 * tolV || (curves && V <= tolV)))
-        st.rho = std::min((V <= 0.25 * tolV ? 1.5 : 1.25) * st.rho, kMaxTrustRegion);
-      first = false;
-    } else {
-      value_type step = 0;
-      for (Eigen::Index g = 0; g < 2 * (N + 1); ++g)
-        if (const Eigen::Index col = m_colOf[g]; col >= 0) {
-          const auto& cur = (g % 2 == 0) ? st.xnew : st.anew;
-          const auto& old = (g % 2 == 0) ? st.xbest : st.abest;
-          step = std::max(step, std::abs(cur[g / 2] - old[g / 2]) / m_scale[col]);
-        }
-      st.rho = 0.5 * std::min(st.rho, step);
-    }
-    if (st.converged || st.rho < kMinTrustRegion) break;
-  }
-  return ReturnCode::OK;
-}
-
-ReturnCode Toppra3Core::refineImpl(bool allowLocal) {
-  m_localResolve = false;
-  if (!hasThirdOrderConstraints()) {
-    m_data.path_accelerations = vegam::detail::computePathAccelerations(
-        m_data.gridpoints, m_data.path_velocities_squared, m_options.zero_end_acceleration);
     return ReturnCode::OK;
   }
-  if (const ReturnCode prepared = prepareRefinementModel(); prepared != ReturnCode::OK)
-    return prepared;
-
-  RefinementState st;
-  st.rho = kTrustRegion;
-  std::vector<value_type> initViolations;
-  initializeWarmStart(st.xbest, st.abest, &initViolations, &st.initThirdOrderViolation);
-  if (allowLocal && m_solveIndex > 0 && m_tuning.local_resolve_window > 0 &&
-      m_previousX.size() == st.xbest.size())
-    m_localResolve = restrictToChanges(
-        st.xbest, st.abest, &st.initThirdOrderViolation,
-        initViolations.size() == static_cast<std::size_t>(m_N) ? &initViolations : nullptr);
-  m_localRadius.resize(0);
-  m_regularizationTime = duration(st.xbest, st.abest);
-  if (!std::isfinite(m_regularizationTime)) {
-    m_messages << "TOPPRA3: initial profile has non-finite duration.\n";
-    return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-  }
-
-  const bool canTightenMore = limitsEnforced() && m_solveIndex + 1 < m_enforcement.max_iterations;
-  const value_type tolV = limitsEnforced() ? kFeasibilityTolerance : modelMargin();
-  const value_type tolT =
-      canTightenMore ? std::max<value_type>(m_options.tolerance, curveSolve() ? 2e-3 : 3e-4)
-                     : m_options.tolerance;
-
-  ReturnCode rc = runContinuationPhase(st, tolV, tolT);
-  if (rc == ReturnCode::OK) rc = runOptimizationPhase(st, tolV, tolT);
-  if (rc != ReturnCode::OK) return rc;
-
-  if (st.xfeas.size() > 0) {
-    st.xbest = st.xfeas;
-    st.abest = st.afeas;
-  } else if (!limitsEnforced() || curveSolve()) {
-    const value_type violation = modelViolation(st.xbest, st.abest, true);
-    const value_type limit = limitsEnforced() ? value_type(0.05) : tolV;
-    if (!(violation <= limit)) {
-      m_messages << "TOPPRA3: the jerk refinement found no profile within the third-order limits "
-                    "(programs solved: "
-                 << st.it << ", relative violation " << violation
-                 << "). Raise TOPPRA3Options::max_iterations or enable the limit enforcement.\n";
-      return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
-    }
-  }
-  m_data.path_velocities_squared = st.xbest;
-  m_data.path_accelerations = st.abest;
-  return ReturnCode::OK;
-}
-
-bool Toppra3Core::restrictToChanges(const Vector& x, const Vector& a,
-                                    value_type* thirdOrderViolation,
-                                    const std::vector<value_type>* precomputedViolations) {
-  const Eigen::Index N = m_N;
-  if (m_previousLimitScale.size() != m_constraints.size() ||
-      m_newSampleIntervals.size() != static_cast<std::size_t>(N))
-    return false;
-  for (const Vector& scale : m_previousLimitScale)
-    if (scale.size() != N + 1) return false;
-  std::vector<char> changed(N + 1, 0);
-  for (std::size_t c = 0; c < m_constraints.size(); ++c)
-    for (Eigen::Index k = 0; k <= N; ++k)
-      if (limitScale(c, k) != m_previousLimitScale[c][k]) changed[k] = 1;
-  for (Eigen::Index k = 0; k <= N; ++k)
-    if (x[k] != m_previousX[k] || a[k] != m_previousA[k]) changed[k] = 1;
-  for (Eigen::Index k = 0; k < N; ++k)
-    if (m_newSampleIntervals[k]) changed[k] = changed[k + 1] = 1;
-  std::vector<value_type> violationsStorage;
-  if (!precomputedViolations) {
-    if (!std::isfinite(modelViolation(x, a, true, &violationsStorage, thirdOrderViolation)))
-      return false;
-    precomputedViolations = &violationsStorage;
-  }
-  for (Eigen::Index k = 0; k < N; ++k)
-    if ((*precomputedViolations)[k] > 0) changed[k] = changed[k + 1] = 1;
-  const Eigen::Index W =
-      fastMode() ? std::max<Eigen::Index>(m_tuning.local_resolve_window, kFastLocalResolveWindow)
-                 : m_tuning.local_resolve_window;
-  std::vector<char> keep(N + 1, 0);
-  Eigen::Index next = 0, nfree = 0;
-  for (Eigen::Index k = 0; k <= N; ++k) {
-    if (!changed[k]) continue;
-    for (Eigen::Index j = std::max(next, k - W); j <= std::min(N, k + W); ++j) keep[j] = 1;
-    next = std::max(next, std::min(N, k + W) + 1);
-  }
-  for (char f : keep) nfree += f;
-  if (nfree == 0 || nfree == N + 1) return false;
-  Eigen::Index ncols = 0;
-  for (Eigen::Index g = 0; g < 2 * (N + 1); ++g)
-    if (m_colOf[g] >= 0) m_colOf[g] = keep[g / 2] ? ncols++ : -1;
-  return ncols > 0;
+  return solveQuinticIpm();
 }
 
 }  // namespace algorithm

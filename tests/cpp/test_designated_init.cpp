@@ -41,7 +41,8 @@ TEST(DesignatedInit, MatchesFieldAssignment) {
                           .intervals = 80,
                           .enforcement = {.tolerance = 1e-3, .samples_per_segment = 32},
                           .toppra3 = {.max_iterations = 20},
-                          .cycle_time = 0.004};
+                          .cycle_time = 0.004,
+                          .fast_mode = true};
   PlanOptions assigned;
   assigned.algorithm = PlanOptions::Algorithm::TOPPRA3;
   assigned.intervals = 80;
@@ -49,6 +50,7 @@ TEST(DesignatedInit, MatchesFieldAssignment) {
   assigned.enforcement.samples_per_segment = 32;
   assigned.toppra3.max_iterations = 20;
   assigned.cycle_time = 0.004;
+  assigned.fast_mode = true;
   EXPECT_EQ(named, assigned);
   EXPECT_EQ(PlanOptions{}, PlanOptions());
 }

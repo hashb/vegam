@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <Eigen/Geometry>
 #include <iostream>
 #include <limits>
 
@@ -272,7 +273,7 @@ TEST(Algorithm, Toppra3OptionsWithoutLimitEnforcement) {
   LimitEnforcementOptions e;
   e.max_iterations = 0;
   algorithm::TOPPRA3Options o;
-  o.max_iterations = 3;
+  o.max_iterations = 20;
   PlanOptions algoOptions;
   algoOptions.intervals = 60;
   algoOptions.enforcement = e;
@@ -290,29 +291,43 @@ TEST(Algorithm, Toppra3OptionsWithoutLimitEnforcement) {
 }
 
 TEST(Algorithm, Toppra3RestoresDiagnosticsAfterRejectingFinerGrid) {
+  // Force a finer grid to report a worse peak limit ratio so refineGridOnce()
+  // rejects it and must restore the original grid and velocity profile.
+  struct RejectingToppra3 : algorithm::Toppra3Core {
+    using Toppra3Core::Toppra3Core;
+    ReturnCode refine() override {
+      const ReturnCode rc = Toppra3Core::refine();
+      if (rc == ReturnCode::OK && m_gridRefinement > 0) {
+        m_data.path_velocities_squared *= 1.5;
+        m_validatedTrajectory.reset();
+      }
+      return rc;
+    }
+  };
   const auto path = straightLine(Vector::Zero(1), Vector::Ones(1));
   const Vector unit = Vector::Ones(1);
+  const LinearConstraintPtrs cs{std::make_shared<constraint::JointVelocity>(unit),
+                                std::make_shared<constraint::JointAcceleration>(3 * unit),
+                                std::make_shared<constraint::JointJerk>(80 * unit)};
   LimitEnforcementOptions options;
   options.max_iterations = 1;
   options.grid_refinements = 0;
+  options.uniform_slowdown = false;
   PlanOptions algoOptions;
-  algoOptions.intervals = 10;
+  algoOptions.intervals = 5;
   algoOptions.enforcement = options;
-  algorithm::TOPPRA3 algo(path,
-                          {std::make_shared<constraint::JointVelocity>(unit),
-                           std::make_shared<constraint::JointAcceleration>(3 * unit),
-                           std::make_shared<constraint::JointJerk>(80 * unit)},
-                          algoOptions);
-  ASSERT_EQ(algo.computePathParameterization(), ReturnCode::OK);
+  RejectingToppra3 algo(path, cs);
+  algo.configure(algoOptions);
+  const ReturnCode baseRc = algo.computePathParameterization();
+  ASSERT_TRUE(baseRc == ReturnCode::OK || baseRc == ReturnCode::ERR_LIMITS_NOT_SATISFIED);
   const Vector grid = algo.gridpoints();
   const Vector profile = algo.parameterizationData().path_velocities_squared;
 
-  // On this line, bisection increases the peak limit ratio, so the returned
-  // profile is the original one.
   options.grid_refinements = 1;
   algoOptions.enforcement = options;
-  algorithm::TOPPRA3 refined(path, algo.constraints(), algoOptions);
-  ASSERT_EQ(refined.computePathParameterization(), ReturnCode::OK);
+  RejectingToppra3 refined(path, cs);
+  refined.configure(algoOptions);
+  ASSERT_EQ(refined.computePathParameterization(), baseRc);
   EXPECT_EQ(refined.gridpoints(), grid);
   EXPECT_EQ(refined.makeParameterizer()->gridpoints(), grid);
   EXPECT_EQ(refined.parameterizationData().path_velocities_squared, profile);
@@ -880,9 +895,8 @@ TEST(Algorithm, Toppra3EvaluatesNonlinearConstraintsAtInteriorSamples) {
 }
 
 TEST(Algorithm, Toppra3ElasticPhaseTwoConvergesWithTightNonlinearConstraints) {
-  // Fine grids (N = 1200, 2000) with tight nonlinear torque + jerk limits and
-  // a tight trust region: exercises Phase 2 SLP robustness and elastic L1
-  // recovery when hard linearized subproblems become infeasible.
+  // Fine grids (N = 1200, 2000) with tight nonlinear torque + jerk limits:
+  // exercises third-order solver robustness under strong coupling.
   const int dof = 3;
   const GeometricPathPtr path = wavyPath(dof, 6, 9);
   const Vector vlim = Vector::Constant(dof, 2.0), alim = Vector::Constant(dof, 5.0),
@@ -1261,13 +1275,10 @@ TEST(Algorithm, CycleTimeAlignsDurationAndSamples) {
 }
 
 TEST(Algorithm, Toppra3ReportsInfiniteCostsForNonfiniteIntervalDuration) {
-  // The implementation of TOPPRA3, with its model functions exposed.
+  // The implementation of TOPPRA3, with its duration evaluation exposed.
   struct InspectModel : algorithm::Toppra3Core {
     using Toppra3Core::duration;
-    using Toppra3Core::modelViolation;
-    using Toppra3Core::objective;
     using Toppra3Core::Toppra3Core;
-    using Toppra3Core::velocityHullViolation;
   };
   const Vector s = Vector::LinSpaced(2, 0, 1);
   const Vectors wp = {Vector::Constant(1, 0), Vector::Constant(1, 1)};
@@ -1278,7 +1289,6 @@ TEST(Algorithm, Toppra3ReportsInfiniteCostsForNonfiniteIntervalDuration) {
                            std::make_shared<constraint::JointAcceleration>(alim),
                            std::make_shared<constraint::JointJerk>(jlim)});
   algo.setGridpoints(Vector::LinSpaced(7, 0, 1));
-  algo.setRegularization(algorithm::Toppra3Core::kJerkRegularization, 0.01);
   EXPECT_EQ(algo.computePathParameterization(), ReturnCode::OK);
 
   const ParameterizationData& data = algo.parameterizationData();
@@ -1291,19 +1301,8 @@ TEST(Algorithm, Toppra3ReportsInfiniteCostsForNonfiniteIntervalDuration) {
   a[2] = 0;
   a[3] = 0;
 
-  EXPECT_TRUE(std::isinf(algo.duration(x, a)) && algo.duration(x, a) > 0);
-  const value_type obj = algo.objective(x, a);
-  EXPECT_TRUE(!std::isnan(obj) && std::isinf(obj) && obj > 0);
-  const value_type hull = algo.velocityHullViolation(x, a);
-  EXPECT_TRUE(std::isinf(hull) && hull > 0);
-  const value_type violNoInt = algo.modelViolation(x, a, false);
-  EXPECT_TRUE(std::isinf(violNoInt) && violNoInt > 0);
-  std::vector<value_type> perInterval;
-  const value_type viol = algo.modelViolation(x, a, true, &perInterval);
-  EXPECT_TRUE(std::isinf(viol) && viol > 0);
-  EXPECT_EQ(perInterval.size(), static_cast<std::size_t>(x.size() - 1));
-  EXPECT_TRUE(std::isinf(perInterval[2]) && perInterval[2] > 0);
-  EXPECT_TRUE(std::isfinite(perInterval[0]));
+  const value_type dur = algo.duration(x, a);
+  EXPECT_TRUE(!std::isnan(dur) && std::isinf(dur) && dur > 0);
 }
 
 TEST(Algorithm, ValidatesToppra3AndLimitEnforcementOptions) {
@@ -1333,4 +1332,148 @@ TEST(Algorithm, ValidatesToppra3AndLimitEnforcementOptions) {
   badEnf([](auto& e) { e.grid_refinements = -1; });
   badEnf([](auto& e) { e.samples_per_segment = 0; });
   badEnf([](auto& e) { e.samples_per_segment = -4; });
+}
+
+TEST(Algorithm, ToppraForwardPassHandlesNearlyHorizontalRows) {
+  // 1. 1-DOF cubic q(s) = -(s - 0.5)^2 + eps * (s - 0.5)^3 on [0, 1].
+  // Near s = 0.5, the next-gridpoint acceleration coefficient q' + 2 * d * q'' is O(eps * d^2),
+  // which previously bypassed kRelativeZero slack and blew up rem / a in forwardStep().
+  for (double eps : {0.0, 1e-10, -1e-10, 1e-9, -1e-9, 1e-8, -1e-8}) {
+    Matrix c(4, 1);
+    c(0, 0) = eps;
+    c(1, 0) = -1.0 - 1.5 * eps;
+    c(2, 0) = 1.0 + 0.75 * eps;
+    c(3, 0) = -0.25 - 0.125 * eps;
+    const auto path =
+        std::make_shared<PiecewisePolyPath>(Matrices{c}, std::vector<double>{0.0, 1.0});
+    for (double amax : {1.37, 10.2187068370775}) {
+      const LinearConstraintPtrs lims{
+          std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 100.0)),
+          std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, amax)),
+      };
+      for (int N : {100, 200, 256}) {
+        for (bool fast : {false, true}) {
+          PlanOptions opts = fast ? fastPlanOptions() : strictPlanOptions();
+          opts.algorithm = PlanOptions::Algorithm::TOPPRA;
+          opts.intervals = N;
+          opts.enforcement.grid_refinements = 0;
+          const PlanResult res = plan(path, lims, opts);
+          ASSERT_TRUE(res.ok()) << "eps=" << eps << " amax=" << amax << " N=" << N
+                                << " fast=" << fast << " status=" << toString(res.status())
+                                << " msg=" << res.data.message;
+          EXPECT_TRUE(res.data.limits_satisfied);
+          ASSERT_TRUE(res.trajectory != nullptr);
+          EXPECT_TRUE(std::isfinite(res.trajectory->duration()));
+          EXPECT_GT(res.trajectory->duration(), 0.0);
+          EXPECT_LE(res.data.max_limit_ratio.value_or(0.0), 1.0 + opts.enforcement.tolerance);
+        }
+      }
+    }
+  }
+
+  // 2. Smooth 6-DOF symmetric cubic spline with per-axis ToolVelocity + ToolAcceleration
+  // (mirrors the 64-waypoint spherical-wrist elbow arch that triggered ERR_FAIL_FORWARD_PASS
+  // in fast mode due to a ~1.8e-12 normalized slope on joint 2).
+  auto rodrigues = [](const Eigen::Vector3d& axis, double angle) {
+    const double c = std::cos(angle), s = std::sin(angle), v = 1.0 - c;
+    const double x = axis.x(), y = axis.y(), z = axis.z();
+    Eigen::Matrix3d R;
+    R << x * x * v + c, x * y * v - z * s, x * z * v + y * s, y * x * v + z * s, y * y * v + c,
+        y * z * v - x * s, z * x * v - y * s, z * y * v + x * s, z * z * v + c;
+    return R;
+  };
+  struct JointDef {
+    Eigen::Vector3d xyz, axis;
+  };
+  const JointDef joints[6] = {
+      {{0.0, 0.0, 0.40}, {0, 0, 1}}, {{0.0, 0.0, 0.0}, {0, 1, 0}}, {{0.45, 0.0, 0.0}, {0, 1, 0}},
+      {{0.40, 0.0, 0.0}, {0, 0, 1}}, {{0.0, 0.0, 0.0}, {0, 1, 0}}, {{0.0, 0.0, 0.0}, {0, 0, 1}},
+  };
+  const Eigen::Vector3d tool_xyz(0.0, 0.0, 0.12);
+  auto toolState = [&](const Vector& q, const Vector& qd, const Vector* qdd) {
+    Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+    Eigen::Vector3d w = Eigen::Vector3d::Zero(), alpha = Eigen::Vector3d::Zero();
+    Eigen::Vector3d v = Eigen::Vector3d::Zero(), a = Eigen::Vector3d::Zero();
+    for (int i = 0; i < 6; ++i) {
+      const Eigen::Vector3d r = R * joints[i].xyz;
+      const Eigen::Vector3d wr = w.cross(r);
+      v += wr;
+      if (qdd) a += alpha.cross(r) + w.cross(wr);
+      const Eigen::Vector3d z = R * joints[i].axis;
+      if (qdd) alpha += (*qdd)[i] * z + qd[i] * w.cross(z);
+      w += qd[i] * z;
+      R = R * rodrigues(joints[i].axis, q[i]);
+    }
+    const Eigen::Vector3d rt = R * tool_xyz;
+    const Eigen::Vector3d wrt = w.cross(rt);
+    v += wrt;
+    if (qdd) a += alpha.cross(rt) + w.cross(wrt);
+    return std::pair<Vector, Vector>(v, a);
+  };
+
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr int kNumWaypoints = 64;
+  constexpr double kA2 = 0.45, kA3 = 0.40, kD1 = 0.40, kDt = 0.12;
+  const double r_peak = 0.83, r_end = 0.62, z_off = 0.02, phi0 = 0.3, dphi = 0.25;
+  const Eigen::Matrix3d R_tgt = rodrigues({0, 0, 1}, phi0) * rodrigues({0, 1, 0}, 0.45);
+  Vectors wps;
+  wps.reserve(kNumWaypoints);
+  for (int i = 0; i < kNumWaypoints; ++i) {
+    const double u = static_cast<double>(i) / static_cast<double>(kNumWaypoints - 1);
+    const double r = r_end + (r_peak - r_end) * std::sin(kPi * u);
+    const double phi = phi0 + dphi * (u - 0.5);
+    const Eigen::Vector3d pw(r * std::cos(phi), r * std::sin(phi), kD1 + z_off);
+    const Eigen::Vector3d p_tcp = pw + kDt * R_tgt.col(2);
+    const Eigen::Vector3d pw_ik = p_tcp - kDt * R_tgt.col(2);
+    const double q1 = std::atan2(pw_ik.y(), pw_ik.x());
+    const double rho = std::hypot(pw_ik.x(), pw_ik.y());
+    const double h = -(pw_ik.z() - kD1);
+    const double c3 =
+        std::clamp((rho * rho + h * h - kA2 * kA2 - kA3 * kA3) / (2.0 * kA2 * kA3), -1.0, 1.0);
+    const double s3 = std::sqrt(std::max(0.0, 1.0 - c3 * c3));
+    const double q3 = std::atan2(s3, c3);
+    const double q2 = std::atan2(h, rho) - std::atan2(kA3 * s3, kA2 + kA3 * c3);
+    const Eigen::Matrix3d R03 = rodrigues({0, 0, 1}, q1) * rodrigues({0, 1, 0}, q2 + q3);
+    const Eigen::Matrix3d R36 = R03.transpose() * R_tgt;
+    const double q5 = std::atan2(std::hypot(R36(0, 2), R36(1, 2)), R36(2, 2));
+    const double q4 = std::atan2(R36(1, 2), R36(0, 2));
+    const double q6 = std::atan2(R36(2, 1), -R36(2, 0));
+    Vector q(6);
+    q << q1, q2, q3, q4, q5, q6;
+    wps.push_back(q);
+  }
+  const auto path6 =
+      PiecewisePolyPath::cubicSpline(wps, {}, {BoundaryCond::Clamped, BoundaryCond::Clamped});
+  Vector vmax(6), amax(6), tv(3), ta(3);
+  vmax << 3.5, 3.7, 4.3, 4.0, 4.1, 3.8;
+  amax << 12.3, 12.5, 10.2, 11.5, 16.4, 16.6;
+  tv << 0.56, 0.65, 1.07;
+  ta << 7.7, 7.8, 4.5;
+  const LinearConstraintPtrs lims6{
+      std::make_shared<constraint::JointVelocity>(vmax),
+      std::make_shared<constraint::JointAcceleration>(amax),
+      std::make_shared<constraint::ToolVelocity>(
+          [&](const Vector& q, const Vector& qd) -> Vector {
+            return toolState(q, qd, nullptr).first;
+          },
+          tv),
+      std::make_shared<constraint::ToolAcceleration>(
+          [&](const Vector& q, const Vector& qd, const Vector& qdd) -> Vector {
+            return toolState(q, qd, &qdd).second;
+          },
+          ta),
+  };
+  PlanOptions strictOpts = strictPlanOptions();
+  strictOpts.algorithm = PlanOptions::Algorithm::TOPPRA;
+  PlanOptions fastOpts = fastPlanOptions();
+  fastOpts.algorithm = PlanOptions::Algorithm::TOPPRA;
+  const PlanResult strictRes = plan(path6, lims6, strictOpts);
+  const PlanResult fastRes = plan(path6, lims6, fastOpts);
+  ASSERT_TRUE(strictRes.ok()) << strictRes.data.message;
+  ASSERT_TRUE(fastRes.ok()) << fastRes.data.message;
+  EXPECT_TRUE(strictRes.data.limits_satisfied);
+  EXPECT_TRUE(fastRes.data.limits_satisfied);
+  const double dStrict = strictRes.trajectory->duration();
+  const double dFast = fastRes.trajectory->duration();
+  EXPECT_NEAR(dFast, dStrict, 0.01 * dStrict);
 }

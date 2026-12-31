@@ -32,6 +32,7 @@ std::unique_ptr<PathParameterizationAlgorithm> makeSolver(const GeometricPathPtr
 
 PlanOptions fastPlanOptions() {
   PlanOptions options;
+  options.fast_mode = true;
   options.enforcement.max_iterations = 5;
   options.enforcement.tolerance = 5e-4;
   options.enforcement.grid_refinements = 2;
@@ -42,6 +43,7 @@ PlanOptions fastPlanOptions() {
 
 PlanOptions strictPlanOptions() {
   PlanOptions options;
+  options.fast_mode = false;
   options.enforcement.max_iterations = 15;
   options.enforcement.tolerance = 1e-4;
   options.enforcement.grid_refinements = 5;

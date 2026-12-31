@@ -296,24 +296,6 @@ TEST(ToolCurve, GroupsConstraintsByAxes) {
   expectAccurate(*curves, *path, grid);
 }
 
-TEST(ToolCurve, FindsPlaneOfPlanarMotion) {
-  const Arm arm;
-  Vectors w = waypoints(4);
-  for (Vector& q : w) q[0] = 0.3;  // no yaw: the tool stays in a vertical plane
-  const auto path = PiecewisePolyPath::cubicSpline(w);
-  const LinearConstraintPtrs limits = toolLimits(arm, 0.8, 4.0, 60.0);
-  for (const auto& p : {path, spline(4)}) {
-    const auto curves = ToolCurves::create(limits, *p);
-    curves->setGrid(uniformGrid(*p, 40));
-    ASSERT_EQ(curves->ready().size(), 1u);
-    const Eigen::Vector3d normal = curves->ready()[0]->planeNormal(20);
-    if (p == path)
-      EXPECT_NEAR(std::abs(normal.dot(Eigen::Vector3d(std::sin(0.3), -std::cos(0.3), 0))), 1, 1e-9);
-    else
-      EXPECT_TRUE(normal.isZero(0));
-  }
-}
-
 // Functions that do not describe the motion of one tool point in a fixed frame.
 TEST(ToolCurve, RejectsInconsistentFunctions) {
   const Arm arm;
@@ -632,8 +614,8 @@ TEST(ToolCurve, LongPathsNeedNoFallbackPrograms) {
     int programs = 0, failed = 0;
     setLogHandler(
         [&](LogLevel, const std::string& message) {
-          programs += message.find("lp its") != std::string::npos;
-          failed += message.find("BandedLP failed") != std::string::npos;
+          programs += message.find("ipm its") != std::string::npos;
+          failed += message.find("found no profile") != std::string::npos;
         },
         LogLevel::Debug);
     const PlanResult result = plan(path, jointLimits() + toolLimits(arm, 1.0, 6.0, 25.0), options);
@@ -662,7 +644,7 @@ TEST(ToolCurve, LeavesProfilesThatViolateTorqueLimits) {
   int programs = 0;
   setLogHandler(
       [&](LogLevel, const std::string& message) {
-        programs += message.find("lp its") != std::string::npos;
+        programs += message.find("ipm its") != std::string::npos;
       },
       LogLevel::Debug);
   const PlanResult result =

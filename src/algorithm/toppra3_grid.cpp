@@ -311,134 +311,93 @@ Vector Toppra3Core::proposeGridpoints(const GeometricPath& path, int intervalsPe
   return Eigen::Map<const Vector>(gridpoints.data(), gridpoints.size());
 }
 
-std::vector<Eigen::Index> Toppra3Core::liftedVelocityStops() const {
-  const Vector& x = m_data.path_velocities_squared;
-  std::vector<Eigen::Index> stops;
-  for (Eigen::Index k : m_liftedStops)
-    if (x[k] < 0.01 * std::min(x[k - 1], x[k + 1])) stops.push_back(k);
-  return stops;
-}
-
-Vector Toppra3Core::refineForwardGrid(bool& countRefinement) const {
-  countRefinement = false;
-  if (!hasThirdOrderConstraints()) return {};
-  const auto stops = findVelocityDips(ToppraCore::velocityDipThreshold());
-  if (stops.empty()) return {};
-  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get())) {
-    const auto& knots = pp->breakpoints();
-    const auto n = static_cast<Eigen::Index>(knots.size());
-    const Eigen::Index offset = endpointRefinement();
-    if (n > m_baseGrid.size() && m_activeGrid.size() == n + 2 * offset &&
-        std::includes(knots.begin(), knots.end(), m_baseGrid.data(),
-                      m_baseGrid.data() + m_baseGrid.size())) {
-      const Eigen::Map<const Vector> grid(knots.data(), n);
-      if (m_activeGrid.segment(offset + 1, n - 2) == grid.segment(1, n - 2)) {
-        std::vector<char> marked;
-        const Eigen::Index radius = std::max(1, m_tuning.jerk_window);
-        for (Eigen::Index k : stops) {
-          const Eigen::Index i = k - offset;
-          if (i <= 0 || i >= n - 1 || m_data.controllable_sets(k, 1) <= 0) continue;
-          if (marked.empty()) marked.assign(n - 1, 0);
-          std::fill(marked.begin() + std::max<Eigen::Index>(0, i - radius),
-                    marked.begin() + std::min(n - 1, i + radius), 1);
-        }
-        if (marked.empty()) return {};
-        Eigen::Index bisected = 0;
-        Vector refined = bisectGrid(grid, std::move(marked), &bisected);
-        if (bisected == 0) return {};
-        countRefinement = true;
-        return refined;
-      }
-    }
-  }
-  std::vector<char> marked;
-  for (Eigen::Index k : stops) {
-    // Finer gridpoints do not help where the limits themselves require a stop.
-    if (m_data.controllable_sets(k, 1) <= 0) continue;
-    if (marked.empty()) marked.assign(m_N, 0);
-    marked[k - 1] = marked[k] = 1;
-  }
-  if (marked.empty()) return {};
-  Eigen::Index bisected = 0;
-  Vector refined = adaptBaseGrid(marked, false, &bisected);
-  return bisected > 0 ? refined : Vector{};
-}
-
-Vector Toppra3Core::refineGridpoints(const Vector& input) const {
+Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, const Vector& baseGrid,
+                            const detail::LimitSteps* limitSteps, bool filterSmooth, int ep0,
+                            int ep1) {
   Vector g = input;
-  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get())) {
+  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path)) {
     const auto& breaks = pp->breakpoints();
-    std::vector<char> keepBreak;
-    bool filterSmooth = hasThirdOrderConstraints() && m_generalThirdOrderConstraints.empty() &&
-                        breaks.size() >= 3 && pp->numSegments() >= 2;
-    if (filterSmooth) {
-      if (breaks.size() > static_cast<std::size_t>(m_baseGrid.size()) &&
-          std::includes(breaks.begin(), breaks.end(), m_baseGrid.data(),
-                        m_baseGrid.data() + m_baseGrid.size())) {
-        filterSmooth = false;
+    std::vector<char> keepBreak, forceBreak;
+    bool doFilter = filterSmooth && breaks.size() >= 3 && pp->numSegments() >= 2;
+    if (doFilter) {
+      if (breaks.size() > static_cast<std::size_t>(baseGrid.size()) &&
+          std::includes(breaks.begin(), breaks.end(), baseGrid.data(),
+                        baseGrid.data() + baseGrid.size())) {
+        doFilter = false;
       } else {
-        const PolyAnalysis pa = analyzePiecewisePoly(*pp, m_path->pathInterval(), true);
+        const PolyAnalysis pa = analyzePiecewisePoly(*pp, path.pathInterval(), true);
         keepBreak.assign(breaks.size(), 0);
+        forceBreak.assign(breaks.size(), 0);
         std::size_t bi = 0;
         for (std::size_t k = 1; k + 1 < pa.breaks.size(); ++k) {
           while (bi < breaks.size() && breaks[bi] < pa.breaks[k]) ++bi;
           if (bi >= breaks.size()) break;
           const auto it = std::lower_bound(g.data(), g.data() + g.size(), pa.breaks[k]);
           const Eigen::Index idx = std::clamp<Eigen::Index>(it - g.data(), 1, g.size() - 1);
-          if (pa.requiresBreakpoint(k, g[idx] - g[idx - 1])) keepBreak[bi] = 1;
+          const value_type hLoc = g[idx] - g[idx - 1];
+          if (pa.requiresBreakpoint(k, hLoc)) {
+            keepBreak[bi] = 1;
+            const value_type segMin =
+                std::min(pa.breaks[k] - pa.breaks[k - 1], pa.breaks[k + 1] - pa.breaks[k]);
+            if (pa.isCurved[k - 1] && pa.isCurved[k] && segMin > 5e-3 * hLoc && pa.refDqMax > 0 &&
+                pa.dddqJumpMax[k] * hLoc * hLoc > 0.05 * pa.refDqMax)
+              forceBreak[bi] = 1;
+          }
         }
       }
     }
     std::vector<value_type> merged{g[0]};
-    merged.reserve(g.size() + breaks.size());
+    merged.reserve(static_cast<std::size_t>(g.size()) + breaks.size());
+    const value_type minGap = 1e-9 * (g[g.size() - 1] - g[0]);
     std::size_t b = 0;
     bool movable = false;
     for (Eigen::Index i = 1; i < g.size(); ++i) {
       value_type next = g[i];
-      bool nextMovable = i + 1 < g.size() && !(m_limitSteps && m_limitSteps->isStep(next));
+      bool nextMovable = i + 1 < g.size() && !(limitSteps && limitSteps->isStep(next));
       const value_type tol = kBreakpointSpacing * (g[i] - g[i - 1]);
       while (b < breaks.size() && breaks[b] < g[i]) {
         const value_type point = breaks[b];
-        const bool keep = !filterSmooth || keepBreak[b];
+        const bool keep = !doFilter || keepBreak[b];
+        const bool force = doFilter && forceBreak[b];
         ++b;
         if (!keep) continue;
+        if (point <= merged.back() + minGap) {
+          movable = false;
+          continue;
+        }
         if (point - merged.back() <= tol) {
-          if (movable && point > merged.back() &&
-              (merged.size() < 2 || point - merged[merged.size() - 2] > tol)) {
+          if (movable && (merged.size() < 2 || point - merged[merged.size() - 2] > tol)) {
             merged.back() = point;
+            movable = false;
+          } else if (force) {
+            merged.push_back(point);
             movable = false;
           }
         } else if (next - point <= tol) {
           if (nextMovable) {
             next = point;
             nextMovable = false;
+          } else if (force && next - point > minGap) {
+            merged.push_back(point);
+            movable = false;
           }
         } else {
           merged.push_back(point);
           movable = false;
         }
       }
-      merged.push_back(next);
-      movable = nextMovable;
+      if (next - merged.back() > minGap || i + 1 == g.size()) {
+        merged.push_back(next);
+        movable = nextMovable;
+      }
     }
-    g = Eigen::Map<const Vector>(merged.data(), merged.size());
+    g = Eigen::Map<const Vector>(merged.data(), static_cast<Eigen::Index>(merged.size()));
   }
   const Eigen::Index n = g.size();
-  const int epLevels = endpointRefinement();
-  if (epLevels > 0 && n >= 2) {
-    auto endLevels = [&](Eigen::Index e) {
-      if (!curveMode() || !hasThirdOrderConstraints() || m_customEndpointRefinement ||
-          epLevels >= kEndpointRefinement)
-        return epLevels;
-      const Vector dq = m_path->evalSingle(g[e], 1), ddq = m_path->evalSingle(g[e], 2);
-      return dq.cwiseAbs().maxCoeff() <= 1e-6 * (g[n - 1] - g[0]) * ddq.cwiseAbs().maxCoeff()
-                 ? kEndpointRefinement
-                 : epLevels;
-    };
-    const int ep0 = endLevels(0), ep1 = endLevels(n - 1);
+  if ((ep0 > 0 || ep1 > 0) && n >= 2) {
     const value_type d0 = g[1] - g[0], d1 = g[n - 1] - g[n - 2];
     std::vector<value_type> out{g[0]};
-    out.reserve(n + ep0 + ep1);
+    out.reserve(static_cast<std::size_t>(n + ep0 + ep1));
     auto appendInterior = [&](value_type pt) {
       if (pt > out.back() && pt < g[n - 1]) out.push_back(pt);
     };
@@ -446,13 +405,13 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
     for (Eigen::Index i = 1; i + 1 < n; ++i) appendInterior(g[i]);
     for (int l = 1; l <= ep1; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
     out.push_back(g[n - 1]);
-    g = Eigen::Map<const Vector>(out.data(), out.size());
+    g = Eigen::Map<const Vector>(out.data(), static_cast<Eigen::Index>(out.size()));
   }
-  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(m_path.get())) {
+  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path)) {
     const auto& breaks = pp->breakpoints();
     std::size_t bi = 0;
     for (Eigen::Index i = 1; i + 1 < g.size(); ++i) {
-      if (m_limitSteps && m_limitSteps->isStep(g[i])) continue;
+      if (limitSteps && limitSteps->isStep(g[i])) continue;
       const value_type snapL = 1e-6 * (g[i] - g[i - 1]), snapR = 1e-6 * (g[i + 1] - g[i]);
       while (bi < breaks.size() && breaks[bi] < g[i] - snapL) ++bi;
       if (bi < breaks.size() && breaks[bi] <= g[i] + snapR && breaks[bi] > g[i - 1] &&
@@ -461,6 +420,26 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
     }
   }
   return g;
+}
+
+Vector Toppra3Core::refineGridpoints(const Vector& input) const {
+  const int epLevels = endpointRefinement();
+  int ep0 = epLevels, ep1 = epLevels;
+  if (epLevels > 0 && input.size() >= 2 && curveMode() && hasThirdOrderConstraints() &&
+      !m_customEndpointRefinement && epLevels < kEndpointRefinement) {
+    const value_type span = input[input.size() - 1] - input[0];
+    auto endLevels = [&](value_type s) {
+      const Vector dq = m_path->evalSingle(s, 1), ddq = m_path->evalSingle(s, 2);
+      return dq.cwiseAbs().maxCoeff() <= 1e-6 * span * ddq.cwiseAbs().maxCoeff()
+                 ? kEndpointRefinement
+                 : epLevels;
+    };
+    ep0 = endLevels(input[0]);
+    ep1 = endLevels(input[input.size() - 1]);
+  }
+  const bool filterSmooth = hasThirdOrderConstraints() && m_generalThirdOrderConstraints.empty();
+  return refinePathGridpoints(*m_path, input, m_baseGrid, m_limitSteps.get(), filterSmooth, ep0,
+                              ep1);
 }
 
 }  // namespace algorithm

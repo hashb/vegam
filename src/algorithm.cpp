@@ -46,20 +46,6 @@ bool targetShorterThan(value_type target, value_type duration) {
   return target > 0 && target < duration * (1 - kDurationTolerance);
 }
 
-bool keepFirstAttempt(const ParameterizationData& first, const ParameterizationData& retry) {
-  if (retry.status == ReturnCode::OK || retry.status == ReturnCode::ERR_UNKNOWN ||
-      retry.status == ReturnCode::ERR_INVALID_INPUT)
-    return false;
-  if (first.status == ReturnCode::ERR_TARGET_DURATION)
-    return retry.status != ReturnCode::ERR_TARGET_DURATION ||
-           first.minimum_duration <= retry.minimum_duration;
-  if (first.status == ReturnCode::ERR_LIMITS_NOT_SATISFIED)
-    return retry.status != ReturnCode::ERR_TARGET_DURATION &&
-           (retry.status != ReturnCode::ERR_LIMITS_NOT_SATISFIED ||
-            first.max_limit_ratio.value_or(infty) <= retry.max_limit_ratio.value_or(infty));
-  return false;
-}
-
 void checkVectors(const Vectors& v, std::size_t n, Eigen::Index size, const std::string& what) {
   if (v.size() != n)
     throw std::invalid_argument(what + ": expected " + std::to_string(n) + " values, got " +
@@ -184,6 +170,7 @@ void detail::AlgorithmCore::configureOrRecordError(const PlanOptions& options) {
 
 void detail::AlgorithmCore::configure(const PlanOptions& options) {
   if (!m_inputError.empty()) throw std::invalid_argument(m_inputError);
+  setFastMode(options.fast_mode);
   configureAlgorithm(options);
   if (options.gridpoints.size() > 0 && options.intervals != 0)
     throw std::invalid_argument("Specify either gridpoints or intervals, not both.");
@@ -394,6 +381,17 @@ void detail::AlgorithmCore::evaluateSecondOrderConstraints() {
   for (std::size_t c = 0; c < m_constraints.size(); ++c) {
     const LinearConstraint& lc = *m_constraints[c];
     if (lc.order() != 2) continue;
+    if (!m_computingFeasibleSets && handlesSecondOrderDirectly(c)) {
+      if (m_torqueCurve && m_torqueCurve->ready() && m_torqueCurve->constraintId() == c) {
+        bool anyStatic = false;
+        for (Eigen::Index i = 0; i < N1 && !anyStatic; ++i)
+          for (std::size_t blk = 0; blk < m_torqueCurve->numBlocks() && !anyStatic; ++blk)
+            if ((m_torqueCurve->c(i, blk).head(m_torqueCurve->blockCount(blk)) != 0).any())
+              anyStatic = true;
+        m_hasStaticPart[c] = anyStatic ? 1 : 0;
+      }
+      continue;
+    }
     const Vector at = lc.isPositionDependent() ? m_limitSteps->tighterSides(c) : Vector();
     const Vector& positions = at.size() > 0 ? at : grid;
     if (const ToolCurve* curve = m_toolCurves ? m_toolCurves->find(c) : nullptr) {
@@ -561,8 +559,12 @@ void detail::AlgorithmCore::ensureDataSized() {
   const Eigen::Index N1 = m_activeGrid.size();
   if (m_data.gridpoints.size() != N1) m_data.gridpoints = m_activeGrid;
   if (m_data.path_velocities_squared.size() != N1) m_data.path_velocities_squared.setZero(N1);
-  if (m_data.controllable_sets.rows() != N1 || m_data.controllable_sets.cols() != 2)
-    m_data.controllable_sets.setZero(N1, 2);
+  if (usesReachability()) {
+    if (m_data.controllable_sets.rows() != N1 || m_data.controllable_sets.cols() != 2)
+      m_data.controllable_sets.setZero(N1, 2);
+  } else {
+    m_data.controllable_sets.resize(0, 0);
+  }
   if (m_data.feasible_sets.rows() != N1 || m_data.feasible_sets.cols() != 2)
     m_data.feasible_sets.setZero(N1, 2);
 }
@@ -585,17 +587,18 @@ void detail::AlgorithmCore::initialize() {
   const Eigen::Index N1 = m_data.gridpoints.size();
   m_limitScale.resize(m_constraints.size());
   for (std::size_t c = 0; c < m_constraints.size(); ++c) initLimitScale(c, m_limitScale[c]);
-  m_stageRowOffset.assign(N1, 0);
-  m_stageNbRows.assign(N1, 0);
-  m_stageCoeffInfeasible.assign(N1, 0);
-  m_stageInfeasible.assign(N1, 0);
-  m_stageRestFeasible.assign(N1, 0);
-  m_stageDirty.assign(N1, 1);
   m_stagesCompiled = m_anyStageExcludesRest = m_needSecondOrderResolve = false;
-  m_xBounds.assign(N1, Bound(0, infty));
-  m_xUpperAtGridpoints.setConstant(N1, infty);
-  m_uBounds.assign(N1, Bound(-infty, infty));
-  estimateVelocityScale();
+  if (usesReachability() || m_computingFeasibleSets) {
+    m_stageRowOffset.assign(N1, 0);
+    m_stageNbRows.assign(N1, 0);
+    m_stageCoeffInfeasible.assign(N1, 0);
+    m_stageInfeasible.assign(N1, 0);
+    m_stageRestFeasible.assign(N1, 0);
+    m_stageDirty.assign(N1, 1);
+    m_xBounds.assign(N1, Bound(0, infty));
+    m_uBounds.assign(N1, Bound(-infty, infty));
+    estimateVelocityScale();
+  }
   evaluateThirdOrderConstraints(pathData);
   m_initialized = true;
 }
@@ -693,7 +696,7 @@ void detail::AlgorithmCore::restoreSolution(ParameterizationData data) {
   m_data = std::move(data);
 }
 
-ReturnCode detail::AlgorithmCore::enforceLimits(bool* splitEarly) {
+ReturnCode detail::AlgorithmCore::enforceLimits() {
   m_pendingStretch = 0;
   for (std::size_t c = 0; c < m_limitScale.size(); ++c) initLimitScale(c, m_limitScale[c]);
   m_stagesCompiled = m_needSecondOrderResolve = false;
@@ -702,42 +705,40 @@ ReturnCode detail::AlgorithmCore::enforceLimits(bool* splitEarly) {
   m_data.max_limit_ratio.reset();
   m_data.limits_satisfied = false;
   m_solveIndex = 0;
-  ReturnCode rc = solveSecondOrder();
-  if (rc != ReturnCode::OK) return rc;
-  if (splitEarly && enforce && m_enforcement.grid_refinements > 0) {
-    bool countRefinement = false;
-    if (Vector grid = refineForwardGrid(countRefinement); grid.size() > 0) {
-      if (countRefinement) ++m_gridRefinement;
-      *splitEarly = true;
-      useAdaptedGrid(std::move(grid));
-      m_messages << "The forward pass stopped inside the path. Nearby intervals were bisected "
-                    "before jerk refinement.\n";
-      rc = solveSecondOrder();
-      if (rc != ReturnCode::OK) return rc;
-    }
+  const bool reachability = usesReachability();
+  ReturnCode rc = ReturnCode::OK;
+  Vector secondOrderX, secondOrderA;
+  if (reachability) {
+    rc = solveSecondOrder();
+    if (rc != ReturnCode::OK) return rc;
+    secondOrderX = m_data.path_velocities_squared;
+    secondOrderA = m_data.path_accelerations;
   }
-  Vector secondOrderX = m_data.path_velocities_squared, secondOrderA = m_data.path_accelerations;
   std::optional<ParameterizationData> best;
   std::vector<char> best_violated(m_N, 0), significant_violated(m_N, 0);
   value_type best_ratio = infty;
   m_violatedIntervals.assign(m_N, 0);
   for (int it = 0; it < iterations; ++it) {
     m_solveIndex = it;
-    if (it > 0) {
-      if (!m_stagesCompiled || m_needSecondOrderResolve) {
-        m_needSecondOrderResolve = false;
-        rc = solveSecondOrder();
-        if (rc == ReturnCode::OK) {
-          secondOrderX = m_data.path_velocities_squared;
-          secondOrderA = m_data.path_accelerations;
+    if (!reachability) {
+      rc = solveDirect();
+    } else {
+      if (it > 0) {
+        if (!m_stagesCompiled || m_needSecondOrderResolve) {
+          m_needSecondOrderResolve = false;
+          rc = solveSecondOrder();
+          if (rc == ReturnCode::OK) {
+            secondOrderX = m_data.path_velocities_squared;
+            secondOrderA = m_data.path_accelerations;
+          }
+        } else {
+          m_data.path_velocities_squared = secondOrderX;
+          m_data.path_accelerations = secondOrderA;
+          rc = ReturnCode::OK;
         }
-      } else {
-        m_data.path_velocities_squared = secondOrderX;
-        m_data.path_accelerations = secondOrderA;
-        rc = ReturnCode::OK;
       }
+      if (rc == ReturnCode::OK) rc = refine();
     }
-    if (rc == ReturnCode::OK) rc = refine();
     if (rc != ReturnCode::OK) {
       if (!best) return rc;
       m_messages << "Solve " << it + 1
@@ -1004,26 +1005,7 @@ bool detail::AlgorithmCore::markIntervalsForRefinement(ReturnCode rc,
 ReturnCode detail::AlgorithmCore::computeImpl() {
   m_enforcementSolves = 0;
   m_data.time_scaling = 1;
-  bool splitEarly = false;
-  const ReturnCode initial = enforceLimits(&splitEarly);
-  const ReturnCode rc = finishComputation(initial);
-  const bool positionDependent =
-      std::any_of(m_constraints.begin(), m_constraints.end(),
-                  [](const LinearConstraintPtr& c) { return c->isPositionDependent(); });
-  if (!splitEarly || positionDependent || rc == ReturnCode::OK || rc == ReturnCode::ERR_UNKNOWN ||
-      rc == ReturnCode::ERR_INVALID_INPUT)
-    return rc;
-  auto first = std::move(m_data);
-  auto grid = std::move(m_adaptedGrid);
-  auto messages = std::move(m_messages);
-  m_data = {};
-  resetDiagnostics();
-  if (m_gridRefinement == 0) m_gridRefinement = 1;
-  useAdaptedGrid({});
-  finishComputation(enforceLimits());
-  if (keepFirstAttempt(first, m_data))
-    restoreGridSolution(std::move(first), std::move(grid), std::move(messages));
-  return m_data.status;
+  return finishComputation(enforceLimits());
 }
 
 struct detail::AlgorithmCore::CoarseSolution {
@@ -1033,7 +1015,6 @@ struct detail::AlgorithmCore::CoarseSolution {
   bool satisfied;
   value_type duration;
   std::vector<Eigen::Index> dips;
-  bool liftedStops;
   detail::MessageLog messages;
 };
 
@@ -1063,7 +1044,7 @@ void detail::AlgorithmCore::restoreGridSolution(ParameterizationData data, Vecto
   m_messages = std::move(messages);
   useAdaptedGrid(std::move(grid));
   restoreSolution(std::move(data));
-  compileStages();
+  if (usesReachability()) compileStages();
 }
 
 bool detail::AlgorithmCore::bisectMarkedIntervals(const std::vector<char>& markData,
@@ -1100,8 +1081,7 @@ bool detail::AlgorithmCore::refinementIsBetter(ReturnCode refined, value_type re
   if (!m_data.limits_satisfied) return false;
   if (refinedDuration < coarse.duration) return true;
   if (targetShorterThan(m_targetDuration, refinedDuration)) return false;
-  return !coarse.liftedStops && !coarse.dips.empty() &&
-         findVelocityDips().size() < coarse.dips.size();
+  return !coarse.dips.empty() && findVelocityDips().size() < coarse.dips.size();
 }
 
 void detail::AlgorithmCore::explainRefinement(const CoarseSolution& coarse,
@@ -1119,10 +1099,7 @@ void detail::AlgorithmCore::explainRefinement(const CoarseSolution& coarse,
                << ") is shorter than the time-optimal duration on " << intervals
                << " gridpoint intervals (" << coarse.duration << "); they were bisected ("
                << bisected << " intervals).\n";
-  } else if (coarse.liftedStops)
-    m_messages << "The path velocity remained near zero after warm starting. " << bisected
-               << " nearby intervals were bisected.\n";
-  else if (coarseDips > 0)
+  } else if (coarseDips > 0)
     m_messages << "The path velocity dropped to zero at " << coarseDips << " gridpoint"
                << (coarseDips > 1 ? "s" : "") << " on " << intervals
                << " gridpoint intervals, which are too coarse for the path there; they were "
@@ -1147,19 +1124,13 @@ bool detail::AlgorithmCore::refineGridOnce(ReturnCode& rc, value_type& targetGai
   auto dips = satisfied ? findVelocityDips() : std::vector<Eigen::Index>();
   const bool resolved = satisfied && dips.empty() && !hasLostHeadroom(),
              forTarget = resolved && targetMissed(targetGain);
-  bool liftedStops = false;
-  if (resolved && !forTarget) {
-    dips = liftedVelocityStops();
-    if (dips.empty()) return false;
-    liftedStops = true;
-  }
+  if (resolved && !forTarget) return false;
   const CoarseSolution coarse{m_data,
                               m_adaptedGrid,
                               m_data.gridpoints.size() - 1,
                               satisfied,
                               satisfied ? currentDuration() : 0,
                               std::move(dips),
-                              liftedStops,
                               m_messages};
   std::vector<char> markData;
   const bool globalBisect = markIntervalsForRefinement(rc, coarse.dips, forTarget, markData);
@@ -1308,7 +1279,10 @@ ReturnCode detail::AlgorithmCore::computeStationary() {
   m_enforcementSolves = 0;
   m_data.path_velocities_squared.setZero(N1);
   m_data.path_accelerations.setZero(N1);
-  m_data.controllable_sets.setZero(N1, 2);
+  if (usesReachability())
+    m_data.controllable_sets.setZero(N1, 2);
+  else
+    m_data.controllable_sets.resize(0, 0);
   m_data.feasible_sets.setZero(N1, 2);
   const Vector q = m_path->evalSingle(g[0]), zero = Vector::Zero(m_path->dof());
   value_type worst = 0;

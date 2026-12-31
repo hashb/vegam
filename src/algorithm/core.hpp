@@ -176,7 +176,14 @@ class AlgorithmCore {
   void resetDiagnostics();
   void preparePathAndGrid();
   void evaluateSecondOrderConstraints();
-  virtual bool interpolatesConstraints() const { return m_enforcement.tolerance >= 5e-4; }
+  bool fastMode() const { return m_fastMode; }
+  void setFastMode(bool fast) {
+    if (fast != m_fastMode) {
+      m_fastMode = fast;
+      invalidateGrid();
+    }
+  }
+  bool interpolatesConstraints() const { return m_fastMode; }
   virtual bool recheckCurveGrid() { return false; }
   void prepareCurves();
   struct ConstraintParams;
@@ -231,7 +238,6 @@ class AlgorithmCore {
   ReturnCode computeImpl();
   bool hasLostHeadroom() const;
   virtual value_type velocityDipThreshold() const { return 1e-6; }
-  virtual std::vector<Eigen::Index> liftedVelocityStops() const { return {}; }
   std::vector<Eigen::Index> findVelocityDips(value_type threshold) const;
   std::vector<Eigen::Index> findVelocityDips() const {
     return findVelocityDips(velocityDipThreshold());
@@ -245,20 +251,16 @@ class AlgorithmCore {
 
   void compileStages();
   ReturnCode computeControllableSets();
+  virtual bool usesReachability() const { return true; }
+  virtual bool handlesSecondOrderDirectly(std::size_t /*cid*/) const { return false; }
+  virtual ReturnCode solveDirect() { return ReturnCode::ERR_UNKNOWN; }
   virtual ReturnCode computeForwardPass() = 0;
   virtual ReturnCode refine() { return ReturnCode::OK; }
   ReturnCode solveSecondOrder();
-  /// Grid refined around forward-pass stops before jerk refinement, or empty without any.
-  /// Sets `countRefinement` to true when this consumes one `grid_refinements` step.
-  virtual Vector refineForwardGrid(bool& countRefinement) const {
-    countRefinement = false;
-    return {};
-  }
-  ReturnCode enforceLimits(bool* splitEarly = nullptr);
+  ReturnCode enforceLimits();
   value_type checkAndTightenLimits(const Parameterizer& trajectory, bool tighten);
   virtual void checkModelRows(const Parameterizer& trajectory, std::size_t cid, value_type& worst);
   virtual bool handleViolation(std::size_t, Eigen::Index, value_type, value_type) { return false; }
-  virtual bool needsSecondOrderResolve(std::size_t, value_type) const { return true; }
 
   virtual bool boundVelocityBetweenGridpoints() const { return limitsEnforced(); }
   bool limitsEnforced() const { return m_enforcement.enabled && m_enforcement.max_iterations > 0; }
@@ -323,11 +325,11 @@ class AlgorithmCore {
   std::vector<Eigen::Index> m_stageRowOffset, m_stageNbRows;
   std::vector<char> m_stageCoeffInfeasible, m_stageInfeasible, m_stageRestFeasible, m_stageDirty;
   bool m_stagesCompiled = false, m_compiledBetween = false, m_anyStageExcludesRest = false,
-       m_needSecondOrderResolve = false;
+       m_needSecondOrderResolve = false, m_computingFeasibleSets = false;
   Bounds m_xBounds, m_uBounds;
-  Vector m_xUpperAtGridpoints;
 
   OutputType m_outputType = OutputType::Default;
+  bool m_fastMode = false;
   std::unique_ptr<detail::OutputSamples> m_samples;
   std::unique_ptr<detail::LimitSteps> m_limitSteps;
   std::unique_ptr<detail::ToolCurves> m_toolCurves;

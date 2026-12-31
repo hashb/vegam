@@ -22,10 +22,10 @@ slowdown):
 
 1. **Sample the output trajectory.** `OutputSamples` evaluates
    `samples_per_segment` base samples per grid interval (`4` by default for
-   `ConstAccel` on cubic `PiecewisePolyPath`, at least `8` for constant
-   built-in joint-limit cubic `QuinticSpline`, `10` for other constant-limit
-   cubic `QuinticSpline`, `16` for position-dependent `QuinticSpline`,
-   higher-degree or custom paths, and tolerances below `5e-4`, and `32` in
+   `ConstAccel` on cubic `PiecewisePolyPath`, at least `10` for limits that are
+   constant within grid intervals on cubic `QuinticSpline` when
+   `tolerance >= 5e-4`, `16` for position-varying `QuinticSpline`, higher-degree
+   or custom paths, and tolerances below `5e-4`, and `32` in
    `strictPlanOptions()`), one-sided samples on both sides of interior
    gridpoints, samples near polynomial breakpoints, and predicted parabolic
    peaks across consecutive samples. Physical checks evaluate joint/tool
@@ -33,22 +33,34 @@ slowdown):
    `compute_limit_ratios` are checked against their discretized rows (see
    [Custom constraints](constraints.md#custom-constraints)).
 2. **Targeted tightening and collocation insertion.** When a limit ratio
-   exceeds $1 + \text{tolerance}$, `TOPPRA3` inserts the violating time
-   fraction as a collocation point for third-order violations and large
-   interior second-order violations. Other violations by factor $r$ tighten the
-   bound by $1 / (r (1 + \text{margin}))$ (measured in headroom units when a
-   static term is present), with a fixed margin of `3e-3`, at gridpoints up to
-   1 (velocity), 2 (second-order), or 3 (third-order) gridpoints away.
-3. **Intermediate tolerance and local re-solves.** Under `TOPPRA3Options`
-   struct defaults (strict mode, `tolerance < 5e-4`), intermediate enforcement
-   iterations use a looser SLP tolerance (`3e-4` vs. `1e-4`) and freeze
-   variables farther than `2` gridpoints from any tightened limit, inserted
-   sample, warm-start drop, or nonzero model violation. Under fast mode
-   (`tolerance >= 5e-4`, used by `plan()`), intermediate solves use `5e-4`
-   throughout, initial second- and third-order limits start at `0.99` (keeping
-   velocity limits at `1.0`) to avoid extra re-solves, and the local re-solve
-   window widens to `6` gridpoints. In both modes, a local subproblem falls back
-   to a full-path solve if it fails or triggers early divergence abort.
+   exceeds $1 + \text{tolerance}$, `TOPPRA3` records up to 3 extra collocation
+   fractions per interval (one per third of $[0, 1]$). On the first retry (and
+   second retry for non-velocity second-order violations in strict mode), large
+   interior violations (`r > 1.002`, or `r > 1.001` for non-curve third-order
+   violations in strict mode) insert a collocation sample—or re-evaluate
+   interior positions at the actual $s(\theta)$ when near an existing
+   sample—instead of tightening neighboring knots. Other violations by factor
+   $r$ tighten the bound by $1 / (r (1 + \text{margin}))$ (measured in headroom
+   units when a static term is present), with a fixed margin of `3e-3`, at
+   gridpoints up to 1 (velocity), 2 (second-order), or 3 (third-order)
+   gridpoints away.
+3. **Mode tolerances and local re-solves.** Under `PlanOptions` struct
+   defaults (strict mode, `fast_mode = False`), initial limit scales start at
+   `1.0`, `QuinticIPM` uses `TOPPRA3Options::tolerance` (default `1e-4`), and
+   local re-solves unfreeze a radius of `4` gridpoints (`6` when $N \ge 200$)
+   around violated or sample-added intervals (and `1` around tightened knots).
+   Under fast mode (`fast_mode = True`, used by `plan()`), enforced second- and
+   third-order limits start at `0.9955` (keeping velocity `limit_scale` at
+   `1.0`, with a `5e-4` knot velocity cushion inside the IPM), IPM tolerance
+   relaxes to `2e-3` on the first solve and `1e-3` on warm retries when
+   `TOPPRA3Options::tolerance >= 1e-4`, and the local re-solve radius is `3`
+   gridpoints. In both modes, a local re-solve runs when active intervals are
+   at most `N / 3` (for $N \ge 100$) or `3N / 4` (for $N < 100$), restoring
+   feasibility via damped Gauss-Newton Phase-I (widening blocking boundaries up
+   to `1` time in fast mode / `2` times in strict mode) before solving the
+   $O(|W|)$ active window. If local Phase-I or the local solve does not
+   converge, `TOPPRA3` falls back to a full-grid warm retry (and a cold
+   full-grid solve if the warm retry fails).
 4. **Coarse-grid remedies (`LimitEnforcementOptions`).**
    - *Small uniform slowdown:* after 4 solves (before bisecting), if a uniform
      time scale $\le 1.001$ eliminates the residual overshoot, it is applied
@@ -58,10 +70,7 @@ slowdown):
      cannot be localized). Refinement is also triggered when static headroom
      was more than halved, an internal near-zero velocity dip appears, or a
      target duration is missed by $\le 10\%$. A refined solution is kept only
-     if it improves on the coarser grid. If the first forward pass of `TOPPRA3`
-     already stops at a gridpoint where the limits require no stop, the intervals
-     next to it are bisected before the first jerk solve. This does not count
-     towards `grid_refinements`.
+     if it improves on the coarser grid.
    - *Uniform slowdown* (`uniform_slowdown`, default `true`): as a final
      fallback, scales time by the minimum $c > 1$ bringing all samples within
      limits (scaling velocities by $c^{-1}$, accelerations by $c^{-2}$, and

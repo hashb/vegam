@@ -77,10 +77,12 @@ void bindDiagnostics(nb::module_& m) {
              }
              return nb::make_tuple(std::move(velocities), std::move(acceleration));
            })
-      .def_ro("path_accelerations", &ParameterizationData::path_accelerations,
-              "Path acceleration sdd at each gridpoint (TOPPRA3; empty otherwise).")
+      .def_ro(
+          "path_accelerations", &ParameterizationData::path_accelerations,
+          "Path acceleration sdd at each gridpoint (when QuinticSpline is used; empty otherwise).")
       .def_ro("controllable_sets", &ParameterizationData::controllable_sets,
-              "(N + 1, 2): lower and upper controllable squared path velocity at each gridpoint.")
+              "(N + 1, 2): lower and upper controllable squared path velocity at each gridpoint "
+              "(TOPPRA and second-order TOPPRA3; empty for third-order TOPPRA3).")
       .def_ro(
           "feasible_sets", &ParameterizationData::feasible_sets,
           "(N + 1, 2): feasible squared path velocities at each gridpoint (compute_feasible_sets).")
@@ -183,7 +185,7 @@ void bindOptions(nb::module_& m) {
     const algorithm::TOPPRA3Options d;
     nb::class_<algorithm::TOPPRA3Options>(
         m, "TOPPRA3Options",
-        "Options for TOPPRA3 third-order jerk refinement (sequential linear programming).")
+        "Options for TOPPRA3 third-order direct QuinticSpline IPM optimization.")
         .def(
             "__init__",
             [](algorithm::TOPPRA3Options* self, int max_iterations, value_type tolerance,
@@ -199,12 +201,12 @@ void bindOptions(nb::module_& m) {
             nb::arg("stop_at_first_valid") = d.stop_at_first_valid)
         .def(nb::init<const algorithm::TOPPRA3Options&>(), nb::arg("other"))
         .def_rw("max_iterations", &algorithm::TOPPRA3Options::max_iterations,
-                "Maximum number of sequential linear programs.")
+                "Maximum number of interior-point iterations.")
         .def_rw("tolerance", &algorithm::TOPPRA3Options::tolerance,
-                "Relative convergence tolerance on the objective.")
+                "Relative convergence tolerance on complementarity and objective.")
         .def_rw("zero_end_acceleration", &algorithm::TOPPRA3Options::zero_end_acceleration,
-                "Set path acceleration to zero at rest. Jerk refinement leaves it free where "
-                "the endpoint path tangent is effectively zero.")
+                "Set path acceleration to zero at rest. Third-order optimization leaves it free "
+                "where the endpoint path tangent is effectively zero.")
         .def_rw("stop_at_first_valid", &algorithm::TOPPRA3Options::stop_at_first_valid,
                 "Stop at the first motion that meets all limits instead of shortening it "
                 "further. Faster to compute, but the motion can take longer.")
@@ -222,8 +224,9 @@ void bindOptions(nb::module_& m) {
 
   nb::class_<PlanOptions> planOptions(
       m, "PlanOptions",
-      "Configuration of a solve: the options of plan and of the TOPPRA and TOPPRA3 constructors. "
-      "The keyword arguments of vegam.plan override the same fields of its options.");
+      "Configuration of a solve: the options of plan and of the TOPPRA and TOPPRA3 "
+      "constructors. The keyword arguments of vegam.plan override the same fields of its "
+      "options.");
   withIntConversion(
       nb::enum_<PlanOptions::Algorithm>(planOptions, "Algorithm", "Solver used by plan.")
           .value("Auto", PlanOptions::Algorithm::Auto,
@@ -239,7 +242,7 @@ void bindOptions(nb::module_& m) {
             [](PlanOptions* self, PlanOptions::Algorithm algorithm,
                std::optional<Vector> gridpoints, int intervals,
                const LimitEnforcementOptions& enforcement, const algorithm::TOPPRA3Options& toppra3,
-               value_type duration, value_type cycle_time, OutputType output) {
+               value_type duration, value_type cycle_time, OutputType output, bool fast_mode) {
               new (self) PlanOptions();
               self->algorithm = algorithm;
               if (gridpoints) self->gridpoints = std::move(*gridpoints);
@@ -249,13 +252,15 @@ void bindOptions(nb::module_& m) {
               self->duration = duration;
               self->cycle_time = cycle_time;
               self->output = output;
+              self->fast_mode = fast_mode;
             },
             nb::arg("algorithm").sig("PlanOptions.Algorithm.Auto") = d.algorithm,
             nb::arg("gridpoints") = nb::none(), nb::arg("intervals") = d.intervals,
             nb::arg("enforcement").sig("LimitEnforcementOptions()") = d.enforcement,
             nb::arg("toppra3").sig("TOPPRA3Options()") = d.toppra3,
             nb::arg("duration") = d.duration, nb::arg("cycle_time") = d.cycle_time,
-            nb::arg("output").sig("OutputType.Default") = d.output)
+            nb::arg("output").sig("OutputType.Default") = d.output,
+            nb::arg("fast_mode") = d.fast_mode)
         .def(nb::init<const PlanOptions&>(), nb::arg("other"))
         .def_rw("algorithm", &PlanOptions::algorithm,
                 "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
@@ -268,12 +273,15 @@ void bindOptions(nb::module_& m) {
         .def_rw("enforcement", &PlanOptions::enforcement,
                 "Limit enforcement options (LimitEnforcementOptions).")
         .def_rw("toppra3", &PlanOptions::toppra3,
-                "TOPPRA3 jerk-refinement options (TOPPRA3Options).")
+                "TOPPRA3 third-order solver options (TOPPRA3Options).")
         .def_rw("duration", &PlanOptions::duration,
                 "Target duration in seconds (0 = time-optimal).")
         .def_rw("cycle_time", &PlanOptions::cycle_time,
                 "Controller period to round duration up to (0 = none).")
         .def_rw("output", &PlanOptions::output, "Output trajectory type (OutputType).")
+        .def_rw("fast_mode", &PlanOptions::fast_mode,
+                "Enable fast-mode solver heuristics and torque/tool curve interpolation "
+                "(True in fast_plan_options(), False in PlanOptions() and strict_plan_options()).")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const PlanOptions& o) {
@@ -283,7 +291,8 @@ void bindOptions(nb::module_& m) {
           os << "PlanOptions(algorithm=" << algNames[static_cast<int>(o.algorithm)]
              << ", intervals=" << o.intervals << ", duration=" << o.duration
              << ", cycle_time=" << o.cycle_time
-             << ", output=" << outNames[static_cast<int>(o.output)];
+             << ", output=" << outNames[static_cast<int>(o.output)]
+             << ", fast_mode=" << boolStr(o.fast_mode);
           if (o.gridpoints.size() > 0) os << ", gridpoints=" << o.gridpoints.size();
           os << ")";
           return os.str();

@@ -60,8 +60,9 @@ const char* toString(ReturnCode code);
 struct ParameterizationData {
   Vector gridpoints;               ///< Discretization gridpoints used (size N + 1).
   Vector path_velocities_squared;  ///< Squared path velocities x_k = sd_k^2 at each gridpoint.
-  Vector path_accelerations;  ///< Gridpoint path accelerations sdd_k (TOPPRA3; empty otherwise).
-  Matrix controllable_sets;   ///< (N + 1, 2): [lower, upper] controllable squared path velocities.
+  Vector path_accelerations;  ///< Gridpoint path accelerations sdd_k (when QuinticSpline is used).
+  Matrix controllable_sets;   ///< (N + 1, 2): [lower, upper] controllable squared path velocities
+                              ///< (TOPPRA and second-order TOPPRA3; empty for third-order TOPPRA3).
   Matrix feasible_sets;  ///< (N + 1, 2): feasible squared path velocities (computeFeasibleSets).
   ReturnCode status = ReturnCode::ERR_UNINITIALIZED;  ///< Outcome of the computation.
   std::optional<value_type>
@@ -122,10 +123,12 @@ struct LimitEnforcementOptions {
 
 namespace algorithm {
 
-/// Options for third-order SLP refinement in TOPPRA3 (see docs/design.md).
+/// Options for third-order direct QuinticSpline IPM optimization in TOPPRA3 (see docs/design.md).
 struct TOPPRA3Options {
-  int max_iterations = 50;      ///< Maximum number of SLP subproblems.
-  value_type tolerance = 1e-4;  ///< Relative objective convergence tolerance.
+  /// Maximum number of interior-point iterations. 0 skips the jerk refinement: the limit
+  /// enforcement then slows the motion down, and without it the solve fails.
+  int max_iterations = 50;
+  value_type tolerance = 1e-4;  ///< Relative complementarity / objective convergence tolerance.
   /// Fix path acceleration a = 0 at rest endpoints (left free where ||q'|| ~ 0,
   /// since joint acceleration q' a + q'' x vanishes at rest regardless).
   bool zero_end_acceleration = true;
@@ -144,8 +147,8 @@ struct TOPPRA3Options {
 }  // namespace algorithm
 
 /// Configuration of a solve: the options of plan() and of the TOPPRA and TOPPRA3
-/// constructors. A solver keeps the options it was constructed with; construct a new
-/// solver to change them.
+/// constructors. A solver keeps the options it was constructed with; construct a new solver to
+/// change them.
 struct PlanOptions {
   /// Solver selection by plan(). The TOPPRA and TOPPRA3 classes ignore it.
   enum class Algorithm {
@@ -157,11 +160,14 @@ struct PlanOptions {
   Vector gridpoints{};  ///< Explicit gridpoints; empty uses `intervals` or auto-proposed grid.
   int intervals = 0;    ///< Uniform intervals when `gridpoints` is empty (0 = auto-proposed).
   LimitEnforcementOptions enforcement{};  ///< Limit enforcement on the continuous output.
-  /// Third-order SLP options (TOPPRA3; ignored by TOPPRA).
+  /// Third-order solver options (TOPPRA3; ignored by TOPPRA).
   algorithm::TOPPRA3Options toppra3{};
   value_type duration = 0;    ///< Target duration [s] (0 = minimum time).
   value_type cycle_time = 0;  ///< Controller period [s] to quantize duration up to (0 = none).
   OutputType output = OutputType::Default;  ///< Output parameterizer type.
+  /// Enable fast-mode solver heuristics and torque/tool curve interpolation
+  /// (true in fastPlanOptions(), false in PlanOptions() struct defaults and strictPlanOptions()).
+  bool fast_mode = false;
 
   [[nodiscard]] PlanOptions withAlgorithm(Algorithm value) const& {
     PlanOptions copy(*this);
@@ -235,13 +241,22 @@ struct PlanOptions {
     output = value;
     return std::move(*this);
   }
+  [[nodiscard]] PlanOptions withFastMode(bool value) const& {
+    PlanOptions copy(*this);
+    copy.fast_mode = value;
+    return copy;
+  }
+  [[nodiscard]] PlanOptions withFastMode(bool value) && {
+    fast_mode = value;
+    return std::move(*this);
+  }
 
   bool operator==(const PlanOptions& other) const {
     return algorithm == other.algorithm && gridpoints.size() == other.gridpoints.size() &&
            (gridpoints.size() == 0 || gridpoints == other.gridpoints) &&
            intervals == other.intervals && enforcement == other.enforcement &&
            toppra3 == other.toppra3 && duration == other.duration &&
-           cycle_time == other.cycle_time && output == other.output;
+           cycle_time == other.cycle_time && output == other.output && fast_mode == other.fast_mode;
   }
   bool operator!=(const PlanOptions& other) const { return !(*this == other); }
 };
@@ -288,6 +303,7 @@ class PathParameterizationAlgorithm {
 
  protected:
   explicit PathParameterizationAlgorithm(std::unique_ptr<detail::AlgorithmCore> core);
+  const detail::AlgorithmCore* core() const { return m_core.get(); }
 
  private:
   friend std::exception_ptr detail::lastException(const PathParameterizationAlgorithm&);

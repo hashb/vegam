@@ -149,12 +149,17 @@ def test_coarse_grid_is_refined():
 
 
 def test_small_excess_is_removed_by_a_small_slowdown():
-    # After the two solves allowed here, the output exceeds a limit by so
-    # little that slowing down by less than 0.1% removes it: cheaper than
-    # twice the gridpoints.
-    path, lims, grid = coarse_problem()
+    # After the solves allowed here, the output exceeds a limit by so little
+    # that slowing down by less than 0.1% removes it: cheaper than doubling
+    # the gridpoints.
+    rng = np.random.default_rng(231)
+    rng.integers(1, 7), rng.integers(4, 40)
+    waypoints = rng.uniform(-1, 1, (23, 2)) * 10 ** rng.uniform(-1, 0.5)
+    path = ta.SplineInterpolator(waypoints, np.linspace(0, 1, 23), "clamped")
+    lims = (np.full(2, 3.0109474580482924), np.full(2, 2.969006047459732), np.full(2, 2227.545828728731))
+    grid = np.linspace(0, 1, 55)
     instance = algo.TOPPRA3(
-        path, limits(*lims), ta.PlanOptions(gridpoints=grid, enforcement=ta.LimitEnforcementOptions(max_iterations=2))
+        path, limits(*lims), ta.PlanOptions(gridpoints=grid, enforcement=ta.LimitEnforcementOptions(max_iterations=3))
     )
     traj = instance.compute_trajectory()
     data = instance.problem_data
@@ -193,9 +198,9 @@ def test_coarse_grid_without_refinement_is_slowed_down_or_reported():
 
 
 def test_slowdown_replaced_by_a_refinement_is_not_reported():
-    # Found by random testing: the coarse solve is slowed down by 1.000875,
-    # but still too coarse; the refined solve, kept, needs a smaller
-    # slow-down of its own. Only that one may be reported.
+    # The coarse solve is slowed down by 1.00045 to satisfy limits, then
+    # bisected to meet the tighter target duration; the discarded coarse
+    # slow-down message must not appear in the refined result.
     rng = np.random.default_rng(231)
     rng.integers(1, 7), rng.integers(4, 40)  # the draws of the random test, in its order
     waypoints = rng.uniform(-1, 1, (23, 2)) * 10 ** rng.uniform(-1, 0.5)
@@ -204,7 +209,11 @@ def test_slowdown_replaced_by_a_refinement_is_not_reported():
     instance = algo.TOPPRA3(
         path,
         limits(*lims),
-        ta.PlanOptions(gridpoints=np.linspace(0, 1, 55), enforcement=ta.LimitEnforcementOptions(max_iterations=3)),
+        ta.PlanOptions(
+            gridpoints=np.linspace(0, 1, 55),
+            duration=15.2,
+            enforcement=ta.LimitEnforcementOptions(max_iterations=3),
+        ),
     )
     traj = instance.compute_trajectory()
     data = instance.problem_data

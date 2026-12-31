@@ -90,8 +90,17 @@ constraints, and numerical solvers to primary research papers.
   [doi:10.1016/j.automatica.2024.111864](https://doi.org/10.1016/j.automatica.2024.111864)
 
   Analyzes the fundamental nonconvexity introduced by third-order jerk
-  constraints, motivating sequential linearization approaches such as
+  constraints, motivating nonlinear optimization approaches such as
   [`TOPPRA3`](guide/toppra3.md).
+
+- **Chen, Y., & Ding, Y. (2026).** *Fast Jerk-Limited Time-Optimal Path
+  Parameterization with Global Optimality Certificates.* arXiv preprint.
+  [arXiv:2612.21150](https://arxiv.org/abs/2612.21150)
+
+  Introduces a direct pentadiagonal primal-dual interior-point formulation,
+  lattice-based warm starting, and $O(Nm)$ dual global optimality certificates
+  for third-order jerk-limited TOPP; inspired vegam's unified direct
+  `QuinticSpline` band-3 nonlinear IPM inside [`TOPPRA3`](guide/toppra3.md).
 
 ## Task-specific and manipulation constraints
 
@@ -126,7 +135,7 @@ constraints, and numerical solvers to primary research papers.
   [doi:10.1007/BF00249643](https://doi.org/10.1007/BF00249643)
 
   Multiple centrality correction steps reusing the normal-equation
-  factorization (used as the `MaxIterations` fallback in `TOPPRA3`).
+  factorization (optional centrality correctors in `solver::BandedLP`).
 
 - **Bertsekas, D. P. (1982).** *Projected Newton Methods for Optimization
   Problems with Simple Constraints.* SIAM Journal on Control and Optimization,

@@ -399,15 +399,12 @@ void OutputSamples::evaluateToolCurves(const Vector& gridpoints, std::size_t fir
     if (needV) m_toolValues[ToolCurve::kVelocity][ci].resize(3, eCount);
     if (needA) m_toolValues[ToolCurve::kAcceleration][ci].resize(3, eCount);
     if (needJ) m_toolValues[ToolCurve::kJerk][ci].resize(3, eCount);
-    for (std::size_t i = 0; i < count; ++i) {
-      const Eigen::Index col = static_cast<Eigen::Index>(i), k = m_seg[first + i];
-      ToolCurve::V3 v, a, j;
-      curve->values(k, m_posScratch.s[col] - gridpoints[k], m_posScratch.sd[col],
-                    m_posScratch.sdd[col], third ? m_posScratch.sddd[col] : 0, v, a, j);
-      if (needV) m_toolValues[ToolCurve::kVelocity][ci].col(col) = v;
-      if (needA) m_toolValues[ToolCurve::kAcceleration][ci].col(col) = a;
-      if (needJ) m_toolValues[ToolCurve::kJerk][ci].col(col) = j;
-    }
+    curve->valuesBatch(m_seg.data() + first, m_posScratch.s.data(), gridpoints.data(),
+                       m_posScratch.sd.data(), m_posScratch.sdd.data(),
+                       third ? m_posScratch.sddd.data() : nullptr, count,
+                       needV ? &m_toolValues[ToolCurve::kVelocity][ci] : nullptr,
+                       needA ? &m_toolValues[ToolCurve::kAcceleration][ci] : nullptr,
+                       needJ ? &m_toolValues[ToolCurve::kJerk][ci] : nullptr);
   }
 }
 
@@ -416,15 +413,28 @@ void OutputSamples::evaluateToolConstraint(std::size_t c, const ToolCurve& curve
   const ToolCurve::Quantity quantity = m_toolCurves->quantity(c);
   const auto& vals = m_toolValues[quantity][m_toolCurves->curveIndex(c)];
   const Eigen::Index eCount = static_cast<Eigen::Index>(count);
+  const Eigen::Index* segs = m_seg.data() + first;
   if (!m_toolCurves->isBox(c)) {
     ratios.resize(1, eCount);
+    value_type* dst = ratios.data();
     const bool cached = curve.hasCachedNorm(quantity);
+    if (cached) {
+      for (Eigen::Index col = 0; col < eCount;) {
+        const Eigen::Index k = segs[col];
+        const value_type limit = curve.cachedNormLimit(quantity, k);
+        const value_type invLim = limit > 0 ? (1.0 / limit) : infty;
+        do {
+          const value_type norm = vals.col(col).norm();
+          dst[col] = norm == 0 ? 0.0 : norm * invLim;
+          ++col;
+        } while (col < eCount && segs[col] == k);
+      }
+      return;
+    }
     for (Eigen::Index col = 0; col < eCount; ++col) {
       const value_type norm = vals.col(col).norm();
-      const value_type limit =
-          cached ? curve.cachedNormLimit(quantity, m_seg[first + static_cast<std::size_t>(col)])
-                 : curve.normLimitAt(quantity, m_posScratch.s[col]);
-      ratios(0, col) = norm == 0 ? 0 : (limit > 0 ? norm / limit : infty);
+      const value_type limit = curve.normLimitAt(quantity, m_posScratch.s[col]);
+      dst[col] = norm == 0 ? 0 : (limit > 0 ? norm / limit : infty);
     }
     return;
   }
@@ -435,13 +445,17 @@ void OutputSamples::evaluateToolConstraint(std::size_t c, const ToolCurve& curve
     return;
   }
   ratios.resize(m, eCount);
-  for (Eigen::Index col = 0; col < eCount; ++col) {
-    const ToolCurve::BoxLimit& e =
-        curve.cachedBoxLimit(quantity, m_seg[first + static_cast<std::size_t>(col)]);
-    const value_type* vcol = vals.col(col).data();
-    value_type* rcol = ratios.col(col).data();
-    for (Eigen::Index j = 0; j < m; ++j)
-      rcol[j] = vcol[j] > 0 ? vcol[j] * e.invHi[j] : (vcol[j] < 0 ? vcol[j] * e.invLo[j] : vcol[j]);
+  for (Eigen::Index col = 0; col < eCount;) {
+    const Eigen::Index k = segs[col];
+    const ToolCurve::BoxLimit& e = curve.cachedBoxLimit(quantity, k);
+    do {
+      const value_type* vcol = vals.col(col).data();
+      value_type* rcol = ratios.col(col).data();
+      for (Eigen::Index j = 0; j < m; ++j)
+        rcol[j] =
+            vcol[j] > 0 ? vcol[j] * e.invHi[j] : (vcol[j] < 0 ? vcol[j] * e.invLo[j] : vcol[j]);
+      ++col;
+    } while (col < eCount && segs[col] == k);
   }
 }
 
