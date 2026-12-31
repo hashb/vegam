@@ -45,7 +45,7 @@ traversal duration while satisfying the constraints.
 
 Building on [toppra](https://github.com/hungpham2511/toppra) (TOPP-RA), vegam
 adds third-order constraints (joint jerk, Cartesian tool jerk, and joint torque
-rate) via sequential linear programming (`TOPPRA3`), alongside joint velocity,
+rate) via an interior-point solver (`TOPPRA3`), alongside joint velocity,
 acceleration, and torque limits and Cartesian tool velocity and acceleration
 limits.
 
