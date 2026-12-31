@@ -47,7 +47,7 @@ Building on [toppra](https://github.com/hungpham2511/toppra) (TOPP-RA), vegam
 adds third-order constraints (joint jerk, Cartesian tool jerk, and joint torque
 rate) via sequential linear programming (`TOPPRA3`), alongside joint velocity,
 acceleration, and torque limits and Cartesian tool velocity and acceleration
-limits. Its only C++ dependency is Eigen.
+limits.
 
 Documentation is published at [docs.vegam.fyi](https://docs.vegam.fyi/).
 
@@ -107,23 +107,6 @@ provides APA and BibTeX formats, or use:
 }
 ```
 
-Please also cite [TOPP-RA](https://github.com/hungpham2511/toppra), on which
-vegam builds:
-
-```bibtex
-@article{pham2018toppra,
-  author  = {Pham, Hung and Pham, Quang-Cuong},
-  title   = {A New Approach to Time-Optimal Path Parameterization Based on Reachability Analysis},
-  journal = {IEEE Transactions on Robotics},
-  volume  = {34},
-  number  = {3},
-  pages   = {645--659},
-  year    = {2018},
-  doi     = {10.1109/TRO.2018.2819195},
-}
-```
-
-
 ## License
 
 vegam is licensed under either of
@@ -133,8 +116,7 @@ vegam is licensed under either of
 
 at your option.
 
-Portions are derived from toppra, and some techniques follow ideas from
-intrinsic-core; see [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for attribution.
+See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for additional attributions.
 
 Unless you explicitly state otherwise, any contribution intentionally
 submitted for inclusion in vegam by you, as defined in the Apache-2.0 license,
