@@ -288,8 +288,8 @@ def plan_waypoints(
     :param upper_bound: Optional per-joint upper position bounds (empty or size ``dof``).
     :param duration: Target duration [s] (``0`` for minimum time).
     :param cycle_time: Controller cycle period [s] to quantize duration up to (``0`` disables).
-    :param global_steps: Global per-joint DP search budget (``>= 0``).
-    :param local_steps: Coupled local Bellman DP sweep budget (``>= 0``).
+    :param global_steps: Global per-joint DP budget of the fallback search (``>= 0``).
+    :param local_steps: Coupled local DP budget of the fallback search (``>= 0``).
     :param smoothing_steps: Zero-duration-cost slack-axis smoothing passes (``>= 0``).
     :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
         and the trajectory. Nothing is raised for invalid input or a failed solve: check

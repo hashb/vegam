@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <limits>
 #include <optional>
 
@@ -56,6 +58,30 @@ public:
 
     template<size_t N, bool numerical_robust = true>
     static bool calculate_block(Block& block, std::array<Profile, N>& valid_profiles, size_t valid_profile_counter) {
+        // A symmetric reversal (e.g. pd = 0, vf = -v0, af = a0) has double roots which are found in both directions. Two
+        // such pairs leave three distinct profiles.
+        if (valid_profile_counter == 5) {
+            std::array<size_t, 2> duplicates {};
+            size_t number_duplicates = 0;
+            for (size_t j = 1; j < 5; ++j) {
+                for (size_t i = 0; i < j; ++i) {
+                    const double ti = valid_profiles[i].t_sum.back(), tj = valid_profiles[j].t_sum.back();
+                    if (valid_profiles[i].direction != valid_profiles[j].direction
+                        && std::abs(ti - tj) < 256 * std::numeric_limits<double>::epsilon() * std::max({1.0, std::abs(ti), std::abs(tj)})) {
+                        if (number_duplicates < 2) {
+                            duplicates[number_duplicates] = j;
+                        }
+                        ++number_duplicates;
+                        break;
+                    }
+                }
+            }
+            if (number_duplicates == 2) {
+                remove_profile<N>(valid_profiles, valid_profile_counter, duplicates[1]);
+                remove_profile<N>(valid_profiles, valid_profile_counter, duplicates[0]);
+            }
+        }
+
         if (valid_profile_counter == 1) {
             block.set_min_profile(valid_profiles[0]);
             return true;

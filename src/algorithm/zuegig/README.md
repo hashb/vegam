@@ -13,6 +13,9 @@ multi-waypoint subset required by `vegam::planWaypoints()`:
   `position_third_step2.cpp`, `block.hpp`, `profile.hpp`, `roots.hpp`)
 - Multi-waypoint Bellman DP solver (`calculator_waypoints.hpp`,
   `waypoints_calculator.cpp`)
+- Joint interior-point optimizer of all waypoint states and section durations
+  (`waypoints_ipm.*`; not part of upstream `zuegig`), which `waypoints_calculator.cpp`
+  tries first and backs up with the Bellman DP
 - Minimal shared types (`result.hpp`, `utils.hpp`)
 
 Velocity control, first-/second-order position solvers, unused profile/brake

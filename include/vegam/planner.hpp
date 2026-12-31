@@ -21,7 +21,7 @@ struct PlanResult {
   bool ok() const { return data.status == ReturnCode::OK; }
 };
 
-/// Options for planWaypoints() (experimental, backed by zuegig's Bellman DP solver).
+/// Options for planWaypoints() (experimental, backed by zuegig).
 struct ZuegigOptions {
   /// Maximum Euclidean deviation from the waypoint polyline (`infty` = unconstrained, >= 0).
   value_type max_path_deviation = infty;
@@ -31,8 +31,8 @@ struct ZuegigOptions {
   Vector upper_bound{};       ///< Optional per-joint upper position bounds (empty or size dof).
   value_type duration = 0;    ///< Target duration [s] (0 = minimum time).
   value_type cycle_time = 0;  ///< Controller period [s] to quantize duration up to (0 = none).
-  int global_steps = 96;      ///< Global per-joint DP search budget (>= 0).
-  int local_steps = 16;       ///< Coupled local Bellman DP sweep budget (>= 0).
+  int global_steps = 96;      ///< Global per-joint DP budget of the fallback search (>= 0).
+  int local_steps = 16;       ///< Coupled local DP budget of the fallback search (>= 0).
   int smoothing_steps = 0;    ///< Zero-duration-cost slack-axis smoothing passes (>= 0).
 
   [[nodiscard]] ZuegigOptions withMaxPathDeviation(value_type value) const& {

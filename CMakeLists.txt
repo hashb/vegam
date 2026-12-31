@@ -59,6 +59,7 @@ set(VEGAM_ZUEGIG_SOURCES
   src/algorithm/zuegig/position_third_step1.cpp
   src/algorithm/zuegig/position_third_step2.cpp
   src/algorithm/zuegig/waypoints_calculator.cpp
+  src/algorithm/zuegig/waypoints_ipm.cpp
 )
 
 add_library(vegam

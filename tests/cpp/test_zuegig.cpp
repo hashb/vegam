@@ -3,9 +3,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <stdexcept>
 
 #include "algorithm/zuegig/block.hpp"
+#include "algorithm/zuegig/calculator_waypoints.hpp"
+#include "algorithm/zuegig/position.hpp"
+#include "algorithm/zuegig/waypoints_ipm.hpp"
 
 using namespace vegam;
 
@@ -833,6 +837,110 @@ TEST(Zuegig, DenseApproachBeforeBranchJumpDoesNotReverse) {
     for (int i = 0; i <= 12; ++i) {
       const double tj = wp_t[static_cast<Eigen::Index>(k)] + dt * static_cast<double>(i) / 12.0;
       EXPECT_GE(res.trajectory->evalSingle(tj, 1).dot(dc), -v_tol) << "seg=" << k << " i=" << i;
+    }
+  }
+}
+
+TEST(Zuegig, StepOneFindsSymmetricReversal) {
+  // The fastest profile returns to its start position with mirrored velocity and is a double
+  // root of the general equations. Previously, only a profile of 0.166 s was found.
+  const double v = 0.13042732651928843, a = 2.4014186579677222;
+  zuegig::PositionThirdOrderStep1 step1{0.0, -v, a, 0.0, v, a, 1.0, -1.0, 3.0, -3.0, 20.0};
+  zuegig::Profile input;
+  input.set_boundary(0.0, -v, a, 0.0, v, a);
+  zuegig::Block block;
+  ASSERT_TRUE(step1.get_profile(input, block));
+  // Ramp to the acceleration limit, hold it, and ramp down
+  const double ramp = (3.0 - a) / 20.0;
+  const double hold = (2.0 * v - ramp * (3.0 + a)) / 3.0;
+  EXPECT_NEAR(block.t_min, 2.0 * ramp + hold, 1e-9);
+  EXPECT_FALSE(block.is_blocked(0.12));
+}
+
+TEST(Zuegig, JointOptimizerConvergesOnCircle) {
+  constexpr std::size_t kSections = 199, kDofs = 2;
+  std::vector<double> pos((kSections + 1) * kDofs), v(pos.size(), 0.0), a(pos.size(), 0.0);
+  std::vector<double> h(kSections);
+  for (std::size_t k = 0; k <= kSections; ++k) {
+    const double phi = 2.0 * M_PI * static_cast<double>(k) / kSections;
+    pos[2 * k] = std::cos(phi);
+    pos[2 * k + 1] = std::sin(phi);
+  }
+  const std::vector<zuegig::detail::WaypointsSectionLimits> limits(
+      kSections * kDofs, {-1.0, 1.0, -3.0, 3.0, 20.0, -infty, infty});
+  zuegig::detail::WaypointsIpm solver;
+  const auto result =
+      solver.solve(kSections, kDofs, pos.data(), limits.data(), v.data(), a.data(), h.data());
+  EXPECT_TRUE(result.ok);
+  EXPECT_LT(result.iterations, 40);
+  // The perimeter of the circle in the maximum norm is a lower bound at unit velocity
+  EXPECT_GT(result.duration, 4.0 * std::sqrt(2.0));
+  EXPECT_LT(result.duration, 7.0);
+  double sum = 0.0;
+  for (double hk : h) {
+    EXPECT_GT(hk, 0.0);
+    sum += hk;
+  }
+  EXPECT_NEAR(sum, result.duration, 1e-9);
+}
+
+TEST(Zuegig, JointOptimizationShortensDensePaths) {
+  // Durations of the Bellman search alone: hexagon 6.95 s, star 11.39 s
+  const Vector v = Vector::Constant(2, 1.0), a = Vector::Constant(2, 3.0),
+               j = Vector::Constant(2, 20.0);
+  const auto polygon = [](const std::vector<double>& radii, std::size_t n_wp) {
+    Vectors poly;
+    for (std::size_t i = 0; i <= radii.size(); ++i) {
+      const double phi = 2.0 * M_PI * static_cast<double>(i) / static_cast<double>(radii.size());
+      Vector p(2);
+      p << std::cos(phi), std::sin(phi);
+      poly.push_back(radii[i % radii.size()] * p);
+    }
+    return resamplePolyline(poly, n_wp);
+  };
+  const Vectors hexagon = polygon(std::vector<double>(6, 0.6), 120);
+  const PlanResult hexagon_result = planWaypoints(hexagon, makeLimits(v, a, j));
+  check(hexagon_result, hexagon, v, a, j);
+  EXPECT_LT(hexagon_result.trajectory->duration(), 5.4);
+
+  std::vector<double> star_radii;
+  for (int i = 0; i < 5; ++i) star_radii.insert(star_radii.end(), {1.0, 0.4});
+  const Vectors star = polygon(star_radii, 150);
+  const PlanResult star_result = planWaypoints(star, makeLimits(v, a, j));
+  check(star_result, star, v, a, j);
+  EXPECT_LT(star_result.trajectory->duration(), 9.6);
+}
+
+TEST(Zuegig, JointOptimizationTinySectionsAndTightPositionBounds) {
+  // Uneven spacing with sections down to 1e-4 of the path, and paths which touch their position
+  // bounds: the section profiles have to stay continuous and within all limits.
+  std::mt19937_64 rng(7);
+  std::uniform_real_distribution<double> uniform(0.0, 1.0);
+  for (int c = 0; c < 24; ++c) {
+    const Eigen::Index dof = 1 + c % 4;
+    const std::size_t n_wp = 5 + static_cast<std::size_t>(uniform(rng) * 60);
+    const Vector phase = Vector::Random(dof), freq = Vector::Random(dof) * 6.0;
+    std::vector<double> s(n_wp, 0.0);
+    for (std::size_t i = 1; i < n_wp; ++i) s[i] = s[i - 1] + std::pow(uniform(rng), 4) + 1e-4;
+    Vectors poses(n_wp, Vector(dof));
+    Vector lower = Vector::Constant(dof, infty), upper = Vector::Constant(dof, -infty);
+    for (std::size_t i = 0; i < n_wp; ++i) {
+      poses[i] = (freq * (s[i] / s.back()) + 3.0 * phase).array().sin();
+      lower = lower.cwiseMin(poses[i]);
+      upper = upper.cwiseMax(poses[i]);
+    }
+    const Vector v = Vector::Constant(dof, 1.5), a = Vector::Constant(dof, 8.0),
+                 j = Vector::Constant(dof, 60.0);
+    SCOPED_TRACE(c);
+    check(planWaypoints(poses, makeLimits(v, a, j)), poses, v, a, j);
+
+    const PlanResult bounded = planWaypoints(
+        poses, makeLimits(v, a, j), ZuegigOptions().withLowerBound(lower).withUpperBound(upper));
+    check(bounded, poses, v, a, j);
+    const Vector times = Vector::LinSpaced(500, 0.0, bounded.trajectory->duration());
+    for (const Vector& q : bounded.trajectory->eval(times)) {
+      EXPECT_GE((q - lower).minCoeff(), -1e-6);
+      EXPECT_LE((q - upper).maxCoeff(), 1e-6);
     }
   }
 }

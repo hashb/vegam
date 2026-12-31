@@ -97,25 +97,33 @@ println!("{} {:?}", result.trajectory.duration(), result.trajectory.waypoint_tim
 
 ## How it works
 
-`planWaypoints()` delegates the solve to `zuegig` (`src/algorithm/zuegig`), which
-uses coarse-to-fine finite-horizon Bellman dynamic programming in waypoint
-kinematic state space $(v_k, a_k)$:
+`planWaypoints()` delegates the solve to `zuegig` (`src/algorithm/zuegig`):
 
-1. Warm-starts waypoint states with a coupled $C^2$ cubic-spline collocation
-   seed (with rest-to-rest fallback).
-2. Runs per-joint global 2D Bellman dynamic programming (budgeted by
-   `global_steps`), then coupled multi-axis local Bellman DP sweeps (budgeted
-   by `local_steps`) scored directly by exact third-order time-optimal
-   single-segment profiles.
-3. Optionally relaxes slack axes at zero duration cost (`smoothing_steps`).
-4. Realizes exact synchronized piecewise-constant-jerk profiles, enforces
-   optional joint position bounds and polyline path deviation limits, and
-   converts the resulting profiles directly into a `PiecewisePolyPath` wrapped
-   in `parameterizer::CubicSpline` (with exact uniform time-scaling when
-   `duration` or `cycle_time` extends the minimum duration).
+1. A primal-dual interior-point method optimizes all waypoint velocities and
+   accelerations $(v_k, a_k)$ and all section durations $h_k$ at once. Within a
+   section, each joint moves with 4 to 12 equally long constant-jerk pieces, so
+   the limits are smooth functions of the states and of $h_k$. The Newton system
+   is block tridiagonal in the waypoints: an iteration is linear in waypoint
+   count, and 10 to 30 iterations are typical.
+2. The exact third-order time-optimal profiles of every section are synchronized
+   for these states, which is never slower than the constant-jerk pieces.
+   Optional position bounds and polyline path deviation limits are enforced on
+   the result.
+   If the resulting path is more than 22% longer than the polyline through the
+   waypoints, the optimization is repeated with a higher cost on such detours,
+   unless this makes the trajectory more than 10% longer in time.
+3. If the optimizer did not converge, or enforcing these limits made the
+   trajectory longer, a coarse-to-fine Bellman dynamic programming search in the
+   waypoint states runs as well (per-joint budget `global_steps`, coupled budget
+   `local_steps`), and the shorter trajectory is returned. Collinear waypoints
+   and paths with zero allowed deviation always use this search.
+   `smoothing_steps` relaxes joints that do not limit the duration, at no cost
+   in time.
+4. The profiles are converted directly into a `PiecewisePolyPath` wrapped in
+   `parameterizer::CubicSpline` (with exact uniform time-scaling when `duration`
+   or `cycle_time` extends the minimum duration).
 
-Each Bellman DP sweep is linear in waypoint count, though global optimality is
-not guaranteed across non-convex multi-axis couplings.
+The problem is not convex, so the result is a local optimum.
 
 ## Options
 
@@ -127,8 +135,8 @@ not guaranteed across non-convex multi-axis couplings.
 | `upper_bound` | `{}` | Optional per-joint upper position bounds (empty or size `dof`). |
 | `duration` | `0` | Target duration [s] (`0` = minimum time). Shorter targets return `ERR_TARGET_DURATION` with the unscaled trajectory. |
 | `cycle_time` | `0` | Controller period [s] to quantize duration up to (`0` = none). |
-| `global_steps` | `96` | Global per-joint DP search budget (`>= 0`). |
-| `local_steps` | `16` | Coupled local Bellman DP sweep budget (`>= 0`). |
+| `global_steps` | `96` | Global per-joint DP budget of the fallback search (`>= 0`). |
+| `local_steps` | `16` | Coupled local DP budget of the fallback search (`>= 0`). |
 | `smoothing_steps` | `0` | Zero-duration-cost slack-axis smoothing passes (`>= 0`). |
 
 ## Limitations

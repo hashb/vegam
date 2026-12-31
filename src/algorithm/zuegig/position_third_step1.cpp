@@ -612,6 +612,25 @@ bool PositionThirdOrderStep1::get_profile(const Profile& input, Block& block) {
         }
     }
 
+    if (std::distance(start, profile) == 2) {
+        // The number of extremal profiles is odd. A profile with fewer steps (e.g. a symmetric reversal with pd = 0) is a
+        // double root of the general equations and might be missed, although it can be the fastest one.
+        const double t_found = std::min(start->t_sum.back(), std::next(start)->t_sum.back());
+        const auto try_two_step = [&](auto&& search) {
+            if (std::distance(start, profile) != 2) {
+                return;
+            }
+            search();
+            if (std::distance(start, profile) == 3 && !(std::prev(profile)->t_sum.back() < t_found - 1e-9 * std::max(1.0, t_found))) {
+                --profile;
+            }
+        };
+        try_two_step([&] { time_none_two_step(profile, _vMax, _vMin, _aMax, _aMin, _jMax); });
+        try_two_step([&] { time_none_two_step(profile, _vMin, _vMax, _aMin, _aMax, -_jMax); });
+        try_two_step([&] { time_acc0_two_step(profile, _vMax, _vMin, _aMax, _aMin, _jMax); });
+        try_two_step([&] { time_acc0_two_step(profile, _vMin, _vMax, _aMin, _aMax, -_jMax); });
+    }
+
 return_block:
     return Block::calculate_block(block, valid_profiles, std::distance(start, profile));
 }

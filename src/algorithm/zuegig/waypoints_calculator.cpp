@@ -14,6 +14,7 @@
 #include "position.hpp"
 #include "profile.hpp"
 #include "utils.hpp"
+#include "waypoints_ipm.hpp"
 
 
 namespace zuegig::detail {
@@ -337,6 +338,13 @@ struct WaypointsSolverCore {
     std::vector<double> spl_v2_, spl_a2_;      // [(N + 2) * D]
     std::vector<double> spl_m0_, spl_mS_;      // [D]
 
+    // Joint optimizer
+    WaypointsIpm ipm_;
+    std::vector<double> ipm_pos_, ipm_v_, ipm_a_, ipm_h_, joint_v_, joint_a_;
+    std::vector<SectionLimits> ipm_limits_;
+    std::vector<Profile> joint_profiles_;
+    bool joint_converged_ {false}, use_joint_profiles_ {false};
+
     // Arc-length 3rd-order forward-backward kinematic seed scratch
     std::vector<double> seed_save_v_, seed_save_a_;   // [NP2 * D]
     std::vector<LightBlock> seed_save_blocks_;        // [S * D]
@@ -502,6 +510,9 @@ struct WaypointsSolverCore {
         spl_m0_.resize(dofs);
         spl_mS_.resize(dofs);
 
+        joint_v_.resize(NP2 * dofs);
+        joint_a_.resize(NP2 * dofs);
+        joint_profiles_.resize(dofs);
         seed_save_v_.resize(NP2 * dofs);
         seed_save_a_.resize(NP2 * dofs);
         seed_save_blocks_.resize(S * dofs);
@@ -2744,6 +2755,87 @@ struct WaypointsSolverCore {
         return total;
     }
 
+    //! Run the joint optimizer on the enabled DoFs and store its states as the incumbent
+    bool solve_joint_ipm(size_t N, double tie_break) {
+        const size_t S = N + 1, E = enabled_dofs_.size();
+        joint_converged_ = false;
+        for (size_t d : enabled_dofs_) {
+            if (brake_profiles_[d].duration > 0.0 || vb_[d] != 0.0 || ab_[d] != 0.0 || target_v_[d] != 0.0 || target_a_[d] != 0.0) {
+                return false;
+            }
+        }
+        for (size_t k = 0; k < S; ++k) {
+            if (min_dur_[k] > 0.0 || dev_lim_[k] == 0.0) {
+                return false;
+            }
+        }
+        if (E > 1 && detect_collinearity(S)) {
+            return false;
+        }
+        ipm_pos_.resize((S + 1) * E);
+        ipm_v_.assign((S + 1) * E, 0.0);
+        ipm_a_.assign((S + 1) * E, 0.0);
+        ipm_h_.resize(S);
+        ipm_limits_.resize(S * E);
+        for (size_t e = 0; e < E; ++e) {
+            const size_t d = enabled_dofs_[e];
+            for (size_t k = 0; k <= S; ++k) {
+                ipm_pos_[k * E + e] = (k == 0) ? pb_[d] : pos_at(k, d);
+            }
+            for (size_t k = 0; k < S; ++k) {
+                const auto& lim = lim_at(k, d);
+                if (!std::isfinite(lim.v_max - lim.v_min) || !std::isfinite(lim.a_max - lim.a_min) || !std::isfinite(lim.j_max) || !(lim.j_max > 0.0)) {
+                    return false;
+                }
+                ipm_limits_[k * E + e] = lim;
+            }
+        }
+        WaypointsIpmOptions options;
+        options.tie_break = tie_break;
+        const auto res = ipm_.solve(S, E, ipm_pos_.data(), ipm_limits_.data(), ipm_v_.data(), ipm_a_.data(), ipm_h_.data(), options);
+        if (!(res.duration > 0.0) || !std::isfinite(res.duration)) {
+            return false;
+        }
+        joint_converged_ = res.ok;
+        for (size_t k = 1; k <= N; ++k) {
+            for (size_t e = 0; e < E; ++e) {
+                const size_t d = enabled_dofs_[e];
+                double v = ipm_v_[k * E + e], a = ipm_a_[k * E + e];
+                project_state(v, a, bnd_at(k, d));
+                cv(k, d) = v;
+                ca(k, d) = a;
+            }
+        }
+        return true;
+    }
+
+    //! Length of the realized path relative to the polyline through the waypoints
+    double path_length_ratio(size_t S) const {
+        constexpr int kSamples = 12;
+        double length = 0.0, polyline = 0.0;
+        for (size_t k = 0; k < S; ++k) {
+            const double t_sec = out_cum_times_[k] - ((k > 0) ? out_cum_times_[k - 1] : 0.0);
+            double seg2 = 0.0;
+            std::array<double, kSamples> step2 {};
+            for (size_t d : enabled_dofs_) {
+                const double p0 = (k == 0) ? pb_[d] : pos_at(k, d);
+                const double dp = pos_at(k + 1, d) - p0;
+                seg2 += dp * dp;
+                double prev = p0;
+                for (int i = 0; i < kSamples; ++i) {
+                    const double p = eval_profile_pos(prof_at(k, d), k == 0, t_sec * (i + 1) / kSamples);
+                    step2[i] += (p - prev) * (p - prev);
+                    prev = p;
+                }
+            }
+            polyline += std::sqrt(seg2);
+            for (double x : step2) {
+                length += std::sqrt(x);
+            }
+        }
+        return (polyline > 0.0) ? length / polyline : 1.0;
+    }
+
     bool detect_collinearity(size_t S) {
         bool found_dir = false;
         double ref_len = 0.0;
@@ -3825,6 +3917,71 @@ struct WaypointsSolverCore {
     }
 
     double realize_single_section(size_t k, Synchronization sync, size_t& fail_dof) {
+        const double t_sec = realize_exact_section(k, sync, fail_dof);
+        if (use_joint_profiles_ && (t_sec < 0.0 || t_sec > ipm_h_[k] * (1.0 + 1e-9)) && realize_joint_section(k)) {
+            return t_sync_[k];
+        }
+        return t_sec;
+    }
+
+    //! Use the profiles of the joint optimizer. They are feasible for its states even if the exact profiles of the DoFs
+    //! have no common duration due to numerical issues, e.g. because of blocked intervals next to the minimum duration.
+    bool realize_joint_section(size_t k) {
+        const size_t D = num_dofs_;
+        for (size_t d : enabled_dofs_) {
+            for (size_t i : {k * D + d, (k + 1) * D + d}) {
+                if (cur_v_[i] != joint_v_[i] || cur_a_[i] != joint_a_[i]) {
+                    return false;
+                }
+            }
+        }
+        const double h = ipm_h_[k];
+        for (size_t e = 0; e < enabled_dofs_.size(); ++e) {
+            const size_t d = enabled_dofs_[e];
+            const auto& lim = lim_at(k, d);
+            const double p0 = (k == 0) ? pb_[d] : pos_at(k, d);
+            const double p1 = pos_at(k + 1, d);
+            double jerk[12];
+            const int pieces = ipm_.section_jerks(k, e, p1 - p0, cv(k, d), ca(k, d), cv(k + 1, d), ca(k + 1, d), h, jerk);
+            if (pieces == 0) {
+                return false;
+            }
+            Profile& p = joint_profiles_[d];
+            p.brake.duration = 0.0;
+            p.set_boundary(p0, cv(k, d), ca(k, d), p1, cv(k + 1, d), ca(k + 1, d));
+            for (int i = 0; i < 7; ++i) {
+                p.t[i] = (i < pieces) ? h / pieces : 0.0;
+                p.t_sum[i] = (i + 1 < pieces) ? (i + 1) * (h / pieces) : h;
+                p.j[i] = (i < pieces) ? std::clamp(jerk[i], -lim.j_max, lim.j_max) : 0.0;
+                std::tie(p.p[i + 1], p.v[i + 1], p.a[i + 1]) = integrate(p.t[i], p.p[i], p.v[i], p.a[i], p.j[i]);
+            }
+            const double tol = 1e-9;
+            const double v_tol = tol * (lim.v_max - lim.v_min), a_tol = tol * (lim.a_max - lim.a_min);
+            for (int i = 0; i < pieces; ++i) {
+                double v_ext = p.v[i + 1];
+                if (p.a[i] * p.a[i + 1] < 0.0) {
+                    v_ext = p.v[i] - 0.5 * p.a[i] * p.a[i] / p.j[i];
+                }
+                if (std::abs(jerk[i]) > lim.j_max * (1.0 + tol)
+                    || p.a[i + 1] > lim.a_max + a_tol || p.a[i + 1] < lim.a_min - a_tol
+                    || p.v[i + 1] > lim.v_max + v_tol || p.v[i + 1] < lim.v_min - v_tol
+                    || v_ext > lim.v_max + v_tol || v_ext < lim.v_min - v_tol) {
+                    return false;
+                }
+            }
+            if (!(std::abs(p.p[7] - p1) <= tol * std::max(1.0, std::abs(p1 - p0)) && std::abs(p.v[7] - p.vf) <= v_tol && std::abs(p.a[7] - p.af) <= a_tol)
+                || !check_profile_pos_limits(p, lim)) {
+                return false;
+            }
+        }
+        for (size_t d : enabled_dofs_) {
+            prof_at(k, d) = joint_profiles_[d];
+        }
+        t_sync_[k] = h;
+        return true;
+    }
+
+    double realize_exact_section(size_t k, Synchronization sync, size_t& fail_dof) {
         double t_sec = t_sync_[k];
         if (!std::isfinite(t_sec) || t_sec < 0.0) {
             fail_dof = enabled_dofs_.empty() ? 0 : enabled_dofs_[0];
@@ -4821,6 +4978,153 @@ struct WaypointsSolverCore {
 
         compute_monotonic_runs(N);
 
+        // STAGE 4: Exact Synchronized Realization
+        auto run_stage4 = [&](double& out_dur, bool& out_pos_ok) -> bool {
+            out_dur = 0.0;
+            out_pos_ok = true;
+            size_t fail_sec = 0, fail_dof = 0;
+            bool realized = realize_trajectory(S, opt.synchronization, out_dur, fail_sec, fail_dof);
+            if (!realized) {
+                const size_t max_relax = 2 * S + 4;
+                for (size_t relax_iter = 0; relax_iter < max_relax && !realized; ++relax_iter) {
+                    bool changed = false;
+                    for (size_t wk : {fail_sec, fail_sec + 1}) {
+                        if (wk >= 1 && wk <= N && (cv(wk, fail_dof) != 0.0 || ca(wk, fail_dof) != 0.0)) {
+                            cv(wk, fail_dof) = 0.0;
+                            ca(wk, fail_dof) = 0.0;
+                            changed = true;
+                        }
+                    }
+                    if (!changed) {
+                        for (size_t wk : {fail_sec, fail_sec + 1}) {
+                            if (wk >= 1 && wk <= N) {
+                                for (size_t d : enabled_dofs_) {
+                                    if (cv(wk, d) != 0.0 || ca(wk, d) != 0.0) {
+                                        cv(wk, d) = 0.0;
+                                        ca(wk, d) = 0.0;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!changed) {
+                        break;
+                    }
+                    const size_t k_lo = (fail_sec > 0) ? (fail_sec - 1) : 0;
+                    const size_t k_hi = std::min(S, fail_sec + 2);
+                    bool blk_ok = true;
+                    for (size_t k = k_lo; k < k_hi && blk_ok; ++k) {
+                        for (size_t d : enabled_dofs_) {
+                            if (!compute_block_1d(k, d, cv(k, d), ca(k, d), cv(k + 1, d), ca(k + 1, d), blk_at(k, d), false)) {
+                                blk_ok = false;
+                                break;
+                            }
+                        }
+                        if (blk_ok) {
+                            t_sync_[k] = synchronize_section_from_incumbent(k);
+                        }
+                    }
+                    if (!blk_ok) {
+                        break;
+                    }
+                    realized = realize_trajectory(S, opt.synchronization, out_dur, fail_sec, fail_dof);
+                }
+            }
+            if (!realized) {
+                for (size_t k = 1; k <= N; ++k) {
+                    for (size_t d : enabled_dofs_) {
+                        cv(k, d) = 0.0;
+                        ca(k, d) = 0.0;
+                    }
+                }
+                if (std::isfinite(evaluate_incumbent_all(S, false))) {
+                    realized = realize_trajectory(S, Synchronization::Time, out_dur, fail_sec, fail_dof);
+                }
+            }
+            if (!realized) {
+                return false;
+            }
+            if (has_pos_limits_ || has_path_dev_limit_) {
+                if (!enforce_path_and_position_constraints(N, opt.synchronization, out_dur)) {
+                    out_pos_ok = false;
+                    return false;
+                }
+            } else {
+                if (!cleanup_reversals_and_blocked_jumps(N, opt.synchronization, out_dur,
+                                                         [](size_t, double) { return true; })) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        const auto reset_phase_sections = [&]() {
+            for (size_t k = 0; k < S; ++k) {
+                force_phase_sec_[k] = (std::isfinite(dev_lim_[k]) && dev_lim_[k] == 0.0) ? 1 : 0;
+            }
+        };
+
+        // Joint interior-point optimization of all waypoint states and section durations, followed by the exact
+        // realization. The result is good if the optimization converged and the realization kept its duration.
+        const auto run_joint = [&](double tie_break, double& out_dur, bool& out_good) -> bool {
+            out_dur = kInf;
+            out_good = false;
+            if (!solve_joint_ipm(N, tie_break) || !std::isfinite(evaluate_incumbent_all(S, true))) {
+                return false;
+            }
+            double planned = 0.0;
+            for (size_t k = 0; k < S; ++k) {
+                t_sync_[k] = std::min(t_sync_[k], ipm_h_[k]);
+                planned += t_sync_[k];
+            }
+            if (opt.number_smoothing_steps > 0) {
+                smooth_slack_axes(N, 1 + std::min<size_t>(opt.number_smoothing_steps / 8, 8));
+            }
+            std::copy_n(cur_v_.begin(), (N + 2) * D, joint_v_.begin());
+            std::copy_n(cur_a_.begin(), (N + 2) * D, joint_a_.begin());
+            bool pos_ok = true;
+            use_joint_profiles_ = true;
+            const bool ok = run_stage4(out_dur, pos_ok);
+            use_joint_profiles_ = false;
+            reset_phase_sections();
+            bool reversal = false;
+            for (size_t k = 0; ok && k < S && !reversal; ++k) {
+                reversal = has_smooth_section_reversal(k, S, t_sync_[k]);
+            }
+            if (!ok || reversal) {
+                out_dur = kInf;
+                return false;
+            }
+            out_good = joint_converged_ && out_dur <= planned * (1.0 + 1e-3);
+            return true;
+        };
+
+        // A good result is returned directly. If it takes wide detours between the waypoints, try to avoid them at a
+        // small cost in duration. Otherwise, the result competes with the Bellman search below.
+        constexpr double kTieBreak = 2e-3, kMaxLengthRatio = 1.22;
+        double joint_dur = kInf;
+        bool joint_good = false;
+        if (run_joint(kTieBreak, joint_dur, joint_good) && path_length_ratio(S) > kMaxLengthRatio) {
+            const double first_dur = joint_dur;
+            bool found = false;
+            for (double tie_break : {2e-2, 1e-1}) {
+                if (run_joint(tie_break, joint_dur, joint_good) && joint_dur <= 1.1 * first_dur && path_length_ratio(S) <= kMaxLengthRatio) {
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                joint_good = true;
+            } else {
+                run_joint(kTieBreak, joint_dur, joint_good);
+            }
+        }
+        if (joint_good) {
+            unpack_results();
+            return {Result::Working, joint_dur, out_profiles_.data(), out_cum_times_.data()};
+        }
+
         double total_dur = kInf;
 
         // STAGE 0.5: Fast O(N*D) Coupled Multi-Axis Seed (C2 spline vs 3rd-order arc-length)
@@ -5150,87 +5454,6 @@ struct WaypointsSolverCore {
             smooth_slack_axes(N, smooth_passes);
         }
 
-        // STAGE 4: Exact Synchronized Realization (with Stage 0.5 fallback on cascade/failure)
-        auto run_stage4 = [&](double& out_dur, bool& out_pos_ok) -> bool {
-            out_dur = 0.0;
-            out_pos_ok = true;
-            size_t fail_sec = 0, fail_dof = 0;
-            bool realized = realize_trajectory(S, opt.synchronization, out_dur, fail_sec, fail_dof);
-            if (!realized) {
-                const size_t max_relax = 2 * S + 4;
-                for (size_t relax_iter = 0; relax_iter < max_relax && !realized; ++relax_iter) {
-                    bool changed = false;
-                    for (size_t wk : {fail_sec, fail_sec + 1}) {
-                        if (wk >= 1 && wk <= N && (cv(wk, fail_dof) != 0.0 || ca(wk, fail_dof) != 0.0)) {
-                            cv(wk, fail_dof) = 0.0;
-                            ca(wk, fail_dof) = 0.0;
-                            changed = true;
-                        }
-                    }
-                    if (!changed) {
-                        for (size_t wk : {fail_sec, fail_sec + 1}) {
-                            if (wk >= 1 && wk <= N) {
-                                for (size_t d : enabled_dofs_) {
-                                    if (cv(wk, d) != 0.0 || ca(wk, d) != 0.0) {
-                                        cv(wk, d) = 0.0;
-                                        ca(wk, d) = 0.0;
-                                        changed = true;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (!changed) {
-                        break;
-                    }
-                    const size_t k_lo = (fail_sec > 0) ? (fail_sec - 1) : 0;
-                    const size_t k_hi = std::min(S, fail_sec + 2);
-                    bool blk_ok = true;
-                    for (size_t k = k_lo; k < k_hi && blk_ok; ++k) {
-                        for (size_t d : enabled_dofs_) {
-                            if (!compute_block_1d(k, d, cv(k, d), ca(k, d), cv(k + 1, d), ca(k + 1, d), blk_at(k, d), false)) {
-                                blk_ok = false;
-                                break;
-                            }
-                        }
-                        if (blk_ok) {
-                            t_sync_[k] = synchronize_section_from_incumbent(k);
-                        }
-                    }
-                    if (!blk_ok) {
-                        break;
-                    }
-                    realized = realize_trajectory(S, opt.synchronization, out_dur, fail_sec, fail_dof);
-                }
-            }
-            if (!realized) {
-                for (size_t k = 1; k <= N; ++k) {
-                    for (size_t d : enabled_dofs_) {
-                        cv(k, d) = 0.0;
-                        ca(k, d) = 0.0;
-                    }
-                }
-                if (std::isfinite(evaluate_incumbent_all(S, false))) {
-                    realized = realize_trajectory(S, Synchronization::Time, out_dur, fail_sec, fail_dof);
-                }
-            }
-            if (!realized) {
-                return false;
-            }
-            if (has_pos_limits_ || has_path_dev_limit_) {
-                if (!enforce_path_and_position_constraints(N, opt.synchronization, out_dur)) {
-                    out_pos_ok = false;
-                    return false;
-                }
-            } else {
-                if (!cleanup_reversals_and_blocked_jumps(N, opt.synchronization, out_dur,
-                                                         [](size_t, double) { return true; })) {
-                    return false;
-                }
-            }
-            return true;
-        };
-
         double final_dur = 0.0;
         bool main_pos_ok = true;
         bool main_ok = run_stage4(final_dur, main_pos_ok);
@@ -5269,6 +5492,16 @@ struct WaypointsSolverCore {
                 main_pos_ok = seed_pos_ok;
                 final_dur = seed_dur;
             }
+        }
+
+        if (joint_dur < (main_ok ? final_dur : kInf)) {
+            std::copy_n(joint_v_.begin(), (N + 2) * D, cur_v_.begin());
+            std::copy_n(joint_a_.begin(), (N + 2) * D, cur_a_.begin());
+            reset_phase_sections();
+            evaluate_incumbent_all(S, true);
+            use_joint_profiles_ = true;
+            main_ok = run_stage4(final_dur, main_pos_ok);
+            use_joint_profiles_ = false;
         }
 
         if (!main_ok) {
