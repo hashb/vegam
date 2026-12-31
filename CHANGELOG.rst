@@ -2,7 +2,7 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-0.0.8 (2026-12-31)
+0.0.8 (2027-01-01)
 ------------------
 
 * Add ``.zenodo.json`` so Zenodo archives GitHub releases. Zenodo rejects the
