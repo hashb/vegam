@@ -988,14 +988,17 @@ TEST(QuinticIPM, BoundaryGridAndOptionCases) {
     EXPECT_LE(r.j, 1.005);
   }
 
-  // max_iterations = 0 and stop_at_first_valid = true must both return finite trajectories.
-  {
-    PlanOptions opts = fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3);
+  // Without refinement (max_iterations = 0) only the limit enforcement can keep the jerk limits.
+  for (PlanOptions opts : {fastPlanOptions(), strictPlanOptions()}) {
     opts.toppra3.max_iterations = 0;
+    const PlanResult checked = plan(path, cs, opts);
+    ASSERT_TRUE(checked.ok()) << checked.data.message;
+    EXPECT_LE(sampleJointRatios(*checked.trajectory, vlim, alim, jlim, 2001).j, 1.005);
     opts.enforcement.enabled = false;
-    const PlanResult res = plan(path, cs, opts);
-    ASSERT_TRUE(res.ok()) << res.data.message;
-    EXPECT_GT(res.trajectory->duration(), 0.0);
+    EXPECT_EQ(plan(path, cs, opts).status(), ReturnCode::ERR_FAIL_JERK_REFINEMENT);
+    opts.enforcement = LimitEnforcementOptions();
+    opts.enforcement.max_iterations = 0;
+    EXPECT_EQ(plan(path, cs, opts).status(), ReturnCode::ERR_FAIL_JERK_REFINEMENT);
   }
   {
     PlanOptions opts = strictPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3);

@@ -125,7 +125,9 @@ namespace algorithm {
 
 /// Options for third-order direct QuinticSpline IPM optimization in TOPPRA3 (see docs/design.md).
 struct TOPPRA3Options {
-  int max_iterations = 50;      ///< Maximum number of interior-point iterations.
+  /// Maximum number of interior-point iterations. 0 skips the jerk refinement: the limit
+  /// enforcement then slows the motion down, and without it the solve fails.
+  int max_iterations = 50;
   value_type tolerance = 1e-4;  ///< Relative complementarity / objective convergence tolerance.
   /// Fix path acceleration a = 0 at rest endpoints (left free where ||q'|| ~ 0,
   /// since joint acceleration q' a + q'' x vanishes at rest regardless).
