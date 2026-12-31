@@ -1126,8 +1126,9 @@ QuinticIPM::PhaseIResult QuinticIPM::solvePhaseI(const QuinticProblem& prob, Vec
       }
       break;
     }
-    if (isLocalWin && alpha < 0.25)
-      lmDiag = std::min<value_type>(lmDiag * 10.0, 1e4);
+    // Short steps mean the model is trusted too far: damp more, or the search stalls.
+    if (alpha < (isLocalWin ? 0.25 : 1e-2))
+      lmDiag = std::min<value_type>(std::max(lmDiag, isLocalWin ? 0.0 : 1e-5) * 10.0, 1e4);
     else if (!isLocalWin || lsUsed == 0)
       lmDiag = std::max<value_type>(isLocalWin ? 1e-6 : 1e-7, lmDiag * 0.25);
     updateInvScales();

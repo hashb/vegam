@@ -1006,6 +1006,33 @@ TEST(QuinticIPM, BoundaryGridAndOptionCases) {
   }
 }
 
+TEST(QuinticIPM, SlackMinimumSpeedDoesNotChangeTheMotion) {
+  // The time-optimal motion is already faster than these minimum speeds, so they cost nothing.
+  const auto path = straightLine(Vector::Constant(1, 0.0), Vector::Constant(1, 1.0));
+  const Vector vmax = Vector::Constant(1, 1.0);
+  auto solve = [&](value_type minimumSpeed, value_type end, const PlanOptions& options) {
+    const constraint::Limits velocity(1, [=](value_type s) -> std::pair<Vector, Vector> {
+      return {Vector::Constant(1, s > 0.2 && s < end ? minimumSpeed : 0.0), vmax};
+    });
+    return plan(path,
+                {std::make_shared<constraint::JointVelocity>(velocity),
+                 std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 10.0)),
+                 std::make_shared<constraint::JointJerk>(Vector::Constant(1, 20.0))},
+                options);
+  };
+  for (const PlanOptions& options : {fastPlanOptions(), strictPlanOptions()}) {
+    const PlanResult reference = solve(0.0, 0.6, options);
+    ASSERT_TRUE(reference.ok()) << reference.data.message;
+    for (const value_type end : {0.6, 0.7, 0.8})
+      for (const value_type minimumSpeed : {0.4, 0.6, 0.8}) {
+        const PlanResult result = solve(minimumSpeed, end, options);
+        ASSERT_TRUE(result.ok()) << minimumSpeed << " until " << end << ": " << result.data.message;
+        EXPECT_LT(result.trajectory->duration(), 1.01 * reference.trajectory->duration())
+            << minimumSpeed << " until " << end;
+      }
+  }
+}
+
 TEST(QuinticIPM, HeavyGravityNonRestFeasibleTorqueAndRate) {
   // Asymmetric gravity torque where static rest violates the lower/upper bound on part
   // of the path unless the arm accelerates, combined with JointTorqueRate.

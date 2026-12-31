@@ -164,6 +164,7 @@ class Toppra3Core : public ToppraCore {
                         bool incremental = false, const std::vector<char>* extraIvDirty = nullptr);
   ReturnCode buildInitialGuess(Vector& x, Vector& a, bool& restFeasible) const;
   bool coarseWarmStart(Vector& x, Vector& a, bool& restFeasible, value_type& gFineOut);
+  bool relaxedStart(const solver::QuinticIPM::Options& options, Vector& x, Vector& a);
   ReturnCode seedFromSecondOrder(Vector& x, Vector& a);
   void refreshGenericInterior(const Vector* x, const Vector* a, bool sameGrid,
                               const std::vector<char>* extraIvDirty = nullptr);

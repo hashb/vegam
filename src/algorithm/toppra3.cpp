@@ -2604,6 +2604,34 @@ ReturnCode Toppra3Core::seedFromSecondOrder(Vector& x, Vector& a) {
   return ReturnCode::OK;
 }
 
+bool Toppra3Core::relaxedStart(const solver::QuinticIPM::Options& options, Vector& x, Vector& a) {
+  const solver::QuinticProblem full = m_problem;
+  auto dropRowsWithoutHeadroom = [](auto& rows) {
+    for (auto& row : rows) {
+      if (!(row.hi > 0.0)) row.invHi = 0.0;
+      if (!(row.lo > 0.0)) row.invLo = 0.0;
+    }
+  };
+  m_problem.xLo.setZero();
+  for (solver::FlatSample& sample : m_problem.samples) sample.vMin = 0.0;
+  dropRowsWithoutHeadroom(m_problem.knotBox2);
+  dropRowsWithoutHeadroom(m_problem.sampBox2);
+  dropRowsWithoutHeadroom(m_problem.sampBox3);
+
+  bool restFeasible = true, solved = false;
+  if (buildInitialGuess(x, a, restFeasible) == ReturnCode::OK && restFeasible) {
+    solver::QuinticIPM::Options relaxed = options;
+    relaxed.tolerance = std::max<value_type>(options.tolerance, 1e-3);
+    relaxed.warm_start = false;
+    const auto status = m_ipm.solve(m_problem, x, a, relaxed);
+    m_ipmIterations += static_cast<std::size_t>(m_ipm.iterations());
+    solved = status == solver::QuinticIPM::Status::Optimal ||
+             status == solver::QuinticIPM::Status::MaxIterations;
+  }
+  m_problem = full;
+  return solved;
+}
+
 ReturnCode Toppra3Core::solveQuinticIpm() {
   const Eigen::Index N = m_N;
   const bool sameGrid = m_solveIndex > 0 && m_sampleBegin.size() == static_cast<std::size_t>(N) + 1;
@@ -2795,25 +2823,28 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
         return rc;
       if (!restFeasible) {
         const Vector xSmooth = x, aSmooth = a;
+        constexpr int kPhaseIIterations = 120;
         solver::QuinticIPM::PhaseIResult ph;
         Vector xSeed, aSeed;
-        if (seedFromSecondOrder(xSeed, aSeed) == ReturnCode::OK) {
+        auto repairSeed = [&]() {
           if (!m_params.empty() || !m_thirdOrderParams.empty()) {
             refreshGenericInterior(&xSeed, &aSeed, false);
             buildFlatProblem(&xSeed, &aSeed);
           }
           x = std::move(xSeed);
           a = std::move(aSeed);
-          ph = m_ipm.solvePhaseI(m_problem, x, a, 60);
-        }
-        if (!ph.feasible) {
+          ph = m_ipm.solvePhaseI(m_problem, x, a, kPhaseIIterations);
+        };
+        const bool relaxedSolved = relaxedStart(ipmOpts, xSeed, aSeed);
+        if (relaxedSolved || seedFromSecondOrder(xSeed, aSeed) == ReturnCode::OK) repairSeed();
+        if (!ph.feasible && !relaxedSolved) {
           x = xSmooth;
           a = aSmooth;
           if (!m_params.empty() || !m_thirdOrderParams.empty()) {
             refreshGenericInterior(&x, &a, false);
             buildFlatProblem(&x, &a);
           }
-          ph = m_ipm.solvePhaseI(m_problem, x, a, 60);
+          ph = m_ipm.solvePhaseI(m_problem, x, a, kPhaseIIterations);
         }
         if (!ph.feasible) {
           if (ph.worstKnot >= 0 && ph.worstKnot <= N)
