@@ -9,7 +9,7 @@ programming in waypoint kinematic state space.
 This directory contains only the minimal third-order position and
 multi-waypoint subset required by `vegam::planWaypoints()`:
 
-- Third-order position profiles (`brake.*`, `position.*`, `position_third_step1.cpp`,
+- Third-order position profiles (`position.*`, `position_third_step1.cpp`,
   `position_third_step2.cpp`, `block.hpp`, `profile.hpp`, `roots.hpp`)
 - Multi-waypoint Bellman DP solver (`calculator_waypoints.hpp`,
   `waypoints_calculator.cpp`)
@@ -18,12 +18,13 @@ multi-waypoint subset required by `vegam::planWaypoints()`:
   tries first and backs up with the Bellman DP
 - Minimal shared types (`result.hpp`, `utils.hpp`)
 
-Velocity control, first-/second-order position solvers, unused profile/brake
-query and scaling helpers, interrupt/resume checkpointing, solver cloning, and
-the standalone `InputParameter` / `Trajectory` / `TargetCalculator` wrappers
-are omitted. Includes are rewritten to local relative quotes, and
-`waypoints_calculator.cpp` routes the `N == 0` (two-waypoint) case directly
-through the single-section path.
+Everything that `vegam::planWaypoints()` cannot use is omitted: velocity control,
+first- and second-order position solvers, initial and final states other than
+rest and the braking they may need, disabled DoFs, minimum section durations,
+phase synchronization as an option, limits per section for the path deviation,
+interrupt/resume checkpointing, solver cloning, and the standalone
+`InputParameter` / `Trajectory` / `TargetCalculator` wrappers. The only entry
+point is `solve_waypoints()`. Includes are rewritten to local relative quotes.
 
 See `LICENSE` in this directory and the repository root `NOTICE` file for full
 license and attribution notices.

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <type_traits>
 #include <vector>
 
@@ -134,6 +133,8 @@ inline bool cholesky(double* m, int dyn) {
 
 struct WaypointsIpm::Impl {
     size_t S {0}, D {0}, X {0};
+    static constexpr int kMaxIterations {60};
+    static constexpr double kRelativeGap {3e-4};    // convergence tolerance of the duration
     static constexpr double kCurvatureGap {0.5};    // switch to exact curvature below this relative gap
     static constexpr double kCurvatureFloor {0.1};  // least duration curvature, relative to the Gauss-Newton part
     static constexpr double kProximal {0.1};        // regularization of the section durations
@@ -149,7 +150,7 @@ struct WaypointsIpm::Impl {
     std::vector<double> w_, wn_, dw_, vn_, an_, hn_, dx_, dh_, dg_, corr_p_, corr_m_, gr_, v2_, a2_, h2_, best_w_;
     int pieces_ {0};
     std::vector<double> diag_, off_, rhs_, hu_, hs_, hr_, loc_;
-    WaypointsIpmOptions opt_;
+    double tie_break_ {0.0};
 
     template<int M>
     double evaluate(const double* pos, const double* v, const double* a, const double* h, const double* w, double* g) const {
@@ -257,8 +258,8 @@ struct WaypointsIpm::Impl {
                 {
                     // Tie-breaking cost for joints that do not limit the duration: penalize the normalized squared
                     // acceleration and velocity difference to the section mean. Its gradient is in backsolve().
-                    const double cv = 2.0 * opt_.tie_break * H * scale_[3 * u + 2] * scale_[3 * u + 2];
-                    const double ca = 2.0 * opt_.tie_break * H * scale_[3 * u + 1] * scale_[3 * u + 1];
+                    const double cv = 2.0 * tie_break_ * H * scale_[3 * u + 2] * scale_[3 * u + 2];
+                    const double ca = 2.0 * tie_break_ * H * scale_[3 * u + 1] * scale_[3 * u + 1];
                     B[1][1] += cv;
                     B[2][2] += ca;
                     B[3][3] += cv;
@@ -382,8 +383,8 @@ struct WaypointsIpm::Impl {
                 for (int i = 0; i < NR; ++i, G += NC) for (int c = 0; c < NC; ++c) b[c] -= gr[i] * G[c];
                 {
                     const double H = h[k], mean = (pos[u + D] - pos[u]) / H;
-                    const double cv = 2.0 * opt_.tie_break * H * scale_[3 * u + 2] * scale_[3 * u + 2];
-                    const double ca = 2.0 * opt_.tie_break * H * scale_[3 * u + 1] * scale_[3 * u + 1];
+                    const double cv = 2.0 * tie_break_ * H * scale_[3 * u + 2] * scale_[3 * u + 2];
+                    const double ca = 2.0 * tie_break_ * H * scale_[3 * u + 1] * scale_[3 * u + 1];
                     b[1] -= cv * (v[u] - mean);
                     b[2] -= ca * a[u];
                     b[3] -= cv * (v[u + D] - mean);
@@ -546,14 +547,14 @@ struct WaypointsIpm::Impl {
         double T = 0.0;
         for (size_t k = 0; k < S; ++k) T += h[k];
         const double inc = 1.0 / (2.0 * static_cast<double>(nc));
-        double mu = T * inc, muc = mu;
+        double mu = T * inc;
         for (size_t i = 0; i < nc; ++i) {
             lp_[i] = mu / (1.0 - g_[i]);
             lm_[i] = mu / (1.0 + g_[i]);
         }
         bool skip_curvature = false;
-        for (int it = 0; it < opt_.max_iterations; ++it) {
-            const double gap = muc / inc;
+        for (int it = 0; it < kMaxIterations; ++it) {
+            const double gap = mu / inc;
             for (size_t i = 0; i < nc; ++i) wt_[i] = lp_[i] / (1.0 - g_[i]) + lm_[i] / (1.0 + g_[i]);
             factorize<M, XN>(v, a, h, gap < kCurvatureGap * T && !skip_curvature, kProximal * std::min(1.0, gap / T));
 
@@ -575,7 +576,7 @@ struct WaypointsIpm::Impl {
                 return 0.99 / r;
             };
             // Predictor step without centering, which sets the centering and second-order terms of the actual step
-            double target = mu;
+            double target = 0.0;
             {
                 for (size_t i = 0; i < nc; ++i) gr_[i] = 0.0;
                 backsolve<M, XN>(pos, v, a, h);
@@ -588,8 +589,8 @@ struct WaypointsIpm::Impl {
                     ga += np * (sp - tp * dg_[i]) + nm * (sm + tp * dg_[i]);
                 }
                 ga *= inc;
-                const double ratio = ga / muc;
-                target = muc * std::min(1.0, std::max(1e-3, ratio * ratio * ratio));
+                const double ratio = ga / mu;
+                target = mu * std::min(1.0, std::max(1e-3, ratio * ratio * ratio));
                 // Second-order term of the constraints along the step, and of the complementarity products
                 retract<M>(tp, v, a, h);
                 evaluate<M>(pos, vn_.data(), an_.data(), hn_.data(), wn_.data(), gt_.data());
@@ -598,8 +599,8 @@ struct WaypointsIpm::Impl {
                     const double e = std::min(0.5, std::max(-0.5, gt_[i] - g_[i] - tp * dg_[i]));
                     const double dlp = lp_[i] * dg_[i] / sp - lp_[i], dlm = -lm_[i] * dg_[i] / sm - lm_[i];
                     const double f = tp * tp;
-                    corr_p_[i] = std::min(std::max(lp_[i] * e + f * dlp * dg_[i], -10 * muc), 10 * muc);
-                    corr_m_[i] = std::min(std::max(-lm_[i] * e - f * dlm * dg_[i], -10 * muc), 10 * muc);
+                    corr_p_[i] = std::min(std::max(lp_[i] * e + f * dlp * dg_[i], -10 * mu), 10 * mu);
+                    corr_m_[i] = std::min(std::max(-lm_[i] * e - f * dlm * dg_[i], -10 * mu), 10 * mu);
                 }
             }
             for (size_t i = 0; i < nc; ++i) {
@@ -629,9 +630,9 @@ struct WaypointsIpm::Impl {
                 lm_[i] += td * ((target + corr_m_[i] - lm_[i] * dg_[i]) / (1.0 + g_[i]) - lm_[i]);
                 ga += lp_[i] * (1.0 - gt_[i]) + lm_[i] * (1.0 + gt_[i]);
             }
-            muc = ga * inc;
+            mu = ga * inc;
             for (size_t i = 0; i < nc; ++i) {
-                const double sp = muc / (1.0 - gt_[i]), sm = muc / (1.0 + gt_[i]);
+                const double sp = mu / (1.0 - gt_[i]), sm = mu / (1.0 + gt_[i]);
                 lp_[i] = std::min(std::max(lp_[i], sp / kDualRange), sp * kDualRange);
                 lm_[i] = std::min(std::max(lm_[i], sm / kDualRange), sm * kDualRange);
             }
@@ -642,13 +643,10 @@ struct WaypointsIpm::Impl {
             w_.swap(wn_);
             double Tn = 0.0;
             for (size_t k = 0; k < S; ++k) Tn += h[k];
-            const double both = std::min(tp, td);
-            mu = muc * (both > 0.9 ? 0.1 : both > 0.5 ? 0.3 : both > 0.2 ? 0.6 : 1.0);
             res.iterations = it + 1;
-            if (opt_.verbose) std::printf("it %d T %.6f gap %.2e tp %.3f td %.3f ls %d sig %.3f\n", it, Tn, ga / Tn, tp, td, ls, target / (gap * inc));
             const double change = std::abs(Tn - T);
             T = Tn;
-            if (ga < opt_.relative_gap * T && change < opt_.relative_gap * T) {
+            if (ga < kRelativeGap * T && change < kRelativeGap * T) {
                 res.ok = true;
                 break;
             }
@@ -656,7 +654,6 @@ struct WaypointsIpm::Impl {
         res.duration = T;
         return res;
     }
-    
 
     template<int M>
     WaypointsIpmResult dispatch(const double* pos, double* v, double* a, double* h) {
@@ -735,12 +732,12 @@ struct WaypointsIpm::Impl {
 WaypointsIpm::WaypointsIpm(): impl_(std::make_unique<Impl>()) {}
 WaypointsIpm::~WaypointsIpm() = default;
 
-WaypointsIpmResult WaypointsIpm::solve(size_t sections, size_t dofs, const double* pos, const WaypointsSectionLimits* limits, double* v, double* a, double* h, const WaypointsIpmOptions& options) {
+WaypointsIpmResult WaypointsIpm::solve(size_t sections, size_t dofs, const double* pos, const WaypointsSectionLimits* limits, double* v, double* a, double* h, double tie_break) {
     Impl& s = *impl_;
     s.S = sections;
     s.D = dofs;
     s.X = 2 * dofs;
-    s.opt_ = options;
+    s.tie_break_ = tie_break;
     s.scale_.resize(3 * sections * dofs);
     s.center_.resize(3 * sections * dofs);
     for (size_t u = 0; u < sections * dofs; ++u) {

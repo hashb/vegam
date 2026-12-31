@@ -26,15 +26,6 @@ using Eigen::Index;
 
 constexpr value_type kDurationTolerance = 1e-9;
 
-struct SolverCoreGuard {
-  zuegig::detail::WaypointsSolverCore* ptr = nullptr;
-  SolverCoreGuard(std::size_t dofs, std::size_t max_wp)
-      : ptr(zuegig::detail::create_waypoints_solver_core(dofs, max_wp)) {}
-  ~SolverCoreGuard() { zuegig::detail::destroy_waypoints_solver_core(ptr); }
-  SolverCoreGuard(const SolverCoreGuard&) = delete;
-  SolverCoreGuard& operator=(const SolverCoreGuard&) = delete;
-};
-
 value_type quantizedDuration(value_type base, value_type cycle_time) {
   if (!(cycle_time > 0)) return base;
   const value_type steps = base / cycle_time;
@@ -124,27 +115,8 @@ PlanResult makeStationaryResult(const Vectors& waypoints, const ZuegigOptions& o
 
 void evalActivePhaseAt(const zuegig::Profile& prof, double tau_mid, double& phase_start,
                        double& p_ph, double& v_ph, double& a_ph, double& j_ph) {
-  const double b_dur = prof.brake.duration;
-  if (b_dur > 0.0 && tau_mid < b_dur) {
-    if (tau_mid < prof.brake.t[0]) {
-      phase_start = 0.0;
-      p_ph = prof.brake.p[0];
-      v_ph = prof.brake.v[0];
-      a_ph = prof.brake.a[0];
-      j_ph = prof.brake.j[0];
-    } else {
-      phase_start = prof.brake.t[0];
-      p_ph = prof.brake.p[1];
-      v_ph = prof.brake.v[1];
-      a_ph = prof.brake.a[1];
-      j_ph = prof.brake.j[1];
-    }
-    return;
-  }
-
-  const double u_mid = tau_mid - b_dur;
-  if (u_mid >= prof.t_sum.back()) {
-    phase_start = b_dur + prof.t_sum.back();
+  if (tau_mid >= prof.t_sum.back()) {
+    phase_start = prof.t_sum.back();
     p_ph = prof.p.back();
     v_ph = prof.v.back();
     a_ph = prof.a.back();
@@ -152,23 +124,18 @@ void evalActivePhaseAt(const zuegig::Profile& prof, double tau_mid, double& phas
     return;
   }
 
-  const auto it = std::upper_bound(prof.t_sum.begin(), prof.t_sum.end(), u_mid);
+  const auto it = std::upper_bound(prof.t_sum.begin(), prof.t_sum.end(), tau_mid);
   const std::size_t idx = static_cast<std::size_t>(it - prof.t_sum.begin());
-  phase_start = b_dur + (idx > 0 ? prof.t_sum[idx - 1] : 0.0);
+  phase_start = idx > 0 ? prof.t_sum[idx - 1] : 0.0;
   p_ph = prof.p[idx];
   v_ph = prof.v[idx];
   a_ph = prof.a[idx];
   j_ph = prof.j[idx];
 }
 
-PlanResult convertTrajectory(const zuegig::Profile* profiles, const double* cum_times,
-                             double duration, const Vectors& waypoints, Index dof,
-                             const ZuegigOptions& options) {
-  if (!(duration > 0.0)) return makeStationaryResult(waypoints, options);
-  if (!profiles || !cum_times)
-    throw std::runtime_error("Zuegig solver returned null trajectory buffers.");
-
-  const std::size_t num_sections = waypoints.size() - 1;
+PlanResult convertTrajectory(const zuegig::detail::WaypointsSolution& solution,
+                             const Vectors& waypoints, Index dof, const ZuegigOptions& options) {
+  const std::size_t num_sections = solution.sections.size();
   const std::size_t D = static_cast<std::size_t>(dof);
 
   std::vector<double> knots;
@@ -178,34 +145,22 @@ PlanResult convertTrajectory(const zuegig::Profile* profiles, const double* cum_
   Matrices coeffs;
   coeffs.reserve(num_sections * 8);
 
+  // Duplicate waypoints share the knot of the last moving section before them
   std::vector<std::size_t> wp_knot_idx(waypoints.size(), 0);
   std::vector<double> local_switches;
   std::vector<double> local_clean;
 
   for (std::size_t k = 0; k < num_sections; ++k) {
     const double t_start = knots.back();
-    const double t_end = cum_times[k];
-    if (!std::isfinite(t_end))
-      throw std::runtime_error("Zuegig solver produced non-finite arrival time.");
+    const double t_end = solution.cumulative_times[k];
     const double sec_dur = t_end - t_start;
-    if (!(sec_dur > 0.0)) {
-      wp_knot_idx[k + 1] = knots.size() - 1;
-      continue;
-    }
+    if (!(sec_dur > 0.0)) continue;
 
     local_switches.clear();
     local_switches.push_back(0.0);
     local_switches.push_back(sec_dur);
     for (std::size_t d = 0; d < D; ++d) {
-      const auto& prof = profiles[k * D + d];
-      const double b_dur = prof.brake.duration;
-      if (b_dur > 0.0) {
-        if (prof.brake.t[0] > 0.0 && prof.brake.t[0] < sec_dur)
-          local_switches.push_back(prof.brake.t[0]);
-        if (b_dur < sec_dur) local_switches.push_back(b_dur);
-      }
-      for (std::size_t i = 0; i < 7; ++i) {
-        const double ts = b_dur + prof.t_sum[i];
+      for (const double ts : solution.profiles[k * D + d].t_sum) {
         if (ts > 0.0 && ts < sec_dur) local_switches.push_back(ts);
       }
     }
@@ -230,14 +185,16 @@ PlanResult convertTrajectory(const zuegig::Profile* profiles, const double* cum_
       Matrix seg(4, dof);
       for (std::size_t d = 0; d < D; ++d) {
         double phase_start = 0.0, p_ph = 0.0, v_ph = 0.0, a_ph = 0.0, j_ph = 0.0;
-        evalActivePhaseAt(profiles[k * D + d], tau_mid, phase_start, p_ph, v_ph, a_ph, j_ph);
+        evalActivePhaseAt(solution.profiles[k * D + d], tau_mid, phase_start, p_ph, v_ph, a_ph,
+                          j_ph);
         const auto [p0, v0, a0] = zuegig::integrate(tau0 - phase_start, p_ph, v_ph, a_ph, j_ph);
         seg.col(static_cast<Index>(d)) << j_ph / 6.0, a0 / 2.0, v0, p0;
       }
       coeffs.push_back(std::move(seg));
       knots.push_back(t_next);
     }
-    wp_knot_idx[k + 1] = knots.size() - 1;
+    std::fill(wp_knot_idx.begin() + static_cast<std::ptrdiff_t>(solution.sections[k]) + 1,
+              wp_knot_idx.end(), knots.size() - 1);
   }
 
   if (knots.size() < 2) return makeStationaryResult(waypoints, options);
@@ -292,68 +249,38 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
 
   const Index dof = v_max.front().size();
   const std::size_t D = static_cast<std::size_t>(dof);
-  const std::size_t N = waypoints.size() - 2;
-  const std::size_t S = N + 1;
-
-  SolverCoreGuard core(D, N);
-  const zuegig::detail::WaypointsCoreBuffers buf =
-      zuegig::detail::prepare_waypoints_solver_core(core.ptr, D, N);
 
   const bool has_lower = options.lower_bound.size() > 0;
   const bool has_upper = options.upper_bound.size() > 0;
-  const bool has_pos_limits = has_lower || has_upper;
-  const bool has_path_dev_limit = std::isfinite(options.max_path_deviation);
 
-  for (std::size_t d = 0; d < D; ++d) {
-    const Index j = static_cast<Index>(d);
-    buf.is_enabled[d] = 1U;
-    buf.p0_orig[d] = waypoints.front()[j];
-    buf.v0_orig[d] = 0.0;
-    buf.a0_orig[d] = 0.0;
-    buf.target_v[d] = 0.0;
-    buf.target_a[d] = 0.0;
+  zuegig::detail::WaypointsProblem problem;
+  problem.num_dofs = D;
+  problem.has_pos_limits = has_lower || has_upper;
+  problem.max_path_deviation = options.max_path_deviation;
+  problem.duplicate_tolerance = options.duplicate_tolerance;
+  problem.global_steps = static_cast<std::size_t>(options.global_steps);
+  problem.local_steps = static_cast<std::size_t>(options.local_steps);
+  problem.smoothing_steps = static_cast<std::size_t>(options.smoothing_steps);
+  problem.positions.reserve(waypoints.size() * D);
+  for (const Vector& q : waypoints)
+    problem.positions.insert(problem.positions.end(), q.data(), q.data() + dof);
+  problem.limits.reserve((waypoints.size() - 1) * D);
+  for (std::size_t k = 0; k + 1 < waypoints.size(); ++k) {
+    for (Index j = 0; j < dof; ++j)
+      problem.limits.push_back({v_min[k][j], v_max[k][j], a_min[k][j], a_max[k][j], jerk[k][j],
+                                has_lower ? options.lower_bound[j] : -infty,
+                                has_upper ? options.upper_bound[j] : infty});
   }
 
-  for (std::size_t k = 0; k <= S; ++k) {
-    for (std::size_t d = 0; d < D; ++d) buf.pos[k * D + d] = waypoints[k][static_cast<Index>(d)];
-  }
-
-  for (std::size_t k = 0; k < S; ++k) {
-    buf.min_dur[k] = 0.0;
-    buf.dev_lim[k] = has_path_dev_limit ? options.max_path_deviation : infty;
-    for (std::size_t d = 0; d < D; ++d) {
-      const Index j = static_cast<Index>(d);
-      const double p_min = has_lower ? options.lower_bound[j] : -infty;
-      const double p_max = has_upper ? options.upper_bound[j] : infty;
-      buf.lims[k * D + d] = {v_min[k][j], v_max[k][j], a_min[k][j], a_max[k][j],
-                             jerk[k][j],  p_min,       p_max};
-    }
-  }
-
-  zuegig::detail::WaypointsSolveOptions opt;
-  opt.num_dofs = D;
-  opt.num_waypoints = N;
-  opt.synchronization = zuegig::Synchronization::Time;
-  opt.has_pos_limits = has_pos_limits;
-  opt.has_path_dev_limit = has_path_dev_limit;
-  opt.duplicate_waypoint_threshold = options.duplicate_tolerance;
-  opt.number_global_steps = static_cast<std::size_t>(options.global_steps);
-  opt.number_local_steps = static_cast<std::size_t>(options.local_steps);
-  opt.number_smoothing_steps = static_cast<std::size_t>(options.smoothing_steps);
-
-  const zuegig::detail::WaypointsSolveResult res =
-      zuegig::detail::run_waypoints_solver_core(core.ptr, opt);
-
-  if (res.status != zuegig::Result::Working) {
-    if (res.status == zuegig::Result::ErrorPositionalLimits)
+  const zuegig::detail::WaypointsSolution solution = zuegig::detail::solve_waypoints(problem);
+  if (solution.status != zuegig::Result::Working) {
+    if (solution.status == zuegig::Result::ErrorPositionalLimits)
       throw std::runtime_error(
           "Zuegig solver failed to satisfy position or path deviation limits.");
     throw std::runtime_error("Zuegig solver failed with status " +
-                             std::to_string(static_cast<int>(res.status)) + ".");
+                             std::to_string(static_cast<int>(solution.status)) + ".");
   }
-
-  return convertTrajectory(res.profiles, res.cumulative_times, res.duration, waypoints, dof,
-                           options);
+  return convertTrajectory(solution, waypoints, dof, options);
 }
 
 }  // namespace detail

@@ -1,20 +1,14 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
+#include <limits>
+#include <vector>
 
 #include "profile.hpp"
 #include "result.hpp"
 
 
-namespace zuegig {
-
-enum class Synchronization {
-    Time,
-    Phase,
-};
-
-namespace detail {
+namespace zuegig::detail {
 
 struct WaypointsSectionLimits {
     double v_min, v_max;
@@ -23,48 +17,28 @@ struct WaypointsSectionLimits {
     double p_min, p_max;
 };
 
-struct WaypointsSolverCore;
-
-WaypointsSolverCore* create_waypoints_solver_core(size_t dofs, size_t max_waypoints);
-void destroy_waypoints_solver_core(WaypointsSolverCore* ptr) noexcept;
-
-struct WaypointsCoreBuffers {
-    double* pos;
-    double* p0_orig;
-    double* v0_orig;
-    double* a0_orig;
-    double* target_v;
-    double* target_a;
-    uint8_t* is_enabled;
-    WaypointsSectionLimits* lims;
-    double* min_dur;
-    double* dev_lim;
-};
-
-WaypointsCoreBuffers prepare_waypoints_solver_core(WaypointsSolverCore* core, size_t dofs,
-                                                   size_t num_waypoints);
-
-struct WaypointsSolveOptions {
+//! Motion through all waypoints from rest to rest. All limits have to be finite and to include zero, except for the
+//! position limits, which are the same for all sections and include all waypoints.
+struct WaypointsProblem {
     size_t num_dofs {0};
-    size_t num_waypoints {0};
-    Synchronization synchronization {Synchronization::Time};
+    std::vector<double> positions;              //!< waypoints x DoFs, including the first and last waypoint
+    std::vector<WaypointsSectionLimits> limits; //!< sections x DoFs
     bool has_pos_limits {false};
-    bool has_path_dev_limit {false};
-    double duplicate_waypoint_threshold {1e-8};
-    size_t number_global_steps {96};
-    size_t number_local_steps {16};
-    size_t number_smoothing_steps {0};
+    double max_path_deviation {std::numeric_limits<double>::infinity()};
+    double duplicate_tolerance {1e-8};
+    size_t global_steps {96};
+    size_t local_steps {16};
+    size_t smoothing_steps {0};
 };
 
-struct WaypointsSolveResult {
-    Result status {Result::Error};
-    double duration {0.0};
-    const Profile* profiles {nullptr};
-    const double* cumulative_times {nullptr};
+struct WaypointsSolution {
+    Result status {Result::ErrorExecutionTimeCalculation};
+    //! Sections with a motion. The others are between duplicate waypoints and have no duration.
+    std::vector<size_t> sections;
+    std::vector<Profile> profiles;        //!< moving sections x DoFs
+    std::vector<double> cumulative_times; //!< end time of each moving section
 };
 
-WaypointsSolveResult run_waypoints_solver_core(WaypointsSolverCore* core,
-                                               const WaypointsSolveOptions& opt);
+WaypointsSolution solve_waypoints(const WaypointsProblem& problem);
 
-} // namespace detail
-} // namespace zuegig
+} // namespace zuegig::detail

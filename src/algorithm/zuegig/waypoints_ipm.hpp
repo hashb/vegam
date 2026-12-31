@@ -7,16 +7,6 @@ namespace zuegig::detail {
 
 struct WaypointsSectionLimits;
 
-//! Tuning of the joint waypoint optimizer. The defaults suit all problem sizes.
-struct WaypointsIpmOptions {
-    int max_iterations {60};
-    double relative_gap {3e-4};
-    //! Weight of a secondary cost on accelerations and velocity changes, relative to the duration. It determines the
-    //! motion of joints that do not limit the duration. Larger values give shorter paths, but longer durations.
-    double tie_break {2e-3};
-    bool verbose {false};
-};
-
 struct WaypointsIpmResult {
     bool ok {false};
     double duration {0.0};
@@ -36,7 +26,10 @@ public:
     ~WaypointsIpm();
 
     //! pos: (S+1) x D, limits: S x D, states (v, a): (S+1) x D with fixed first and last rows. Rows 1..S-1 are outputs.
-    WaypointsIpmResult solve(size_t sections, size_t dofs, const double* pos, const WaypointsSectionLimits* limits, double* v, double* a, double* h, const WaypointsIpmOptions& options = {});
+    //! tie_break: weight of a secondary cost on accelerations and velocity changes, relative to the duration. It
+    //! determines the motion of joints that do not limit the duration. Larger values give shorter paths, but longer
+    //! durations.
+    WaypointsIpmResult solve(size_t sections, size_t dofs, const double* pos, const WaypointsSectionLimits* limits, double* v, double* a, double* h, double tie_break);
 
     //! Jerks of the equally long pieces of the last solution in one section, for the given boundary states.
     //! Returns the number of pieces, or zero if there are more than seven of them.

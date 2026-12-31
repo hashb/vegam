@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <limits>
 
-#include "brake.hpp"
 #include "utils.hpp"
 
 
@@ -19,15 +18,6 @@ struct Bound {
 
     //! The maximum value / upper bound
     double max {-std::numeric_limits<double>::infinity()};
-
-    //! Time when the minimum value is reached
-    double t_min {0.0};
-
-    //! Time when the maximum value is reached
-    double t_max {0.0};
-
-    Bound() = default;
-    explicit Bound(double init): min(init), max(init), t_min(0.0), t_max(0.0) { }
 };
 
 
@@ -47,13 +37,10 @@ public:
     std::array<double, 7> t {}, t_sum {}, j {};
     std::array<double, 8> a {}, v {}, p {};
 
-    //! Initial brake sub-profile
-    BrakeProfile brake;
-
     //! Target (final) kinematic state
     double pf {0.0}, vf {0.0}, af {0.0};
 
-    enum class ReachedLimits { ACC0_ACC1_VEL, VEL, ACC0, ACC1, ACC0_ACC1, ACC0_VEL, ACC1_VEL, NONE } limits {ReachedLimits::NONE};
+    enum class ReachedLimits { ACC0_ACC1_VEL, VEL, ACC0, ACC1, ACC0_ACC1, ACC0_VEL, ACC1_VEL, NONE };
     enum class Direction { UP, DOWN } direction {Direction::UP};
     enum class ControlSigns { UDDU, UDUD } control_signs {ControlSigns::UDDU};
 
@@ -148,7 +135,6 @@ public:
         }
 
         this->control_signs = control_signs;
-        this->limits = limits;
 
         const double aUppLim = (direction == Profile::Direction::UP ? aMax : aMin) + a_eps;
         const double aLowLim = (direction == Profile::Direction::UP ? aMin : aMax) - a_eps;
@@ -178,7 +164,6 @@ public:
         af = profile.af;
         vf = profile.vf;
         pf = profile.pf;
-        brake = profile.brake;
     }
 
     inline void set_boundary(double p0_new, double v0_new, double a0_new, double pf_new, double vf_new, double af_new) {
@@ -190,85 +175,51 @@ public:
         pf = pf_new;
     }
 
-    static void check_position_extremum(double t_ext, double t_sum, double t, double p, double v, double a, double j, Bound& ext) {
+    static void check_position_extremum(double t_ext, double t, double p, double v, double a, double j, Bound& ext) {
         if (0 < t_ext && t_ext < t) {
             double p_ext, a_ext;
             std::tie(p_ext, std::ignore, a_ext) = integrate(t_ext, p, v, a, j);
-            if (a_ext > 0 && p_ext < ext.min) {
-                ext.min = p_ext;
-                ext.t_min = t_sum + t_ext;
-            } else if (a_ext < 0 && p_ext > ext.max) {
-                ext.max = p_ext;
-                ext.t_max = t_sum + t_ext;
+            if (a_ext > 0) {
+                ext.min = std::min(ext.min, p_ext);
+            } else if (a_ext < 0) {
+                ext.max = std::max(ext.max, p_ext);
             }
         }
     }
 
-    static void check_step_for_position_extremum(double t_sum, double t, double p, double v, double a, double j, Bound& ext) {
-        if (p < ext.min) {
-            ext.min = p;
-            ext.t_min = t_sum;
-        }
-        if (p > ext.max) {
-            ext.max = p;
-            ext.t_max = t_sum;
-        }
+    static void check_step_for_position_extremum(double t, double p, double v, double a, double j, Bound& ext) {
+        ext.min = std::min(ext.min, p);
+        ext.max = std::max(ext.max, p);
 
         if (j != 0) {
             const double D = a * a - 2 * j * v;
             const double d_eps = std::numeric_limits<double>::epsilon() * std::max(1.0, a * a);
             if (std::abs(D) <= d_eps) {
-                check_position_extremum(-a / j, t_sum, t, p, v, a, j, ext);
+                check_position_extremum(-a / j, t, p, v, a, j, ext);
 
             } else if (D > 0.0) {
                 const double D_sqrt = std::sqrt(D);
                 const double q = -a - std::copysign(D_sqrt, a);
                 if (std::abs(q) > std::numeric_limits<double>::epsilon()) {
-                    check_position_extremum(q / j, t_sum, t, p, v, a, j, ext);
-                    check_position_extremum((2 * v) / q, t_sum, t, p, v, a, j, ext);
+                    check_position_extremum(q / j, t, p, v, a, j, ext);
+                    check_position_extremum((2 * v) / q, t, p, v, a, j, ext);
                 } else {
-                    check_position_extremum((-a - D_sqrt) / j, t_sum, t, p, v, a, j, ext);
-                    check_position_extremum((-a + D_sqrt) / j, t_sum, t, p, v, a, j, ext);
+                    check_position_extremum((-a - D_sqrt) / j, t, p, v, a, j, ext);
+                    check_position_extremum((-a + D_sqrt) / j, t, p, v, a, j, ext);
                 }
             }
         } else if (a != 0) {
-            check_position_extremum(-v / a, t_sum, t, p, v, a, 0.0, ext);
+            check_position_extremum(-v / a, t, p, v, a, 0.0, ext);
         }
     }
 
     Bound get_position_extrema() const {
         Bound extrema;
-        extrema.min = std::numeric_limits<double>::infinity();
-        extrema.max = -std::numeric_limits<double>::infinity();
-        extrema.t_min = 0.0;
-        extrema.t_max = 0.0;
-
-        if (brake.duration > 0.0) {
-            if (brake.t[0] > 0.0) {
-                check_step_for_position_extremum(0.0, brake.t[0], brake.p[0], brake.v[0], brake.a[0], brake.j[0], extrema);
-            }
-            if (brake.t[1] > 0.0) {
-                check_step_for_position_extremum(brake.t[0], brake.t[1], brake.p[1], brake.v[1], brake.a[1], brake.j[1], extrema);
-            }
-        }
-
-        double t_current_sum {0.0};
         for (size_t i = 0; i < 7; ++i) {
-            if (i > 0) {
-                t_current_sum = t_sum[i - 1];
-            }
-            check_step_for_position_extremum(t_current_sum + brake.duration, t[i], p[i], v[i], a[i], j[i], extrema);
+            check_step_for_position_extremum(t[i], p[i], v[i], a[i], j[i], extrema);
         }
-
-        if (pf < extrema.min) {
-            extrema.min = pf;
-            extrema.t_min = t_sum.back() + brake.duration;
-        }
-        if (pf > extrema.max) {
-            extrema.max = pf;
-            extrema.t_max = t_sum.back() + brake.duration;
-        }
-
+        extrema.min = std::min(extrema.min, pf);
+        extrema.max = std::max(extrema.max, pf);
         return extrema;
     }
 };

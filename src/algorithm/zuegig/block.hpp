@@ -26,11 +26,9 @@ public:
         double left {0.0}, right {0.0}; // [s]
         Profile profile; // Profile corresponding to right (end) time
 
-        explicit Interval(double left, double right): left(left), right(right) { }
-
         explicit Interval(const Profile& profile_left, const Profile& profile_right) {
-            const double left_duration = profile_left.t_sum.back() + profile_left.brake.duration;
-            const double right_duration = profile_right.t_sum.back() + profile_right.brake.duration;
+            const double left_duration = profile_left.t_sum.back();
+            const double right_duration = profile_right.t_sum.back();
             if (left_duration < right_duration) {
                 left = left_duration;
                 right = right_duration;
@@ -45,7 +43,7 @@ public:
 
     void set_min_profile(const Profile& profile) {
         p_min = profile;
-        t_min = p_min.t_sum.back() + p_min.brake.duration;
+        t_min = p_min.t_sum.back();
         a = std::nullopt;
         b = std::nullopt;
     }
@@ -56,7 +54,7 @@ public:
     // Max. 2 intervals can be blocked: called a and b with corresponding profiles, order does not matter
     std::optional<Interval> a, b;
 
-    template<size_t N, bool numerical_robust = true>
+    template<size_t N>
     static bool calculate_block(Block& block, std::array<Profile, N>& valid_profiles, size_t valid_profile_counter) {
         // A symmetric reversal (e.g. pd = 0, vf = -v0, af = a0) has double roots which are found in both directions. Two
         // such pairs leave three distinct profiles.
@@ -93,14 +91,12 @@ public:
                 return true;
             }
 
-            if constexpr (numerical_robust) {
-                const size_t idx_min = (valid_profiles[0].t_sum.back() < valid_profiles[1].t_sum.back()) ? 0 : 1;
-                const size_t idx_else_1 = (idx_min + 1) % 2;
+            const size_t idx_min = (valid_profiles[0].t_sum.back() < valid_profiles[1].t_sum.back()) ? 0 : 1;
+            const size_t idx_else_1 = (idx_min + 1) % 2;
 
-                block.set_min_profile(valid_profiles[idx_min]);
-                block.a = Interval(valid_profiles[idx_min], valid_profiles[idx_else_1]);
-                return true;
-            }
+            block.set_min_profile(valid_profiles[idx_min]);
+            block.a = Interval(valid_profiles[idx_min], valid_profiles[idx_else_1]);
+            return true;
 
         // Only happens due to numerical issues
         } else if (valid_profile_counter == 4) {
@@ -166,16 +162,6 @@ public:
 
     inline bool is_blocked(double t) const {
         return (t < t_min) || (a && a->left < t && t < a->right) || (b && b->left < t && t < b->right);
-    }
-
-    const Profile& get_profile(double t) const {
-        if (b && t >= b->right) {
-            return b->profile;
-        }
-        if (a && t >= a->right) {
-            return a->profile;
-        }
-        return p_min;
     }
 };
 

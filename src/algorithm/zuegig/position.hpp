@@ -38,9 +38,6 @@ class PositionThirdOrderStep1 {
     void time_vel_two_step(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, double jMax) const;
     void time_none_two_step(ProfileIter& profile, double vMax, double vMin, double aMax, double aMin, double jMax) const;
 
-    // Only for zero-limits case
-    bool time_all_single_step(Profile* profile, double vMax, double vMin, double aMax, double aMin, double jMax) const;
-
     inline void add_profile(ProfileIter& profile) const {
         if (profile + 1 < valid_profiles.end()) {
             const auto prev_profile = profile;
@@ -84,7 +81,6 @@ class PositionThirdOrderStep2 {
     bool time_acc1(Profile& profile, double vMax, double vMin, double aMax, double aMin, double jMax);
     bool time_acc0(Profile& profile, double vMax, double vMin, double aMax, double aMin, double jMax);
     bool time_none(Profile& profile, double vMax, double vMin, double aMax, double aMin, double jMax);
-    bool time_none_smooth(Profile& profile, double vMax, double vMin, double aMax, double aMin, double jMax);
 
 public:
     explicit PositionThirdOrderStep2(double tf, double p0, double v0, double a0, double pf, double vf, double af, double vMax, double vMin, double aMax, double aMin, double jMax);

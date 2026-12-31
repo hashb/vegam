@@ -55,7 +55,6 @@ option(VEGAM_BUILD_LIBFUZZER
 include(cmake/VegamDependencies.cmake NO_POLICY_SCOPE)
 
 set(VEGAM_ZUEGIG_SOURCES
-  src/algorithm/zuegig/brake.cpp
   src/algorithm/zuegig/position_third_step1.cpp
   src/algorithm/zuegig/position_third_step2.cpp
   src/algorithm/zuegig/waypoints_calculator.cpp

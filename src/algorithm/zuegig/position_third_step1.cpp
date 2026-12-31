@@ -454,70 +454,7 @@ void PositionThirdOrderStep1::time_none_two_step(ProfileIter& profile, double vM
     }
 }
 
-bool PositionThirdOrderStep1::time_all_single_step(Profile* profile, double vMax, double vMin, double aMax, double aMin, double) const {
-    if (std::abs(af - a0) > 1e-11 * std::max(1.0, std::abs(a0))) {
-        return false;
-    }
-
-    profile->t[0] = 0;
-    profile->t[1] = 0;
-    profile->t[2] = 0;
-    profile->t[3] = 0;
-    profile->t[4] = 0;
-    profile->t[5] = 0;
-    profile->t[6] = 0;
-
-    if (std::abs(a0) > DBL_EPSILON) {
-        const double disc = 2 * a0 * pd + v0_v0;
-        if (disc < -1e-12 * std::max(1.0, v0_v0)) {
-            return false;
-        }
-        const double q = std::sqrt(std::max(0.0, disc));
-
-        // Solution 1
-        profile->t[3] = (-v0 + q) / a0;
-        if (profile->t[3] >= 0.0 && profile->check<ControlSigns::UDDU, ReachedLimits::NONE>(0.0, vMax, vMin, aMax, aMin)) {
-            return true;
-        }
-
-        // Solution 2
-        profile->t[3] = -(v0 + q) / a0;
-        if (profile->t[3] >= 0.0 && profile->check<ControlSigns::UDDU, ReachedLimits::NONE>(0.0, vMax, vMin, aMax, aMin)) {
-            return true;
-        }
-
-    } else if (std::abs(v0) > DBL_EPSILON) {
-        profile->t[3] = pd / v0;
-        if (profile->check<ControlSigns::UDDU, ReachedLimits::NONE>(0.0, vMax, vMin, aMax, aMin)) {
-            return true;
-        }
-
-    } else if (std::abs(pd) < DBL_EPSILON) {
-        if (profile->check<ControlSigns::UDDU, ReachedLimits::NONE>(0.0, vMax, vMin, aMax, aMin)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-
 bool PositionThirdOrderStep1::get_profile(const Profile& input, Block& block) {
-    // Zero-limits special case
-    if (_jMax == 0.0 || _aMax == 0.0 || _aMin == 0.0) {
-        auto& p = block.p_min;
-        p.set_boundary(input);
-
-        if (time_all_single_step(&p, _vMax, _vMin, _aMax, _aMin, _jMax)) {
-            block.t_min = p.t_sum.back() + p.brake.duration;
-            if (std::abs(v0) > DBL_EPSILON || std::abs(a0) > DBL_EPSILON) {
-                block.a = Block::Interval(block.t_min, std::numeric_limits<double>::infinity());
-            }
-            return true;
-        }
-        return false;
-    }
-
     // Exact non-zero-velocity/acceleration identity state: t = 0 is feasible whenever (v0, a0) is within limits.
     // Still search for the shortest positive-duration return loop so multi-DoF sync knows (t_min, t_loop) is blocked.
     if (pd == 0.0 && v0 == vf && a0 == af && (std::abs(v0) >= DBL_EPSILON || std::abs(a0) >= DBL_EPSILON)) {
@@ -605,11 +542,6 @@ bool PositionThirdOrderStep1::get_profile(const Profile& input, Block& block) {
         time_acc1_vel_two_step(profile, _vMax, _vMin, _aMax, _aMin, _jMax);
         if (profile > start) { goto return_block; }
         time_acc1_vel_two_step(profile, _vMin, _vMax, _aMin, _aMax, -_jMax);
-        if (profile == start) {
-            if (time_all_single_step(&(*profile), _vMax, _vMin, _aMax, _aMin, _jMax)) {
-                add_profile(profile);
-            }
-        }
     }
 
     if (std::distance(start, profile) == 2) {
