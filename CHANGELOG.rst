@@ -2,6 +2,13 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* Add ``.zenodo.json`` so Zenodo archives GitHub releases. Zenodo rejects the
+  list-valued ``license`` in ``CITATION.cff``, which made the v0.0.7 archive
+  fail; ``.zenodo.json`` takes precedence and lists MIT.
+
 0.0.7 (2026-12-31)
 ------------------
 

@@ -1,0 +1,28 @@
+{
+  "upload_type": "software",
+  "title": "vegam: Time-optimal path parameterization for robots",
+  "description": "<p>vegam is a C++17 library (with Python, Rust, and WebAssembly bindings) for time-optimal path parameterization (TOPP) of robot trajectories. Given a geometric path in joint space and kinematic or dynamic constraints, vegam computes a rest-to-rest time parameterization that minimizes traversal duration while satisfying the constraints.</p><p>Building on TOPP-RA, vegam adds third-order constraints (joint jerk, Cartesian tool jerk, and joint torque rate), alongside joint velocity, acceleration, and torque limits and Cartesian tool velocity and acceleration limits. Documentation: <a href=\"https://docs.vegam.fyi/\">docs.vegam.fyi</a>.</p>",
+  "creators": [
+    {
+      "name": "Chenna, Kautilya"
+    }
+  ],
+  "license": "mit",
+  "keywords": [
+    "robotics",
+    "motion planning",
+    "trajectory optimization",
+    "time-optimal path parameterization",
+    "TOPP-RA"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://docs.vegam.fyi/",
+      "relation": "isDocumentedBy"
+    },
+    {
+      "identifier": "10.1109/TRO.2018.2819195",
+      "relation": "references"
+    }
+  ]
+}
