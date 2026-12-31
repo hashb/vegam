@@ -1,8 +1,7 @@
 # Design and internals
 
 Low-level solver engineering, gridpoint selection, path blending and smoothing
-algorithms, static headroom scaling, tool-norm polytopes, and performance
-benchmarks. For the three-phase mathematical walkthrough, see
+algorithms, static headroom scaling, and tool-norm polytopes. For the three-phase mathematical walkthrough, see
 [How vegam works](guide/index.md); for installation and usage, see
 [Getting started](getting-started.md).
 
@@ -154,40 +153,6 @@ constructs a unit-invariant grid from path geometry:
 the `TOPPRA3` grid for `PiecewisePolyPath` inputs so short blends are never
 skipped.
 
-### Grid strategy comparison
-
-The relative grid study below compares strategies on a common baseline across
-three suites (local re-solves disabled):
-
-- **A:** 60 6- and 7-DOF arm motions (3–20 waypoints, $v \in [1.5, 3.5]$,
-  $a \in [4, 15]$, $j \in [30, 900]$).
-- **B:** 120 robustness problems (1–7 DOF, 2–40 waypoints, amplitudes from
-  `1 mrad` to `3 rad`, limits spanning two orders of magnitude).
-- **C:** Suite B with velocity limits divided by 10–1,000 (slow precision
-  moves).
-
-Excess duration is relative to the shortest trajectory found by any scheme
-(`mean / p95 / max`); times are median full `compute_trajectory` runtimes
-including limit enforcement. The study predates release 0.0.3 and used the
-earlier sequential-LP solver of `TOPPRA3`, so compare the rows with each other
-rather than with current runtimes:
-
-| Gridpoints | Intervals (A / B) | A: excess duration | A: time | B: excess duration | B: time | C: excess duration | C: time |
-|---|---|---|---|---|---|---|---|
-| **15 per segment (strict mode)** | 120 / 215 | 0.16 / 0.28 / 0.4 % | 13 ms | 0.30 / 0.65 / 1.4 % | 14 ms | 0.57 / 1.19 / 1.7 % | 9 ms |
-| **10 per segment (fast mode, `plan()`)** | 82 / 155 | 0.32 / 0.47 / 0.8 % | 9 ms | 0.51 / 1.19 / 2.1 % | 10 ms | 1.08 / 2.16 / 3.3 % | 8 ms |
-| 20 per segment | 159 / 300 | 0.13 / 0.35 / 0.8 % | 17 ms | 0.21 / 0.44 / 1.1 % | 20 ms | 0.34 / 0.81 / 1.2 % | 10 ms |
-| 30 per segment | 238 / 425 | 0.07 / 0.17 / 0.2 % | 25 ms | 0.14 / 0.28 / 1.8 % | 26 ms | 0.16 / 0.36 / 0.5 % | 15 ms |
-| Uniform, 100 | 100 / 100 | 0.30 / 1.00 / 1.2 % | 18 ms | 2.29 / 11.05 / 19.6 % | 15 ms | 3.83 / 16.05 / 21.2 % | 11 ms |
-| Uniform, 200 | 200 / 200 | 0.14 / 0.41 / 0.8 % | 34 ms | 0.56 / 2.03 / 4.6 % | 24 ms | 1.18 / 4.97 / 7.8 % | 17 ms |
-| Uniform, 400 | 400 / 400 | 0.05 / 0.15 / 0.2 % | 75 ms | 0.20 / 0.79 / 1.5 % | 53 ms | 0.32 / 1.37 / 2.0 % | 32 ms |
-| Uniform, 800 | 800 / 800 | 0.02 / 0.15 / 0.2 % | 201 ms | 0.08 / 0.39 / 1.3 % | 119 ms | 0.08 / 0.36 / 0.5 % | 59 ms |
-| toppra proposal (err `1e-3`) | 264 / 369 | 0.10 / 0.29 / 0.5 % | 30 ms | 0.89 / 2.78 / 23.2 % | 19 ms | 1.47 / 7.70 / 26.9 % | 13 ms |
-| toppra proposal (err `1e-4`) | 817 / 1,086 | 0.02 / 0.13 / 0.3 % | 124 ms | 0.19 / 1.17 / 3.1 % | 36 ms | 0.22 / 1.37 / 2.7 % | 28 ms |
-| Uniform in time, 100 | 100 / 100 | 0.30 / 1.04 / 1.3 % | 15 ms | 2.14 / 8.71 / 24.8 % | 14 ms | 6.06 / 21.67 / 28.6 % | 11 ms |
-| Uniform in time, 200 | 200 / 200 | 0.12 / 0.36 / 0.5 % | 31 ms | 0.74 / 2.51 / 9.9 % | 26 ms | 2.65 / 8.95 / 15.7 % | 18 ms |
-| Following path turns | 130 / 197 | 0.17 / 0.37 / 0.5 % | 16 ms | 0.51 / 1.86 / 5.7 % | 16 ms | 0.60 / 2.11 / 3.9 % | 9 ms |
-
 ## Blended paths and path smoothing
 
 ### Blended paths (`blendedWaypoints` / `BlendedPath`)
@@ -198,10 +163,10 @@ $q''$, parameterized by Euclidean arc length along the polyline:
 
 - When bounded by `tolerance`, the degree-6 profile concentrates curvature at
   the midpoint (where jerk-limited speed is lowest), reaching
-  $6.4 \cdot \text{tol} / |\Delta u|$ along each adjacent line and saving
-  4–13% duration over a flatter degree-4 blend.
+  $6.4 \cdot \text{tol} / |\Delta u|$ along each adjacent line. This is faster
+  than a flatter degree-4 blend.
 - When bounded by short adjacent segments, the blend interpolates smoothly
-  toward the flatter degree-4 shape (saving 2–5% when acceleration binds).
+  toward the flatter degree-4 shape, which is faster when acceleration binds.
 - Every blend stays inside the convex hull of its corner and endpoints, so
   valid waypoints automatically guarantee joint position limits along the
   whole blended path.
@@ -210,24 +175,6 @@ $q''$, parameterized by Euclidean arc length along the polyline:
   waypoints (within `collinear_tolerance`, default `1e-6`, capped by blend
   tolerance) are collapsed so densely resampled planner output does not
   introduce spurious breakpoints.
-
-6-DOF random waypoints ($v = 2$, $a = 8$, $j = 80$), mean duration over 6
-paths and median compute time on default gridpoints (measured before release
-0.0.3 with the earlier `TOPPRA3` solver, for relative comparison;
-[blended path benchmark](https://github.com/hashb/vegam_demos/blob/main/benchmarks/benchmark_blended_paths.py)):
-
-| Path | 4 waypoints | 8 waypoints | 20 waypoints | 40 waypoints |
-|---|---|---|---|---|
-| Stopping at each waypoint | 4.19 s, 7 ms | 9.37 s, 16 ms | 24.55 s, 46 ms | 21.87 s, 119 ms |
-| Blended, `1e-4 rad` | 4.16 s, 11 ms | 9.32 s, 32 ms | 24.56 s, 115 ms | 21.66 s, 204 ms |
-| Blended, `1e-3 rad` | 4.11 s, 9 ms | 9.20 s, 29 ms | 24.07 s, 101 ms | 20.59 s, 276 ms |
-| Blended, `0.01 rad` | 3.97 s, 6 ms | 8.75 s, 24 ms | 22.83 s, 68 ms | 17.87 s, 202 ms |
-| Blended, `0.05 rad` | 3.80 s, 5 ms | 8.25 s, 14 ms | 21.42 s, 44 ms | 15.05 s, 109 ms |
-| Blended, `0.2 rad` | 3.49 s, 4 ms | 7.23 s, 10 ms | 18.50 s, 21 ms | 14.31 s, 59 ms |
-| Blended, unbounded | 3.22 s, 4 ms | 6.52 s, 8 ms | 16.60 s, 19 ms | 14.31 s, 59 ms |
-| Lines + `smoothPath`, `0.05 rad` | 4.06 s, 9 ms | 9.24 s, 26 ms | 25.31 s, 187 ms | — |
-| Lines + `smoothPath`, `0.2 rad` | 3.45 s, 3 ms | 7.13 s, 8 ms | 18.43 s, 30 ms | — |
-| Spline (`0.1–0.9 rad` off lines) | 3.81 s, 1 ms | 8.25 s, 4 ms | 21.46 s, 12 ms | 15.90 s, 45 ms |
 
 Always stick with the default proposed gridpoints when using `BlendedPath`: a
 blend shorter than a fixed uniform interval still gets caught by limit
@@ -269,19 +216,6 @@ $\lambda \mapsto \text{ratio}(\sqrt{\lambda}\,\dot q, \lambda\,\ddot q, \dots)$.
 Whenever headroom drops below 50%, adaptive grid refinement bisects the
 affected intervals.
 
-20 random 3-DOF paths where gravity consumes up to 99.9% of torque capacity
-(`TOPPRA3`, default gridpoints; parentheses show 50 uniform intervals),
-comparing naive total-limit tightening against static-headroom scaling
-(measured before release 0.0.3 with the earlier `TOPPRA3` solver):
-
-| Gravity / limit | Duration (total scaling) | Duration (headroom scaling) | Uniform slowdowns (total → headroom) |
-|---|---|---|---|
-| 50% | 3.019 s (3.026) | 3.018 s (3.026) | 0 (0) → 0 (0) |
-| 90% | 5.162 s (5.212) | 5.138 s (5.182) | 0 (0) → 0 (0) |
-| 97% | 7.327 s (7.580) | 7.213 s (7.370) | 0 (0) → 0 (0) |
-| 99% | 9.663 s (10.006) | 9.121 s (9.358) | 0 (0) → 0 (0) |
-| 99.9% | 12.372 s (15.340) | 12.168 s (12.303) | 2 (6) → 0 (0) |
-
 ### Tool norm constraints
 
 In fast mode on `PiecewisePolyPath` with `ToolCurve` active, `TOPPRA3` enforces
@@ -307,84 +241,23 @@ constraints (`FlatNorm2` / `FlatNorm3`) inside `QuinticIPM`. Otherwise
 
 ## Benchmarks
 
-The [benchmark suite](https://github.com/hashb/vegam_demos/tree/main/benchmarks)
-includes build instructions, scripts, and a
-[comparison with toppra Python and C++](https://github.com/hashb/vegam_demos/tree/main/benchmarks/toppra_comparison).
+Current benchmarks, with build instructions, scripts and a comparison with
+toppra, are in the [`vegam_demos`](https://github.com/hashb/vegam_demos/tree/main/benchmarks)
+repository.
 
-:::{warning}
-**The `TOPPRA3` results below are historical.** They were measured before release
-0.0.3 and compare two versions of its earlier sequential-LP solver. Fast mode has
-since become faster (0.0.6) and the solver was replaced by `QuinticIPM` (0.0.7).
-Run the benchmark suite for the speed of the version you use.
-:::
+The default portable SSE2 build is already close to peak speed on `x86_64`, and
+`-DVEGAM_NATIVE_ARCH=ON` can even be slower on some workloads. Leave it `OFF`
+unless you benchmark your specific workload.
 
-### Apple M4 Max (`aarch64`)
-
-Measured with `bench_vegam 2` (Apple Clang, Release `-O3 -DNDEBUG`, median of
-3 passes) before and after an optimization pass over the earlier `TOPPRA3`
-solver:
-
-| Workload | Before | After | Speedup |
-|---|---:|---:|---:|
-| `TOPPRA3_N50_enf` | 2.64 ms | **1.28 ms** | **2.06×** |
-| `TOPPRA3_N100_enf` | 5.45 ms | **2.30 ms** | **2.37×** |
-| `TOPPRA3_N200_enf` | 15.68 ms | **4.39 ms** | **3.57×** |
-| `TOPPRA3_N400_enf` | 23.48 ms | **8.09 ms** | **2.90×** |
-| `SUITE30` (30 random 6/7-DOF, `30/30`) | 182.58 ms | **80.52 ms** | **2.27×** |
-| `BLEND_w8` (`tol = 0.01 / 0.05`) | 23.63 / 14.03 ms | **6.84 / 4.81 ms** | **3.46× / 2.92×** |
-| `BLEND_w20` (`tol = 0.01 / 0.05`) | 78.03 / 34.79 ms | **28.89 / 10.69 ms** | **2.70× / 3.25×** |
-| `BLEND_w40` (`tol = 0.01 / 0.05`) | 179.47 / 70.11 ms | **65.79 / 22.96 ms** | **2.73× / 3.05×** |
-| `LONG200_single` (200 blended waypoints) | 255.16 ms | **111.47 ms** | **2.29×** |
-| `LONG200_enf` (200 blended waypoints) | 507.56 ms | **134.01 ms** | **3.79×** |
-| `DYN3DOF` (`ok=1`, `sat=1`) | 153.22 ms | **123.50 ms** | **1.24×** |
-
-Across the 56 `TOPPRA3` benchmarks in `vegam_demos` at that time, the geometric
-mean speedup was **2.81×** (range `1.69×–5.34×`) with identical success rates
-and no duration regressions above `0.05%`.
-
-(x86-64-intel-xeon-sapphire-rapids)=
-
-### `x86_64` (Intel Xeon Sapphire Rapids)
-
-Measured on a single GCP `c3-standard-4` instance (Intel Xeon Platinum 8481C,
-GCC 13.3.0, portable SSE2 `-DVEGAM_NATIVE_ARCH=OFF`, median of 3 interleaved
-passes):
-
-| Workload | Before | After | Speedup |
-|---|---:|---:|---:|
-| `TOPPRA_N400` | 0.40 ms | **0.35 ms** | **1.14×** |
-| `TOPPRA3_N50_enf` | 6.45 ms | **3.49 ms** | **1.85×** |
-| `TOPPRA3_N100_enf` | 12.31 ms | **5.95 ms** | **2.07×** |
-| `TOPPRA3_N200_enf` | 32.21 ms | **12.46 ms** | **2.58×** |
-| `TOPPRA3_N400_enf` | 50.48 ms | **22.24 ms** | **2.27×** |
-| `SUITE30` (30 random 6/7-DOF, `30/30`) | 407.45 ms | **193.75 ms** | **2.10×** |
-| `BLEND_w8` (`tol = 0.01 / 0.05`) | 49.48 / 29.45 ms | **15.90 / 11.00 ms** | **3.11× / 2.68×** |
-| `BLEND_w20` (`tol = 0.01 / 0.05`) | 163.01 / 71.49 ms | **65.60 / 25.08 ms** | **2.48× / 2.85×** |
-| `BLEND_w40` (`tol = 0.01 / 0.05`) | 393.40 / 153.51 ms | **152.64 / 52.74 ms** | **2.58× / 2.91×** |
-| `LONG200_single` | 593.74 ms | **277.51 ms** | **2.14×** |
-| `LONG200_enf` | 1186.42 ms | **332.80 ms** | **3.56×** |
-
-:::{note}
-**Portable SSE2 vs. `-DVEGAM_NATIVE_ARCH=ON`.** The default portable SSE2
-build is already close to peak speed on `x86_64`. Enabling
-`-DVEGAM_NATIVE_ARCH=ON` typically changes end-to-end runtime by only a few
-percent—and can be slightly slower on some `x86_64` workloads (for instance,
-`BLEND_w40` `tol = 0.01`: `158.84 ms` native vs. `152.64 ms` SSE2 on Sapphire
-Rapids)—so leave it `OFF` unless you benchmark your specific workload.
-:::
-
-### Robustness summary
+## Robustness testing
 
 The fuzz harness (`tests/fuzz`) plans random problems and checks every result
 independently against its limits. It covers 20 families of problems, from
 1-joint micro-motions to 6-joint tool motions through singularities, with
-constant and path-varying joint, torque, and tool limits. Every pull request
-runs 12,000 cases with `strictPlanOptions()` and 12,000 with `fastPlanOptions()`,
-and a nightly job runs 200,000 with new seeds. These runs leave out slow zones
-narrower than the
-[verification resolution](guide/limit-enforcement.md#path-varying-limits). For
-version 0.0.7, all 10,000 cases of a run with seed `777000000` (5,000 per preset)
-passed.
+constant and path-varying joint, torque, and tool limits. It runs on every pull
+request with both `strictPlanOptions()` and `fastPlanOptions()`, and nightly with
+new seeds. These runs leave out slow zones narrower than the
+[verification resolution](guide/limit-enforcement.md#path-varying-limits).
 
 ## Further reading
 

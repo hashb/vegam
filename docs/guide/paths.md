@@ -75,7 +75,7 @@ assert result.ok, result.data.message
 waypoint_times = result.trajectory.time_at_path_position(path.waypoint_positions)
 ```
 
-For the degree 4–6 blend math and duration benchmarks, see
+For the degree 4–6 blend math, see
 [Blended paths and path smoothing](../design.md#blended-paths-and-path-smoothing).
 
 ## Path smoothing with `smooth_path`
@@ -178,7 +178,7 @@ steps in `gridpoints` to plan faster. Zones of path-varying limits narrower than
 `0.5%` of the path can be missed on any grid; see
 [Limit enforcement](limit-enforcement.md#path-varying-limits).
 
-For benchmarks of grid strategies, see
+For how the automatic grid is built, see
 [Gridpoint selection](../design.md#gridpoint-selection).
 
 ## Custom and stationary paths

@@ -152,5 +152,5 @@ grid output. Diagnostics (`max_limit_ratio`, `limiting_constraint`,
 (`instance.problem_data`); see
 [Results, errors, and tuning](diagnostics.md#tuning-limit-enforcement).
 
-For solver kernels, grid strategies, path blending/smoothing internals, and
-benchmarks, continue to [Design and internals](../design.md).
+For solver kernels, grid strategies, and path blending/smoothing internals,
+continue to [Design and internals](../design.md).

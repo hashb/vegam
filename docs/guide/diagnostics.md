@@ -221,9 +221,7 @@ works internally.
   $\ddot q = q' \ddot s + q'' \dot s^2 = 0$ at rest regardless of $a$).
 - **`stop_at_first_valid`** (default `False`): stops the optimization at a
   relative gap of `3e-2` instead of `tolerance`. Planning is faster and the
-  motion passes the same checks, but it can take longer. On 200 random 6-joint
-  splines with joint limits, motions were 1.3% longer at the median and up to
-  3.2%, and planning took about 25% less time.
+  motion passes the same checks, but it can take slightly longer.
 
 ### Fast mode vs. strict mode
 
