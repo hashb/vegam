@@ -21,8 +21,8 @@ cmake --build build-wasm --parallel
 node tests/wasm/smoke.mjs build-wasm/wasm/vegam.js
 ```
 
-The build writes `build-wasm/wasm/vegam.js` and `vegam.wasm` (about 800 KB,
-290 KB gzipped). Serve them side by side.
+The build writes `build-wasm/wasm/vegam.js` (about 55 KB) and `vegam.wasm`
+(about 1.8 MB, 580 KB gzipped). Serve them side by side.
 
 The module uses native WebAssembly exceptions (`-fwasm-exceptions`) and 128-bit
 SIMD (`-msimd128`; turn it off with `-DVEGAM_WASM_SIMD=OFF`). Both are

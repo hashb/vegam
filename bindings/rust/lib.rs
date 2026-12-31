@@ -679,7 +679,8 @@ pub fn plan_with(
 }
 
 /// Plan a rest-to-rest trajectory interpolating `points` (experimental, backed by
-/// zuegig's Bellman DP solver) using default [`ZuegigOptions`].
+/// zuegig's interior-point solver, with a Bellman search as a fallback) using default
+/// [`ZuegigOptions`].
 ///
 /// Accepts constant or position-dependent (stepped, scaled, or varying) joint
 /// velocity and acceleration constraints (symmetric or asymmetric with

@@ -10,9 +10,9 @@ Under default settings, `ReturnCode::OK` means the output trajectory passed
 sampled limit checks (and discretized model checks for custom constraints
 without a ratio callback) within `1 + tolerance` (default `1.0005` in `plan()`,
 or `1.0001` with direct solver `PlanOptions` struct defaults, where `1`
-is the bound). Because verification is sample-based, narrow peaks, short
-reduced-speed zones, and violations adjacent to step changes in path-varying
-limits can be missed; see
+is the bound). Because verification is sample-based, narrow peaks and
+reduced-speed zones shorter than `0.5%` of the path can be missed, and the
+looser limit may apply for up to `0.25%` of the path inside a step edge; see
 [Limit enforcement](limit-enforcement.md#path-varying-limits).
 
 ## Return codes and how to fix them
@@ -30,6 +30,7 @@ in `data.message`.
 | `ERR_LIMITS_NOT_SATISFIED` | Best attempt still exceeds a limit | Best attempt *(inspect only)* | `None` | Inspect `limiting_constraint` / `limiting_position`; increase `grid_refinements`, relax tight zones, or smooth sharp corners |
 | `ERR_FAIL_CONTROLLABLE`, `ERR_FAIL_FORWARD_PASS` | Constraints are infeasible along the path | `None` | `None` | Inspect `failure_position`; check if gravity/static torque exceeds limits or constraints conflict |
 | `ERR_FAIL_JERK_REFINEMENT` | Jerk refinement found no feasible profile | `None` | `None` | Check `failure_position` and path $C^2$ continuity; verify jerk/torque-rate limits can stop from the path geometry |
+| `ERR_FAIL_FEASIBLE` | `plan_waypoints()` found no motion, or `compute_feasible_sets()` found no feasible set | `None` | — | Inspect `data.message`; relax the joint limits, position bounds, or `max_path_deviation` |
 | `ERR_TARGET_DURATION` | Requested `duration` is below `minimum_duration` | Best attempt *(inspect only)* | `None` | Re-plan with `duration >= result.data.minimum_duration` (or omit `duration`) |
 | `ERR_UNKNOWN` | Exception raised by a user callback | `None` | `None` | Inspect `data.message` and fix the exception inside your dynamics/kinematics/custom constraint callback |
 | `ERR_INVALID_INPUT` | Invalid shapes, non-finite values, non-smooth path, or unbounded velocity | `None` | `None` | Read `data.message`; fix array dimensions, smooth $C^1$/$C^2$ kinks, or add a velocity limit |
@@ -152,8 +153,8 @@ slower = algo.TOPPRA3(path, limits, next_options).compute_trajectory()
 
 Calling `compute_feasible_sets()` updates `problem_data.feasible_sets` without
 modifying the previous trajectory's velocity profile or status. It returns
-`None` when a feasible set cannot be computed (`ERR_FAIL_FEASIBLE`, which only
-this call reports).
+`None` when a feasible set cannot be computed (`ERR_FAIL_FEASIBLE`, which
+`plan()` never reports).
 
 ## Tuning limit enforcement
 
@@ -211,15 +212,18 @@ works internally.
 - **`max_iterations`** (`30` in `plan()`, struct default `50`, `80` in
   `strictPlanOptions()`) and **`tolerance`** (`5e-4` in `plan()`, struct
   default `1e-4`, `1e-4` in `strictPlanOptions()`): direct IPM iteration budget
-  and relative optimality convergence threshold.
+  and relative optimality convergence threshold. A budget of `30` or more is
+  raised to at least `50`, or `80` on grids with 800 or more intervals; smaller
+  budgets are used as given. `0` skips the jerk refinement, so limit enforcement
+  slows down the second-order motion instead.
 - **`zero_end_acceleration`** (default `True`): fixes path acceleration
   $a_0 = a_N = 0$ at rest endpoints, except where $\|q'\| \approx 0$ (where
   $\ddot q = q' \ddot s + q'' \dot s^2 = 0$ at rest regardless of $a$).
-- **`stop_at_first_valid`** (default `False`): stops at the first motion that
-  meets all limits instead of shortening it further. Planning is faster and
-  the motion passes the same checks, but it can take longer. On random UR5e
-  paths with joint and tool limits it was 0.06% at the median and up to 9%;
-  with only joint limits, up to 29%.
+- **`stop_at_first_valid`** (default `False`): stops the optimization at a
+  relative gap of `3e-2` instead of `tolerance`. Planning is faster and the
+  motion passes the same checks, but it can take longer. On 200 random 6-joint
+  splines with joint limits, motions were 1.3% longer at the median and up to
+  3.2%, and planning took about 25% less time.
 
 ### Fast mode vs. strict mode
 
@@ -233,7 +237,7 @@ inferred from solver or enforcement tolerances.
 | Internal setting | Fast mode (`fast_mode = True`) | Strict mode (`fast_mode = False`) |
 |---|---:|---:|
 | Auto grid `intervalsPerSegment` | `10` (`6` with curves) | `15` |
-| Endpoint grid refinement levels | `6` (`5` with curves) | `8` |
+| Endpoint grid refinement levels | `6` (`5` with curves, `8` where $q' = 0$) | `8` |
 | Initial limit scale (with enforcement & 3rd-order limits) | `0.9955` (`1.0` velocity) | `1.0` |
 | Local re-solve window (gridpoints) | `3` (up to `1` widening) | `4` (`6` for $N \ge 200$, up to `2` widenings) |
 | Smoothness regularization & velocity hull | disabled (band-3) | quadratic acceleration bulge + $C^3$ knot jerk-jump penalty (band-5) + Bernstein velocity hull |

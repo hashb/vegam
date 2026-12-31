@@ -39,7 +39,7 @@ void bindDiagnostics(nb::module_& m) {
                  "The forward pass failed.")
           .value("ERR_UNINITIALIZED", ReturnCode::ERR_UNINITIALIZED, "Nothing computed yet.")
           .value("ERR_FAIL_FEASIBLE", ReturnCode::ERR_FAIL_FEASIBLE,
-                 "Computing the feasible sets failed.")
+                 "Computing the feasible sets failed, or plan_waypoints() found no motion.")
           .value("ERR_FAIL_JERK_REFINEMENT", ReturnCode::ERR_FAIL_JERK_REFINEMENT,
                  "The jerk refinement found no profile within the third-order limits.")
           .value("ERR_LIMITS_NOT_SATISFIED", ReturnCode::ERR_LIMITS_NOT_SATISFIED,
@@ -201,15 +201,16 @@ void bindOptions(nb::module_& m) {
             nb::arg("stop_at_first_valid") = d.stop_at_first_valid)
         .def(nb::init<const algorithm::TOPPRA3Options&>(), nb::arg("other"))
         .def_rw("max_iterations", &algorithm::TOPPRA3Options::max_iterations,
-                "Maximum number of interior-point iterations.")
+                "Maximum number of interior-point iterations. Values >= 30 are raised to at least "
+                "50 (80 on grids with 800 or more intervals).")
         .def_rw("tolerance", &algorithm::TOPPRA3Options::tolerance,
                 "Relative convergence tolerance on complementarity and objective.")
         .def_rw("zero_end_acceleration", &algorithm::TOPPRA3Options::zero_end_acceleration,
                 "Set path acceleration to zero at rest. Third-order optimization leaves it free "
                 "where the endpoint path tangent is effectively zero.")
         .def_rw("stop_at_first_valid", &algorithm::TOPPRA3Options::stop_at_first_valid,
-                "Stop at the first motion that meets all limits instead of shortening it "
-                "further. Faster to compute, but the motion can take longer.")
+                "Stop at a relative gap of 3e-2 instead of tolerance. Faster to compute, but the "
+                "motion can take a few percent longer.")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const algorithm::TOPPRA3Options& o) {
@@ -432,7 +433,7 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
     const ZuegigOptions d;
     nb::class_<ZuegigOptions>(
         m, "ZuegigOptions",
-        "Options for plan_waypoints (backed by zuegig's exact jerk-limited Bellman DP solver).")
+        "Options for plan_waypoints (backed by zuegig's jerk-limited multi-waypoint solver).")
         .def(
             "__init__",
             [](ZuegigOptions* self, value_type max_path_deviation, value_type duplicate_tolerance,
@@ -465,9 +466,9 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
         .def_rw("cycle_time", &ZuegigOptions::cycle_time,
                 "Controller period [s] to quantize duration up to (0 = none).")
         .def_rw("global_steps", &ZuegigOptions::global_steps,
-                "Global per-joint DP search budget (>= 0).")
+                "Global per-joint DP budget of the fallback search (>= 0).")
         .def_rw("local_steps", &ZuegigOptions::local_steps,
-                "Coupled local Bellman DP sweep budget (>= 0).")
+                "Coupled local DP budget of the fallback search (>= 0).")
         .def_rw("smoothing_steps", &ZuegigOptions::smoothing_steps,
                 "Zero-duration-cost slack-axis smoothing passes (>= 0).")
         .def("__eq__", [](const ZuegigOptions& a, const ZuegigOptions& b) { return a == b; })

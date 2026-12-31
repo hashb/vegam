@@ -150,8 +150,9 @@ PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constr
                 const PlanOptions& options = fastPlanOptions());
 
 /// Plan a rest-to-rest trajectory interpolating `waypoints` without throwing (experimental,
-/// backed by zuegig's Bellman DP solver). Unlike plan(), which parameterizes a fixed geometric
-/// path, planWaypoints() jointly optimizes the inter-waypoint motion and arrival times.
+/// backed by zuegig's interior-point solver, with a Bellman search as a fallback). Unlike plan(),
+/// which parameterizes a fixed geometric path, planWaypoints() jointly optimizes the
+/// inter-waypoint motion and arrival times.
 ///
 /// Accepts constant or position-dependent (stepped, scaled, or varying) JointVelocity and
 /// JointAcceleration constraints (symmetric or asymmetric with `lower < 0 < upper`) and symmetric

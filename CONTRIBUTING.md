@@ -33,6 +33,26 @@ Missing dependencies fall back to SHA-256-verified
   [`vegam_demos`](https://github.com/hashb/vegam_demos/tree/main/benchmarks);
   pass this checkout as `VEGAM_SOURCE_DIR`.
 
+## Fuzzing
+
+`tools/ci/cpp.sh fuzz` builds `vegam_fuzz_1m` (`tests/fuzz/`), which plans random
+problems and checks each result against its limits. The CI runs it on every pull
+request with both presets, and nightly with new seeds.
+
+```bash
+FUZZ_TOTAL=6000 FUZZ_SEED=1 FUZZ_PRESET=--fast tools/ci/cpp.sh fuzz
+build-fuzz/tests/fuzz/vegam_fuzz_1m --help
+```
+
+- **Planners:** `FUZZ_PLANNERS` (default `"mixed zuegig"`) selects the solvers.
+  `mixed` runs all families; `toppra3` and `zuegig` run the families that fit
+  with that solver only (`--planner`).
+- **Reproduce a failure:** run the binary with `--case family:seed`, the same
+  `--planner`, and `--strict` or `--fast`. Failures are written to
+  `failures.jsonl` in the output directory (`build-fuzz/out/<planner>`).
+- **Sanitizers:** `tools/ci/cpp.sh asan-fuzz` runs it under ASan and UBSan, and
+  `tools/ci/cpp.sh libfuzzer` fuzzes path deserialization with Clang.
+
 ## Rust bindings
 
 Requires stable Rust, Cargo, and the C++ build tools above (Cargo builds the
@@ -69,8 +89,8 @@ arguments to list its subcommands.
 
 | Script | Commands |
 | --- | --- |
-| `tools/ci/install.sh` | `cpp`, `eigen`, `msvc`, `rust`, `lint`, `pytest`, `references`, `ty`, `docs`, `deb`, `emscripten` (pinned tool versions) |
-| `tools/ci/cpp.sh` | `build`, `test`, `clang`, `asan`, `tsan`, `wasm` (CMake) |
+| `tools/ci/install.sh` | `cpp`, `eigen`, `msvc`, `rust`, `lint`, `clang`, `pytest`, `references`, `ty`, `docs`, `deb`, `emscripten` (pinned tool versions) |
+| `tools/ci/cpp.sh` | `build`, `test`, `clang`, `clang-test`, `asan`, `tsan`, `fuzz`, `asan-fuzz`, `libfuzzer`, `wasm` (CMake) |
 | `tools/ci/deb.sh` | `build`, `test` (Ubuntu `.deb` packaging with CPack) |
 | `tools/ci/rust.sh` | `lint`, `clippy`, `test`, `test-lib`, `standalone`, `package` |
 | `tools/ci/python.sh` | `test`, `types`, `sdist`, `docs` |
@@ -126,7 +146,9 @@ tag yourself publishes nothing. Optional pre-push check:
 `git config core.hooksPath tools/hooks`.
 
 1. Update `VERSION`, `Cargo.toml`, both ROS `package.xml` files, and
-   `CHANGELOG.rst` (`Forthcoming` → `<version> (YYYY-MM-DD)`). Run
+   `CHANGELOG.rst` (`Forthcoming` → `<version> (YYYY-MM-DD)`). Also update
+   `examples/rust_project/Cargo.toml` and the fallback `VEGAM_VERSION` in
+   `tests/fuzz/fuzz_1m.cpp`, which the next command does not check. Run
    `python3 tools/check_versions.py --release <version>`, merge to `main`, and
    wait for CI to pass.
 2. **Dry run:** run `release.yml` on `main` with **Release version** empty and

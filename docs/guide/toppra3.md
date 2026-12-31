@@ -54,10 +54,11 @@ with a primal-dual logarithmic barrier interior-point method:
   `PiecewisePolyPath`), tool Euclidean norms (`ToolAccelerationNorm`,
   `ToolJerkNorm`) are enforced directly as smooth quadratic constraints without
   inscribed-polygon faces; strict mode and non-curve paths use canonical
-  linearizations. Third-order constraints are collocated at
+  linearizations. Constraints are collocated at
   $\theta \in \{0, \tfrac{1}{3}, \tfrac{2}{3}, 1\}$ per interval when enforced
   (plus dense endpoint samples and dynamic violation samples inserted by limit
-  enforcement).
+  enforcement). Refined grids in strict mode use
+  $\theta \in \{0, \tfrac{1}{4}, \tfrac{1}{2}, \tfrac{3}{4}, 1\}$.
 - **Band-3 / Band-5 Newton steps.** Every interval couples only
   $(x_k, a_k, x_{k+1}, a_{k+1})$, so the exact KKT Hessian has half-bandwidth 3
   (expanding to band-5 when strict mode enables the $C^3$ knot jerk-jump
@@ -65,8 +66,11 @@ with a primal-dual logarithmic barrier interior-point method:
   `Band5Cholesky` with Jacobi scaling and Gershgorin regularization fallback.
 - **Exact time-scaling warm start & multigrid prolongation.** Any positive
   profile can be projected into strict interior feasibility in a single exact
-  time-scaling step (or damped Gauss-Newton Phase-I when rest is infeasible,
-  such as positive lower velocity bounds or static gravity torque). On long
+  time-scaling step. When rest is infeasible, such as with positive lower
+  velocity bounds or static gravity torque, `TOPPRA3` first solves without the
+  limits that rest violates, then restores them with a damped Gauss-Newton
+  Phase-I. If that first solve fails, Phase-I starts from the second-order
+  `TOPPRA` profile. On long
   grids ($N \ge 100$), a 2-level coarse-to-fine solve prolongates an exact
   $C^2$ `QuinticSpline` warm start with zero additional robot callbacks.
 - **Dynamic active working set & $O(|W|)$ local retries.** Large problems
@@ -80,7 +84,8 @@ with a primal-dual logarithmic barrier interior-point method:
 
 Because rest-to-rest jerk-limited moves start with $s(t) - s_0 \propto t^3$
 when $a_0 = 0$ and $\dddot s_0 > 0$, `TOPPRA3` geometrically halves the first
-and last intervals (8 levels in strict mode; 6 in fast mode; 5 with curves) and
+and last intervals (8 levels in strict mode; 6 in fast mode; 5 with curves, but
+8 at an end where $q' = 0$) and
 merges every `PiecewisePolyPath` breakpoint (where $q'''$ jumps) into the grid,
 snapping interior gridpoints within `0.2` of an interval onto the breakpoint to
 avoid sliver intervals.

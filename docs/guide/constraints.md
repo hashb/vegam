@@ -100,8 +100,12 @@ the number of selected axes.
 
 ### Linearization of norm constraints
 
-Euclidean norm limits $\|v\|_2 \le v_{\max}$ are converted into linear
-inequalities:
+With the `plan()` defaults (fast mode) on a `PiecewisePolyPath`, `TOPPRA3`
+usually enforces tool acceleration and jerk norms directly, without any
+linearization (see
+[Interpolated tool motion](../design.md#interpolated-tool-motion) for the
+exceptions). In `TOPPRA`, in strict mode, and on other paths, Euclidean norm
+limits $\|v\|_2 \le v_{\max}$ are converted into linear inequalities:
 
 - **`ToolVelocityNorm` is exact:** $\|v'\|_2 \dot s \le v_{\max}$ maps
   directly to an upper bound on $x = \dot s^2$.

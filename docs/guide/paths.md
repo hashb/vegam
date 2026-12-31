@@ -174,8 +174,8 @@ gridpoints within `0.2` of an interval onto nearby `PiecewisePolyPath`
 breakpoints to avoid sliver intervals. Inspect `result.data.gridpoints` for the
 grid actually used. The automatic grid also has a gridpoint at each step of
 path-varying limits. A grid that you pass in does not get them, so include the
-steps in `gridpoints` to plan faster. Even dense grids can miss narrow path-varying limit zones
-between samples; see
+steps in `gridpoints` to plan faster. Zones of path-varying limits narrower than
+`0.5%` of the path can be missed on any grid; see
 [Limit enforcement](limit-enforcement.md#path-varying-limits).
 
 For benchmarks of grid strategies, see

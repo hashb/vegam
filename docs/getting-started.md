@@ -190,8 +190,9 @@ within `1 + tolerance` (`1.0005` by default in `plan()`, or `1.0001` with
 `strictPlanOptions()` or direct solver `PlanOptions` struct defaults,
 where `1.0` is the limit).
 
-Because verification is sample-based, very narrow peaks or abrupt step changes
-in path-varying limits can occasionally fall between samples; see
+Because verification is sample-based, very narrow peaks can occasionally fall
+between samples. Slow zones wider than `0.5%` of the path are always enforced,
+except for up to `0.25%` of the path inside each step edge; see
 [Limit enforcement](guide/limit-enforcement.md#path-varying-limits) when using
 narrow slow zones.
 

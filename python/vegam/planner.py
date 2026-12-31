@@ -263,8 +263,9 @@ def plan_waypoints(
 ) -> PlanResult:
     """Plan a rest-to-rest trajectory interpolating ``waypoints`` (experimental).
 
-    Backed by ``zuegig``'s Bellman DP solver: jointly optimizes inter-waypoint motion
-    and arrival times rather than parameterizing a fixed geometric path.
+    Backed by ``zuegig``'s interior-point solver, with a Bellman search as a fallback:
+    jointly optimizes inter-waypoint motion and arrival times rather than parameterizing
+    a fixed geometric path.
 
     Accepts constant or position-dependent (stepped, scaled, or varying)
     :class:`~vegam.constraint.JointVelocity` and
