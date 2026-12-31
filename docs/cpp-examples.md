@@ -36,9 +36,20 @@ When building vegam itself, pass `-DVEGAM_BUILD_EXAMPLES=ON` to compile the
 in-tree C++ examples. This program times the same 6-DOF spline twice—first
 with `algorithm::TOPPRA` (velocity and acceleration only), then with
 `algorithm::TOPPRA3` after adding `JointJerk`—and checks the peak derivative
-ratios on 2,001 dense samples.
+ratios on 2,001 dense samples. Run it with `./build/vegam_example`.
 
 ```{literalinclude} ../examples/jerk_limited_example.cpp
+:language: cpp
+```
+
+## Free motion between waypoints in C++
+
+The same option builds `./build/vegam_zuegig_example`, which plans a six-joint
+move with `planWaypoints()`. It chooses the motion between the
+waypoints itself instead of following a fixed path; see
+[Zuegig waypoint planning](guide/zuegig.md).
+
+```{literalinclude} ../examples/zuegig_example.cpp
 :language: cpp
 ```
 

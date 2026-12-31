@@ -3,9 +3,9 @@
 Phase 1 computes the time-optimal second-order parameterization on a
 discretized grid using reachability analysis. In vegam, `algorithm::TOPPRA`
 runs standalone for second-order problems (including `TOPPRA3` when no
-third-order constraints are present) and provides a fallback seed for Phase-I
-feasibility restoration when rest is infeasible in third-order
-[`TOPPRA3`](toppra3.md).
+third-order constraints are present). Third-order [`TOPPRA3`](toppra3.md) uses
+it only as a fallback starting point, when standing still violates a limit and
+its own start does not work.
 
 Its design combines the reachability algorithm of
 [Pham & Pham (2018)](../references.md#foundations-of-topp-and-topp-ra)

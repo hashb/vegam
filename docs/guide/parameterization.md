@@ -94,9 +94,10 @@ $$
   jerk-constrained minimum-time speed planning is not convex in general.
   [TOPPRA3](toppra3.md) therefore optimizes the `QuinticSpline` nodal states
   directly with a banded nonlinear primal-dual interior-point solver
-  (`solver::QuinticIPM`), using exact time-scaling and multigrid warm starts
-  (and falling back to a second-order seed plus Phase-I feasibility restoration
-  only when rest is infeasible).
+  (`solver::QuinticIPM`), using exact time-scaling and multigrid warm starts.
+  When rest is infeasible, it starts from a solve without the limits that rest
+  violates (or from a second-order seed if that fails) and restores feasibility
+  with a Phase-I step.
 
 ## Querying the trajectory
 
@@ -117,6 +118,31 @@ t_mid = traj.time_at_path_position(0.5)  # arrival time [s] at s = 0.5
 
 In C++, the corresponding `vegam::Parameterizer` methods are
 `evalDerivatives`, `evalPathPosition`, and `timeAtPathPosition`.
+
+### Real-time control loops in C++
+
+Inside a control loop, use `tryEvalDerivativesSingle` (or `tryEvalInto` for one
+derivative order). Both are `noexcept`, write into buffers that you size
+beforehand, and do not allocate memory for the built-in trajectories on a
+`PiecewisePolyPath`. On invalid input, such as a `NaN` time or a buffer of the
+wrong size, they return `false` and leave the buffers unchanged:
+
+```cpp
+// Before the loop starts:
+Vector q(traj->configSize()), qd(traj->dof()), qdd(traj->dof()), qddd(traj->dof());
+Eigen::Index hint = 0;  // makes the lookup O(1) on sequential ticks
+
+// On every tick:
+if (!traj->tryEvalDerivativesSingle(t, q, qd, qdd, qddd, &hint)) {
+  // handle the error
+}
+```
+
+`evalDerivativesSingle` and `evalInto` do the same but throw
+`std::invalid_argument` on invalid input. Release the last pointer to a
+trajectory outside the real-time thread, since that frees memory. A custom
+`GeometricPath` must override the single-point `evalInto` without allocating. In
+Rust, use [`eval_into`](../rust.md#quickstart-plan-and-sample-a-move).
 
 ## Next steps
 

@@ -16,7 +16,7 @@ For an intuitive overview of paths vs. trajectories, see
 | Existing path with sharp kinks or jerky curvature | Bounded-deviation smoothing | {py:func}`vegam.smooth_path` / `vegam::smoothPath` |
 | Custom polynomials or explicit waypoint tangents | Piecewise polynomial / Hermite spline | {py:class}`vegam.PiecewisePolyPath` / `PiecewisePolyPath::cubicHermiteSpline` |
 | Analytic or IK-mapped curve | Custom subclass | {py:class}`vegam.GeometricPath` / `vegam::GeometricPath` |
-| Free inter-waypoint geometry (joint limits only) | Experimental zuegig waypoint planner | `planWaypoints` / `plan_waypoints` ([details](zuegig.md)) |
+| Free inter-waypoint geometry (joint limits only) | Zuegig waypoint planner | `planWaypoints` / `plan_waypoints` ([details](zuegig.md)) |
 
 :::{note}
 **Smoothness requirements:** `TOPPRA` requires continuous first derivatives
@@ -75,7 +75,7 @@ assert result.ok, result.data.message
 waypoint_times = result.trajectory.time_at_path_position(path.waypoint_positions)
 ```
 
-For the degree 4–6 blend math and duration benchmarks, see
+For the degree 4–6 blend math, see
 [Blended paths and path smoothing](../design.md#blended-paths-and-path-smoothing).
 
 ## Path smoothing with `smooth_path`
@@ -174,11 +174,11 @@ gridpoints within `0.2` of an interval onto nearby `PiecewisePolyPath`
 breakpoints to avoid sliver intervals. Inspect `result.data.gridpoints` for the
 grid actually used. The automatic grid also has a gridpoint at each step of
 path-varying limits. A grid that you pass in does not get them, so include the
-steps in `gridpoints` to plan faster. Even dense grids can miss narrow path-varying limit zones
-between samples; see
+steps in `gridpoints` to plan faster. Zones of path-varying limits narrower than
+`0.5%` of the path can be missed on any grid; see
 [Limit enforcement](limit-enforcement.md#path-varying-limits).
 
-For benchmarks of grid strategies, see
+For how the automatic grid is built, see
 [Gridpoint selection](../design.md#gridpoint-selection).
 
 ## Custom and stationary paths

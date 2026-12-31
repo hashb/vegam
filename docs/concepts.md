@@ -59,10 +59,10 @@ vegam selects the right algorithm based on the limits you pass:
   is that acceleration can jump instantaneously from full gas to full brake
   between grid segments.
 - **Any third-order limit included** (joint jerk, tool jerk, or torque rate)
-  → vegam runs **`TOPPRA3`**. It starts from the fast `TOPPRA` solution and
-  refines it into a smooth trajectory whose acceleration is continuous and
-  whose jerk stays within bounds. It takes a few milliseconds instead of
-  microseconds, and produces motion that is dramatically gentler on hardware.
+  → vegam runs **`TOPPRA3`**. It optimizes speed and acceleration together, so
+  the acceleration is continuous and the jerk stays within bounds. It typically
+  takes a few milliseconds, and produces motion that is dramatically gentler on
+  hardware.
 
 ## Exact paths vs. rounded corners
 

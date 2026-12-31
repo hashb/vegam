@@ -68,7 +68,7 @@ layer that matches what you need today:
   and cycle alignment; [Constraints](guide/constraints.md) for joint limits,
   torques, Cartesian tool bounds, path-varying zones, and custom constraints;
   [Results, errors, and tuning](guide/diagnostics.md) for status codes, logs,
-  and solver options; the experimental [Zuegig waypoint planning](guide/zuegig.md);
+  and solver options; [Zuegig waypoint planning](guide/zuegig.md);
   and [Porting from toppra](porting.md).
 
 3. Examples & integrations *(learn by running)*
@@ -82,8 +82,8 @@ layer that matches what you need today:
   followed by [Path parameterization](guide/parameterization.md),
   [TOPP-RA](guide/toppra.md), [TOPPRA3](guide/toppra3.md), and
   [Limit enforcement](guide/limit-enforcement.md).
-  [Design and internals](design.md) covers `QuinticIPM`, `LP2D`, grid studies,
-  blending/smoothing algorithms, and benchmarks.
+  [Design and internals](design.md) covers `QuinticIPM`, `LP2D`, gridpoint
+  selection, and blending/smoothing algorithms.
   [Research references](references.md) collects the annotated bibliography and
   paper DOIs.
 

@@ -16,6 +16,7 @@ need no Python installation, simulator, or graphical display.
 | `cargo run --example stop_or_blend` | Compare stopping at corners with blending within `0.05 rad`. |
 | `cargo run --example diagnostics` | Use a two-link torque model and distinguish infeasibility from invalid input. |
 | `cargo run --example custom_constraints` | Limit shared wrist acceleration, kinetic energy, and wrist jerk with Rust closures. |
+| `cargo run --example zuegig` | Plan free motion between waypoints with `plan_waypoints`. |
 | `cargo run --release --example ur5e` | Plan motion with a payload using Phyz for inverse dynamics and tool kinematics. |
 
 ## Using vegam in another project
@@ -95,6 +96,12 @@ allocations on valid inputs.
 so you can share immutable paths and constraints across planning threads and
 move trajectories to a controller thread. Keep dropping retired `Trajectory`
 handles off the real-time thread so deallocation runs outside the control loop.
+
+If the path between the waypoints does not matter,
+`plan_waypoints(&waypoints, &limits)` (or `plan_waypoints_with` and
+`ZuegigOptions`) optimizes it along with the timing; see
+[Zuegig waypoint planning](guide/zuegig.md). `traj.waypoint_times()` returns the
+arrival time at each waypoint for both planners.
 
 ## Variable limits and robot models
 

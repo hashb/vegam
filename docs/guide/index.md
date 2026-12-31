@@ -30,8 +30,8 @@ input path through optimization and sampled limit enforcement.
    limit caveats.
 5. **[Design and internals](../design.md)** — `solver::QuinticIPM` (band-3
    $LDL^T$ factorization, dynamic working set, multigrid warm start),
-   `solver::LP2D`, gridpoint selection studies,
-   blending/smoothing algorithms, static headroom scaling, and current benchmarks.
+   `solver::LP2D`, gridpoint selection, blending/smoothing algorithms, and
+   static headroom scaling.
 6. **[Research references](../references.md)** — annotated bibliography with
    DOIs and links covering TOPP/TOPP-RA, jerk-constrained speed planning,
    manipulation constraints, and numerical optimization.
@@ -39,10 +39,13 @@ input path through optimization and sampled limit enforcement.
 ## About the animated diagrams
 
 During the documentation build, Sphinx runs `docs/viz/generate.py` against the
-installed copy of vegam, plans real trajectories for a UR5e arm carrying a
-5 kg payload under actuator torque limits, and simulates them in
-[MuJoCo](https://mujoco.org). Videos replay at half speed alongside the exact
-solver outputs.
+installed copy of vegam. It plans the trajectories shown in the diagrams and
+simulates a UR5e arm following them, for example with a 5 kg payload under
+actuator torque limits. The browser draws the arm in 3D with Three.js at half
+speed, next to the exact solver outputs; drag to orbit. The three contact scenes
+of the [MuJoCo UR5e gallery](../mujoco-examples.md) (spilling, suction, and
+stacking) are simulated ahead of time in [MuJoCo](https://mujoco.org) and stored
+with the documentation.
 
 *(Robot model: the UR5e from
 [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/main/universal_robots_ur5e),

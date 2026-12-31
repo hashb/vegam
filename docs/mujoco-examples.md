@@ -16,10 +16,13 @@ S-bend while 480 water-density spheres approximate the liquid inside.
 
 Watch the inset as the tray reverses direction. Adding
 [`JointJerk`](guide/constraints.md#joint-kinematic-limits) smooths out the
-acceleration transitions so the liquid stays in the glass. To prove this is not
-simply because the jerk-limited run takes longer, the **Equal-duration replay**
-stretches the unconstrained run to match the exact same total duration—and it
-still spills more.
+acceleration transitions, and most of the liquid stays in the glass: about a
+dozen spheres leave it instead of more than 80, for a move that takes 1.3 s
+instead of 1.1 s. The
+**Equal-duration replay** stretches the run without a jerk limit to the same
+duration. On this path the two then spill about equally, so slowing the whole
+move down helps as much here. The jerk limit finds that gentler motion from a
+physical limit, without tuning the duration by hand for each path.
 
 *(Inspired by the beverage experiment in
 [Huang et al. (2023), S-TOPP, §4.2](references.md#jerk-constrained-topp-and-third-order-speed-planning).)*
@@ -67,10 +70,9 @@ Slowing the entire trajectory down to avoid motion blur wastes cycle time.
 
 Instead, a [path-varying `ToolVelocityNorm`](guide/constraints.md#path-varying-limits)
 slows the tool *only* while it crosses the camera zone, then accelerates back
-to full speed immediately after. Because the solver samples the speed cap along
-the path and can miss a violation where the cap steps instantaneously between
-samples, the cap ramps back to full speed over a short distance outside the
-zone.
+to full speed immediately after. At an instantaneous step
+the trajectory may use the looser limit for up to 0.25% of the path inside the
+zone, so the cap ramps back to full speed over a short distance outside it.
 
 <div class="vviz" data-viz="example" data-example="inspection_gate"></div>
 

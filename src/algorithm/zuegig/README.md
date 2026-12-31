@@ -3,8 +3,11 @@
 `zuegig` ([hashb/zuegig_int](https://github.com/hashb/zuegig_int), MIT License)
 is a fork of [Ruckig](https://github.com/pantor/ruckig). It extends Ruckig's
 point-to-point jerk-limited trajectory generation code to add support for
-intermediate waypoints via coarse-to-fine finite-horizon Bellman dynamic
-programming in waypoint kinematic state space.
+intermediate waypoints. A structured primal-dual interior-point method
+(`waypoints_ipm.cpp`) optimizes the waypoint states and section durations
+together. A coarse-to-fine finite-horizon Bellman search in waypoint kinematic
+state space (`waypoints_calculator.cpp`) is the fallback. See
+[Zuegig waypoint planning](../../../docs/guide/zuegig.md).
 
 See `LICENSE` in this directory and the repository root `NOTICE` file for full
 license and attribution notices.

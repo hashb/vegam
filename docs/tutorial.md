@@ -76,8 +76,8 @@ Running `python -m examples.waypoints` compares the two plans side by side:
 ```text
 TOPPRA: 1.043 s
 Waypoint times: [0.    0.307 0.603 1.043]
-TOPPRA3: 1.178 s
-Waypoint times: [0.    0.371 0.668 1.178]
+TOPPRA3: 1.180 s
+Waypoint times: [0.    0.372 0.669 1.18 ]
 ```
 
 Watch the acceleration curve in the UR5e animation below: adding `JointJerk`
@@ -120,9 +120,9 @@ print(
 Run `python -m examples.stop_or_blend` to see the difference:
 
 ```text
-Stop at each waypoint: 2.087 s
-Blend with 0.05 rad tolerance: 1.670 s
-Times at the blend centers: [0.    0.488 1.183 1.67 ]
+Stop at each waypoint: 2.092 s
+Blend with 0.05 rad tolerance: 1.674 s
+Times at the blend centers: [0.    0.489 1.185 1.674]
 ```
 
 Blending saves over 0.4 s (about 20%) on this single pick-and-place move:
@@ -153,13 +153,13 @@ print(f"{len(times) - 1} controller ticks, arriving at {times[-1]:.3f} s")
 ```
 
 Run `python -m examples.controller_ticks` to see vegam reject the infeasible
-`0.1 s` target gracefully, tell you the minimum achievable duration (`1.036 s`
+`0.1 s` target gracefully, tell you the minimum achievable duration (`1.038 s`
 on that straight-line move), and sample the `1.6 s` plan at exact 4 ms ticks:
 
 ```text
-ERR_TARGET_DURATION: The target duration (0.1) is shorter than the time-optimal duration on 56 gridpoint intervals (1.03612).
+ERR_TARGET_DURATION: The target duration (0.1) is shorter than the time-optimal duration on 52 gridpoint intervals (1.03773).
 
-Minimum duration: 1.036 s
+Minimum duration: 1.038 s
 400 controller ticks, arriving at 1.600 s
 ```
 

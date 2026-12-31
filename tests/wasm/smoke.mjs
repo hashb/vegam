@@ -44,7 +44,7 @@ const ones = (v) => new Array(dof).fill(v);
   path.delete(); c.delete(); r.trajectory.delete();
 }
 
-// Experimental waypoint planning, with defaults and explicit options.
+// Waypoint planning, with defaults and explicit options.
 {
   const c = new vegam.Constraints();
   c.jointVelocity(ones(2));

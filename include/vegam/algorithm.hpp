@@ -41,7 +41,7 @@ enum class ReturnCode {
   ERR_FAIL_CONTROLLABLE = 2,  ///< The constraints are infeasible along the path (backward pass).
   ERR_FAIL_FORWARD_PASS = 3,  ///< The forward pass failed.
   ERR_UNINITIALIZED = 4,      ///< Nothing computed yet.
-  ERR_FAIL_FEASIBLE = 5,      ///< Computing the feasible sets failed.
+  ERR_FAIL_FEASIBLE = 5,      ///< No feasible sets, or planWaypoints() found no motion.
   /// The jerk refinement found no profile within the third-order limits.
   ERR_FAIL_JERK_REFINEMENT = 6,
   /// Output still exceeds limits after enforcement. The trajectory is the best attempt.
@@ -106,10 +106,10 @@ struct LimitEnforcementOptions {
   value_type tolerance = 1e-4;   ///< Ratios <= 1 + tolerance are accepted.
   int grid_refinements = 3;      ///< Maximum adaptive local bisection passes on coarse grids.
   bool uniform_slowdown = true;  ///< Allow uniform time scaling as a fallback.
-  /// Base verification samples per grid interval (>= 1; constant built-in joint-limit cubic
-  /// QuinticSpline uses >= 8, other constant-limit cubic QuinticSpline uses >= 10,
-  /// position-dependent QuinticSpline, degree >= 4 or custom paths, and tolerances < 5e-4 use
-  /// >= 16; position-dependent limits subdivide to <= 2*delta).
+  /// Base verification samples per grid interval (>= 1). QuinticSpline output uses >= 10 for
+  /// limits that are constant within grid intervals on cubic paths, and >= 16 for other limits,
+  /// degree >= 4 or custom paths, and tolerances < 5e-4. Position-dependent limits subdivide to
+  /// <= 2*delta.
   int samples_per_segment = 4;
 
   bool operator==(const LimitEnforcementOptions& other) const {
@@ -125,15 +125,16 @@ namespace algorithm {
 
 /// Options for third-order direct QuinticSpline IPM optimization in TOPPRA3 (see docs/design.md).
 struct TOPPRA3Options {
-  /// Maximum number of interior-point iterations. 0 skips the jerk refinement: the limit
-  /// enforcement then slows the motion down, and without it the solve fails.
+  /// Maximum number of interior-point iterations. Values >= 30 are raised to at least 50 (80 on
+  /// grids with 800 or more intervals). 0 skips the jerk refinement: the limit enforcement then
+  /// slows the motion down, and without it the solve fails.
   int max_iterations = 50;
   value_type tolerance = 1e-4;  ///< Relative complementarity / objective convergence tolerance.
   /// Fix path acceleration a = 0 at rest endpoints (left free where ||q'|| ~ 0,
   /// since joint acceleration q' a + q'' x vanishes at rest regardless).
   bool zero_end_acceleration = true;
-  /// Stop at the first motion that meets all limits instead of shortening it further. Faster to
-  /// compute, but the motion can take longer.
+  /// Stop at a relative gap of 3e-2 instead of `tolerance`. Faster to compute, but the motion can
+  /// take a few percent longer.
   bool stop_at_first_valid = false;
 
   bool operator==(const TOPPRA3Options& other) const {
