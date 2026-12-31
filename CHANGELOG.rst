@@ -2,12 +2,18 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.8 (2027-01-01)
+------------------
 
 * Add ``.zenodo.json`` so Zenodo archives GitHub releases. Zenodo rejects the
   list-valued ``license`` in ``CITATION.cff``, which made the v0.0.7 archive
   fail; ``.zenodo.json`` takes precedence and lists MIT.
+* ``planWaypoints()`` / ``plan_waypoints()`` is no longer labeled experimental.
+* Bring the documentation and API comments up to date with the code: correct the
+  descriptions of ``TOPPRA3``, its ``max_iterations`` and ``stop_at_first_valid``
+  options, and waypoint planning, add guides for real-time evaluation in C++ and
+  for fuzzing, and replace the outdated benchmark tables with a link to
+  ``vegam_demos``. The library behaves as in 0.0.7.
 
 0.0.7 (2026-12-31)
 ------------------
