@@ -2,8 +2,8 @@
 
 vegam builds to a WebAssembly ES module with embind bindings
 (`bindings/wasm.cpp`) for browsers, web workers, and Node.js. It exposes paths,
-joint and Cartesian constraints, `plan()`, the experimental waypoint solver,
-and trajectory sampling.
+joint and Cartesian constraints, `plan()`, the waypoint planner, and
+trajectory sampling.
 
 ## Build with Emscripten
 
@@ -99,7 +99,7 @@ const carrying = {
 limits.toolAccelerationNorm(chain, 3.0, carrying);
 ```
 
-## Experimental waypoint planning
+## Waypoint planning
 
 `planWaypoints` takes a flat row-major array of joint poses and a `Constraints`
 object containing `jointVelocity`, `jointAcceleration`, and `jointJerk`

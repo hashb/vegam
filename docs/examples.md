@@ -17,7 +17,7 @@ python -m examples.one_joint
 | [Carry a heavy payload](#carry-a-heavy-payload) | `JointTorque` with MuJoCo inverse dynamics | `examples/mujoco_ur5e/heavy_payload.py` |
 | [Inspecting diagnostics, errors, and logs](#inspecting-diagnostics-errors-and-logs) | `ParameterizationData`, `ReturnCode`, `log_handler` | `examples/diagnostics.py` |
 | [Writing custom constraints in Python](#writing-custom-constraints-in-python) | `LinearConstraint` subclasses up to third order | `examples/custom_constraints.py` |
-| [Free motion between waypoints](#free-motion-between-waypoints) | Experimental `plan_waypoints` and `waypoint_times` | `examples/zuegig.py` |
+| [Free motion between waypoints](#free-motion-between-waypoints) | `plan_waypoints` and `waypoint_times` | `examples/zuegig.py` |
 
 The first four scripts need only `vegam` and `numpy` (and are walked through
 step by step in the [5-step Python tutorial](tutorial.md)). The animations
@@ -134,10 +134,10 @@ coefficient equations and expected array shapes.
 
 ## Free motion between waypoints
 
-When only the waypoints matter and not the path between them, the experimental
-`plan_waypoints` chooses the motion and the arrival times together. This example
-plans a six-joint move twice: without a path limit, and then within `0.05 rad` of
-the straight lines between the waypoints and aligned to a 4 ms controller clock.
+When only the waypoints matter and not the path between them, `plan_waypoints`
+chooses the motion and the arrival times together. This example plans a
+six-joint move twice: without a path limit, and then within `0.05 rad` of the
+straight lines between the waypoints and aligned to a 4 ms controller clock.
 See [Zuegig waypoint planning](guide/zuegig.md) for its options and limitations.
 
 ```{literalinclude} ../examples/zuegig.py

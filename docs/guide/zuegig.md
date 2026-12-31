@@ -1,13 +1,10 @@
-# Zuegig waypoint planning (experimental)
+# Zuegig waypoint planning
 
 Jointly optimize inter-waypoint joint-space motion and arrival times when you
 do not need to follow a fixed geometric path.
 
-:::{warning}
-`planWaypoints()` / `plan_waypoints()` is experimental; its interface, defaults,
-and results may change without notice. It is available in C++, Python, Rust, and
-[WebAssembly](../wasm.md#experimental-waypoint-planning).
-:::
+`planWaypoints()` / `plan_waypoints()` is available in C++, Python, Rust, and
+[WebAssembly](../wasm.md#waypoint-planning).
 
 Unlike `plan()`, which parameterizes a fixed geometric path, `planWaypoints()`
 is backed by `zuegig`'s exact jerk-limited multi-waypoint solver. It jointly

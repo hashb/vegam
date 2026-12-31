@@ -45,7 +45,7 @@ ratios on 2,001 dense samples. Run it with `./build/vegam_example`.
 ## Free motion between waypoints in C++
 
 The same option builds `./build/vegam_zuegig_example`, which plans a six-joint
-move with the experimental `planWaypoints()`. It chooses the motion between the
+move with `planWaypoints()`. It chooses the motion between the
 waypoints itself instead of following a fixed path; see
 [Zuegig waypoint planning](guide/zuegig.md).
 

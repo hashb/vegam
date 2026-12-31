@@ -678,8 +678,8 @@ pub fn plan_with(
     plan_from_raw(r)
 }
 
-/// Plan a rest-to-rest trajectory interpolating `points` (experimental, backed by
-/// zuegig's interior-point solver, with a Bellman search as a fallback) using default
+/// Plan a rest-to-rest trajectory interpolating `points` (backed by zuegig's
+/// interior-point solver, with a Bellman search as a fallback) using default
 /// [`ZuegigOptions`].
 ///
 /// Accepts constant or position-dependent (stepped, scaled, or varying) joint

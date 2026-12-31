@@ -1,4 +1,4 @@
-"""Tests for experimental vegam.plan_waypoints and parameterizer.CubicSpline."""
+"""Tests for vegam.plan_waypoints and parameterizer.CubicSpline."""
 
 import pickle
 

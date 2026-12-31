@@ -16,7 +16,7 @@ For an intuitive overview of paths vs. trajectories, see
 | Existing path with sharp kinks or jerky curvature | Bounded-deviation smoothing | {py:func}`vegam.smooth_path` / `vegam::smoothPath` |
 | Custom polynomials or explicit waypoint tangents | Piecewise polynomial / Hermite spline | {py:class}`vegam.PiecewisePolyPath` / `PiecewisePolyPath::cubicHermiteSpline` |
 | Analytic or IK-mapped curve | Custom subclass | {py:class}`vegam.GeometricPath` / `vegam::GeometricPath` |
-| Free inter-waypoint geometry (joint limits only) | Experimental zuegig waypoint planner | `planWaypoints` / `plan_waypoints` ([details](zuegig.md)) |
+| Free inter-waypoint geometry (joint limits only) | Zuegig waypoint planner | `planWaypoints` / `plan_waypoints` ([details](zuegig.md)) |
 
 :::{note}
 **Smoothness requirements:** `TOPPRA` requires continuous first derivatives

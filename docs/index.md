@@ -68,7 +68,7 @@ layer that matches what you need today:
   and cycle alignment; [Constraints](guide/constraints.md) for joint limits,
   torques, Cartesian tool bounds, path-varying zones, and custom constraints;
   [Results, errors, and tuning](guide/diagnostics.md) for status codes, logs,
-  and solver options; the experimental [Zuegig waypoint planning](guide/zuegig.md);
+  and solver options; [Zuegig waypoint planning](guide/zuegig.md);
   and [Porting from toppra](porting.md).
 
 3. Examples & integrations *(learn by running)*
