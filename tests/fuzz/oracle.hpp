@@ -574,6 +574,38 @@ inline CaseReport verifyRejection(const CaseSpec& spec, const std::string* exc_t
   return r;
 }
 
+/// Whether position, velocity or (with `check_acc`) acceleration jump between two pieces of the
+/// trajectory, which samples of the trajectory cannot see.
+inline bool hasJump(const vegam::Parameterizer& traj, const CaseSpec& spec, bool check_acc) {
+  const double T = traj.duration();
+  const vegam::Vector& knots = traj.times();
+  const Eigen::Index n = knots.size() - 2;
+  if (n <= 0 || !(T > 0.0)) return false;
+  const double h = 1e-9 * T;
+  vegam::Vector ts(2 * n);
+  for (Eigen::Index i = 0; i < n; ++i) {
+    ts[2 * i] = std::max(knots[i + 1] - h, 0.0);
+    ts[2 * i + 1] = std::min(knots[i + 1] + h, T);
+  }
+  vegam::Matrix q(spec.dof, 2 * n), qd(spec.dof, 2 * n), qdd(spec.dof, 2 * n),
+      qddd(spec.dof, 2 * n);
+  traj.evalDerivatives(ts, q, qd, qdd, qddd);
+  // Up to twice the change at the largest rate, plus rounding errors
+  auto jumps = [&](const vegam::Matrix& x, const vegam::Matrix& rate, const vegam::Vector& tol) {
+    const vegam::Vector max_rate = rate.cwiseAbs().rowwise().maxCoeff();
+    for (Eigen::Index i = 0; i < 2 * n; i += 2) {
+      const vegam::Vector change = (x.col(i + 1) - x.col(i)).cwiseAbs();
+      if (!(change.array() <= (2.0 * (ts[i + 1] - ts[i]) * max_rate + tol).array()).all())
+        return true;
+    }
+    return false;
+  };
+  const vegam::Vector q_tol = vegam::Vector::Constant(spec.dof, 1e-6);
+  const vegam::Vector v_tol = spec.has_v ? (1e-6 * (spec.v_hi - spec.v_lo)).eval() : q_tol;
+  const vegam::Vector a_tol = spec.has_a ? (1e-6 * (spec.a_hi - spec.a_lo)).eval() : q_tol;
+  return jumps(q, qd, q_tol) || jumps(qd, qdd, v_tol) || (check_acc && jumps(qdd, qddd, a_tol));
+}
+
 inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
                                    const vegam::PlanResult& result, const CaseSpec& spec,
                                    double solve_ms, bool capture_trace,
@@ -749,6 +781,8 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
     r.j_ratio = jr;
     if (spec.check_jerk && jr > 1.0 + spec.limit_tol) r.failed_checks.push_back("jerk_limit");
   }
+
+  if (hasJump(traj, spec, spec.check_jerk)) r.failed_checks.push_back("discontinuity");
 
   // Check 6: Controller-tick finite-difference realizability
   if (spec.cycle_time > 0.0 && T >= spec.cycle_time && T / spec.cycle_time < 50000.0) {

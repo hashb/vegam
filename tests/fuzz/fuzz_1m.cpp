@@ -9,6 +9,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -509,6 +510,7 @@ int main(int argc, char** argv) {
   std::string out_dir = "build/fuzz/extended-1m";
   std::string fam_filter;
   std::string single_case;
+  std::string planner_name = "mixed";
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -522,6 +524,8 @@ int main(int argc, char** argv) {
       out_dir = argv[++i];
     else if (arg == "--families" && i + 1 < argc)
       fam_filter = argv[++i];
+    else if (arg == "--planner" && i + 1 < argc)
+      planner_name = argv[++i];
     else if (arg == "--case" && i + 1 < argc)
       single_case = argv[++i];
     else if (arg == "--strict")
@@ -532,8 +536,11 @@ int main(int argc, char** argv) {
       skipNarrowDrops() = true;
     else if (arg == "--help") {
       std::cout << "Usage: vegam_fuzz_1m [--total N] [--seed S] [--threads T] [--output-dir DIR] "
-                   "[--families csv] [--case family:seed] [--strict|--fast] "
-                   "[--skip-narrow-drops]\n";
+                   "[--families csv] [--planner mixed|toppra3|zuegig] "
+                   "[--case family:seed] [--strict|--fast] [--skip-narrow-drops]\n"
+                   "--planner: 'mixed' runs all families, with TOPPRA or TOPPRA3 at random where "
+                   "both fit;\n           'toppra3' and 'zuegig' run the families that fit them "
+                   "with this solver only.\n";
       return 0;
     } else {
       std::cerr << "Unknown argument: " << arg << "\n";
@@ -541,7 +548,22 @@ int main(int argc, char** argv) {
     }
   }
 
-  const auto& all_fams = allFamilies();
+  std::unique_ptr<const Planner> planner;
+  if (planner_name == "mixed" || planner_name == "toppra3") {
+    planner = std::make_unique<PathPlanner>(planner_name == "toppra3");
+  } else if (planner_name == "zuegig") {
+    planner = std::make_unique<WaypointPlanner>();
+  } else {
+    std::cerr << "Unknown planner: " << planner_name << "\n";
+    return 2;
+  }
+
+  std::vector<FamilyDef> all_fams;
+  for (const auto& f : allFamilies()) {
+    if (f.runs == Runs::All || planner_name == "mixed" ||
+        (f.runs == Runs::PathOnly && planner->followsPath()))
+      all_fams.push_back(f);
+  }
   if (!single_case.empty()) {
     const std::size_t sep = single_case.rfind(':');
     if (sep == std::string::npos || sep == 0 || sep + 1 >= single_case.size()) {
@@ -570,14 +592,15 @@ int main(int argc, char** argv) {
       }
     }
     if (!fam) {
-      std::cerr << "{\"error\":\"Unknown family: " << jsonEscape(fam_id) << "\"}\n";
+      std::cerr << "{\"error\":\"Unknown family for this planner: " << jsonEscape(fam_id)
+                << "\"}\n";
       return 2;
     }
     SpecimenData sp;
     CaseReport r;
     bool caught = false;
     try {
-      r = fam->fn(seed, true, &sp);
+      r = fam->fn(*planner, seed, true, &sp);
     } catch (const std::exception& exc) {
       caught = true;
       r.family = fam_id;
@@ -629,7 +652,7 @@ int main(int argc, char** argv) {
         }
       }
       if (!found && !tok.empty()) {
-        std::cerr << "Unknown family: " << tok << "\n";
+        std::cerr << "Unknown family for this planner: " << tok << "\n";
         return 2;
       }
     }
@@ -716,7 +739,7 @@ int main(int argc, char** argv) {
                                acc.outlier_specs[tk.fam_slot].size() < 2;
           CaseReport r;
           try {
-            r = fam.fn(tk.seed, tk.force_spec, want_sp ? &sp : nullptr);
+            r = fam.fn(*planner, tk.seed, tk.force_spec, want_sp ? &sp : nullptr);
           } catch (const std::exception& exc) {
             r.family = fam.id;
             r.seed = tk.seed;

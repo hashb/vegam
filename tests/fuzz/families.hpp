@@ -18,6 +18,51 @@
 
 namespace vegam_fuzz {
 
+/// A problem of a fuzz family. plan() follows `path`, planWaypoints() only passes `wps`.
+struct Problem {
+  vegam::GeometricPathPtr path;
+  vegam::Vectors wps;
+  vegam::LinearConstraintPtrs lims;
+  vegam::PlanOptions opts;
+  vegam::Vector lower_bound{}, upper_bound{};  ///< Joint positions (the path has them built in)
+};
+
+/// The planner that a fuzz family tests, and the checks of its trajectories.
+class Planner {
+ public:
+  virtual ~Planner() = default;
+  /// The algorithm of a case, for which the family has randomly drawn `drawn`. All but "toppra"
+  /// limit the jerk.
+  virtual std::string algorithm(const std::string& drawn) const = 0;
+  /// Whether the trajectory stays on the path, instead of only passing the waypoints.
+  virtual bool followsPath() const = 0;
+  virtual vegam::PlanResult plan(const Problem& problem) const = 0;
+  virtual CaseReport verify(const vegam::GeometricPathPtr& path, const vegam::Vectors& wps,
+                            const vegam::PlanResult& result, const CaseSpec& spec, double solve_ms,
+                            bool capture_trace, NativeTrace* out_trace) const = 0;
+
+  vegam::PlanResult planTimed(const Problem& problem, double& ms) const {
+    const auto t0 = std::chrono::steady_clock::now();
+    vegam::PlanResult res = plan(problem);
+    const auto t1 = std::chrono::steady_clock::now();
+    ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    return res;
+  }
+
+  /// Path positions of `n` waypoints for limits that vary along the path (empty: automatic).
+  vegam::Vector waypointPositions(int n) const {
+    if (followsPath()) return {};
+    return vegam::Vector::LinSpaced(n, 0.0, 1.0);
+  }
+};
+
+/// Which planners can run a family.
+enum class Runs {
+  All,        ///< Any planner
+  PathOnly,   ///< plan() only
+  Specified,  ///< The family itself decides what it calls
+};
+
 struct FamilyDef {
   int idx;
   const char* id;
@@ -25,7 +70,9 @@ struct FamilyDef {
   const char* description;
   bool wasm_replayable;
   int default_weight_1m;
-  CaseReport (*fn)(uint64_t seed, bool force_specimen, SpecimenData* out_spec);
+  CaseReport (*fn)(const Planner& planner, uint64_t seed, bool force_specimen,
+                   SpecimenData* out_spec);
+  Runs runs;
 };
 
 inline const SerialChainKinematics& ur5Chain() {
@@ -139,6 +186,27 @@ inline vegam::PlanOptions makeOpts(const std::string& algo, int intervals = 0,
   return opts;
 }
 
+/// plan(), with the algorithm that the family draws or always with TOPPRA3.
+class PathPlanner : public Planner {
+ public:
+  explicit PathPlanner(bool toppra3_only = false) : m_toppra3_only(toppra3_only) {}
+  std::string algorithm(const std::string& drawn) const override {
+    return m_toppra3_only ? "toppra3" : drawn;
+  }
+  bool followsPath() const override { return true; }
+  vegam::PlanResult plan(const Problem& problem) const override {
+    return vegam::plan(problem.path, problem.lims, problem.opts);
+  }
+  CaseReport verify(const vegam::GeometricPathPtr& path, const vegam::Vectors& /*wps*/,
+                    const vegam::PlanResult& result, const CaseSpec& spec, double solve_ms,
+                    bool capture_trace, NativeTrace* out_trace) const override {
+    return verifyPlanResult(path, result, spec, solve_ms, capture_trace, out_trace);
+  }
+
+ private:
+  bool m_toppra3_only;
+};
+
 inline void setSymBounds(CaseSpec& spec, const vegam::Vector& v, const vegam::Vector* a,
                          const vegam::Vector* j) {
   spec.has_v = true;
@@ -200,6 +268,12 @@ inline void fillSpecimen(SpecimenData& sp, const CaseSpec& spec, const CaseRepor
   sp.bc_type = bc_type;
   sp.has_blend_tol = has_blend;
   sp.blend_tolerance = blend_tol;
+  if (spec.algorithm == "zuegig") {
+    sp.wasm_replayable = false;
+    sp.path_type = "zuegig";
+    sp.bc_type.clear();
+    sp.has_blend_tol = false;
+  }
   if (path_pos && path_pos->size() > 0) sp.path_positions = fromEigenVec(*path_pos);
   if (h_deriv && !h_deriv->empty()) sp.hermite_derivatives = fromVecRows(*h_deriv);
   sp.has_smooth_tol = has_smooth;
@@ -287,7 +361,8 @@ inline bool shouldCapture(const CaseReport& r, bool force) {
 // ---------------------------------------------------------------------------
 // 1. hairpin_reversals
 // ---------------------------------------------------------------------------
-inline CaseReport genHairpinReversals(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genHairpinReversals(const Planner& planner, uint64_t seed, bool force,
+                                      SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = randint(rng, 2, 8);
   const int mode = static_cast<int>(seed % 3);
@@ -323,7 +398,7 @@ inline CaseReport genHairpinReversals(uint64_t seed, bool force, SpecimenData* o
   }
 
   const bool use_blend = bern(rng, 0.55);
-  const std::string algo = bern(rng, 0.6) ? "toppra3" : "toppra";
+  const std::string algo = planner.algorithm(bern(rng, 0.6) ? "toppra3" : "toppra");
   const double blend_tol = std::pow(10.0, uni(rng, -3.5, -0.8));
   static const char* kBCs[] = {"clamped", "natural", "not-a-knot"};
   const char* bc = kBCs[randint(rng, 0, 3)];
@@ -339,24 +414,24 @@ inline CaseReport genHairpinReversals(uint64_t seed, bool force, SpecimenData* o
       std::make_shared<vegam::constraint::JointVelocity>(vmax),
       std::make_shared<vegam::constraint::JointAcceleration>(amax),
   };
-  if (algo == "toppra3") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+  if (algo != "toppra") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
 
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo)}, ms);
   CaseSpec spec;
   spec.family = "hairpin_reversals";
   spec.seed = seed;
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = static_cast<int>(wps.size());
-  setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+  setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
   spec.polyline_length = polylineLength(wps);
   spec.is_blended_path = use_blend;
-  spec.check_jerk = (algo == "toppra3");
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.check_jerk = (algo != "toppra");
+  spec.expected_zero_end_accel = (algo != "toppra");
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, true, false, use_blend ? "blended" : "spline", wps,
                  use_blend ? "" : bc, use_blend, blend_tol, nullptr, 0, "", tr);
@@ -367,7 +442,8 @@ inline CaseReport genHairpinReversals(uint64_t seed, bool force, SpecimenData* o
 // ---------------------------------------------------------------------------
 // 2. micro_motions
 // ---------------------------------------------------------------------------
-inline CaseReport genMicroMotions(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genMicroMotions(const Planner& planner, uint64_t seed, bool force,
+                                  SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int mode = static_cast<int>(seed % 3);
   int dof = 2;
@@ -394,7 +470,7 @@ inline CaseReport genMicroMotions(uint64_t seed, bool force, SpecimenData* out_s
 
   const bool use_blend = (wps.size() >= 3 && bern(rng, 0.4));
   const double blend_tol = std::pow(10.0, uni(rng, -8.0, -5.0));
-  const std::string algo = bern(rng, 0.5) ? "toppra3" : "toppra";
+  const std::string algo = planner.algorithm(bern(rng, 0.5) ? "toppra3" : "toppra");
   vegam::GeometricPathPtr path =
       use_blend ? vegam::PiecewisePolyPath::blendedWaypoints(wps, blend_tol)
                 : vegam::PiecewisePolyPath::cubicSpline(
@@ -407,22 +483,22 @@ inline CaseReport genMicroMotions(uint64_t seed, bool force, SpecimenData* out_s
       std::make_shared<vegam::constraint::JointVelocity>(vmax),
       std::make_shared<vegam::constraint::JointAcceleration>(amax),
   };
-  if (algo == "toppra3") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+  if (algo != "toppra") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
 
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo)}, ms);
   CaseSpec spec;
   spec.family = "micro_motions";
   spec.seed = seed;
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = static_cast<int>(wps.size());
-  setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
-  spec.check_jerk = (algo == "toppra3");
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
+  spec.check_jerk = (algo != "toppra");
+  spec.expected_zero_end_accel = (algo != "toppra");
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, true, true, use_blend ? "blended" : "spline", wps,
                  use_blend ? "" : "clamped", use_blend, blend_tol, nullptr, 0, "", tr);
@@ -433,7 +509,8 @@ inline CaseReport genMicroMotions(uint64_t seed, bool force, SpecimenData* out_s
 // ---------------------------------------------------------------------------
 // 3. stationary_and_duplicates
 // ---------------------------------------------------------------------------
-inline CaseReport genStationaryAndDuplicates(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genStationaryAndDuplicates(const Planner& planner, uint64_t seed, bool force,
+                                             SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = randint(rng, 2, 8);
   const int mode = static_cast<int>(seed % 4);
@@ -480,7 +557,7 @@ inline CaseReport genStationaryAndDuplicates(uint64_t seed, bool force, Specimen
 
   const bool use_blend = bern(rng, 0.55);
   const double blend_tol = 0.02;
-  const std::string algo = bern(rng, 0.5) ? "toppra3" : "toppra";
+  const std::string algo = planner.algorithm(bern(rng, 0.5) ? "toppra3" : "toppra");
   vegam::GeometricPathPtr path;
   try {
     path = use_blend ? vegam::PiecewisePolyPath::blendedWaypoints(wps, blend_tol)
@@ -518,22 +595,22 @@ inline CaseReport genStationaryAndDuplicates(uint64_t seed, bool force, Specimen
       std::make_shared<vegam::constraint::JointVelocity>(vmax),
       std::make_shared<vegam::constraint::JointAcceleration>(amax),
   };
-  if (algo == "toppra3") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+  if (algo != "toppra") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
 
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo)}, ms);
   CaseSpec spec;
   spec.family = "stationary_and_duplicates";
   spec.seed = seed;
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = static_cast<int>(wps.size());
-  setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
-  spec.check_jerk = (algo == "toppra3");
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
+  spec.check_jerk = (algo != "toppra");
+  spec.expected_zero_end_accel = (algo != "toppra");
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, true, true, use_blend ? "blended" : "spline", wps,
                  use_blend ? "" : "clamped", use_blend, blend_tol, nullptr, 0,
@@ -545,7 +622,8 @@ inline CaseReport genStationaryAndDuplicates(uint64_t seed, bool force, Specimen
 // ---------------------------------------------------------------------------
 // 4. singularity_jumps
 // ---------------------------------------------------------------------------
-inline CaseReport genSingularityJumps(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genSingularityJumps(const Planner& planner, uint64_t seed, bool force,
+                                      SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = bern(rng, 0.5) ? 6 : 7;
   const int mode = static_cast<int>(seed % 2);
@@ -582,7 +660,7 @@ inline CaseReport genSingularityJumps(uint64_t seed, bool force, SpecimenData* o
   const bool use_blend = bern(rng, 0.65);
   const double blend_tol = std::pow(10.0, uni(rng, -2.5, -0.9));
   const char* bc = bern(rng, 0.5) ? "clamped" : "natural";
-  const std::string algo = bern(rng, 0.55) ? "toppra3" : "toppra";
+  const std::string algo = planner.algorithm(bern(rng, 0.55) ? "toppra3" : "toppra");
   vegam::GeometricPathPtr path =
       use_blend ? vegam::PiecewisePolyPath::blendedWaypoints(wps, blend_tol)
                 : vegam::PiecewisePolyPath::cubicSpline(
@@ -595,24 +673,24 @@ inline CaseReport genSingularityJumps(uint64_t seed, bool force, SpecimenData* o
       std::make_shared<vegam::constraint::JointVelocity>(vmax),
       std::make_shared<vegam::constraint::JointAcceleration>(amax),
   };
-  if (algo == "toppra3") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+  if (algo != "toppra") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
 
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo)}, ms);
   CaseSpec spec;
   spec.family = "singularity_jumps";
   spec.seed = seed;
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = static_cast<int>(wps.size());
-  setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+  setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
   spec.polyline_length = polylineLength(wps);
   spec.is_blended_path = use_blend;
-  spec.check_jerk = (algo == "toppra3");
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.check_jerk = (algo != "toppra");
+  spec.expected_zero_end_accel = (algo != "toppra");
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, true, false, use_blend ? "blended" : "spline", wps,
                  use_blend ? "" : bc, use_blend, blend_tol, nullptr, 0, "", tr);
@@ -623,7 +701,8 @@ inline CaseReport genSingularityJumps(uint64_t seed, bool force, SpecimenData* o
 // ---------------------------------------------------------------------------
 // 5. dense_smooth_knots
 // ---------------------------------------------------------------------------
-inline CaseReport genDenseSmoothKnots(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genDenseSmoothKnots(const Planner& planner, uint64_t seed, bool force,
+                                      SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int mode = static_cast<int>(seed % 6);
   int dof = 1, n_wp = 100, intervals = 0;
@@ -680,14 +759,13 @@ inline CaseReport genDenseSmoothKnots(uint64_t seed, bool force, SpecimenData* o
   }
 
   const bool explicit_grid = (mode >= 3);
-  const std::string algo =
-      explicit_grid
-          ? (bern(rng, 0.5) ? "toppra3" : "toppra")
-          : (((mode != 0 && bern(rng, 0.4)) || (mode == 0 && intervals <= 400 && bern(rng, 0.4)))
-                 ? "toppra3"
-                 : "toppra");
+  const bool jerk = explicit_grid ? bern(rng, 0.5)
+                                  : ((mode != 0 && bern(rng, 0.4)) ||
+                                     (mode == 0 && intervals <= 400 && bern(rng, 0.4)));
+  const std::string algo = planner.algorithm(jerk ? "toppra3" : "toppra");
   auto path = vegam::PiecewisePolyPath::cubicSpline(
-      wps, {}, {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
+      wps, planner.waypointPositions(n_wp),
+      {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
   const vegam::Bound iv = path->pathInterval();
   const double s0 = iv[0], s1 = iv[1], L = s1 - s0;
   vegam::Vector explicit_gp;
@@ -742,38 +820,38 @@ inline CaseReport genDenseSmoothKnots(uint64_t seed, bool force, SpecimenData* o
         vegam::constraint::Limits(vmax).scaled(sfn)));
     lims.push_back(std::make_shared<vegam::constraint::JointAcceleration>(
         vegam::constraint::Limits(amax).scaled(sfn)));
-    if (algo == "toppra3") {
+    if (algo != "toppra") {
       lims.push_back(std::make_shared<vegam::constraint::JointJerk>(
           vegam::constraint::Limits(jmax).scaled(sfn)));
     }
   } else {
     lims.push_back(std::make_shared<vegam::constraint::JointVelocity>(vmax));
     lims.push_back(std::make_shared<vegam::constraint::JointAcceleration>(amax));
-    if (algo == "toppra3") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+    if (algo != "toppra") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
   }
 
   auto opts = makeOpts(algo, intervals);
   if (explicit_grid) opts.gridpoints = explicit_gp;
   double ms = 0.0;
-  auto res = planTimed(path, lims, opts, ms);
+  auto res = planner.planTimed({path, wps, lims, opts}, ms);
   CaseSpec spec;
   spec.family = "dense_smooth_knots";
   spec.seed = seed;
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = n_wp;
-  setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+  setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
   if (prof.active()) {
     spec.v_scale = prof;
     spec.a_scale = prof;
     spec.j_scale = prof;
   }
-  spec.check_jerk = (algo == "toppra3");
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.check_jerk = (algo != "toppra");
+  spec.expected_zero_end_accel = (algo != "toppra");
   spec.polyline_length = polylineLength(wps);
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   r.subkind = subkind;
   if (out_spec && shouldCapture(r, force)) {
     std::string note =
@@ -790,7 +868,8 @@ inline CaseReport genDenseSmoothKnots(uint64_t seed, bool force, SpecimenData* o
 // ---------------------------------------------------------------------------
 // 6. limit_overshoot_enforcement
 // ---------------------------------------------------------------------------
-inline CaseReport genLimitOvershoot(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genLimitOvershoot(const Planner& planner, uint64_t seed, bool force,
+                                    SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int mode = static_cast<int>(seed % 3);
   const int dof = (mode == 1) ? randint(rng, 2, 11) : randint(rng, 3, 8);
@@ -799,14 +878,16 @@ inline CaseReport genLimitOvershoot(uint64_t seed, bool force, SpecimenData* out
   static const int kInts[] = {20, 35, 50, 80};
   const int intervals = kInts[randint(rng, 0, 4)];
   const bool asym = bern(rng, 0.5);
-  std::string algo = bern(rng, 0.55) ? "toppra3" : "toppra";
+  const bool jerk = bern(rng, 0.55);
+  // A C1 Hermite spline (toppra#198) works only with TOPPRA
+  const bool hermite = (mode == 1 && planner.algorithm("toppra") == "toppra");
+  const std::string algo = hermite ? "toppra" : planner.algorithm(jerk ? "toppra3" : "toppra");
 
   vegam::GeometricPathPtr path;
   std::string path_type = "spline";
   vegam::Vector path_pos;
   vegam::Vectors h_deriv;
-  if (mode == 1) {
-    algo = "toppra";  // C1 Hermite spline (toppra#198) is 2nd-order only
+  if (hermite) {
     path_type = "hermite";
     std::vector<double> sv(n_wp);
     sv[0] = 0.0;
@@ -832,8 +913,8 @@ inline CaseReport genLimitOvershoot(uint64_t seed, bool force, SpecimenData* out
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = n_wp;
-  spec.check_jerk = (algo == "toppra3");
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.check_jerk = (algo != "toppra");
+  spec.expected_zero_end_accel = (algo != "toppra");
 
   vegam::LinearConstraintPtrs lims;
   if (asym) {
@@ -843,9 +924,10 @@ inline CaseReport genLimitOvershoot(uint64_t seed, bool force, SpecimenData* out
         std::make_shared<vegam::constraint::JointVelocity>(vegam::constraint::Limits(vlo, vhi)));
     lims.push_back(std::make_shared<vegam::constraint::JointAcceleration>(
         vegam::constraint::Limits(alo, ahi)));
-    if (algo == "toppra3") {
-      const vegam::Vector jhi = randVec(rng, dof, 20.0, 150.0),
-                          jlo = -randVec(rng, dof, 15.0, 100.0);
+    if (algo != "toppra") {
+      const vegam::Vector jhi = randVec(rng, dof, 20.0, 150.0);
+      vegam::Vector jlo = -randVec(rng, dof, 15.0, 100.0);
+      if (algo == "zuegig") jlo = -jhi;  // It supports only symmetric jerk limits
       lims.push_back(
           std::make_shared<vegam::constraint::JointJerk>(vegam::constraint::Limits(jlo, jhi)));
       setAsymBounds(spec, vlo, vhi, alo, ahi, &jlo, &jhi);
@@ -858,14 +940,14 @@ inline CaseReport genLimitOvershoot(uint64_t seed, bool force, SpecimenData* out
     const vegam::Vector jmax = randVec(rng, dof, 15.0, 120.0);
     lims.push_back(std::make_shared<vegam::constraint::JointVelocity>(vmax));
     lims.push_back(std::make_shared<vegam::constraint::JointAcceleration>(amax));
-    if (algo == "toppra3") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
-    setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+    if (algo != "toppra") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+    setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
   }
 
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo, intervals), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo, intervals)}, ms);
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, !asym, false, path_type, wps,
                  path_type == "spline" ? "clamped" : "", false, 0.0, nullptr, intervals,
@@ -880,13 +962,14 @@ inline CaseReport genLimitOvershoot(uint64_t seed, bool force, SpecimenData* out
 // ---------------------------------------------------------------------------
 // 7. scaling_and_stiff_ratios
 // ---------------------------------------------------------------------------
-inline CaseReport genScalingAndStiff(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genScalingAndStiff(const Planner& planner, uint64_t seed, bool force,
+                                     SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = randint(rng, 2, 7);
   const int n_wp = randint(rng, 3, 8);
   const vegam::Vectors wps = randWaypoints(rng, n_wp, dof, -1.5, 1.5);
   const int mode = static_cast<int>(seed % 4);
-  const std::string algo = "toppra3";
+  const std::string algo = planner.algorithm("toppra3");
   vegam::Vector vmax(dof), amax(dof), jmax(dof);
   vegam::GeometricPathPtr path;
   double k_check = 0.0;
@@ -932,7 +1015,7 @@ inline CaseReport genScalingAndStiff(uint64_t seed, bool force, SpecimenData* ou
       std::make_shared<vegam::constraint::JointJerk>(jmax),
   };
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo)}, ms);
   CaseSpec spec;
   spec.family = "scaling_and_stiff_ratios";
   spec.seed = seed;
@@ -944,14 +1027,14 @@ inline CaseReport genScalingAndStiff(uint64_t seed, bool force, SpecimenData* ou
   spec.expected_zero_end_accel = true;
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (mode == 2 && r.outcome == Outcome::PASS && k_check > 0.0) {
     vegam::LinearConstraintPtrs base{
         std::make_shared<vegam::constraint::JointVelocity>(vmax / k_check),
         std::make_shared<vegam::constraint::JointAcceleration>(amax / (k_check * k_check)),
         std::make_shared<vegam::constraint::JointJerk>(jmax / (k_check * k_check * k_check)),
     };
-    auto rb = vegam::plan(path, base, makeOpts(algo));
+    auto rb = planner.plan({path, wps, base, makeOpts(algo)});
     if (rb.ok() && rb.trajectory && rb.trajectory->duration() > 0.0) {
       const double expected_T = rb.trajectory->duration() / k_check;
       const double rel_err = std::abs(r.duration_s - expected_T) / expected_T;
@@ -972,7 +1055,8 @@ inline CaseReport genScalingAndStiff(uint64_t seed, bool force, SpecimenData* ou
 // ---------------------------------------------------------------------------
 // 8. boundary_acceleration_vibration
 // ---------------------------------------------------------------------------
-inline CaseReport genBoundaryAccel(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genBoundaryAccel(const Planner& planner, uint64_t seed, bool force,
+                                   SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = randint(rng, 2, 8);
   const int mode = static_cast<int>(seed % 4);
@@ -1010,12 +1094,12 @@ inline CaseReport genBoundaryAccel(uint64_t seed, bool force, SpecimenData* out_
   auto opts = makeOpts("toppra3");
   opts.toppra3.zero_end_acceleration = true;
   double ms = 0.0;
-  auto res = planTimed(path, lims, opts, ms);
+  auto res = planner.planTimed({path, wps, lims, opts}, ms);
 
   CaseSpec spec;
   spec.family = "boundary_acceleration_vibration";
   spec.seed = seed;
-  spec.algorithm = "toppra3";
+  spec.algorithm = planner.algorithm("toppra3");
   spec.dof = dof;
   spec.n_waypoints = n_wp;
   setSymBounds(spec, vmax, &amax, &jmax);
@@ -1023,7 +1107,7 @@ inline CaseReport genBoundaryAccel(uint64_t seed, bool force, SpecimenData* out_
   spec.expected_zero_end_accel = true;
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, mode != 3, false, "spline", wps, mode != 3 ? bc_label : "",
                  false, 0.0, nullptr, 0, "bc=" + bc_label, tr);
@@ -1039,7 +1123,8 @@ inline CaseReport genBoundaryAccel(uint64_t seed, bool force, SpecimenData* out_
 // ---------------------------------------------------------------------------
 // 9. franka_1khz_cycle_quantize
 // ---------------------------------------------------------------------------
-inline CaseReport genFranka1kHz(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genFranka1kHz(const Planner& planner, uint64_t seed, bool force,
+                                SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   static const double kV[7] = {2.175, 2.175, 2.175, 2.175, 2.61, 2.61, 2.61};
   static const double kA[7] = {15.0, 7.5, 10.0, 12.5, 15.0, 20.0, 20.0};
@@ -1066,11 +1151,11 @@ inline CaseReport genFranka1kHz(uint64_t seed, bool force, SpecimenData* out_spe
       std::make_shared<vegam::constraint::JointJerk>(jmax),
   };
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts("toppra3", 0, 0.0, ct), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts("toppra3", 0, 0.0, ct)}, ms);
   CaseSpec spec;
   spec.family = "franka_1khz_cycle_quantize";
   spec.seed = seed;
-  spec.algorithm = "toppra3";
+  spec.algorithm = planner.algorithm("toppra3");
   spec.dof = dof;
   spec.n_waypoints = n_wp;
   spec.cycle_time = ct;
@@ -1079,7 +1164,7 @@ inline CaseReport genFranka1kHz(uint64_t seed, bool force, SpecimenData* out_spe
   spec.expected_zero_end_accel = true;
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, true, false, use_blend ? "blended" : "spline", wps,
                  use_blend ? "" : "clamped", use_blend, blend_tol, nullptr, 0,
@@ -1091,17 +1176,19 @@ inline CaseReport genFranka1kHz(uint64_t seed, bool force, SpecimenData* out_spe
 // ---------------------------------------------------------------------------
 // 10. path_varying_limits
 // ---------------------------------------------------------------------------
-inline CaseReport genPathVarying(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genPathVarying(const Planner& planner, uint64_t seed, bool force,
+                                 SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = randint(rng, 3, 8);
   const int n_wp = randint(rng, 4, 10);
   const vegam::Vectors wps = randWaypoints(rng, n_wp, dof, -1.5, 1.5);
-  const bool use_blend = bern(rng, 0.5);
+  const bool use_blend = bern(rng, 0.5) && planner.followsPath();
   const double blend_tol = 0.03;
   vegam::GeometricPathPtr path =
       use_blend ? vegam::PiecewisePolyPath::blendedWaypoints(wps, blend_tol)
                 : vegam::PiecewisePolyPath::cubicSpline(
-                      wps, {}, {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
+                      wps, planner.waypointPositions(n_wp),
+                      {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
   const vegam::Bound iv = path->pathInterval();
   const double s0 = iv[0], L = iv[1] - iv[0];
   const double low = uni(rng, 0.12, 0.45);
@@ -1126,7 +1213,7 @@ inline CaseReport genPathVarying(uint64_t seed, bool force, SpecimenData* out_sp
     prof.v = {1.0, 1.0, low, low, 1.0, 1.0};
   }
   auto scale_fn = [prof](double s) { return prof.eval(s); };
-  const std::string algo = bern(rng, 0.6) ? "toppra3" : "toppra";
+  const std::string algo = planner.algorithm(bern(rng, 0.6) ? "toppra3" : "toppra");
   const vegam::Vector vmax = randVec(rng, dof, 1.5, 3.5);
   const vegam::Vector amax = randVec(rng, dof, 4.0, 12.0);
   const vegam::Vector jmax = randVec(rng, dof, 30.0, 120.0);
@@ -1136,29 +1223,29 @@ inline CaseReport genPathVarying(uint64_t seed, bool force, SpecimenData* out_sp
       std::make_shared<vegam::constraint::JointAcceleration>(
           vegam::constraint::Limits(amax).scaled(scale_fn)),
   };
-  if (algo == "toppra3") {
+  if (algo != "toppra") {
     lims.push_back(std::make_shared<vegam::constraint::JointJerk>(
         vegam::constraint::Limits(jmax).scaled(scale_fn)));
   }
 
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo)}, ms);
   CaseSpec spec;
   spec.family = "path_varying_limits";
   spec.seed = seed;
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = n_wp;
-  setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+  setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
   spec.v_scale = prof;
   spec.a_scale = prof;
   spec.j_scale = prof;
-  spec.check_jerk = (algo == "toppra3");
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.check_jerk = (algo != "toppra");
+  spec.expected_zero_end_accel = (algo != "toppra");
   spec.polyline_length = polylineLength(wps);
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   r.subkind = subkind;
   if (out_spec && shouldCapture(r, force)) {
     std::string note = "slowdown factor=" + std::to_string(low).substr(0, 4);
@@ -1172,7 +1259,8 @@ inline CaseReport genPathVarying(uint64_t seed, bool force, SpecimenData* out_sp
 // ---------------------------------------------------------------------------
 // 11. cartesian_tool_and_redundant
 // ---------------------------------------------------------------------------
-inline CaseReport genCartesianTool(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genCartesianTool(const Planner& planner, uint64_t seed, bool force,
+                                   SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const bool use_fr3 = (seed % 2 == 1);
   const bool use_axis = (((seed / 2) % 2) == 1);
@@ -1185,7 +1273,7 @@ inline CaseReport genCartesianTool(uint64_t seed, bool force, SpecimenData* out_
   const vegam::Bound iv = path->pathInterval();
   const double s0 = iv[0], L = iv[1] - iv[0];
 
-  const std::string algo = bern(rng, 0.55) ? "toppra3" : "toppra";
+  const std::string algo = planner.algorithm(bern(rng, 0.55) ? "toppra3" : "toppra");
   const vegam::Vector vmax = vegam::Vector::Constant(dof, 2.5);
   const vegam::Vector amax = vegam::Vector::Constant(dof, 8.0);
   const vegam::Vector jmax = vegam::Vector::Constant(dof, 80.0);
@@ -1223,7 +1311,7 @@ inline CaseReport genCartesianTool(uint64_t seed, bool force, SpecimenData* out_
           tv_fn, vegam::constraint::Limits(tv_vec).scaled(sfn)));
       lims.push_back(std::make_shared<vegam::constraint::ToolAcceleration>(
           ta_fn, vegam::constraint::Limits(ta_vec).scaled(sfn)));
-      if (algo == "toppra3") {
+      if (algo != "toppra") {
         lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
         lims.push_back(std::make_shared<vegam::constraint::ToolJerk>(
             tj_fn, vegam::constraint::Limits(tj_vec).scaled(sfn)));
@@ -1231,7 +1319,7 @@ inline CaseReport genCartesianTool(uint64_t seed, bool force, SpecimenData* out_
     } else {
       lims.push_back(std::make_shared<vegam::constraint::ToolVelocity>(tv_fn, tv_vec));
       lims.push_back(std::make_shared<vegam::constraint::ToolAcceleration>(ta_fn, ta_vec));
-      if (algo == "toppra3") {
+      if (algo != "toppra") {
         lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
         lims.push_back(std::make_shared<vegam::constraint::ToolJerk>(tj_fn, tj_vec));
       }
@@ -1242,7 +1330,7 @@ inline CaseReport genCartesianTool(uint64_t seed, bool force, SpecimenData* out_
         tv_fn, vegam::constraint::scaledLimit(tv_lim, sfn)));
     lims.push_back(std::make_shared<vegam::constraint::ToolAccelerationNorm>(
         ta_fn, vegam::constraint::scaledLimit(ta_lim, sfn)));
-    if (algo == "toppra3") {
+    if (algo != "toppra") {
       lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
       lims.push_back(std::make_shared<vegam::constraint::ToolJerkNorm>(
           tj_fn, vegam::constraint::scaledLimit(tj_lim, sfn)));
@@ -1250,39 +1338,39 @@ inline CaseReport genCartesianTool(uint64_t seed, bool force, SpecimenData* out_
   } else {
     lims.push_back(std::make_shared<vegam::constraint::ToolVelocityNorm>(tv_fn, tv_lim));
     lims.push_back(std::make_shared<vegam::constraint::ToolAccelerationNorm>(ta_fn, ta_lim));
-    if (algo == "toppra3") {
+    if (algo != "toppra") {
       lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
       lims.push_back(std::make_shared<vegam::constraint::ToolJerkNorm>(tj_fn, tj_lim));
     }
   }
 
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo)}, ms);
   CaseSpec spec;
   spec.family = "cartesian_tool_and_redundant";
   spec.seed = seed;
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = n_wp;
-  setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+  setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
   spec.tool_chain = cptr;
   if (use_axis) {
     spec.tool_v_vec = tv_vec;
     spec.tool_a_vec = ta_vec;
-    if (algo == "toppra3") spec.tool_j_vec = tj_vec;
+    if (algo != "toppra") spec.tool_j_vec = tj_vec;
   } else {
     spec.tool_v_lim = tv_lim;
     spec.tool_a_lim = ta_lim;
-    spec.tool_j_lim = (algo == "toppra3") ? tj_lim : 0.0;
+    spec.tool_j_lim = (algo != "toppra") ? tj_lim : 0.0;
   }
   spec.tool_scale = tprof;
-  spec.check_jerk = (algo == "toppra3");
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.check_jerk = (algo != "toppra");
+  spec.expected_zero_end_accel = (algo != "toppra");
   spec.check_path_adherence = use_fr3;
   spec.aux_tol = 2e-2;
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   r.subkind = use_axis ? "tool_per_axis" : "tool_norm";
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, false, true, "spline", wps, "clamped", false, 0.0, nullptr, 0,
@@ -1295,7 +1383,8 @@ inline CaseReport genCartesianTool(uint64_t seed, bool force, SpecimenData* out_
 // ---------------------------------------------------------------------------
 // 12. dynamic_torque_and_rate
 // ---------------------------------------------------------------------------
-inline CaseReport genDynamicTorque(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genDynamicTorque(const Planner& planner, uint64_t seed, bool force,
+                                   SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const PlanarArmDynamics& dyn = (seed % 2 == 1) ? dyn3Dof() : dyn2Dof();
   const int dof = dyn.dof();
@@ -1312,7 +1401,7 @@ inline CaseReport genDynamicTorque(uint64_t seed, bool force, SpecimenData* out_
   }
   const double margin_mult = uni(rng, 1.6, 3.2);
   const vegam::Vector tau_lim = (g_peaks * margin_mult).cwiseMax(vegam::Vector::Constant(dof, 2.0));
-  const std::string algo = bern(rng, 0.55) ? "toppra3" : "toppra";
+  const std::string algo = planner.algorithm(bern(rng, 0.55) ? "toppra3" : "toppra");
   const vegam::Vector vmax = vegam::Vector::Constant(dof, 3.0);
   const vegam::Vector tau_dot_lim = tau_lim * uni(rng, 8.0, 25.0);
 
@@ -1327,11 +1416,11 @@ inline CaseReport genDynamicTorque(uint64_t seed, bool force, SpecimenData* out_
       std::make_shared<vegam::constraint::JointVelocity>(vmax),
       std::make_shared<vegam::constraint::JointTorque>(id_fn, tau_lim),
   };
-  if (algo == "toppra3")
+  if (algo != "toppra")
     lims.push_back(std::make_shared<vegam::constraint::JointTorqueRate>(idd_fn, tau_dot_lim));
 
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo)}, ms);
   CaseSpec spec;
   spec.family = "dynamic_torque_and_rate";
   spec.seed = seed;
@@ -1341,13 +1430,13 @@ inline CaseReport genDynamicTorque(uint64_t seed, bool force, SpecimenData* out_
   setSymBounds(spec, vmax, nullptr, nullptr);
   spec.dynamics = dptr;
   spec.tau_lim = tau_lim;
-  if (algo == "toppra3") spec.tau_dot_lim = tau_dot_lim;
-  spec.check_jerk = (algo == "toppra3");
+  if (algo != "toppra") spec.tau_dot_lim = tau_dot_lim;
+  spec.check_jerk = (algo != "toppra");
   spec.expected_zero_end_accel = false;
   spec.aux_tol = 2e-2;
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, false, true, "spline", wps, "clamped", false, 0.0, nullptr, 0,
                  std::to_string(dof) + "-DOF planar ID", tr);
@@ -1358,12 +1447,13 @@ inline CaseReport genDynamicTorque(uint64_t seed, bool force, SpecimenData* out_
 // ---------------------------------------------------------------------------
 // 13. target_duration_sd
 // ---------------------------------------------------------------------------
-inline CaseReport genTargetDuration(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genTargetDuration(const Planner& planner, uint64_t seed, bool force,
+                                    SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = randint(rng, 2, 7);
   const int n_wp = randint(rng, 3, 9);
   const vegam::Vectors wps = randWaypoints(rng, n_wp, dof, -1.5, 1.5);
-  const std::string algo = bern(rng, 0.55) ? "toppra3" : "toppra";
+  const std::string algo = planner.algorithm(bern(rng, 0.55) ? "toppra3" : "toppra");
   auto path = vegam::PiecewisePolyPath::cubicSpline(
       wps, {}, {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
   const vegam::Vector vmax = randVec(rng, dof, 1.0, 3.0);
@@ -1373,22 +1463,22 @@ inline CaseReport genTargetDuration(uint64_t seed, bool force, SpecimenData* out
       std::make_shared<vegam::constraint::JointVelocity>(vmax),
       std::make_shared<vegam::constraint::JointAcceleration>(amax),
   };
-  if (algo == "toppra3") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+  if (algo != "toppra") lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
 
-  auto r_min = vegam::plan(path, lims, makeOpts(algo));
+  auto r_min = planner.plan({path, wps, lims, makeOpts(algo)});
   CaseSpec spec;
   spec.family = "target_duration_sd";
   spec.seed = seed;
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = n_wp;
-  setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
-  spec.check_jerk = (algo == "toppra3");
+  setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
+  spec.check_jerk = (algo != "toppra");
 
   NativeTrace tr;
   if (!r_min.ok() || !r_min.trajectory || r_min.trajectory->duration() <= 1e-4) {
-    CaseReport r = verifyPlanResult(path, r_min, spec, r_min.data.compute_time * 1000.0,
-                                    out_spec != nullptr, &tr);
+    CaseReport r = planner.verify(path, wps, r_min, spec, r_min.data.compute_time * 1000.0,
+                                  out_spec != nullptr, &tr);
     if (out_spec && shouldCapture(r, force)) {
       fillSpecimen(*out_spec, spec, r, true, false, "spline", wps, "clamped", false, 0.0, nullptr,
                    0, "", tr);
@@ -1401,13 +1491,13 @@ inline CaseReport genTargetDuration(uint64_t seed, bool force, SpecimenData* out
   const double factor = feasible ? uni(rng, 1.15, 3.8) : uni(rng, 0.35, 0.72);
   const double t_target = t_min * factor;
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts(algo, 0, t_target), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts(algo, 0, t_target)}, ms);
   spec.target_duration = t_target;
   spec.expect_reject = !feasible;
   if (!feasible) spec.expect_status = "ERR_TARGET_DURATION";
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.expected_zero_end_accel = (algo != "toppra");
 
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, true, false, "spline", wps, "clamped", false, 0.0, nullptr, 0,
                  "factor=" + std::to_string(factor).substr(0, 4) + "x", tr);
@@ -1418,7 +1508,8 @@ inline CaseReport genTargetDuration(uint64_t seed, bool force, SpecimenData* out
 // ---------------------------------------------------------------------------
 // 14. bimanual_and_action_chunks
 // ---------------------------------------------------------------------------
-inline CaseReport genBimanual(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genBimanual(const Planner& planner, uint64_t seed, bool force,
+                              SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   constexpr double kPi = 3.14159265358979323846;
   const int mode = static_cast<int>(seed % 2);
@@ -1481,11 +1572,11 @@ inline CaseReport genBimanual(uint64_t seed, bool force, SpecimenData* out_spec)
       std::make_shared<vegam::constraint::JointJerk>(jmax),
   };
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts("toppra3"), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts("toppra3")}, ms);
   CaseSpec spec;
   spec.family = "bimanual_and_action_chunks";
   spec.seed = seed;
-  spec.algorithm = "toppra3";
+  spec.algorithm = planner.algorithm("toppra3");
   spec.dof = dof;
   spec.n_waypoints = n_wp;
   setSymBounds(spec, vmax, &amax, &jmax);
@@ -1493,7 +1584,7 @@ inline CaseReport genBimanual(uint64_t seed, bool force, SpecimenData* out_spec)
   spec.expected_zero_end_accel = true;
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, true, true, path_type, wps,
                  path_type == "spline_smoothed" ? "clamped" : "", has_blend, blend_tol, nullptr, 0,
@@ -1505,7 +1596,8 @@ inline CaseReport genBimanual(uint64_t seed, bool force, SpecimenData* out_spec)
 // ---------------------------------------------------------------------------
 // 15. position_bounded_blending
 // ---------------------------------------------------------------------------
-inline CaseReport genPositionBounded(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genPositionBounded(const Planner& planner, uint64_t seed, bool force,
+                                     SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const bool is_long = (seed % 50 == 49);
   const int dof = is_long ? randint(rng, 4, 7) : randint(rng, 3, 8);
@@ -1592,11 +1684,11 @@ inline CaseReport genPositionBounded(uint64_t seed, bool force, SpecimenData* ou
       std::make_shared<vegam::constraint::JointJerk>(jmax),
   };
   double ms = 0.0;
-  auto res = planTimed(path, lims, makeOpts("toppra3"), ms);
+  auto res = planner.planTimed({path, wps, lims, makeOpts("toppra3"), lb, ub}, ms);
   CaseSpec spec;
   spec.family = "position_bounded_blending";
   spec.seed = seed;
-  spec.algorithm = "toppra3";
+  spec.algorithm = planner.algorithm("toppra3");
   spec.dof = dof;
   spec.n_waypoints = n_wp;
   setSymBounds(spec, vmax, &amax, &jmax);
@@ -1608,7 +1700,7 @@ inline CaseReport genPositionBounded(uint64_t seed, bool force, SpecimenData* ou
   spec.expected_zero_end_accel = true;
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res, spec, ms, out_spec != nullptr, &tr);
   r.subkind = subkind;
   if (out_spec && shouldCapture(r, force)) {
     fillSpecimen(*out_spec, spec, r, false, true, path_type, wps, "", has_blend, blend_tol, nullptr,
@@ -1620,13 +1712,15 @@ inline CaseReport genPositionBounded(uint64_t seed, bool force, SpecimenData* ou
 // ---------------------------------------------------------------------------
 // 16. monotonicity_and_invariance
 // ---------------------------------------------------------------------------
-inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genMonotonicity(const Planner& planner, uint64_t seed, bool force,
+                                  SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = randint(rng, 3, 8);
   const int n_wp = randint(rng, 4, 10);
   const vegam::Vectors wps = randWaypoints(rng, n_wp, dof, -1.5, 1.5);
-  const int mode = static_cast<int>(seed % 4);
-  const std::string algo = (mode == 0 || bern(rng, 0.5)) ? "toppra3" : "toppra";
+  // The other modes need the same path for different waypoints or solver outputs
+  const int mode = planner.followsPath() ? static_cast<int>(seed % 4) : 0;
+  const std::string algo = planner.algorithm((mode == 0 || bern(rng, 0.5)) ? "toppra3" : "toppra");
 
   const vegam::Vector vmax = randVec(rng, dof, 1.5, 3.5);
   const vegam::Vector amax = randVec(rng, dof, 4.0, 12.0);
@@ -1635,12 +1729,12 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
       std::make_shared<vegam::constraint::JointVelocity>(vmax),
       std::make_shared<vegam::constraint::JointAcceleration>(amax),
   };
-  if (algo == "toppra3") lims_base.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+  if (algo != "toppra") lims_base.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
 
   auto path = vegam::PiecewisePolyPath::cubicSpline(
       wps, {}, {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
   double ms = 0.0;
-  auto res_base = planTimed(path, lims_base, makeOpts(algo), ms);
+  auto res_base = planner.planTimed({path, wps, lims_base, makeOpts(algo)}, ms);
 
   CaseSpec spec;
   spec.family = "monotonicity_and_invariance";
@@ -1648,13 +1742,13 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
   spec.algorithm = algo;
   spec.dof = dof;
   spec.n_waypoints = n_wp;
-  setSymBounds(spec, vmax, &amax, algo == "toppra3" ? &jmax : nullptr);
+  setSymBounds(spec, vmax, &amax, algo != "toppra" ? &jmax : nullptr);
   spec.polyline_length = polylineLength(wps);
-  spec.check_jerk = (algo == "toppra3");
-  spec.expected_zero_end_accel = (algo == "toppra3");
+  spec.check_jerk = (algo != "toppra");
+  spec.expected_zero_end_accel = (algo != "toppra");
 
   NativeTrace tr;
-  CaseReport r = verifyPlanResult(path, res_base, spec, ms, out_spec != nullptr, &tr);
+  CaseReport r = planner.verify(path, wps, res_base, spec, ms, out_spec != nullptr, &tr);
   std::string note;
   if (r.outcome == Outcome::PASS) {
     const double t_base = r.duration_s;
@@ -1665,9 +1759,9 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
           std::make_shared<vegam::constraint::JointVelocity>(0.5 * vmax),
           std::make_shared<vegam::constraint::JointAcceleration>(0.5 * amax),
       };
-      if (algo == "toppra3")
+      if (algo != "toppra")
         tight.push_back(std::make_shared<vegam::constraint::JointJerk>(0.5 * jmax));
-      auto r2 = vegam::plan(path, tight, makeOpts(algo));
+      auto r2 = planner.plan({path, wps, tight, makeOpts(algo)});
       if (!r2.ok() || !r2.trajectory) {
         r.outcome = Outcome::SOLVER_FAIL;
         r.status = vegam::toString(r2.status());
@@ -1688,7 +1782,7 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
       if (bad_s) s_sc = vegam::Vector::LinSpaced(n_wp, 0.0, alpha);
       auto path2 = vegam::PiecewisePolyPath::cubicSpline(
           wps, s_sc, {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
-      auto r2 = vegam::plan(path2, lims_base, makeOpts(algo));
+      auto r2 = planner.plan({path2, wps, lims_base, makeOpts(algo)});
       if (!r2.ok() || !r2.trajectory) {
         r.outcome = Outcome::SOLVER_FAIL;
         r.status = vegam::toString(r2.status());
@@ -1703,7 +1797,7 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
       vegam::LinearConstraintPtrs lims2{lims_base[0], lims_base[1]};
       double t_ref = t_base;
       vegam::Vector q_c0, q_c1;
-      if (algo == "toppra3") {
+      if (algo != "toppra") {
         auto rb2 = vegam::plan(path, lims2, makeOpts("toppra"));
         if (rb2.ok() && rb2.trajectory) {
           t_ref = rb2.trajectory->duration();
@@ -1752,7 +1846,7 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
       auto path_dense = vegam::PiecewisePolyPath::cubicSpline(
           wps_dense, s_dense, {vegam::BoundaryCond::Clamped, vegam::BoundaryCond::Clamped});
       double ms_d = 0.0;
-      auto r2 = planTimed(path_dense, lims_base, makeOpts(algo), ms_d);
+      auto r2 = planner.planTimed({path_dense, wps_dense, lims_base, makeOpts(algo)}, ms_d);
       if (!r2.ok() || !r2.trajectory) {
         r.outcome = Outcome::SOLVER_FAIL;
         r.status = vegam::toString(r2.status());
@@ -1761,7 +1855,8 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
         CaseSpec spec_d = spec;
         spec_d.n_waypoints = n_dense;
         spec_d.polyline_length = polylineLength(wps_dense);
-        const CaseReport rd = verifyPlanResult(path_dense, r2, spec_d, ms_d, false, nullptr);
+        const CaseReport rd =
+            planner.verify(path_dense, wps_dense, r2, spec_d, ms_d, false, nullptr);
         const double t_dense = rd.duration_s;
         const double tv_base = std::isfinite(r.tv_speed_ratio) ? r.tv_speed_ratio : 0.0;
         const double tv_dense = std::isfinite(rd.tv_speed_ratio) ? rd.tv_speed_ratio : 0.0;
@@ -1792,7 +1887,8 @@ inline CaseReport genMonotonicity(uint64_t seed, bool force, SpecimenData* out_s
 // ---------------------------------------------------------------------------
 // 17. adversarial_invalid_inputs
 // ---------------------------------------------------------------------------
-inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genAdversarialInvalid(const Planner& planner, uint64_t seed, bool force,
+                                        SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int mode = static_cast<int>(seed % 10);
   const int dof = randint(rng, 2, 7);
@@ -1984,7 +2080,8 @@ inline CaseReport genAdversarialInvalid(uint64_t seed, bool force, SpecimenData*
 // ---------------------------------------------------------------------------
 // 18. toppra_vs_toppra3_parity
 // ---------------------------------------------------------------------------
-inline CaseReport genParity(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genParity(const Planner& planner, uint64_t seed, bool force,
+                            SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int dof = randint(rng, 3, 8);
   const int n_wp = randint(rng, 4, 11);
@@ -2152,28 +2249,7 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
     }
   }
 
-  // The samples below cannot see a jump between two pieces of the trajectory
-  const auto pp = std::dynamic_pointer_cast<const vegam::PiecewisePolyPath>(traj.geometricPath());
-  if (!pp) {
-    r.failed_checks.push_back("not_piecewise_polynomial");
-  } else {
-    double jump = 0.0;
-    const double rate = pp->length() / T;
-    for (std::size_t i = 0; i + 1 < pp->numSegments(); ++i) {
-      const double h = pp->breakpoints()[i + 1] - pp->breakpoints()[i];
-      const auto c0 = pp->segmentCoefficients(i), c1 = pp->segmentCoefficients(i + 1);
-      for (int d = 0; d < spec.dof; ++d) {
-        const double q1 = c0(3, d) + h * (c0(2, d) + h * (c0(1, d) + h * c0(0, d)));
-        const double v1 = c0(2, d) + h * (2.0 * c0(1, d) + h * 3.0 * c0(0, d));
-        const double a1 = 2.0 * c0(1, d) + h * 6.0 * c0(0, d);
-        jump =
-            std::max({jump, std::abs(q1 - c1(3, d)),
-                      rate * std::abs(v1 - c1(2, d)) / (spec.v_hi[d] - spec.v_lo[d]),
-                      rate * rate * std::abs(a1 - 2.0 * c1(1, d)) / (spec.a_hi[d] - spec.a_lo[d])});
-      }
-    }
-    if (!(jump <= 1e-6)) r.failed_checks.push_back("discontinuity");
-  }
+  if (hasJump(traj, spec, /*check_acc=*/true)) r.failed_checks.push_back("discontinuity");
 
   const int n_eval = std::max(501, 4 * n_wp);
   const vegam::Vector ts = vegam::Vector::LinSpaced(n_eval, 0.0, T);
@@ -2282,7 +2358,51 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
   return r;
 }
 
-inline CaseReport genZuegig(uint64_t seed, bool force, SpecimenData* out_spec) {
+/// planWaypoints(): only the waypoints, limits, duration, cycle time and position bounds of a
+/// problem apply.
+class WaypointPlanner : public Planner {
+ public:
+  std::string algorithm(const std::string& /*drawn*/) const override { return "zuegig"; }
+  bool followsPath() const override { return false; }
+  vegam::PlanResult plan(const Problem& problem) const override {
+    vegam::ZuegigOptions opts;
+    opts.lower_bound = problem.lower_bound;
+    opts.upper_bound = problem.upper_bound;
+    opts.duration = problem.opts.duration;
+    opts.cycle_time = problem.opts.cycle_time;
+    return vegam::planWaypoints(problem.wps, problem.lims, opts);
+  }
+  CaseReport verify(const vegam::GeometricPathPtr& path, const vegam::Vectors& wps,
+                    const vegam::PlanResult& result, const CaseSpec& spec, double solve_ms,
+                    bool capture_trace, NativeTrace* out_trace) const override {
+    if (spec.expect_reject || (result.ok() && result.data.stationary))
+      return verifyPlanResult(path, result, spec, solve_ms, capture_trace, out_trace);
+    vegam::ZuegigOptions opts;
+    opts.lower_bound = spec.lower_bound;
+    opts.upper_bound = spec.upper_bound;
+    opts.duration = spec.target_duration;
+    opts.cycle_time = spec.cycle_time;
+    // The tightest limit within each segment applies to all of it
+    std::vector<double> seg_scales;
+    if (spec.v_scale.active()) {
+      const auto& prof = spec.v_scale;
+      const double n = static_cast<double>(wps.size() - 1);
+      for (std::size_t k = 0; k + 1 < wps.size(); ++k) {
+        const double s0 = static_cast<double>(k) / n, s1 = static_cast<double>(k + 1) / n;
+        double scale = std::min(prof.eval(s0), prof.eval(s1));
+        for (std::size_t i = 0; i < prof.s.size(); ++i)
+          if (prof.s[i] > s0 && prof.s[i] < s1) scale = std::min(scale, prof.v[i]);
+        seg_scales.push_back(scale);
+      }
+    }
+    return verifyZuegigCase(wps, result, spec, solve_ms, opts,
+                            seg_scales.empty() ? nullptr : &seg_scales, /*check_stop_all=*/true,
+                            capture_trace, out_trace);
+  }
+};
+
+inline CaseReport genZuegig(const Planner& planner, uint64_t seed, bool force,
+                            SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int mode = static_cast<int>(seed % 6);
   CaseSpec spec;
@@ -3019,7 +3139,8 @@ inline vegam::Vectors buildUr5CartesianShape(std::mt19937_64& rng, int n_wp, int
   return {};
 }
 
-inline CaseReport genCartesian6DofFlips(uint64_t seed, bool force, SpecimenData* out_spec) {
+inline CaseReport genCartesian6DofFlips(const Planner& planner, uint64_t seed, bool force,
+                                        SpecimenData* out_spec) {
   std::mt19937_64 rng(seed);
   const int mode = static_cast<int>(seed % 6);
   const int dof = 6;
@@ -3251,82 +3372,82 @@ inline const std::vector<FamilyDef>& allFamilies() {
       {0, "hairpin_reversals", "Hairpin reversals",
        "Exact 180° foldbacks, near-180° hairpins, and return-to-start loops across blended and "
        "spline paths.",
-       true, 70000, genHairpinReversals},
+       true, 70000, genHairpinReversals, Runs::All},
       {1, "micro_motions", "Micro motions",
        "Tiny 1e-8 to 1e-4 rad displacements and mixed-magnitude gripper moves that trigger LP NaNs "
        "or clamping.",
-       true, 75000, genMicroMotions},
+       true, 75000, genMicroMotions, Runs::All},
       {2, "stationary_and_duplicates", "Stationary & duplicates",
        "Pure stationary paths, GCS flat terminal runs, and repeated/near-duplicate waypoints (raw "
        "and deduplicated).",
-       true, 75000, genStationaryAndDuplicates},
+       true, 75000, genStationaryAndDuplicates, Runs::All},
       {3, "singularity_jumps", "Singularity IK jumps",
        "Sub-millimeter steps interrupted by sudden 0.6–2.2 rad wrist flips and jagged RRT-Connect "
        "zig-zags.",
-       true, 30000, genSingularityJumps},
+       true, 30000, genSingularityJumps, Runs::All},
       {4, "dense_smooth_knots", "Dense smooth knots",
        "60–320 knot C2 splines including 1-DOF ±2π sweeps, dense N=400–1000 grids, and explicit "
        "gridpoints.",
-       true, 20000, genDenseSmoothKnots},
+       true, 20000, genDenseSmoothKnots, Runs::All},
       {5, "limit_overshoot_enforcement", "Limit overshoot",
        "2–10 DOF sharp splines and C1 Hermite paths with symmetric and asymmetric bounds on coarse "
        "grids.",
-       true, 85000, genLimitOvershoot},
+       true, 85000, genLimitOvershoot, Runs::All},
       {6, "scaling_and_stiff_ratios", "Scaling & stiff ratios",
        "Critical a²/j==v boundary, extreme jerk >1e5, tiny limit scales, and path length scaling "
        "invariance.",
-       true, 75000, genScalingAndStiff},
+       true, 75000, genScalingAndStiff, Runs::All},
       {7, "boundary_acceleration_vibration", "Boundary acceleration",
        "Short triangular profiles and manual/clamped/natural BCs checking zero start/end velocity "
        "and acceleration.",
-       true, 75000, genBoundaryAccel},
+       true, 75000, genBoundaryAccel, Runs::All},
       {8, "franka_1khz_cycle_quantize", "FR3 1 kHz quantization",
        "7-DOF Franka FR3 limits quantized to 1 ms and 4 ms ticks with finite-difference "
        "realizability checks.",
-       true, 70000, genFranka1kHz},
+       true, 70000, genFranka1kHz, Runs::All},
       {9, "path_varying_limits", "Path-varying limits",
        "Piecewise-linear, step-like, and narrow (0.1%–5%) scale(s) profiles across velocity, "
        "accel, and jerk.",
-       true, 70000, genPathVarying},
+       true, 70000, genPathVarying, Runs::All},
       {10, "cartesian_tool_and_redundant", "Cartesian tool & 7-DOF",
        "Analytical 6-DOF UR5-like and 7-DOF FR3-like tool velocity/accel/jerk norms and per-axis "
        "limits plus adherence.",
-       false, 25000, genCartesianTool},
+       false, 25000, genCartesianTool, Runs::PathOnly},
       {11, "dynamic_torque_and_rate", "Torque & torque rate",
        "Analytical 2-DOF and 3-DOF rigid-body inverse dynamics with JointTorque and "
        "JointTorqueRate limits.",
-       false, 30000, genDynamicTorque},
+       false, 30000, genDynamicTorque, Runs::PathOnly},
       {12, "target_duration_sd", "Target duration (SD)",
        "Feasible stretched durations (1.15–3.8× T_min) and infeasible short targets expecting "
        "ERR_TARGET_DURATION.",
-       true, 75000, genTargetDuration},
+       true, 75000, genTargetDuration, Runs::All},
       {13, "bimanual_and_action_chunks", "Bimanual & action chunks",
        "14-DOF bimanual moves with step-like gripper channels and noisy 18–36 step policy chunks.",
-       true, 5000, genBimanual},
+       true, 5000, genBimanual, Runs::All},
       {14, "position_bounded_blending", "Position-bounded blending",
        "Waypoints placed on or near joint bounds using BlendedPath (including 300–2000 wp paths) "
        "and smooth_path.",
-       false, 30000, genPositionBounded},
+       false, 30000, genPositionBounded, Runs::All},
       {15, "monotonicity_and_invariance", "Metamorphic invariance",
        "Halving limits must not shorten duration; s-reparameterization invariance; ConstAccel vs "
        "QuinticSpline.",
-       true, 60000, genMonotonicity},
+       true, 60000, genMonotonicity, Runs::All},
       {16, "adversarial_invalid_inputs", "Adversarial invalid inputs",
        "Negative/crossed/NaN/Inf limits, zero moving-joint limits, C0 paths, bad grids, and "
        "negative durations.",
-       false, 60000, genAdversarialInvalid},
+       false, 60000, genAdversarialInvalid, Runs::Specified},
       {17, "toppra_vs_toppra3_parity", "TOPPRA vs TOPPRA3",
        "Paired 2nd-order vs 3rd-order solves checking duration ordering, jerk enforcement, and "
        "runtime overhead.",
-       true, 60000, genParity},
+       true, 60000, genParity, Runs::Specified},
       {18, "zuegig", "Zuegig",
        "Exact waypoint interpolation, dense shapes, metamorphic resampling, and TOPPRA3 "
        "differential checks via zuegig.",
-       false, 25000, genZuegig},
+       false, 25000, genZuegig, Runs::Specified},
       {19, "cartesian_6dof_flips", "6-DOF Cartesian & flips",
        "6-DOF IK Cartesian paths with wrist/shoulder/elbow singularities, IK branch flips, tool "
        "limits, and zuegig vs TOPPRA3 checks.",
-       false, 30000, genCartesian6DofFlips},
+       false, 30000, genCartesian6DofFlips, Runs::Specified},
   };
   return kFams;
 }
