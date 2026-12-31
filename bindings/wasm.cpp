@@ -16,7 +16,6 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
-#include <chrono>
 #include <cstdlib>
 #include <array>
 #include <cmath>
@@ -473,6 +472,8 @@ class TrajectoryJS {
   }
   // Earliest time at which the trajectory reaches path position s.
   double timeAtPathPosition(double s) const { return traj->timeAtPathPosition(s); }
+  // Arrival times [s] at the path's input waypoints (empty if unavailable).
+  em::val waypointTimes() const { return toFloat64Array(traj->waypointTimes()); }
 
  private:
   em::val pack(const Vector& ts, const Vectors& q, const Vectors& qd, const Vectors& qdd,
@@ -547,36 +548,46 @@ em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::v
   return out;
 }
 
-// Experimental WaypointSolver. The solver chooses the geometry between poses,
-// so there is no input path, grid or limit schedule.
-em::val solveWaypointsJS(const em::val& flat, int dof, const em::val& velocity,
-                         const em::val& acceleration, const em::val& jerk, const em::val& options) {
-  algorithm::WaypointOptions opt;
+ZuegigOptions parseZuegigOptions(const em::val& options) {
+  ZuegigOptions opt;
   auto has = [&](const char* k) {
     return !options.isUndefined() && !options.isNull() && !options[k].isUndefined() &&
            !options[k].isNull();
   };
-  if (has("spansPerSection")) {
+  auto readInt = [&](const char* k) {
     // Checked as a double first: as<int>() truncates fractions and wraps large values.
-    const double n = options["spansPerSection"].as<double>();
-    if (!(n >= 0 && n <= 1e6) || n != std::floor(n))
-      throw std::invalid_argument("spansPerSection must be a whole number");
-    opt.spans_per_section = static_cast<int>(n);
-  }
-  if (has("timeTolerance")) opt.time_tolerance = options["timeTolerance"].as<double>();
-  if (has("smoothing")) opt.smoothing = options["smoothing"].as<double>();
+    const double n = options[k].as<double>();
+    if (!(n >= -1e6 && n <= 1e6) || n != std::floor(n))
+      throw std::invalid_argument(std::string(k) + " must be an integer");
+    return static_cast<int>(n);
+  };
+  if (has("maxPathDeviation")) opt.max_path_deviation = options["maxPathDeviation"].as<double>();
+  if (has("duplicateTolerance"))
+    opt.duplicate_tolerance = options["duplicateTolerance"].as<double>();
+  if (has("lowerBound")) opt.lower_bound = toVector(options["lowerBound"]);
+  if (has("upperBound")) opt.upper_bound = toVector(options["upperBound"]);
+  if (has("duration")) opt.duration = options["duration"].as<double>();
+  if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
+  if (has("globalSteps")) opt.global_steps = readInt("globalSteps");
+  if (has("localSteps")) opt.local_steps = readInt("localSteps");
+  if (has("smoothingSteps")) opt.smoothing_steps = readInt("smoothingSteps");
+  return opt;
+}
+
+em::val planWaypointsJS(const em::val& flat, int dof, const ConstraintsJS& constraints,
+                        const em::val& options) {
+  const ZuegigOptions opt = parseZuegigOptions(options);
   const auto poses = toRows(flat, dof);
-  const Vector v = toVector(velocity), a = toVector(acceleration), j = toVector(jerk);
-  const algorithm::WaypointSolver solver(opt);
-  const auto start = std::chrono::steady_clock::now();
-  const auto result = solver.solve(poses, v, a, j);
-  const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+  const PlanResult r = planWaypoints(poses, constraints.items, opt);
 
   em::val out = em::val::object();
-  out.set("computeTime", elapsed.count());
-  out.set("duration", result.trajectory->duration());
-  out.set("waypointTimes", toFloat64Array(result.waypoint_times));
-  out.set("trajectory", em::val(std::make_shared<TrajectoryJS>(result.trajectory)));
+  out.set("ok", r.ok());
+  out.set("status", statusName(r.status()));
+  out.set("message", r.data.message);
+  out.set("computeTime", r.data.compute_time);
+  out.set("duration", r.trajectory ? r.trajectory->duration() : 0.0);
+  out.set("trajectory",
+          r.trajectory ? em::val(std::make_shared<TrajectoryJS>(r.trajectory)) : em::val::null());
   return out;
 }
 
@@ -698,17 +709,17 @@ EMSCRIPTEN_BINDINGS(vegam) {
       .function("dof", &G<&TrajectoryJS::dof>::call)
       .function("sample", &G<&TrajectoryJS::sample>::call)
       .function("evalAt", &G<&TrajectoryJS::evalAt>::call)
-      .function("timeAtPathPosition", &G<&TrajectoryJS::timeAtPathPosition>::call);
+      .function("timeAtPathPosition", &G<&TrajectoryJS::timeAtPathPosition>::call)
+      .function("waypointTimes", &G<&TrajectoryJS::waypointTimes>::call);
 
   em::function("plan", &G<&planJS>::call);
   em::function("plan", em::optional_override([](const PathJS& p, const ConstraintsJS& c) {
                  return G<&planJS>::call(p, c, em::val::undefined());
                }));
-  em::function("solveWaypoints", &G<&solveWaypointsJS>::call);
-  em::function("solveWaypoints",
-               em::optional_override([](const em::val& w, int dof, const em::val& v,
-                                        const em::val& a, const em::val& j) {
-                 return G<&solveWaypointsJS>::call(w, dof, v, a, j, em::val::undefined());
+  em::function("planWaypoints", &G<&planWaypointsJS>::call);
+  em::function("planWaypoints",
+               em::optional_override([](const em::val& w, int dof, const ConstraintsJS& c) {
+                 return G<&planWaypointsJS>::call(w, dof, c, em::val::undefined());
                }));
   em::function("removeDuplicateWaypoints", &G<&removeDuplicateWaypointsJS>::call);
 }

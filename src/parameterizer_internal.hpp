@@ -7,6 +7,7 @@
 namespace vegam {
 namespace parameterizer {
 class ConstAccel;
+class CubicSpline;
 class QuinticSpline;
 }  // namespace parameterizer
 
@@ -30,6 +31,8 @@ struct ParameterizerAccess {
   static void evalConstAccel(const parameterizer::ConstAccel& ca,
                              const Eigen::Ref<const Vector>& times, const Eigen::Index* intervals,
                              bool needSddd, PathPositionScratch& scratch);
+  static void evalCubic(const parameterizer::CubicSpline& cs, const Eigen::Ref<const Vector>& times,
+                        const Eigen::Index* intervals, bool needSddd, PathPositionScratch& scratch);
   static void evalQuintic(const parameterizer::QuinticSpline& qs,
                           const Eigen::Ref<const Vector>& times, const Eigen::Index* intervals,
                           PathPositionScratch& scratch);
@@ -39,6 +42,9 @@ struct ParameterizerAccess {
   static void evalConstAccelSingle(const parameterizer::ConstAccel& ca, value_type time,
                                    Eigen::Index interval, value_type& s, value_type& sd,
                                    value_type& sdd, value_type& sddd);
+  static void evalCubicSingle(const parameterizer::CubicSpline& cs, value_type time,
+                              Eigen::Index interval, value_type& s, value_type& sd, value_type& sdd,
+                              value_type& sddd);
   static void evalQuinticSingle(const parameterizer::QuinticSpline& qs, value_type time,
                                 Eigen::Index interval, value_type& s, value_type& sd,
                                 value_type& sdd, value_type& sddd);

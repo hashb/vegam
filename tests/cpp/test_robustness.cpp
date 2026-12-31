@@ -12,7 +12,6 @@
 #include <random>
 
 #include "algorithm/toppra3_core.hpp"
-#include "solver/banded_lp.hpp"
 #include "solver/lp2d.hpp"
 
 using namespace vegam;

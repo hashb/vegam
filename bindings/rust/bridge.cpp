@@ -51,8 +51,44 @@ To smoothingFrom(const From& s) {
   return {s.samples, s.max_iterations, s.tolerance, convert(s.lower_bound), convert(s.upper_bound)};
 }
 
+template <typename To, typename From>
+To zuegigOptionsFrom(const From& o) {
+  return {
+      o.max_path_deviation, o.duplicate_tolerance, convert(o.lower_bound), convert(o.upper_bound),
+      o.duration,           o.cycle_time,          o.global_steps,         o.local_steps,
+      o.smoothing_steps};
+}
+
 OptionalValue optional(std::optional<double> value) {
   return {value.has_value(), value.value_or(0)};
+}
+
+LinearConstraintPtrs nativeConstraints(rust::Slice<const Constraint> constraints) {
+  LinearConstraintPtrs native;
+  native.reserve(constraints.size());
+  for (const auto& constraint : constraints) native.push_back(constraint.native());
+  return native;
+}
+
+RawResult toRawResult(ReturnCode status, const ParameterizationData& d, ParameterizerPtr traj) {
+  RawResult out;
+  out.status = status;
+  out.message = d.message;
+  out.trajectory = std::move(traj);
+  out.gridpoints = convert(d.gridpoints);
+  out.path_velocities_squared = convert(d.path_velocities_squared);
+  out.path_accelerations = convert(d.path_accelerations);
+  out.max_limit_ratio = optional(d.max_limit_ratio);
+  out.limits_satisfied = d.limits_satisfied;
+  out.time_scaling = d.time_scaling;
+  out.minimum_duration = optional(d.minimum_duration);
+  out.stationary = d.stationary;
+  out.limiting_constraint = d.limiting_constraint.value_or(-1);
+  out.limiting_position = optional(d.limiting_position);
+  out.failure_position = optional(d.failure_position);
+  out.compute_time = d.compute_time;
+  for (const auto& warning : d.warnings) out.warnings.emplace_back(warning);
+  return out;
 }
 }  // namespace
 
@@ -180,37 +216,31 @@ RawPlanOptions fast_plan_options() { return optionsFrom<RawPlanOptions>(vegam::f
 RawPlanOptions strict_plan_options() {
   return optionsFrom<RawPlanOptions>(vegam::strictPlanOptions());
 }
+ZuegigOptions default_zuegig_options() {
+  return zuegigOptionsFrom<ZuegigOptions>(vegam::ZuegigOptions{});
+}
 
 RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> constraints,
                 const RawPlanOptions& options) {
-  LinearConstraintPtrs native;
-  native.reserve(constraints.size());
-  for (const auto& constraint : constraints) native.push_back(constraint.native());
-  const auto result = plan(path, native, optionsFrom<vegam::PlanOptions>(options));
-  const auto& d = result.data;
-  RawResult out;
-  out.status = result.status();
-  out.message = d.message;
-  out.trajectory = result.trajectory;
-  out.gridpoints = convert(d.gridpoints);
-  out.path_velocities_squared = convert(d.path_velocities_squared);
-  out.path_accelerations = convert(d.path_accelerations);
-  out.max_limit_ratio = optional(d.max_limit_ratio);
-  out.limits_satisfied = d.limits_satisfied;
-  out.time_scaling = d.time_scaling;
-  out.minimum_duration = optional(d.minimum_duration);
-  out.stationary = d.stationary;
-  out.limiting_constraint = d.limiting_constraint.value_or(-1);
-  out.limiting_position = optional(d.limiting_position);
-  out.failure_position = optional(d.failure_position);
-  out.compute_time = d.compute_time;
-  for (const auto& warning : d.warnings) out.warnings.emplace_back(warning);
-  return out;
+  const auto result =
+      plan(path, nativeConstraints(constraints), optionsFrom<vegam::PlanOptions>(options));
+  return toRawResult(result.status(), result.data, result.trajectory);
+}
+
+RawResult plan_waypoints(rust::Slice<const Row> points, rust::Slice<const Constraint> constraints,
+                         const ZuegigOptions& options) {
+  const auto result = planWaypoints(waypoints(points), nativeConstraints(constraints),
+                                    zuegigOptionsFrom<vegam::ZuegigOptions>(options));
+  return toRawResult(result.status(), result.data, result.trajectory);
 }
 
 std::size_t traj_dof(const Parameterizer& traj) { return static_cast<std::size_t>(traj.dof()); }
 double duration(const Parameterizer& traj) { return traj.duration(); }
+GeometricPathPtr geometric_path(const Parameterizer& traj) { return traj.geometricPath(); }
 rust::Vec<double> times(const Parameterizer& traj) { return convert(traj.times()); }
+rust::Vec<double> waypoint_times(const Parameterizer& traj) {
+  return convert(traj.waypointTimes());
+}
 
 rust::Vec<double> eval(const Parameterizer& traj, double time, int order) {
   if (!std::isfinite(time)) throw std::invalid_argument("Time must be finite.");

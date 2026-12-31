@@ -30,7 +30,7 @@ input path through optimization and sampled limit enforcement.
    limit caveats.
 5. **[Design and internals](../design.md)** — `solver::QuinticIPM` (band-3
    $LDL^T$ factorization, dynamic working set, multigrid warm start),
-   `solver::BandedLP`, `solver::LP2D`, gridpoint selection studies,
+   `solver::LP2D`, gridpoint selection studies,
    blending/smoothing algorithms, static headroom scaling, and current benchmarks.
 6. **[Research references](../references.md)** — annotated bibliography with
    DOIs and links covering TOPP/TOPP-RA, jerk-constrained speed planning,

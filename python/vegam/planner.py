@@ -14,7 +14,9 @@ from ._vegam import (
     PlanOptions,
     PlanResult,
     TOPPRA3Options,
+    ZuegigOptions,
     _invalid_plan_result,
+    _plan_waypoints,
     _plan_with_cause,
 )
 from ._vegam import (
@@ -26,7 +28,15 @@ from ._vegam import (
 from .algorithm import ParameterizerOption, _parse_output_type
 from .constraint import _constraint_tuple
 
-__all__ = ["plan", "fast_plan_options", "strict_plan_options", "PlanOptions", "PlanResult"]
+__all__ = [
+    "plan",
+    "plan_waypoints",
+    "fast_plan_options",
+    "strict_plan_options",
+    "PlanOptions",
+    "PlanResult",
+    "ZuegigOptions",
+]
 
 AlgorithmName = Literal["auto", "toppra", "toppra3"]
 AlgorithmOption = AlgorithmName | PlanOptions.Algorithm
@@ -231,6 +241,89 @@ def plan(
     # Only an interrupt (KeyboardInterrupt, SystemExit) raised by a callback propagates.
     if cause is not None and not isinstance(cause, Exception):
         raise cause
+    for message in result.data.warnings:
+        warnings.warn(message, RuntimeWarning, stacklevel=2)
+    return result
+
+
+def plan_waypoints(
+    waypoints: ArrayLike,
+    constraints: Sequence[LinearConstraint],
+    *,
+    options: ZuegigOptions | None = None,
+    max_path_deviation: float | None = None,
+    duplicate_tolerance: float | None = None,
+    lower_bound: ArrayLike | None = None,
+    upper_bound: ArrayLike | None = None,
+    duration: float | None = None,
+    cycle_time: float | None = None,
+    global_steps: int | None = None,
+    local_steps: int | None = None,
+    smoothing_steps: int | None = None,
+) -> PlanResult:
+    """Plan a rest-to-rest trajectory interpolating ``waypoints`` (experimental).
+
+    Backed by ``zuegig``'s Bellman DP solver: jointly optimizes inter-waypoint motion
+    and arrival times rather than parameterizing a fixed geometric path.
+
+    Accepts constant or position-dependent (stepped, scaled, or varying)
+    :class:`~vegam.constraint.JointVelocity` and
+    :class:`~vegam.constraint.JointAcceleration` constraints (symmetric or asymmetric
+    with ``lower < 0 < upper``) and symmetric :class:`~vegam.constraint.JointJerk`
+    constraints. Position-dependent limits are mapped per segment ``k = 0..S-1`` on
+    ``[k / S, (k + 1) / S]`` using the conservative (tightest) bound over each
+    segment's interior ``(k / S, (k + 1) / S)``. Multiple constraints of the same
+    type are intersected. Per-waypoint arrival times are available via
+    ``result.trajectory.waypoint_times``.
+
+    :param waypoints: 2D array-like of joint positions, shape ``(num_waypoints, dof)``.
+    :param constraints: Sequence of joint velocity, acceleration, and jerk constraints.
+    :param options: Base :class:`ZuegigOptions`; keyword arguments below override its fields.
+        When ``None``, starts from ``ZuegigOptions()``.
+    :param max_path_deviation: Maximum Euclidean deviation from the waypoint polyline
+        (``inf`` = unconstrained).
+    :param duplicate_tolerance: L-infinity threshold for collapsing near-duplicate waypoints
+        (``0`` collapses exact duplicates only).
+    :param lower_bound: Optional per-joint lower position bounds (empty or size ``dof``).
+    :param upper_bound: Optional per-joint upper position bounds (empty or size ``dof``).
+    :param duration: Target duration [s] (``0`` for minimum time).
+    :param cycle_time: Controller cycle period [s] to quantize duration up to (``0`` disables).
+    :param global_steps: Global per-joint DP budget of the fallback search (``>= 0``).
+    :param local_steps: Coupled local DP budget of the fallback search (``>= 0``).
+    :param smoothing_steps: Zero-duration-cost slack-axis smoothing passes (``>= 0``).
+    :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
+        and the trajectory. Nothing is raised for invalid input or a failed solve: check
+        ``result.ok`` before executing ``result.trajectory``, which is the best attempt on
+        ``ERR_TARGET_DURATION``.
+    """
+    try:
+        if options is None:
+            opts = ZuegigOptions()
+        elif isinstance(options, ZuegigOptions):
+            opts = ZuegigOptions(options)
+        else:
+            raise TypeError(f"options must be a ZuegigOptions instance, got {type(options).__name__}")
+        if max_path_deviation is not None:
+            opts.max_path_deviation = float(max_path_deviation)
+        if duplicate_tolerance is not None:
+            opts.duplicate_tolerance = float(duplicate_tolerance)
+        if lower_bound is not None:
+            opts.lower_bound = np.asarray(lower_bound, dtype=float)
+        if upper_bound is not None:
+            opts.upper_bound = np.asarray(upper_bound, dtype=float)
+        if duration is not None:
+            opts.duration = float(duration)
+        if cycle_time is not None:
+            opts.cycle_time = float(cycle_time)
+        if global_steps is not None:
+            opts.global_steps = int(global_steps)
+        if local_steps is not None:
+            opts.local_steps = int(local_steps)
+        if smoothing_steps is not None:
+            opts.smoothing_steps = int(smoothing_steps)
+        result = _plan_waypoints(np.asarray(waypoints, dtype=float), _constraint_tuple(constraints), opts)
+    except (ValueError, TypeError) as exc:
+        result = _invalid_plan_result(str(exc))
     for message in result.data.warnings:
         warnings.warn(message, RuntimeWarning, stacklevel=2)
     return result

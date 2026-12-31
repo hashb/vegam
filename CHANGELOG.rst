@@ -5,6 +5,16 @@ Changelog for package vegam
 Forthcoming
 -----------
 
+* Replace the experimental ``algorithm::WaypointSolver`` (WebAssembly:
+  ``solveWaypoints``) with ``planWaypoints()``, which returns a ``PlanResult``
+  and is also available in Python and Rust (``plan_waypoints``). Its output is
+  the new ``parameterizer::CubicSpline``, and ``waypointTimes()`` /
+  ``waypoint_times`` give the arrival times at the waypoints.
+* Optimize all waypoint states and section durations of ``planWaypoints()``
+  jointly with a structured interior-point method before falling back to the
+  Bellman search. On 19 dense two-joint shapes, trajectories are 13% shorter
+  on average and are planned about seven times faster. Also find the fastest profile of
+  symmetric velocity reversals within a section, which was missed before.
 * Replace ``TOPPRA3``'s outer sequential linear programming (SLP) stack with a
   direct ``QuinticSpline`` band-3/band-5 nonlinear primal-dual interior-point
   solver (``solver::QuinticIPM`` + ``Band3Cholesky`` / ``Band5Cholesky``)

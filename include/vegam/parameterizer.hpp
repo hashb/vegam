@@ -14,7 +14,7 @@ namespace vegam {
 
 /// Output time-parameterized trajectory mapping time `t` in `[0, duration()]` to `q(t)`.
 ///
-/// Built-in parameterizers (ConstAccel, QuinticSpline, Stationary) are immutable after
+/// Built-in parameterizers (ConstAccel, CubicSpline, QuinticSpline, Stationary) are immutable after
 /// construction: concurrent read-only evaluation is lock-free and thread-safe. For real-time
 /// control loops, use tryEvalDerivativesSingle() or tryEvalInto() (or evalDerivativesSingle() /
 /// evalInto() when exceptions on programmer error are acceptable) with pre-sized buffers; keep
@@ -92,6 +92,8 @@ class Parameterizer {
 
   /// Arrival times [s] at each gridpoint in gridpoints().
   const Vector& times() const { return m_ts; }
+  /// Arrival times [s] at the path's input waypoints (empty if unavailable).
+  Vector waypointTimes() const;
   /// Total duration [s].
   value_type duration() const { return m_ts[m_ts.size() - 1]; }
   Bound timeInterval() const { return Bound(0, duration()); }  ///< [0, duration()].

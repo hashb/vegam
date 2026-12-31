@@ -26,7 +26,9 @@ use std::fmt;
 
 pub use constraints::Constraint;
 pub use cxx::Exception as Error;
-pub use ffi::{LimitEnforcementOptions, PathSmoothingOptions, Sample, Toppra3Options};
+pub use ffi::{
+    LimitEnforcementOptions, PathSmoothingOptions, Sample, Toppra3Options, ZuegigOptions,
+};
 
 /// Boundary condition applied at both ends of a cubic spline.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
@@ -410,9 +412,19 @@ impl Trajectory {
         ffi::duration(&self.0)
     }
 
+    /// Underlying geometric path followed by the trajectory.
+    pub fn geometric_path(&self) -> Path {
+        Path::from_raw(ffi::geometric_path(&self.0))
+    }
+
     /// Arrival times at the parameterization gridpoints.
     pub fn times(&self) -> Vec<f64> {
         ffi::times(&self.0)
+    }
+
+    /// Arrival times in seconds at the path's input waypoints (empty if unavailable).
+    pub fn waypoint_times(&self) -> Vec<f64> {
+        ffi::waypoint_times(&self.0)
     }
 
     /// Evaluate position, velocity, acceleration or jerk (orders 0 to 3).
@@ -470,6 +482,68 @@ impl Default for PathSmoothingOptions {
 impl Default for Toppra3Options {
     fn default() -> Self {
         ffi::default_options().toppra3
+    }
+}
+
+impl ZuegigOptions {
+    #[must_use]
+    pub fn with_max_path_deviation(mut self, max_path_deviation: f64) -> Self {
+        self.max_path_deviation = max_path_deviation;
+        self
+    }
+
+    #[must_use]
+    pub fn with_duplicate_tolerance(mut self, duplicate_tolerance: f64) -> Self {
+        self.duplicate_tolerance = duplicate_tolerance;
+        self
+    }
+
+    #[must_use]
+    pub fn with_lower_bound(mut self, lower_bound: Vec<f64>) -> Self {
+        self.lower_bound = lower_bound;
+        self
+    }
+
+    #[must_use]
+    pub fn with_upper_bound(mut self, upper_bound: Vec<f64>) -> Self {
+        self.upper_bound = upper_bound;
+        self
+    }
+
+    #[must_use]
+    pub fn with_duration(mut self, duration: f64) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cycle_time(mut self, cycle_time: f64) -> Self {
+        self.cycle_time = cycle_time;
+        self
+    }
+
+    #[must_use]
+    pub fn with_global_steps(mut self, global_steps: i32) -> Self {
+        self.global_steps = global_steps;
+        self
+    }
+
+    #[must_use]
+    pub fn with_local_steps(mut self, local_steps: i32) -> Self {
+        self.local_steps = local_steps;
+        self
+    }
+
+    #[must_use]
+    pub fn with_smoothing_steps(mut self, smoothing_steps: i32) -> Self {
+        self.smoothing_steps = smoothing_steps;
+        self
+    }
+}
+
+impl Default for ZuegigOptions {
+    fn default() -> Self {
+        ffi::default_zuegig_options()
     }
 }
 
@@ -535,27 +609,7 @@ impl fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-/// Plan a rest-to-rest move using [`PlanOptions::fast`] defaults.
-/// Use [`plan_with`] to pass custom [`PlanOptions`].
-pub fn plan(path: &Path, constraints: &[Constraint]) -> Result<Plan, PlanError> {
-    plan_with(path, constraints, &PlanOptions::fast())
-}
-
-/// Plan a rest-to-rest move with explicit [`PlanOptions`]. Solver failures retain
-/// the native status and diagnostics.
-pub fn plan_with(
-    path: &Path,
-    constraints: &[Constraint],
-    options: &PlanOptions,
-) -> Result<Plan, PlanError> {
-    let r = ffi::solve(&path.0, constraints, &options.to_raw()).map_err(|err| PlanError {
-        status: ReturnCode::Unknown,
-        data: Box::new(Diagnostics {
-            message: err.to_string(),
-            ..Diagnostics::default()
-        }),
-        trajectory: None,
-    })?;
+fn plan_from_raw(r: ffi::RawResult) -> Result<Plan, PlanError> {
     let status: ReturnCode = r.status.into();
     let data = Diagnostics {
         gridpoints: r.gridpoints,
@@ -594,4 +648,63 @@ pub fn plan_with(
         trajectory: Trajectory::from_raw(r.trajectory),
         data,
     })
+}
+
+fn bridge_error(err: Error) -> PlanError {
+    PlanError {
+        status: ReturnCode::Unknown,
+        data: Box::new(Diagnostics {
+            message: err.to_string(),
+            ..Diagnostics::default()
+        }),
+        trajectory: None,
+    }
+}
+
+/// Plan a rest-to-rest move using [`PlanOptions::fast`] defaults.
+/// Use [`plan_with`] to pass custom [`PlanOptions`].
+pub fn plan(path: &Path, constraints: &[Constraint]) -> Result<Plan, PlanError> {
+    plan_with(path, constraints, &PlanOptions::fast())
+}
+
+/// Plan a rest-to-rest move with explicit [`PlanOptions`]. Solver failures retain
+/// the native status and diagnostics.
+pub fn plan_with(
+    path: &Path,
+    constraints: &[Constraint],
+    options: &PlanOptions,
+) -> Result<Plan, PlanError> {
+    let r = ffi::solve(&path.0, constraints, &options.to_raw()).map_err(bridge_error)?;
+    plan_from_raw(r)
+}
+
+/// Plan a rest-to-rest trajectory interpolating `points` (experimental, backed by
+/// zuegig's Bellman DP solver) using default [`ZuegigOptions`].
+///
+/// Accepts constant or position-dependent (stepped, scaled, or varying) joint
+/// velocity and acceleration constraints (symmetric or asymmetric with
+/// `lower < 0 < upper`) and symmetric joint jerk constraints. Position-dependent
+/// limits are mapped per segment `k = 0..S-1` on `[k / S, (k + 1) / S]` using the
+/// conservative (tightest) bound over each segment's interior `(k / S, (k + 1) / S)`.
+/// Multiple constraints of the same type are intersected. Per-waypoint arrival times
+/// are available via [`Trajectory::waypoint_times`].
+pub fn plan_waypoints(
+    points: &[impl AsRef<[f64]>],
+    constraints: &[Constraint],
+) -> Result<Plan, PlanError> {
+    plan_waypoints_with(points, constraints, &ZuegigOptions::default())
+}
+
+/// Plan a rest-to-rest trajectory interpolating `points` with explicit
+/// [`ZuegigOptions`]. Invalid or unsupported constraints return
+/// [`ReturnCode::InvalidInput`]; a target duration shorter than
+/// `minimum_duration` returns [`ReturnCode::TargetDuration`] with the unscaled
+/// trajectory as the best attempt.
+pub fn plan_waypoints_with(
+    points: &[impl AsRef<[f64]>],
+    constraints: &[Constraint],
+    options: &ZuegigOptions,
+) -> Result<Plan, PlanError> {
+    let r = ffi::plan_waypoints(&rows(points), constraints, options).map_err(bridge_error)?;
+    plan_from_raw(r)
 }

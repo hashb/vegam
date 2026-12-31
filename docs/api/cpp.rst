@@ -15,11 +15,17 @@ Planning in one call
 
 .. doxygenfunction:: vegam::plan
 
+.. doxygenfunction:: vegam::planWaypoints
+
 .. doxygenfunction:: vegam::fastPlanOptions
 
 .. doxygenfunction:: vegam::strictPlanOptions
 
 .. doxygenstruct:: vegam::PlanOptions
+   :members:
+   :undoc-members:
+
+.. doxygenstruct:: vegam::ZuegigOptions
    :members:
    :undoc-members:
 
@@ -39,18 +45,6 @@ Algorithms
    :undoc-members:
 
 .. doxygenclass:: vegam::algorithm::TOPPRA3
-   :members:
-   :undoc-members:
-
-.. doxygenclass:: vegam::algorithm::WaypointSolver
-   :members:
-   :undoc-members:
-
-.. doxygenstruct:: vegam::algorithm::WaypointOptions
-   :members:
-   :undoc-members:
-
-.. doxygenstruct:: vegam::algorithm::WaypointResult
    :members:
    :undoc-members:
 
@@ -208,6 +202,10 @@ Trajectories
    :undoc-members:
 
 .. doxygenclass:: vegam::parameterizer::QuinticSpline
+   :members:
+   :undoc-members:
+
+.. doxygenclass:: vegam::parameterizer::CubicSpline
    :members:
    :undoc-members:
 

@@ -18,6 +18,7 @@ static_assert(std::is_aggregate_v<LimitEnforcementOptions>);
 static_assert(std::is_aggregate_v<algorithm::TOPPRA3Options>);
 static_assert(std::is_aggregate_v<PathSmoothingOptions>);
 static_assert(std::is_aggregate_v<BlendedWaypointsOptions>);
+static_assert(std::is_aggregate_v<ZuegigOptions>);
 
 namespace {
 
@@ -74,4 +75,10 @@ TEST(DesignatedInit, ConfiguresSolversAndPlan) {
 
   const auto smoothed = smoothPath(path, 0.01, Vector(), {.max_iterations = 50});
   EXPECT_EQ(smoothed->dof(), 2);
+
+  Vectors w{Vector::Zero(2), (Vector(2) << 1, 0).finished(), (Vector(2) << 1, 1).finished()};
+  const ZuegigOptions wp_named{.max_path_deviation = 0.05, .cycle_time = 0.004};
+  const ZuegigOptions wp_built = ZuegigOptions().withMaxPathDeviation(0.05).withCycleTime(0.004);
+  EXPECT_EQ(wp_named, wp_built);
+  EXPECT_TRUE(planWaypoints(w, limits(true), wp_named).ok());
 }
