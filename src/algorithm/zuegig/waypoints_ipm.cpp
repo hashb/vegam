@@ -20,6 +20,7 @@ struct SectionBasis {
     static constexpr int kLocal = M - 3;
     static constexpr int kCols = 5 + kLocal;
     static constexpr int kRows = 3 * M;
+    static constexpr int I = M - 1;  // interior knots; as a local constant, MSVC rejects y[I] in the lambda below
     double row[kRows][kCols];  // order: J_0..J_{M-1}, A_1..A_M, V_1..V_M
 
     SectionBasis() {
@@ -38,7 +39,6 @@ struct SectionBasis {
             vk[i][i] += 0.5 * f;
         }
         // Two boundary equations E * A_interior = R * n, solved by the minimum-norm solution plus a kernel basis
-        constexpr int I = M - 1;
         double e[2][I], r[2][5] {};
         for (int c = 0; c < I; ++c) {
             e[0][c] = vk[M][c + 1];
