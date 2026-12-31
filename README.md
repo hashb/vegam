@@ -16,9 +16,6 @@
   <a href="https://github.com/hashb/vegam/actions/workflows/ci.yml">
     <img src="https://github.com/hashb/vegam/actions/workflows/ci.yml/badge.svg" alt="CI">
   </a>
-  <a href="https://docs.vegam.fyi/">
-    <img src="https://github.com/hashb/vegam/actions/workflows/docs.yml/badge.svg" alt="Docs">
-  </a>
   <a href="https://pypi.org/project/pyvegam/">
     <img src="https://img.shields.io/pypi/v/pyvegam.svg" alt="PyPI">
   </a>
@@ -30,6 +27,9 @@
   </a>
   <a href="#license">
     <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg" alt="MIT OR Apache-2.0">
+  </a>
+  <a href="https://doi.org/10.5281/zenodo.25845258">
+    <img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25845258-blue.svg" alt="DOI">
   </a>
 </p>
 
@@ -103,6 +103,7 @@ provides APA and BibTeX formats, or use:
   author  = {Chenna, Kautilya},
   title   = {vegam: Time-optimal path parameterization for robots},
   url     = {https://github.com/hashb/vegam},
+  doi     = {10.5281/zenodo.25845258},
   year    = {2026},
 }
 ```

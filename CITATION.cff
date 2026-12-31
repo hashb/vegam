@@ -6,6 +6,7 @@ authors:
   - family-names: Chenna
     given-names: Kautilya
     email: chenna@outlook.com
+doi: "10.5281/zenodo.25845258"
 repository-code: "https://github.com/hashb/vegam"
 url: "https://docs.vegam.fyi/"
 license:

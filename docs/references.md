@@ -3,6 +3,20 @@
 An annotated bibliography connecting vegam's formulation, algorithms, example
 constraints, and numerical solvers to primary research papers.
 
+## Citing vegam
+
+If you use vegam in your research, please cite it:
+
+```bibtex
+@software{vegam,
+  author  = {Chenna, Kautilya},
+  title   = {vegam: Time-optimal path parameterization for robots},
+  url     = {https://github.com/hashb/vegam},
+  doi     = {10.5281/zenodo.25845258},
+  year    = {2026},
+}
+```
+
 ## Foundations of TOPP and TOPP-RA
 
 - **Bobrow, J. E., Dubowsky, S., & Gibson, J. S. (1985).** *Time-Optimal
