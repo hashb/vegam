@@ -156,12 +156,19 @@ PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constr
 ///
 /// Accepts constant or position-dependent (stepped, scaled, or varying) JointVelocity and
 /// JointAcceleration constraints (symmetric or asymmetric with `lower < 0 < upper`) and symmetric
-/// JointJerk constraints (`lower == -upper`). Position-dependent limits are mapped per segment
-/// `k = 0 .. waypoints.size() - 2` on `[k / S, (k + 1) / S]` using the conservative (tightest)
-/// bound over each segment's interior `(k / S, (k + 1) / S)`. Multiple constraints of the same type
-/// are intersected. Supports `duration` and `cycle_time` (exact uniform time-scaling; a `duration`
-/// shorter than `minimum_duration` returns ReturnCode::ERR_TARGET_DURATION with the unscaled
-/// trajectory as the best attempt). Per-waypoint arrival times are available via
+/// JointJerk constraints (`lower == -upper`). Multiple constraints of the same type are
+/// intersected.
+///
+/// Position-dependent limits are best effort. Segment `k = 0 .. S - 1` between two of the `S + 1`
+/// waypoints covers the positions `[k / S, (k + 1) / S]` and gets the tightest limit found inside.
+/// Limits with scale points are exact. Limit functions are read at 9 points per segment, so a slow
+/// zone narrower than an eighth of a segment can be missed and its limit exceeded. The trajectory
+/// is not checked afterwards: `data.limits_satisfied` is true for every trajectory returned, and
+/// `data.max_limit_ratio` is unset.
+///
+/// Supports `duration` and `cycle_time` (exact uniform time-scaling; a `duration` shorter than
+/// `minimum_duration` returns ReturnCode::ERR_TARGET_DURATION with the unscaled trajectory as the
+/// best attempt). Per-waypoint arrival times are available via
 /// `result.trajectory->waypointTimes()`. Unsupported, missing, null, or invalid constraints yield
 /// ReturnCode::ERR_INVALID_INPUT; solver failures yield ReturnCode::ERR_FAIL_FEASIBLE.
 PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
