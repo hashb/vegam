@@ -103,6 +103,10 @@ If the path between the waypoints does not matter,
 [Zuegig waypoint planning](guide/zuegig.md). `traj.waypoint_times()` returns the
 arrival time at each waypoint for both planners.
 
+To start or end a motion while the robot moves, use `plan_between` or
+`plan_waypoints_between` with the states of `traj.path_state(t)` or
+`traj.joint_state(t)`; see [Moving start and end states](guide/end-states.md).
+
 ## Variable limits and robot models
 
 Use the `_bounds` constructors for asymmetric joint limits. For joint velocity,

@@ -2,6 +2,30 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+
+* Plan motions that start or end while the robot moves. ``plan()`` and
+  ``planWaypoints()`` / ``plan_waypoints()`` take a start and an end state:
+  ``JointState`` for waypoints and ``PathState`` for paths, with a position, a
+  velocity, and an acceleration. ``Parameterizer::jointState(t)`` and
+  ``pathState(t)`` (Python and Rust: ``joint_state(t)`` and ``path_state(t)``)
+  return the state of a trajectory, to continue it with a new one. Rust has
+  ``plan_between()`` and ``plan_waypoints_between()``, and WebAssembly takes
+  ``start`` and ``end`` in the options. Motions from rest to rest do not change.
+* **Breaking:** In Python, ``plan()`` and ``plan_waypoints()`` take settings only
+  as ``options=``, not as separate keywords: instead of ``plan(path, limits,
+  duration=2.0)``, write ``plan(path, limits,
+  options=vegam.fast_plan_options(duration=2.0))``, and instead of
+  ``plan_waypoints(points, limits, cycle_time=0.004)``, write
+  ``plan_waypoints(points, limits, options=vegam.ZuegigOptions(cycle_time=0.004))``.
+  Invalid settings now raise ``ValueError`` or ``TypeError`` when the options are
+  created, instead of returning ``ERR_INVALID_INPUT``.
+* ``vegam.compat.toppra`` supports ``sd_start`` and ``sd_end`` other than zero,
+  except in ``TOPPRAsd``.
+* The fuzz tests cover motions between moving states of earlier trajectories and
+  random ones.
+
 0.0.9 (2027-01-01)
 ------------------
 

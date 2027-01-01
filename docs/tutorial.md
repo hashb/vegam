@@ -135,17 +135,19 @@ Real robot controllers expect setpoints at a fixed rate—for instance, every
 `4 ms` (`250 Hz`). You may also need a move to take an exact target duration
 (for example, to synchronize two arms).
 
-Pass `duration=` to stretch a trajectory to a fixed time, and `cycle_time=` to
-round the final duration up to a whole multiple of your controller period:
+Set `duration` in the options to stretch a trajectory to a fixed time, and
+`cycle_time` to round the final duration up to a whole multiple of your
+controller period:
 
 ```python
 # Try asking for a duration that is physically too short (0.1 s):
-too_short = vegam.plan(path, jerk_limits, duration=0.1)
+too_short = vegam.plan(path, jerk_limits, options=vegam.fast_plan_options(duration=0.1))
 if not too_short.ok:
     print(f"{too_short.status.name}: minimum feasible is {too_short.data.minimum_duration:.3f} s")
 
 # Request a feasible duration aligned to 4 ms (250 Hz) controller ticks:
-on_time = vegam.plan(path, jerk_limits, duration=1.6, cycle_time=0.004)
+options = vegam.fast_plan_options(duration=1.6, cycle_time=0.004)
+on_time = vegam.plan(path, jerk_limits, options=options)
 assert on_time.ok, on_time.data.message
 
 times, q, qd, qdd, qddd = on_time.trajectory.sample_at_cycle(0.004)

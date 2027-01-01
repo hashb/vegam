@@ -13,9 +13,13 @@ change.
 Planning in one call
 --------------------
 
-.. doxygenfunction:: vegam::plan
+.. doxygenfunction:: vegam::plan(const GeometricPathPtr&, const LinearConstraintPtrs&, const PlanOptions&)
 
-.. doxygenfunction:: vegam::planWaypoints
+.. doxygenfunction:: vegam::plan(const GeometricPathPtr&, const LinearConstraintPtrs&, const PathState&, const PathState&, const PlanOptions&)
+
+.. doxygenfunction:: vegam::planWaypoints(const Vectors&, const LinearConstraintPtrs&, const ZuegigOptions&)
+
+.. doxygenfunction:: vegam::planWaypoints(const Vectors&, const LinearConstraintPtrs&, const JointState&, const JointState&, const ZuegigOptions&)
 
 .. doxygenfunction:: vegam::fastPlanOptions
 
@@ -26,6 +30,14 @@ Planning in one call
    :undoc-members:
 
 .. doxygenstruct:: vegam::ZuegigOptions
+   :members:
+   :undoc-members:
+
+.. doxygenstruct:: vegam::JointState
+   :members:
+   :undoc-members:
+
+.. doxygenstruct:: vegam::PathState
    :members:
    :undoc-members:
 

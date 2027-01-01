@@ -4,8 +4,9 @@ This section moves from practical usage into the mathematics, three-phase
 solver architecture, implementation details, and research literature behind
 vegam.
 
-Given a geometric path $q(s)$ in joint space, vegam computes a rest-to-rest
-time parameterization $s(t)$ minimizing traversal duration subject to kinematic
+Given a geometric path $q(s)$ in joint space, vegam computes a time
+parameterization $s(t)$, from rest to rest or between
+[moving states](end-states.md), minimizing traversal duration subject to kinematic
 and dynamic constraints. The diagram traces a single planning call from the
 input path through optimization and sampled limit enforcement.
 
