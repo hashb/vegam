@@ -106,8 +106,7 @@ after `tools/ci/cpp.sh clang`.
 **Nightly** (`nightly.yml`, 04:00 UTC, or **Run workflow** by hand) runs
 everything except publishing on `main`: fuzzing with new seeds, all of CI, the
 wheels, `.deb` packages and crate, and the docs and docs Worker builds. If a job
-fails or times out, it sends the list of failed jobs to Telegram
-([setup](#one-time-setup)).
+fails or times out, it sends the list of failed jobs to Telegram.
 
 ## Documentation and examples
 
