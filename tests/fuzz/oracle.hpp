@@ -76,6 +76,12 @@ struct CaseSpec {
   vegam::Vector lower_bound, upper_bound;
   double target_duration = 0.0;
   double cycle_time = 0.0;
+  /// Joint states at both ends. One without a velocity is at rest. Without an acceleration, any
+  /// acceleration passes at a moving end.
+  vegam::JointState start, end;
+  /// Path positions at both ends, NaN for the ends of the path
+  double s_start = std::numeric_limits<double>::quiet_NaN();
+  double s_end = std::numeric_limits<double>::quiet_NaN();
   bool expect_reject = false;
   std::string expect_status;
   std::string expect_exc_type;
@@ -606,6 +612,30 @@ inline bool hasJump(const vegam::Parameterizer& traj, const CaseSpec& spec, bool
   return jumps(q, qd, q_tol) || jumps(qd, qdd, v_tol) || (check_acc && jumps(qdd, qddd, a_tol));
 }
 
+/// Largest velocity and acceleration at the ends of a trajectory that the case did not ask for.
+struct EndErrors {
+  double velocity = 0.0, acceleration = 0.0;
+};
+inline EndErrors endErrors(const CaseSpec& spec, const vegam::Matrix& qd,
+                           const vegam::Matrix& qdd) {
+  EndErrors e;
+  for (const bool at_end : {false, true}) {
+    const vegam::JointState& state = at_end ? spec.end : spec.start;
+    const Eigen::Index i = at_end ? qd.cols() - 1 : 0;
+    vegam::Vector v = qd.col(i), a = qdd.col(i);
+    if (state.velocity.size() > 0) {
+      v -= state.velocity;
+      if (state.acceleration.size() > 0)
+        a -= state.acceleration;
+      else
+        a.setZero();
+    }
+    e.velocity = std::max(e.velocity, v.cwiseAbs().maxCoeff());
+    e.acceleration = std::max(e.acceleration, a.cwiseAbs().maxCoeff());
+  }
+  return e;
+}
+
 inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
                                    const vegam::PlanResult& result, const CaseSpec& spec,
                                    double solve_ms, bool capture_trace,
@@ -636,7 +666,8 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
   const auto& traj = *result.trajectory;
   const double T = traj.duration();
   const vegam::Bound iv = path->pathInterval();
-  const double s0 = iv[0], s1 = iv[1];
+  const double s0 = std::isfinite(spec.s_start) ? spec.s_start : iv[0];
+  const double s1 = std::isfinite(spec.s_end) ? spec.s_end : iv[1];
   const double path_len = s1 - s0;
 
   if (!std::isfinite(T) || T < 0.0 || (!r.stationary && T == 0.0)) {
@@ -745,16 +776,15 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
       std::max((q.col(0) - p0).cwiseAbs().maxCoeff(), (q.col(last) - p1).cwiseAbs().maxCoeff());
   if (pos_err > 1e-7) r.failed_checks.push_back("boundary_pos");
 
-  // Check 3: Rest-to-rest boundary velocities
-  const double v_end =
-      std::max(qd.col(0).cwiseAbs().maxCoeff(), qd.col(last).cwiseAbs().maxCoeff());
-  if (v_end > 1e-4) r.failed_checks.push_back("boundary_vel");
+  // Check 3: Boundary velocities
+  const EndErrors end_errors = endErrors(spec, qd, qdd);
+  if (end_errors.velocity > 1e-4) r.failed_checks.push_back("boundary_vel");
 
   // Check 4: Boundary accelerations
-  const double end_acc_abs =
-      std::max(qdd.col(0).cwiseAbs().maxCoeff(), qdd.col(last).cwiseAbs().maxCoeff());
+  const bool moving_ends = spec.start.velocity.size() > 0 || spec.end.velocity.size() > 0;
+  const double end_acc_abs = end_errors.acceleration;
   double end_acc_ratio = end_acc_abs;
-  if (spec.has_a) {
+  if (spec.has_a && !moving_ends) {
     end_acc_ratio = 0.0;
     for (int j = 0; j < spec.dof; ++j) {
       double ref = std::max({std::abs(spec.a_lo[j]), std::abs(spec.a_hi[j]), 1e-9});
