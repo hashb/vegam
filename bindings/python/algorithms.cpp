@@ -9,7 +9,7 @@
 #include <string>
 
 #include "algorithm/toppra3_core.hpp"
-#include "planner_internal.hpp"  // planWithCause: retains exceptions from failed solves
+#include "planner_internal.hpp"  // plan*WithCause: retain exceptions from failed solves
 
 namespace vegam::py {
 namespace {
@@ -24,6 +24,19 @@ void reraiseInterrupt(const std::exception_ptr& cause) {
   } catch (nb::python_error& e) {
     if (!e.matches(PyExc_Exception)) throw;
   } catch (...) {
+  }
+}
+
+// The Python exception behind a failed plan, or None: C++ errors already have a
+// status and message.
+nb::object pythonCause(const std::exception_ptr& cause) {
+  if (!cause) return nb::none();
+  try {
+    std::rethrow_exception(cause);
+  } catch (const nb::python_error& e) {
+    return nb::borrow(e.value());
+  } catch (...) {
+    return nb::none();
   }
 }
 
@@ -404,18 +417,7 @@ void bindSolversAndPlanner(nb::module_& m) {
             nb::gil_scoped_release release;
             result = vegam::detail::planWithCause(path, constraints, options, cause);
           }
-          nb::object error = nb::none();
-          if (cause) {
-            try {
-              std::rethrow_exception(cause);
-            } catch (const nb::python_error& e) {
-              error = nb::borrow(e.value());
-            } catch (const std::exception&) {
-              // C++ errors already have a status and message.
-            } catch (...) {
-            }
-          }
-          return nb::make_tuple(std::move(result), error);
+          return nb::make_tuple(std::move(result), pythonCause(cause));
         });
   m.def(
       "_invalid_plan_result",
@@ -493,11 +495,16 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
   }
 
   m.def(
-      "_plan_waypoints",
+      "_plan_waypoints_with_cause",
       [](const Vectors& waypoints, const LinearConstraintPtrs& constraints,
          const ZuegigOptions& options) {
-        nb::gil_scoped_release release;
-        return planWaypoints(waypoints, constraints, options);
+        std::exception_ptr cause;
+        PlanResult result;
+        {
+          nb::gil_scoped_release release;
+          result = vegam::detail::planWaypointsWithCause(waypoints, constraints, options, cause);
+        }
+        return nb::make_tuple(std::move(result), pythonCause(cause));
       },
       nb::arg("waypoints"), nb::arg("constraints"), nb::arg("options"));
 }

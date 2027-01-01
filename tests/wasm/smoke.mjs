@@ -40,6 +40,19 @@ const ones = (v) => new Array(dof).fill(v);
   assert.ok(rc.ok, `${rc.status}: ${rc.message}`);
   const rt3 = vegam.plan(path, c, { algorithm: 'toppra3', fastMode: false });
   assert.ok(rt3.ok, `${rt3.status}: ${rt3.message}`);
+  const auto = vegam.plan(path, c, { algorithm: 'auto', intervals: 50 });
+  assert.ok(auto.ok, `${auto.status}: ${auto.message}`);
+  assert.deepEqual(auto.warnings, []);
+  auto.trajectory.delete();
+  for (const algorithm of ['topp-ra', 'TOPPRA', '']) {
+    const unknown = vegam.plan(path, c, { algorithm });
+    assert.equal(unknown.status, 'ERR_INVALID_INPUT');
+    assert.equal(unknown.trajectory, null);
+    assert.match(unknown.message, /algorithm must be/);
+  }
+  for (const intervals of [2.9, '5', 2 ** 32 + 50, NaN, Infinity])
+    assert.throws(() => vegam.plan(path, c, { intervals }), /intervals must be an integer/);
+  assert.equal(vegam.plan(path, c, { intervals: -5 }).status, 'ERR_INVALID_INPUT');
   rc.trajectory.delete(); rt3.trajectory.delete();
   path.delete(); c.delete(); r.trajectory.delete();
 }
@@ -68,6 +81,11 @@ const ones = (v) => new Array(dof).fill(v);
     assert.ok(qddd.every(v => Math.abs(v) <= 30.00001));
     r.trajectory.delete();
   }
+  // The result has the same fields as the one of plan().
+  const w = planWp();
+  assert.deepEqual(w.warnings, []);
+  assert.ok(w.timeScaling >= 1 && 'maxLimitRatio' in w && 'limitingConstraint' in w);
+  w.trajectory.delete();
   // null options and null fields fall back to the defaults, as in plan().
   const d = planWp(null), n = planWp({ smoothingSteps: null });
   assert.equal(d.duration, n.duration);

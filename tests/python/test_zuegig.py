@@ -1,6 +1,7 @@
 """Tests for vegam.plan_waypoints and parameterizer.CubicSpline."""
 
 import pickle
+from typing import Any
 
 import numpy as np
 import pytest
@@ -215,3 +216,63 @@ def test_plan_waypoints_returns_invalid_input_without_raising():
         assert bad_res.status == vegam.ReturnCode.ERR_INVALID_INPUT
         assert bad_res.trajectory is None
         assert bad_res.data.message
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_interrupts_in_limit_functions_propagate(interrupt):
+    def stop(s):
+        raise interrupt
+
+    limits = [
+        constraint.JointVelocity(stop, dof=2),
+        constraint.JointAcceleration([5.0, 5.0]),
+        constraint.JointJerk([30.0, 30.0]),
+    ]
+    with pytest.raises(interrupt):
+        plan_waypoints([[0.0, 0.0], [1.0, 0.5]], limits)
+
+
+def test_other_errors_in_limit_functions_are_reported():
+    def fail(s):
+        raise RuntimeError("no limit here")
+
+    limits = [
+        constraint.JointVelocity(fail, dof=2),
+        constraint.JointAcceleration([5.0, 5.0]),
+        constraint.JointJerk([30.0, 30.0]),
+    ]
+    result = plan_waypoints([[0.0, 0.0], [1.0, 0.5]], limits)
+    assert result.status == vegam.ReturnCode.ERR_UNKNOWN
+    assert "no limit here" in result.data.message
+
+
+@pytest.mark.parametrize("name", ["global_steps", "local_steps", "smoothing_steps"])
+def test_step_counts_must_be_integers(name):
+    poses = [[0.0, 0.0], [1.0, 0.5]]
+    limits = [
+        constraint.JointVelocity([2.0, 2.0]),
+        constraint.JointAcceleration([5.0, 5.0]),
+        constraint.JointJerk([30.0, 30.0]),
+    ]
+    integers: list[Any] = [8, 8.0, np.int64(8), np.float64(8)]
+    for good in integers:
+        assert plan_waypoints(poses, limits, **{name: good}).ok
+    invalid: list[Any] = [2.9, "5", float("inf"), float("nan"), 10**12, 10**400]
+    for bad in invalid:
+        result = plan_waypoints(poses, limits, **{name: bad})
+        assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT, bad
+        assert result.data.message
+
+
+@pytest.mark.parametrize("name", ["duration", "cycle_time", "max_path_deviation", "duplicate_tolerance"])
+def test_numbers_must_not_be_text_or_overflow(name):
+    limits = [
+        constraint.JointVelocity([2.0, 2.0]),
+        constraint.JointAcceleration([5.0, 5.0]),
+        constraint.JointJerk([30.0, 30.0]),
+    ]
+    invalid: list[Any] = ["5", 10**400]
+    for bad in invalid:
+        result = plan_waypoints([[0.0, 0.0], [1.0, 0.5]], limits, **{name: bad})
+        assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT
+        assert result.data.message

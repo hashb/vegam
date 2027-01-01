@@ -1,6 +1,8 @@
 """vegam.plan, typed exceptions, structured diagnostics and paths that do not
 move."""
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -400,6 +402,29 @@ def test_silent_option_ignores_and_guards():
     assert too_fast.compute_trajectory() is None
     assert too_fast.core.make_parameterizer() is not None
     assert too_fast.problem_data.status == ta.ReturnCode.ERR_TARGET_DURATION
+
+
+def test_numeric_options_reject_text_fractions_and_overflow():
+    path = random_path(dof=2, n=4, seed=7)
+    limits = joint_limits(2, jerk=False)
+    integers: list[Any] = [50, 50.0, np.int64(50), np.float64(50)]
+    for good in integers:
+        result = ta.plan(path, limits, intervals=good)
+        assert result.ok
+        assert ta.fast_plan_options(intervals=good).intervals == 50
+    invalid: dict[str, list[Any]] = {
+        "intervals": [2.9, "5", float("inf"), float("nan"), 10**12, 10**400],
+        "duration": ["5", 10**400],
+        "cycle_time": ["5", 10**400],
+    }
+    for name, bad in [(name, bad) for name, values in invalid.items() for bad in values]:
+        result = ta.plan(path, limits, **{name: bad})
+        assert result.status == ta.ReturnCode.ERR_INVALID_INPUT, (name, bad)
+        assert result.data.message
+    with pytest.raises(ValueError, match="intervals must be an integer"):
+        ta.fast_plan_options(intervals=2.9)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(TypeError, match="intervals must be a number"):
+        ta.strict_plan_options(intervals="5")  # ty: ignore[invalid-argument-type]
 
 
 class LogTransportError(RuntimeError):

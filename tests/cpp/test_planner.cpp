@@ -129,6 +129,42 @@ TEST(Planner, ReportsInvalidInputsAndCallerExceptions) {
   EXPECT_NE(failing.parameterizationData().message.find("sensor offline"), std::string::npos);
 }
 
+// A subclass can override its limits, which planWaypoints() would not see.
+TEST(Planner, WaypointsRejectSubclassesOfJointLimits) {
+  struct HalfVelocity : constraint::JointVelocity {
+    using JointVelocity::JointVelocity;
+    void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
+                     const Eigen::Ref<const Matrix>& qd, const Eigen::Ref<const Matrix>& qdd,
+                     const Eigen::Ref<const Matrix>& qddd, Matrix& ratios) const override {
+      JointVelocity::limitRatios(s, q, qd, qdd, qddd, ratios);
+      ratios *= 2;
+    }
+  };
+  struct Acceleration : constraint::JointAcceleration {
+    using JointAcceleration::JointAcceleration;
+  };
+  struct Jerk : constraint::JointJerk {
+    using JointJerk::JointJerk;
+  };
+  const Vectors waypoints{Vector::Zero(2), Vector::Constant(2, 3)};
+  const LinearConstraintPtrs limits = jointLimits(2, true);
+  ASSERT_TRUE(planWaypoints(waypoints, limits).ok());
+  const LinearConstraintPtrs subclasses{
+      std::make_shared<HalfVelocity>(Vector::Constant(2, 2)),
+      std::make_shared<Acceleration>(Vector::Constant(2, 5)),
+      std::make_shared<Jerk>(Vector::Constant(2, 30)),
+  };
+  for (std::size_t i = 0; i < limits.size(); ++i) {
+    SCOPED_TRACE(i);
+    LinearConstraintPtrs constraints = limits;
+    constraints[i] = subclasses[i];
+    const PlanResult result = planWaypoints(waypoints, constraints);
+    EXPECT_EQ(result.status(), ReturnCode::ERR_INVALID_INPUT);
+    EXPECT_EQ(result.trajectory, nullptr);
+    EXPECT_NE(result.data.message.find("subclass"), std::string::npos) << result.data.message;
+  }
+}
+
 TEST(Planner, DiagnosticsLocateInfeasibility) {
   // A torque limit below gravity on part of the path: no motion can cross it.
   Vectors w{Vector::Constant(1, -1.0), Vector::Constant(1, 1.0)};

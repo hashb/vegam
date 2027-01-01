@@ -495,47 +495,15 @@ class TrajectoryJS {
   ParameterizerPtr traj;
 };
 
-std::string statusName(ReturnCode c) { return toString(c); }
-
-// plan(path, constraints, options): planning failures are reported in the returned
-// status rather than thrown (wrong JS option types still throw). `options` (all optional):
-//   algorithm: "auto" | "toppra" | "toppra3"
-//   intervals: number of uniform grid intervals (0 = auto)
-//   gridpoints: explicit gridpoints
-//   duration: target duration (0 = time-optimal)
-//   cycleTime: controller period to round the duration up to
-//   enforcement: false disables the limit checks of the output
-//   strict: true starts from strictPlanOptions() instead of fastPlanOptions()
-//   fastMode: override PlanOptions::fast_mode explicitly
-// Returns { ok, status, message, duration, computeTime, trajectory | null,
-//           limitingConstraint, maxLimitRatio, timeScaling }. The trajectory is the best
-// attempt on ERR_LIMITS_NOT_SATISFIED and ERR_TARGET_DURATION: check ok first.
-em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::val& options) {
-  auto has = [&](const char* k) {
-    return !options.isUndefined() && !options.isNull() && !options[k].isUndefined() &&
-           !options[k].isNull();
-  };
-  PlanOptions opt =
-      (has("strict") && options["strict"].as<bool>()) ? strictPlanOptions() : fastPlanOptions();
-  if (has("algorithm")) {
-    const std::string a = options["algorithm"].as<std::string>();
-    if (a == "toppra")
-      opt.algorithm = PlanOptions::Algorithm::TOPPRA;
-    else if (a == "toppra3")
-      opt.algorithm = PlanOptions::Algorithm::TOPPRA3;
-  }
-  if (has("intervals")) opt.intervals = options["intervals"].as<int>();
-  if (has("gridpoints")) opt.gridpoints = toVector(options["gridpoints"]);
-  if (has("duration")) opt.duration = options["duration"].as<double>();
-  if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
-  if (has("enforcement")) opt.enforcement.enabled = options["enforcement"].as<bool>();
-  if (has("fastMode")) opt.fast_mode = options["fastMode"].as<bool>();
-
-  const PlanResult r = plan(path.path, constraints.items, opt);
+// The JavaScript object for a result: see plan() below.
+em::val toResult(const PlanResult& r) {
   em::val out = em::val::object();
   out.set("ok", r.ok());
-  out.set("status", statusName(r.status()));
+  out.set("status", std::string(toString(r.status())));
   out.set("message", r.data.message);
+  em::val warnings = em::val::array();
+  for (const std::string& warning : r.data.warnings) warnings.call<void>("push", warning);
+  out.set("warnings", warnings);
   out.set("computeTime", r.data.compute_time);
   out.set("timeScaling", r.data.time_scaling);
   out.set("maxLimitRatio",
@@ -548,19 +516,66 @@ em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::v
   return out;
 }
 
+bool hasOption(const em::val& options, const char* k) {
+  return !options.isUndefined() && !options.isNull() && !options[k].isUndefined() &&
+         !options[k].isNull();
+}
+
+int readInt(const em::val& options, const char* k) {
+  // Checked as a double first: as<int>() truncates fractions and wraps large values.
+  const em::val value = options[k];
+  const double n = value.isNumber() ? value.as<double>() : std::nan("");
+  if (!(n >= -1e6 && n <= 1e6) || n != std::floor(n))
+    throw std::invalid_argument(std::string(k) + " must be an integer of at most 1e6");
+  return static_cast<int>(n);
+}
+
+// plan(path, constraints, options): planning failures are reported in the returned
+// status rather than thrown (wrong JS option types still throw). `options` (all optional):
+//   algorithm: "auto" | "toppra" | "toppra3"
+//   intervals: number of uniform grid intervals (0 = auto)
+//   gridpoints: explicit gridpoints
+//   duration: target duration (0 = time-optimal)
+//   cycleTime: controller period to round the duration up to
+//   enforcement: false disables the limit checks of the output
+//   strict: true starts from strictPlanOptions() instead of fastPlanOptions()
+//   fastMode: override PlanOptions::fast_mode explicitly
+// Returns { ok, status, message, warnings, duration, computeTime, trajectory | null,
+//           limitingConstraint, maxLimitRatio, timeScaling }. The trajectory is the best
+// attempt on ERR_LIMITS_NOT_SATISFIED and ERR_TARGET_DURATION: check ok first.
+em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::val& options) {
+  auto has = [&](const char* k) { return hasOption(options, k); };
+  PlanOptions opt =
+      (has("strict") && options["strict"].as<bool>()) ? strictPlanOptions() : fastPlanOptions();
+  if (has("algorithm")) {
+    const std::string a = options["algorithm"].as<std::string>();
+    if (a == "toppra")
+      opt.algorithm = PlanOptions::Algorithm::TOPPRA;
+    else if (a == "toppra3")
+      opt.algorithm = PlanOptions::Algorithm::TOPPRA3;
+    else if (a == "auto")
+      opt.algorithm = PlanOptions::Algorithm::Auto;
+    else {
+      PlanResult unknown;
+      unknown.data.status = ReturnCode::ERR_INVALID_INPUT;
+      unknown.data.message =
+          "algorithm must be \"auto\", \"toppra\", or \"toppra3\", got \"" + a + "\".";
+      return toResult(unknown);
+    }
+  }
+  if (has("intervals")) opt.intervals = readInt(options, "intervals");
+  if (has("gridpoints")) opt.gridpoints = toVector(options["gridpoints"]);
+  if (has("duration")) opt.duration = options["duration"].as<double>();
+  if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
+  if (has("enforcement")) opt.enforcement.enabled = options["enforcement"].as<bool>();
+  if (has("fastMode")) opt.fast_mode = options["fastMode"].as<bool>();
+
+  return toResult(plan(path.path, constraints.items, opt));
+}
+
 ZuegigOptions parseZuegigOptions(const em::val& options) {
   ZuegigOptions opt;
-  auto has = [&](const char* k) {
-    return !options.isUndefined() && !options.isNull() && !options[k].isUndefined() &&
-           !options[k].isNull();
-  };
-  auto readInt = [&](const char* k) {
-    // Checked as a double first: as<int>() truncates fractions and wraps large values.
-    const double n = options[k].as<double>();
-    if (!(n >= -1e6 && n <= 1e6) || n != std::floor(n))
-      throw std::invalid_argument(std::string(k) + " must be an integer");
-    return static_cast<int>(n);
-  };
+  auto has = [&](const char* k) { return hasOption(options, k); };
   if (has("maxPathDeviation")) opt.max_path_deviation = options["maxPathDeviation"].as<double>();
   if (has("duplicateTolerance"))
     opt.duplicate_tolerance = options["duplicateTolerance"].as<double>();
@@ -568,9 +583,9 @@ ZuegigOptions parseZuegigOptions(const em::val& options) {
   if (has("upperBound")) opt.upper_bound = toVector(options["upperBound"]);
   if (has("duration")) opt.duration = options["duration"].as<double>();
   if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
-  if (has("globalSteps")) opt.global_steps = readInt("globalSteps");
-  if (has("localSteps")) opt.local_steps = readInt("localSteps");
-  if (has("smoothingSteps")) opt.smoothing_steps = readInt("smoothingSteps");
+  if (has("globalSteps")) opt.global_steps = readInt(options, "globalSteps");
+  if (has("localSteps")) opt.local_steps = readInt(options, "localSteps");
+  if (has("smoothingSteps")) opt.smoothing_steps = readInt(options, "smoothingSteps");
   return opt;
 }
 
@@ -578,17 +593,7 @@ em::val planWaypointsJS(const em::val& flat, int dof, const ConstraintsJS& const
                         const em::val& options) {
   const ZuegigOptions opt = parseZuegigOptions(options);
   const auto poses = toRows(flat, dof);
-  const PlanResult r = planWaypoints(poses, constraints.items, opt);
-
-  em::val out = em::val::object();
-  out.set("ok", r.ok());
-  out.set("status", statusName(r.status()));
-  out.set("message", r.data.message);
-  out.set("computeTime", r.data.compute_time);
-  out.set("duration", r.trajectory ? r.trajectory->duration() : 0.0);
-  out.set("trajectory",
-          r.trajectory ? em::val(std::make_shared<TrajectoryJS>(r.trajectory)) : em::val::null());
-  return out;
+  return toResult(planWaypoints(poses, constraints.items, opt));
 }
 
 em::val removeDuplicateWaypointsJS(const em::val& waypoints, int dof, double tolerance) {

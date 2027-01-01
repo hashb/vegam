@@ -1,6 +1,7 @@
 #include <vegam/planner.hpp>
 
 #include "algorithm/zuegig_internal.hpp"
+#include "exact_type.hpp"
 #include "log_internal.hpp"
 #include "planner_internal.hpp"
 
@@ -150,6 +151,14 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
 
 PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
                          const ZuegigOptions& options) {
+  std::exception_ptr cause;
+  return detail::planWaypointsWithCause(waypoints, constraints, options, cause);
+}
+
+PlanResult detail::planWaypointsWithCause(const Vectors& waypoints,
+                                          const LinearConstraintPtrs& constraints,
+                                          const ZuegigOptions& options, std::exception_ptr& cause) {
+  cause = nullptr;
   const auto start = std::chrono::steady_clock::now();
   auto elapsed = [&]() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -243,26 +252,30 @@ PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& c
         fail(ReturnCode::ERR_INVALID_INPUT, "planWaypoints received a null constraint.");
         return result;
       }
-      if (const auto* vel = dynamic_cast<const constraint::JointVelocity*>(c.get())) {
+      // Exact types: a subclass could override its limits, which are read from the base here.
+      if (const auto* vel = detail::exactCast<constraint::JointVelocity>(*c)) {
         if (!intersect(*vel, "JointVelocity", has_v, v_min, v_max)) return result;
-      } else if (const auto* acc = dynamic_cast<const constraint::JointAcceleration*>(c.get())) {
+      } else if (const auto* acc = detail::exactCast<constraint::JointAcceleration>(*c)) {
         if (!intersect(*acc, "JointAcceleration", has_a, a_min, a_max)) return result;
-      } else if (const auto* jrk = dynamic_cast<const constraint::JointJerk*>(c.get())) {
+      } else if (const auto* jrk = detail::exactCast<constraint::JointJerk>(*c)) {
         if (!intersect(*jrk, "JointJerk", has_j, j_lo, j_hi)) return result;
       } else {
         fail(ReturnCode::ERR_INVALID_INPUT,
              "planWaypoints only supports JointVelocity, JointAcceleration, and JointJerk "
-             "constraints.");
+             "constraints, and no subclasses of them.");
         return result;
       }
     }
   } catch (const std::invalid_argument& e) {
+    cause = std::current_exception();
     fail(ReturnCode::ERR_INVALID_INPUT, e.what());
     return result;
   } catch (const std::exception& e) {
+    cause = std::current_exception();
     fail(ReturnCode::ERR_UNKNOWN, e.what());
     return result;
   } catch (...) {
+    cause = std::current_exception();
     fail(ReturnCode::ERR_UNKNOWN, "planWaypoints: unknown exception.");
     return result;
   }

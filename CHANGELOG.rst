@@ -23,6 +23,17 @@ Forthcoming
   ``plan_waypoints()`` are best effort.
 * Describe the algorithms and main constants in the comments of the ``TOPPRA3``
   and limit enforcement sources.
+* ``planWaypoints()`` returns ``ERR_INVALID_INPUT`` for subclasses of
+  ``JointVelocity``, ``JointAcceleration``, and ``JointJerk``. It planned with the
+  limits of the base class and ignored the subclass's overrides before.
+* ``plan_waypoints()`` passes on ``KeyboardInterrupt`` and ``SystemExit`` from limit
+  functions, as ``plan()`` does. Python integer options such as ``intervals`` and
+  ``global_steps`` reject fractions and strings (``50.0`` still works), other numeric
+  options reject strings, and numbers too large for a float return
+  ``ERR_INVALID_INPUT`` instead of raising ``OverflowError``.
+* WebAssembly: ``plan()`` returns ``ERR_INVALID_INPUT`` for an unknown ``algorithm``
+  and throws on a fractional or out-of-range ``intervals``. Results include
+  ``warnings``, and those of ``planWaypoints()`` have all the fields of ``plan()``.
 
 0.0.8 (2027-01-01)
 ------------------
