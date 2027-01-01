@@ -61,14 +61,10 @@ struct SectionBasis {
       e[0][c] = vk[M][c + 1];
       e[1][c] = cp[c + 1];
     }
-    r[0][1] = -1.0;
-    r[0][2] = 1.0;
-    r[0][3] = -vk[M][0];
-    r[0][4] = -vk[M][M];
-    r[1][0] = 1.0;
-    r[1][1] = -1.0;
-    r[1][3] = -cp[0];
-    r[1][4] = -cp[M];
+    // clang-format off
+    r[0][1] = -1.0; r[0][2] = 1.0; r[0][3] = -vk[M][0]; r[0][4] = -vk[M][M];
+    r[1][0] = 1.0; r[1][1] = -1.0; r[1][3] = -cp[0]; r[1][4] = -cp[M];
+    // clang-format on
 
     double q[I][I]{};  // orthonormal rows: first two span E, the rest its kernel
     int n_q = 0;

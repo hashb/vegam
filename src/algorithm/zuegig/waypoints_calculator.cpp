@@ -559,8 +559,8 @@ struct WaypointsSolver {
         trid_sub_[i] = h[k - 1] / 6.0;
         trid_diag_[i] = (h[k - 1] + h[k]) / 3.0;
         trid_sup_[i] = h[k] / 6.0;
-        trid_rhs_[i] =
-            (pos_at(k + 1, d) - pos_at(k, d)) / h[k] - (pos_at(k, d) - pos_at(k - 1, d)) / h[k - 1];
+        trid_rhs_[i] = (pos_at(k + 1, d) - pos_at(k, d)) / h[k] -  //
+                       (pos_at(k, d) - pos_at(k - 1, d)) / h[k - 1];
       }
 
       trid_sub_[sub_N - 1] = h[c1 - 2] / 6.0;
@@ -686,7 +686,8 @@ struct WaypointsSolver {
         }
       }
       seed_ratio_[k] = rk;
-      if (!cap_ends || (k > c0 && k + 1 < c1) || (k == c0 && seed_h_[c0] < h_cap_first) ||
+      if (!cap_ends || (k > c0 && k + 1 < c1) ||     //
+          (k == c0 && seed_h_[c0] < h_cap_first) ||  //
           (k + 1 == c1 && seed_h_[c1 - 1] < h_cap_last)) {
         max_r = std::max(max_r, rk);
       }
@@ -1559,7 +1560,8 @@ struct WaypointsSolver {
     }
     // Only check smooth parts of the path, with turns of less than 32 degrees at both ends of the
     // section
-    if (ls2 <= 1e-8 || lp2 <= 1e-18 || ln2 <= 1e-18 || dot_l <= 0.85 * std::sqrt(lp2 * ls2) ||
+    if (ls2 <= 1e-8 || lp2 <= 1e-18 || ln2 <= 1e-18 ||  //
+        dot_l <= 0.85 * std::sqrt(lp2 * ls2) ||         //
         dot_r <= 0.85 * std::sqrt(ls2 * ln2)) {
       return false;
     }
@@ -1679,7 +1681,8 @@ struct WaypointsSolver {
         const double ts = cur_.t_sync[k];
         const double tol = 1e-11 * std::max(1.0, ts);
         const LightBlock& bx = blk_at(k, exclude_d);
-        const bool tight = (bx.t_min >= ts - tol) || (bx.has_a() && std::abs(bx.a_r - ts) <= tol) ||
+        const bool tight = (bx.t_min >= ts - tol) ||                        //
+                           (bx.has_a() && std::abs(bx.a_r - ts) <= tol) ||  //
                            (bx.has_b() && std::abs(bx.b_r - ts) <= tol);
         dof_tight_sec_[k] = tight ? 1 : 0;
       }
@@ -2306,16 +2309,13 @@ struct WaypointsSolver {
     for (size_t k = 1; k <= N; ++k) {
       const auto& lp = phase_lims_[k - 1];
       const auto& ln = phase_lims_[k];
-      phase_bounds_[k] = {std::max(lp.v_min, ln.v_min),
-                          std::min(lp.v_max, ln.v_max),
-                          std::max(lp.a_min, ln.a_min),
-                          std::min(lp.a_max, ln.a_max),
-                          lp.v_min,
-                          lp.v_max,
-                          lp.j_max,
-                          ln.v_min,
-                          ln.v_max,
-                          ln.j_max};
+      // clang-format off
+      phase_bounds_[k] = {
+          std::max(lp.v_min, ln.v_min), std::min(lp.v_max, ln.v_max),
+          std::max(lp.a_min, ln.a_min), std::min(lp.a_max, ln.a_max),
+          lp.v_min, lp.v_max, lp.j_max,
+          ln.v_min, ln.v_max, ln.j_max};
+      // clang-format on
     }
 
     compute_monotonic_runs(
@@ -3222,15 +3222,16 @@ struct WaypointsSolver {
         if (p.a[i] * p.a[i + 1] < 0.0) {
           v_ext = p.v[i] - 0.5 * p.a[i] * p.a[i] / p.j[i];
         }
-        if (std::abs(jerk[i]) > lim.j_max * (1.0 + tol) || p.a[i + 1] > lim.a_max + a_tol ||
-            p.a[i + 1] < lim.a_min - a_tol || p.v[i + 1] > lim.v_max + v_tol ||
-            p.v[i + 1] < lim.v_min - v_tol || v_ext > lim.v_max + v_tol ||
-            v_ext < lim.v_min - v_tol) {
+        if (std::abs(jerk[i]) > lim.j_max * (1.0 + tol) ||                       //
+            p.a[i + 1] > lim.a_max + a_tol || p.a[i + 1] < lim.a_min - a_tol ||  //
+            p.v[i + 1] > lim.v_max + v_tol || p.v[i + 1] < lim.v_min - v_tol ||  //
+            v_ext > lim.v_max + v_tol || v_ext < lim.v_min - v_tol) {
           return false;
         }
       }
-      if (!(std::abs(p.p[7] - p1) <= tol * std::max(1.0, std::abs(p1 - p0)) &&
-            std::abs(p.v[7] - p.vf) <= v_tol && std::abs(p.a[7] - p.af) <= a_tol) ||
+      if (!(std::abs(p.p[7] - p1) <= tol * std::max(1.0, std::abs(p1 - p0)) &&  //
+            std::abs(p.v[7] - p.vf) <= v_tol &&                                 //
+            std::abs(p.a[7] - p.af) <= a_tol) ||
           !check_profile_pos_limits(p, lim)) {
         return false;
       }
@@ -3731,8 +3732,13 @@ struct WaypointsSolver {
             (pos_at(k, d) - pos_at(k - 1, d)) * (pos_at(k + 1, d) - pos_at(k, d)) < 0.0) {
           v_lo = v_hi = 0.0;
         }
-        bnd_at(k, d) = {v_lo,     v_hi,     a_lo,     a_hi,     lp.v_min,
-                        lp.v_max, lp.j_max, ln.v_min, ln.v_max, ln.j_max};
+        // clang-format off
+        bnd_at(k, d) = {
+            v_lo, v_hi,
+            a_lo, a_hi,
+            lp.v_min, lp.v_max, lp.j_max,
+            ln.v_min, ln.v_max, ln.j_max};
+        // clang-format on
       }
     }
   }

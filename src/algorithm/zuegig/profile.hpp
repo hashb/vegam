@@ -146,11 +146,15 @@ class Profile {
     const double aUppLim = (direction == Profile::Direction::UP ? aMax : aMin) + a_eps;
     const double aLowLim = (direction == Profile::Direction::UP ? aMin : aMax) - a_eps;
 
-    return std::abs(p.back() - pf) < p_precision && std::abs(v.back() - vf) < v_precision &&
-           std::abs(a.back() - af) < a_precision && a[1] >= aLowLim && a[3] >= aLowLim &&
-           a[5] >= aLowLim && a[1] <= aUppLim && a[3] <= aUppLim && a[5] <= aUppLim &&
+    // clang-format off
+    return std::abs(p.back() - pf) < p_precision &&
+           std::abs(v.back() - vf) < v_precision &&
+           std::abs(a.back() - af) < a_precision &&
+           a[1] >= aLowLim && a[3] >= aLowLim && a[5] >= aLowLim &&
+           a[1] <= aUppLim && a[3] <= aUppLim && a[5] <= aUppLim &&
            v[3] <= vUppLim && v[4] <= vUppLim && v[5] <= vUppLim && v[6] <= vUppLim &&
            v[3] >= vLowLim && v[4] >= vLowLim && v[5] >= vLowLim && v[6] >= vLowLim;
+    // clang-format on
   }
 
   template <ControlSigns control_signs, ReachedLimits limits>
