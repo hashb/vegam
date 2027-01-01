@@ -25,11 +25,11 @@ Vector convert(const rust::Vec<double>& v) { return toEigen({v.data(), v.size()}
 
 Values view(const Vector& v) { return {v.data(), static_cast<std::size_t>(v.size())}; }
 
-// Convert between vegam::PlanOptions and RawPlanOptions by matching field names
-// (also used by default_options() to mirror C++ defaults).
+// Convert between the option structs of vegam and of the bridge by field name, in either
+// direction (default_options() and its like mirror the C++ defaults).
 template <typename To, typename From>
 To optionsFrom(const From& from) {
-  To to;
+  To to{};
   to.algorithm = from.algorithm;
   to.gridpoints = convert(from.gridpoints);
   to.intervals = from.intervals;
@@ -38,25 +38,44 @@ To optionsFrom(const From& from) {
   to.output = from.output;
   to.fast_mode = from.fast_mode;
 
-  const auto& e = from.enforcement;
-  to.enforcement = {e.enabled,          e.max_iterations,   e.tolerance,
-                    e.grid_refinements, e.uniform_slowdown, e.samples_per_segment};
-  const auto& t = from.toppra3;
-  to.toppra3 = {t.max_iterations, t.tolerance, t.zero_end_acceleration, t.stop_at_first_valid};
+  to.enforcement.enabled = from.enforcement.enabled;
+  to.enforcement.max_iterations = from.enforcement.max_iterations;
+  to.enforcement.tolerance = from.enforcement.tolerance;
+  to.enforcement.grid_refinements = from.enforcement.grid_refinements;
+  to.enforcement.uniform_slowdown = from.enforcement.uniform_slowdown;
+  to.enforcement.samples_per_segment = from.enforcement.samples_per_segment;
+
+  to.toppra3.max_iterations = from.toppra3.max_iterations;
+  to.toppra3.tolerance = from.toppra3.tolerance;
+  to.toppra3.zero_end_acceleration = from.toppra3.zero_end_acceleration;
+  to.toppra3.stop_at_first_valid = from.toppra3.stop_at_first_valid;
   return to;
 }
 
 template <typename To, typename From>
-To smoothingFrom(const From& s) {
-  return {s.samples, s.max_iterations, s.tolerance, convert(s.lower_bound), convert(s.upper_bound)};
+To smoothingFrom(const From& from) {
+  To to{};
+  to.samples = from.samples;
+  to.max_iterations = from.max_iterations;
+  to.tolerance = from.tolerance;
+  to.lower_bound = convert(from.lower_bound);
+  to.upper_bound = convert(from.upper_bound);
+  return to;
 }
 
 template <typename To, typename From>
-To zuegigOptionsFrom(const From& o) {
-  return {
-      o.max_path_deviation, o.duplicate_tolerance, convert(o.lower_bound), convert(o.upper_bound),
-      o.duration,           o.cycle_time,          o.global_steps,         o.local_steps,
-      o.smoothing_steps};
+To zuegigOptionsFrom(const From& from) {
+  To to{};
+  to.max_path_deviation = from.max_path_deviation;
+  to.duplicate_tolerance = from.duplicate_tolerance;
+  to.lower_bound = convert(from.lower_bound);
+  to.upper_bound = convert(from.upper_bound);
+  to.duration = from.duration;
+  to.cycle_time = from.cycle_time;
+  to.global_steps = from.global_steps;
+  to.local_steps = from.local_steps;
+  to.smoothing_steps = from.smoothing_steps;
+  return to;
 }
 
 OptionalValue optional(std::optional<double> value) {
