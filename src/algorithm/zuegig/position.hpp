@@ -6,7 +6,7 @@
 #include "profile.hpp"
 
 
-namespace zuegig {
+namespace vegam::detail::zuegig {
 
 //! Mathematical equations for Step 1 in third-order position interface: Extremal profiles
 class PositionThirdOrderStep1 {
@@ -88,4 +88,4 @@ public:
     bool get_profile(Profile& profile);
 };
 
-} // namespace zuegig
+} // namespace vegam::detail::zuegig

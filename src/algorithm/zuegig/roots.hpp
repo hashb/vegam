@@ -7,7 +7,7 @@
 #include <cstddef>
 
 
-namespace zuegig {
+namespace vegam::detail::zuegig {
 
 template<typename T>
 inline T pow2(T v) {
@@ -431,4 +431,4 @@ inline double shrink_interval(const std::array<double, N>& p, double l, double h
 
 } // namespace roots
 
-} // namespace zuegig
+} // namespace vegam::detail::zuegig

@@ -9,7 +9,7 @@
 #include "utils.hpp"
 
 
-namespace zuegig {
+namespace vegam::detail::zuegig {
 
 //! Information about the extrema values
 struct Bound {
@@ -224,4 +224,4 @@ public:
     }
 };
 
-} // namespace zuegig
+} // namespace vegam::detail::zuegig

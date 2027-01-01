@@ -4,7 +4,7 @@
 #include "roots.hpp"
 
 
-namespace zuegig {
+namespace vegam::detail::zuegig {
 
 PositionThirdOrderStep2::PositionThirdOrderStep2(double tf_in, double p0, double v0_in, double a0_in, double pf, double vf_in, double af_in, double vMax, double vMin, double aMax, double aMin, double jMax): v0(v0_in), a0(a0_in), tf(tf_in), vf(vf_in), af(af_in), _vMax(vMax), _vMin(vMin), _aMax(aMax), _aMin(aMin), _jMax(jMax) {
     pd = pf - p0;
@@ -1025,4 +1025,4 @@ bool PositionThirdOrderStep2::get_profile(Profile& profile) {
         || time_none(profile, vMin, vMax, aMin, aMax, -jMax);
 }
 
-} // namespace zuegig
+} // namespace vegam::detail::zuegig

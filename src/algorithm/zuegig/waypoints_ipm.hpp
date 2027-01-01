@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <memory>
 
-namespace zuegig::detail {
+namespace vegam::detail::zuegig {
 
 struct WaypointsSectionLimits;
 
@@ -40,4 +40,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace zuegig::detail
+} // namespace vegam::detail::zuegig

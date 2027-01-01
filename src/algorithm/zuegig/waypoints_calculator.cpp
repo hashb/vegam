@@ -16,7 +16,7 @@
 #include "waypoints_ipm.hpp"
 
 
-namespace zuegig::detail {
+namespace vegam::detail::zuegig {
 
 namespace {
 
@@ -4008,4 +4008,4 @@ WaypointsSolution solve_waypoints(const WaypointsProblem& problem) {
     return solution;
 }
 
-} // namespace zuegig::detail
+} // namespace vegam::detail::zuegig

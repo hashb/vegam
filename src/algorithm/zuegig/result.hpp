@@ -1,6 +1,6 @@
 #pragma once
 
-namespace zuegig {
+namespace vegam::detail::zuegig {
 
 //! Status codes returned by the zuegig waypoint solver
 enum Result {
@@ -10,4 +10,4 @@ enum Result {
     ErrorSynchronizationCalculation = -111, ///< Error during synchronization calculation (Step 2)
 };
 
-}
+} // namespace vegam::detail::zuegig

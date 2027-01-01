@@ -9,7 +9,7 @@
 #include "profile.hpp"
 
 
-namespace zuegig {
+namespace vegam::detail::zuegig {
 
 //! Which times are possible for synchronization?
 class Block {
@@ -165,4 +165,4 @@ public:
     }
 };
 
-} // namespace zuegig
+} // namespace vegam::detail::zuegig

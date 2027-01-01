@@ -2,7 +2,7 @@
 
 #include <tuple>
 
-namespace zuegig {
+namespace vegam::detail::zuegig {
 
 //! Integrate with constant jerk for duration t. Returns new position, velocity, and acceleration.
 inline std::tuple<double, double, double> integrate(double t, double p0, double v0, double a0,
@@ -14,4 +14,4 @@ inline std::tuple<double, double, double> integrate(double t, double p0, double 
     );
 }
 
-} // namespace zuegig
+} // namespace vegam::detail::zuegig

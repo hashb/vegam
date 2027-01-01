@@ -8,7 +8,7 @@
 
 #include "calculator_waypoints.hpp"
 
-namespace zuegig::detail {
+namespace vegam::detail::zuegig {
 
 namespace {
 
@@ -811,4 +811,4 @@ int WaypointsIpm::section_jerks(size_t section, size_t dof, double dp, double v0
     }
 }
 
-} // namespace zuegig::detail
+} // namespace vegam::detail::zuegig

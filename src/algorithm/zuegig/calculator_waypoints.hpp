@@ -8,7 +8,7 @@
 #include "result.hpp"
 
 
-namespace zuegig::detail {
+namespace vegam::detail::zuegig {
 
 struct WaypointsSectionLimits {
     double v_min, v_max;
@@ -41,4 +41,4 @@ struct WaypointsSolution {
 
 WaypointsSolution solve_waypoints(const WaypointsProblem& problem);
 
-} // namespace zuegig::detail
+} // namespace vegam::detail::zuegig

@@ -5,7 +5,7 @@
 #include "roots.hpp"
 
 
-namespace zuegig {
+namespace vegam::detail::zuegig {
 
 PositionThirdOrderStep1::PositionThirdOrderStep1(double p0, double v0_in, double a0_in, double pf, double vf_in, double af_in, double vMax, double vMin, double aMax, double aMin, double jMax): v0(v0_in), a0(a0_in), vf(vf_in), af(af_in), _vMax(vMax), _vMin(vMin), _aMax(aMax), _aMin(aMin), _jMax(jMax) {
     pd = pf - p0;
@@ -567,4 +567,4 @@ return_block:
     return Block::calculate_block(block, valid_profiles, std::distance(start, profile));
 }
 
-} // namespace zuegig
+} // namespace vegam::detail::zuegig
