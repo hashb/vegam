@@ -10,7 +10,8 @@ its own start does not work.
 Its design combines the reachability algorithm of
 [Pham & Pham (2018)](../references.md#foundations-of-topp-and-topp-ra)
 (building on [Bobrow et al. 1985](../references.md#foundations-of-topp-and-topp-ra),
-[Shin & McKay 1985](../references.md#foundations-of-topp-and-topp-ra), and
+[Shin & McKay 1985](../references.md#foundations-of-topp-and-topp-ra),
+[Pfeiffer & Johanni 1987](../references.md#foundations-of-topp-and-topp-ra), and
 [Pham 2014](../references.md#foundations-of-topp-and-topp-ra)) with
 high-throughput ideas inspired by
 [`intrinsic-ai/intrinsic-core`](https://github.com/intrinsic-ai/intrinsic-core).

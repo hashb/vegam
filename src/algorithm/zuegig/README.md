@@ -1,7 +1,8 @@
 # zuegig
 
 `zuegig` ([hashb/zuegig_int](https://github.com/hashb/zuegig_int), MIT License)
-is a fork of [Ruckig](https://github.com/pantor/ruckig). It extends Ruckig's
+is a fork of [Ruckig](https://github.com/pantor/ruckig)
+([Berscheid & Kröger, 2021](https://doi.org/10.15607/RSS.2021.XVII.015)). It extends Ruckig's
 point-to-point jerk-limited trajectory generation code to add support for
 intermediate waypoints. A structured primal-dual interior-point method
 (`waypoints_ipm.cpp`) optimizes the waypoint states and section durations

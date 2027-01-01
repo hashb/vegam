@@ -85,13 +85,47 @@ support intermediate waypoints, used by planWaypoints.
 
 References
 
-The following papers describe the TOPP-RA algorithm and related work on
-jerk-constrained time-optimal path parameterization and speed planning:
+vegam's algorithms, example constraints, and documentation build on the
+following papers. docs/references.md says how each one relates to vegam.
+
+Time-optimal path parameterization and TOPP-RA (algorithm::TOPPRA):
+
+- J. E. Bobrow, S. Dubowsky, and J. S. Gibson, "Time-Optimal Control of Robotic
+  Manipulators Along Specified Paths," The International Journal of Robotics
+  Research, vol. 4, no. 3, pp. 3-17, September 1985.
+  https://doi.org/10.1177/027836498500400301
+
+- Kang G. Shin and Neil D. McKay, "Minimum-Time Control of Robotic Manipulators
+  with Geometric Path Constraints," IEEE Transactions on Automatic Control,
+  vol. 30, no. 6, pp. 531-541, June 1985.
+  https://doi.org/10.1109/TAC.1985.1104009
+
+- F. Pfeiffer and R. Johanni, "A Concept for Manipulator Trajectory Planning,"
+  IEEE Journal on Robotics and Automation, vol. 3, no. 2, pp. 115-123,
+  April 1987. https://doi.org/10.1109/JRA.1987.1087090
+
+- D. Verscheure, B. Demeulenaere, J. Swevers, J. De Schutter, and M. Diehl,
+  "Time-Optimal Path Tracking for Robots: A Convex Optimization Approach," IEEE
+  Transactions on Automatic Control, vol. 54, no. 10, pp. 2318-2327,
+  October 2009. https://doi.org/10.1109/TAC.2009.2028959
+
+- Quang-Cuong Pham, "A General, Fast, and Robust Implementation of the
+  Time-Optimal Path Parameterization Algorithm," IEEE Transactions on Robotics,
+  vol. 30, no. 6, pp. 1533-1540, December 2014.
+  https://doi.org/10.1109/TRO.2014.2351113
 
 - Hung Pham and Quang-Cuong Pham, "A New Approach to Time-Optimal Path
   Parameterization Based on Reachability Analysis," IEEE Transactions on
   Robotics, vol. 34, no. 3, pp. 645-659, June 2018.
   https://doi.org/10.1109/TRO.2018.2819195
+
+Jerk-constrained path parameterization and speed planning. The interior-point
+solver of algorithm::TOPPRA3 (src/solver/quintic_ipm.cpp) is inspired by the
+paper of Chen and Ding:
+
+- Yongxue Chen and Ye Ding, "Fast Jerk-Limited Time-Optimal Path
+  Parameterization with Global Optimality Certificates," arXiv preprint
+  arXiv:2612.21150, December 2026. https://arxiv.org/abs/2612.21150
 
 - Luca Consolini, Marco Locatelli, and Andrea Minari, "A Sequential Algorithm
   for Jerk Limited Speed Planning," IEEE Transactions on Automation Science
@@ -114,3 +148,32 @@ jerk-constrained time-optimal path parameterization and speed planning:
 - Luca Consolini and Marco Locatelli, "Is time-optimal speed planning under
   jerk constraints a convex problem?" Automatica, vol. 169, 111864,
   November 2024. https://doi.org/10.1016/j.automatica.2024.111864
+
+Jerk-limited waypoint trajectories. src/algorithm/zuegig extends the
+point-to-point code of ruckig, which is described in:
+
+- Lars Berscheid and Torsten Kroeger, "Jerk-limited Real-time Trajectory
+  Generation with Arbitrary Target States," in Robotics: Science and Systems
+  XVII, July 2021. https://doi.org/10.15607/RSS.2021.XVII.015
+
+Manipulation constraints (examples/mujoco_ur5e/suction.py):
+
+- Jee-Eun Lee, Robert Sun, Andrew Bylard, and Luis Sentis, "Grasp Failure
+  Constraints for Fast and Reliable Pick-and-Place Using Multi-Suction-Cup
+  Grippers," arXiv preprint arXiv:2408.03498, August 2024.
+  https://arxiv.org/abs/2408.03498
+
+Numerical optimization and differential geometry (solver::LP2D, smoothPath, and
+constraint::ToolJerkNorm, in this order):
+
+- Raimund Seidel, "Small-Dimensional Linear Programming and Convex Hulls Made
+  Easy," Discrete & Computational Geometry, vol. 6, no. 3, pp. 423-434,
+  September 1991. https://doi.org/10.1007/BF02574699
+
+- Dimitri P. Bertsekas, "Projected Newton Methods for Optimization Problems with
+  Simple Constraints," SIAM Journal on Control and Optimization, vol. 20, no. 2,
+  pp. 221-246, March 1982. https://doi.org/10.1137/0320018
+
+- Richard L. Bishop, "There is More than One Way to Frame a Curve," The American
+  Mathematical Monthly, vol. 82, no. 3, pp. 246-251, March 1975.
+  https://doi.org/10.1080/00029890.1975.11993807
