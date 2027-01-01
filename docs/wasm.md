@@ -136,8 +136,10 @@ and limitations.
 `plan()` accepts `{ algorithm, intervals, gridpoints, duration, cycleTime,
 enforcement, strict, fastMode }`:
 
-- `algorithm`: `"auto"`, `"toppra"`, or `"toppra3"`.
-- `intervals` / `gridpoints`: uniform interval count or explicit array.
+- `algorithm`: `"auto"`, `"toppra"`, or `"toppra3"`. Any other string returns
+  `"ERR_INVALID_INPUT"`.
+- `intervals` / `gridpoints`: uniform interval count (an integer of at most
+  1e6) or explicit array.
 - `duration` / `cycleTime`: fixed duration or controller tick period [s].
 - `enforcement`: boolean enabling continuous-output limit enforcement.
 - `strict`: boolean selecting `strictPlanOptions()` instead of
@@ -146,14 +148,15 @@ enforcement, strict, fastMode }`:
 
 Invalid arguments to the bindings (wrong array lengths, negative limits) throw
 a JavaScript `Error` with vegam's message. `plan()` reports planning failures
-in its result object instead of throwing (only an option of the wrong type
-throws):
+in its result object instead of throwing (only an option of the wrong type, or
+a fractional or out-of-range integer option, throws):
 
 ```js
-{ ok, status, message, duration, computeTime, trajectory,
+{ ok, status, message, warnings, duration, computeTime, trajectory,
   maxLimitRatio, limitingConstraint, timeScaling }
 ```
 
-`status` is one of the `ReturnCode` names (`"OK"`, `"ERR_INVALID_INPUT"`, ...).
+`status` is one of the `ReturnCode` names (`"OK"`, `"ERR_INVALID_INPUT"`, ...),
+and `warnings` is an array of strings, empty if there are none.
 On `"ERR_LIMITS_NOT_SATISFIED"` and `"ERR_TARGET_DURATION"`, `trajectory` is
 the best attempt, for inspection only: check `ok` before executing it.
