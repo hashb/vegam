@@ -279,22 +279,24 @@ TEST(LimitSteps, PlansWithTheEffortOfConstantLimits) {
   }
 }
 
-TEST(LimitSteps, PlansStayWithinTheLimitsUpToEachStep) {
-  for (unsigned seed = 1; seed <= 5; ++seed) {
-    const auto path = spline(seed);
-    // Steps anywhere, at waypoints, close to one, and close to each other or to the ends.
-    for (const Zones& z : {Zones{}, Zones{0.2, 0.8}, Zones{0.404, 0.61}, Zones{0.5, 0.52},
-                           Zones{0.013, 0.98}, Zones{0.45, 0.55, 1.0}}) {
-      SCOPED_TRACE(testing::Message() << "seed " << seed << " zone " << z.from << " " << z.to);
-      const LinearConstraintPtrs limits = steppedLimits(z);
-      const LinearConstraintPtrs secondOrder{limits[0], limits[1], limits[3], limits[4]};
-      for (const auto& options : {fastPlanOptions(), strictPlanOptions()}) {
-        for (const auto& constraints : {limits, secondOrder}) {
-          const PlanResult result = plan(path, constraints, options);
-          ASSERT_TRUE(result.ok()) << result.data.message;
-          EXPECT_TRUE(result.data.limits_satisfied);
-          EXPECT_LE(worstRatio(result, constraints), 1 + 1.5e-3);
-        }
+// One test per path, so that they run in parallel.
+class LimitStepsPath : public testing::TestWithParam<unsigned> {};
+INSTANTIATE_TEST_SUITE_P(Seeds, LimitStepsPath, testing::Range(1u, 6u));
+
+TEST_P(LimitStepsPath, PlansStayWithinTheLimitsUpToEachStep) {
+  const auto path = spline(GetParam());
+  // Steps anywhere, at waypoints, close to one, and close to each other or to the ends.
+  for (const Zones& z : {Zones{}, Zones{0.2, 0.8}, Zones{0.404, 0.61}, Zones{0.5, 0.52},
+                         Zones{0.013, 0.98}, Zones{0.45, 0.55, 1.0}}) {
+    SCOPED_TRACE(testing::Message() << "zone " << z.from << " " << z.to);
+    const LinearConstraintPtrs limits = steppedLimits(z);
+    const LinearConstraintPtrs secondOrder{limits[0], limits[1], limits[3], limits[4]};
+    for (const auto& options : {fastPlanOptions(), strictPlanOptions()}) {
+      for (const auto& constraints : {limits, secondOrder}) {
+        const PlanResult result = plan(path, constraints, options);
+        ASSERT_TRUE(result.ok()) << result.data.message;
+        EXPECT_TRUE(result.data.limits_satisfied);
+        EXPECT_LE(worstRatio(result, constraints), 1 + 1.5e-3);
       }
     }
   }
