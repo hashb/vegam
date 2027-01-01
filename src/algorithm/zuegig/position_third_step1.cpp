@@ -7,7 +7,7 @@
 
 namespace zuegig {
 
-PositionThirdOrderStep1::PositionThirdOrderStep1(double p0, double v0, double a0, double pf, double vf, double af, double vMax, double vMin, double aMax, double aMin, double jMax): v0(v0), a0(a0), vf(vf), af(af), _vMax(vMax), _vMin(vMin), _aMax(aMax), _aMin(aMin), _jMax(jMax) {
+PositionThirdOrderStep1::PositionThirdOrderStep1(double p0, double v0_in, double a0_in, double pf, double vf_in, double af_in, double vMax, double vMin, double aMax, double aMin, double jMax): v0(v0_in), a0(a0_in), vf(vf_in), af(af_in), _vMax(vMax), _vMin(vMin), _aMax(aMax), _aMin(aMin), _jMax(jMax) {
     pd = pf - p0;
 
     v0_v0 = v0 * v0;
