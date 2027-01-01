@@ -272,9 +272,10 @@ bool TorqueCurve::addPieces(value_type s0, value_type s1, const Node& n0, const 
         if (sz.b[i] > 0) x = std::min(x, m_span[blk][i] / sz.b[i]);
       }
   }
-  const bool accurate = m_rate ? ((!m_torque || matches(piece, s0, kCheckQuarticAt * h, sdd, x)) &&
-                                  matchesRate(piece, s0, kCheckRateAt * h, h, sdd, x) &&
-                                  matchesRate(piece, s0, (1 - kCheckRateAt) * h, h, -sdd, x))
+  // Check the stricter derivative match before torque value match to save calls on splitting spans.
+  const bool accurate = m_rate ? (matchesRate(piece, s0, kCheckRateAt * h, h, sdd, x) &&
+                                  matchesRate(piece, s0, (1 - kCheckRateAt) * h, h, -sdd, x) &&
+                                  (!m_torque || matches(piece, s0, kCheckQuarticAt * h, sdd, x)))
                                : (matches(piece, s0, kCheckQuarticAt * h, sdd, x) &&
                                   matches(piece, s0, (1 - kCheckQuarticAt) * h, -sdd, x, 0.75));
   if (accurate) {
@@ -464,12 +465,25 @@ void TorqueCurve::evalRatiosBatch(const Eigen::Index* segs, const value_type* s,
                                   const value_type* sdd, const value_type* sddd, std::size_t count,
                                   value_type* torqueOut, value_type* rateOut) const {
   const std::size_t stride = static_cast<std::size_t>(m_dof);
-  if (m_curve.singlePiece && m_blocks == 1) {
+  if (m_blocks == 1) {
     const Eigen::Index nb = m_dof;
+    const std::size_t nPieces = m_curve.pieces.size();
     for (std::size_t i = 0; i < count;) {
       const Eigen::Index k = segs[i];
-      const Piece& piece = m_curve.pieces[m_curve.firstPiece[static_cast<std::size_t>(k)]];
+      const std::size_t firstP = m_curve.firstPiece[static_cast<std::size_t>(k)];
+      std::size_t p = firstP;
+      value_type pieceEnd = infty;
+      if (!m_curve.singlePiece) {
+        const value_type segEnd = gridpoints[k + 1] - 1e-12 * (gridpoints[k + 1] - gridpoints[k]);
+        while (p + 1 < nPieces && m_curve.pieces[p + 1].start <= s[i] &&
+               m_curve.pieces[p + 1].start < segEnd)
+          ++p;
+        if (p + 1 < nPieces && m_curve.pieces[p + 1].start < segEnd)
+          pieceEnd = m_curve.pieces[p + 1].start;
+      }
+      const Piece& piece = m_curve.pieces[p];
       const value_type pStart = piece.start;
+      const bool checkStart = !m_curve.singlePiece && p != firstP;
       const Coefficients* terms = pieceTerms(piece, 0);
       const LimitBlock* tLim = torqueOut ? &m_limits.each[m_limits.base(k)] : nullptr;
       const LimitBlock* rLim = rateOut ? &m_rateLimits.each[m_rateLimits.base(k)] : nullptr;
@@ -495,7 +509,7 @@ void TorqueCurve::evalRatiosBatch(const Eigen::Index* segs, const value_type* s,
           for (Eigen::Index j = 0; j < nb; ++j) dst[j] = ratio[j];
         }
         ++i;
-      } while (i < count && segs[i] == k);
+      } while (i < count && segs[i] == k && s[i] < pieceEnd && (!checkStart || s[i] >= pStart));
     }
     return;
   }
