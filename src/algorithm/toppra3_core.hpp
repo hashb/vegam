@@ -4,6 +4,7 @@
 #include <Eigen/Core>
 #include <array>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "algorithm/limit_steps.hpp"
@@ -32,7 +33,9 @@ Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, cons
 /// otherwise delegates to ToppraCore reachability.
 class Toppra3Core : public ToppraCore {
  public:
-  Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs constraints);
+  /// With asToppra, without third-order constraints: starts from the grid of TOPPRA.
+  Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
+              bool asToppra = false);
   ~Toppra3Core() override;
 
   void setTOPPRA3Options(const TOPPRA3Options& options);
@@ -64,7 +67,8 @@ class Toppra3Core : public ToppraCore {
 
  protected:
   void configureAlgorithm(const PlanOptions& options) override;
-  bool usesReachability() const override { return !hasThirdOrderConstraints(); }
+  bool usesReachability() const override { return !solvesDirectly(); }
+  bool canOptimizeSpline() const override;
   bool handlesSecondOrderDirectly(std::size_t cid) const override;
   ReturnCode solveDirect() override { return refine(); }
   void evaluateThirdOrderConstraints(const detail::PathDerivativeCache& pathData) override;
@@ -93,11 +97,12 @@ class Toppra3Core : public ToppraCore {
 
   void initLimitScale(std::size_t cid, Vector& scale) const override {
     const Eigen::Index N1 = m_data.gridpoints.size();
-    const bool apply = fastMode() && limitsEnforced() && hasThirdOrderConstraints() &&
-                       !isPureXBound(cid) && N1 > 1;
+    const bool apply =
+        fastMode() && limitsEnforced() && solvesDirectly() && !isPureXBound(cid) && N1 > 1;
     scale.setConstant(N1, apply ? (1.0 - kLimitMargin) : 1.0);
   }
   Vector defaultGridpoints() const override {
+    if (m_asToppra && !solvesDirectly()) return ToppraCore::defaultGridpoints();
     const int minIv = m_limitSteps->anyContinuous() ? kContinuousLimitIntervals : 40;
     return proposeGridpoints(
         *m_path,
@@ -108,17 +113,20 @@ class Toppra3Core : public ToppraCore {
   bool constantAccelerationOutput() const override {
     return m_outputType == OutputType::ConstAccel;
   }
-  int requiredPathContinuity() const override { return hasThirdOrderConstraints() ? 2 : 1; }
+  int requiredPathContinuity() const override { return solvesDirectly() ? 2 : 1; }
   value_type velocityDipThreshold() const override {
-    return hasThirdOrderConstraints() ? 1e-3 : ToppraCore::velocityDipThreshold();
+    return solvesDirectly() ? 1e-3 : ToppraCore::velocityDipThreshold();
   }
   bool boundVelocityBetweenGridpoints() const override {
-    return hasThirdOrderConstraints() || ToppraCore::boundVelocityBetweenGridpoints();
+    return solvesDirectly() || ToppraCore::boundVelocityBetweenGridpoints();
   }
   ReturnCode refine() override;
+  std::optional<value_type> fixedEndAcceleration(int end) const override;
+  Vector estimatePathAccelerations(const Vector& gridpoints, const Vector& x) const;
 
-  bool hasThirdOrderConstraints() const {
-    return !m_jointJerkConstraints.empty() || !m_generalThirdOrderConstraints.empty();
+  bool solvesDirectly() const {
+    return !m_jointJerkConstraints.empty() || !m_generalThirdOrderConstraints.empty() ||
+           m_splineBetweenEnds;
   }
   const std::vector<const vegam::detail::ToolCurve*>& toolCurves() const;
   bool onToolCurve(std::size_t cid) const;
@@ -128,8 +136,13 @@ class Toppra3Core : public ToppraCore {
   bool zeroDerivativeEnd(Eigen::Index e) const;
   value_type duration(const Vector& x, const Vector& a) const;
   value_type modelMargin() const;
+  /// Scale of a limit at path position s with the given safety margin, which given end states do
+  /// not leave room for.
+  value_type tightened(value_type margin, value_type s) const;
 
  private:
+  bool m_asToppra = false;
+
   struct ThirdOrderParams {
     std::size_t cid = 0;
     Vectors Fa, Fb, Fc, Fe, Fd, G;
@@ -163,6 +176,10 @@ class Toppra3Core : public ToppraCore {
   void buildFlatProblem(const Vector* refX = nullptr, const Vector* refA = nullptr,
                         bool incremental = false, const std::vector<char>* extraIvDirty = nullptr);
   ReturnCode buildInitialGuess(Vector& x, Vector& a, bool& restFeasible) const;
+  void localCaps(Vector& v, Vector& aCap, Vector& jCap) const;
+  void sweepFromEnd(int end, const Vector& aCap, const Vector& jCap, Vector& x) const;
+  bool findStartBetweenEnds(Vector& x, Vector& a, value_type& excess);
+  ReturnCode startBetweenEnds(Vector& x, Vector& a);
   bool coarseWarmStart(Vector& x, Vector& a, bool& restFeasible, value_type& gFineOut);
   bool relaxedStart(const solver::QuinticIPM::Options& options, Vector& x, Vector& a);
   ReturnCode seedFromSecondOrder(Vector& x, Vector& a);

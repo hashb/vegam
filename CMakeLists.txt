@@ -59,6 +59,7 @@ set(VEGAM_ZUEGIG_SOURCES
   src/algorithm/zuegig/position_third_step2.cpp
   src/algorithm/zuegig/waypoints_calculator.cpp
   src/algorithm/zuegig/waypoints_ipm.cpp
+  src/algorithm/zuegig/waypoints_start.cpp
 )
 
 add_library(vegam
@@ -81,8 +82,10 @@ add_library(vegam
   src/constraint/tool_jerk_norm.cpp
   src/solver/lp2d.cpp
   src/solver/quintic_ipm.cpp
+  src/solver/profile_repair.cpp
   src/algorithm.cpp
   src/algorithm/public_api.cpp
+  src/algorithm/end_states.cpp
   src/algorithm/reachability.cpp
   src/algorithm/limit_check.cpp
   src/algorithm/limit_steps.cpp

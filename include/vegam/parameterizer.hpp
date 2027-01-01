@@ -8,6 +8,7 @@
 #define VEGAM_PARAMETERIZER_HPP
 
 #include <vegam/geometric_path.hpp>
+#include <vegam/state.hpp>
 #include <vegam/vegam.hpp>
 
 namespace vegam {
@@ -67,6 +68,10 @@ class VEGAM_EXPORT Parameterizer {
                                 Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd,
                                 Eigen::Index* intervalHint = nullptr) const noexcept;
 
+  /// Position, velocity and acceleration at time `t` in `[0, duration()]`, for example as the
+  /// start of a new planWaypoints() motion. Throws std::invalid_argument on any other `t`.
+  JointState jointState(value_type t) const;
+
   /// Time grid used by sampleAtCycle, including the final sample.
   Vector cycleTimes(value_type dt) const;
   /// Sample from zero to duration() in steps of `dt` seconds. If the duration falls
@@ -84,6 +89,9 @@ class VEGAM_EXPORT Parameterizer {
   /// evalPathPosition() at a single time.
   void evalPathPositionSingle(value_type t, value_type& s, value_type& sd, value_type& sdd,
                               value_type& sddd) const;
+  /// State along the path at time `t` in `[0, duration()]`, for example as the start of a new
+  /// plan() motion on the same path. Throws std::invalid_argument on any other `t`.
+  PathState pathState(value_type t) const;
   /// Earliest time at which s(t) reaches `s`.
   value_type timeAtPathPosition(value_type s) const { return timeAtPathPositionImpl(s); }
   /// timeAtPathPosition() of each of `positions`.

@@ -6,7 +6,8 @@ is a fork of [Ruckig](https://github.com/pantor/ruckig)
 point-to-point jerk-limited trajectory generation code to add support for
 intermediate waypoints. A structured primal-dual interior-point method
 (`waypoints_ipm.cpp`) optimizes the waypoint states and section durations
-together. A coarse-to-fine finite-horizon Bellman search in waypoint kinematic
+together, between states at rest or, with the starting points of
+`waypoints_start.cpp`, between moving ones. A coarse-to-fine finite-horizon Bellman search in waypoint kinematic
 state space (`waypoints_calculator.cpp`) is the fallback. See
 [Zuegig waypoint planning](../../../docs/guide/zuegig.md).
 

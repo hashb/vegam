@@ -17,6 +17,9 @@ class VEGAM_EXPORT TOPPRA3 : public PathParameterizationAlgorithm {
   /// Accepts second- and third-order constraints. Ignores `options.algorithm`.
   TOPPRA3(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
           const PlanOptions& options = PlanOptions());
+  /// Starts and ends with the given states instead of at rest, see plan().
+  TOPPRA3(const GeometricPathPtr& path, LinearConstraintPtrs constraints, const PathState& start,
+          const PathState& end, const PlanOptions& options = PlanOptions());
 };
 
 }  // namespace algorithm

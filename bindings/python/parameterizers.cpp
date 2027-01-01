@@ -21,9 +21,83 @@ nb::tuple trajectorySamples(const Parameterizer& p, Vector times, bool includeTi
   return nb::make_tuple(std::move(q), std::move(qd), std::move(qdd), std::move(qddd));
 }
 
+void bindStates(nb::module_& m) {
+  nb::class_<JointState> jointState(
+      m, "JointState",
+      "Joint state at the start or the end of a plan_waypoints motion. Everything left out is "
+      "zero, and the position is that of the first or last waypoint. "
+      "Parameterizer.joint_state(t) returns the state of a trajectory.");
+  jointState
+      .def(
+          "__init__",
+          [](JointState* self, std::optional<Vector> position, std::optional<Vector> velocity,
+             std::optional<Vector> acceleration) {
+            new (self) JointState();
+            if (position) self->position = std::move(*position);
+            if (velocity) self->velocity = std::move(*velocity);
+            if (acceleration) self->acceleration = std::move(*acceleration);
+          },
+          nb::arg("position") = nb::none(), nb::arg("velocity") = nb::none(),
+          nb::arg("acceleration") = nb::none())
+      .def(nb::init<const JointState&>(), nb::arg("other"))
+      .def("__eq__", [](const JointState& a, const JointState& b) { return a == b; })
+      .def("__ne__", [](const JointState& a, const JointState& b) { return a != b; })
+      .def("__reduce__",
+           [](const JointState& s) {
+             return nb::make_tuple(nb::type<JointState>(),
+                                   nb::make_tuple(s.position, s.velocity, s.acceleration));
+           })
+      .def("__repr__", [](const JointState& s) {
+        return "JointState(position=" + optVectorRepr(s.position) +
+               ", velocity=" + optVectorRepr(s.velocity) +
+               ", acceleration=" + optVectorRepr(s.acceleration) + ")";
+      });
+  bindOptionalVectorProp(jointState, "position", &JointState::position,
+                         "Joint position, or empty for the first or last waypoint.");
+  bindOptionalVectorProp(jointState, "velocity", &JointState::velocity,
+                         "Joint velocity, or empty for zero.");
+  bindOptionalVectorProp(jointState, "acceleration", &JointState::acceleration,
+                         "Joint acceleration, or empty for zero.");
+
+  nb::class_<PathState>(
+      m, "PathState",
+      "State along the path at the start or the end of a plan motion. Everything left out is "
+      "zero, and the position is the start or the end of the path. "
+      "Parameterizer.path_state(t) returns the state of a trajectory.")
+      .def(
+          "__init__",
+          [](PathState* self, std::optional<value_type> position, value_type velocity,
+             value_type acceleration) { new (self) PathState{position, velocity, acceleration}; },
+          nb::arg("position") = nb::none(), nb::arg("velocity") = 0.0,
+          nb::arg("acceleration") = 0.0)
+      .def(nb::init<const PathState&>(), nb::arg("other"))
+      .def_rw("position", &PathState::position, nb::arg().none(),
+              "Path position s, or None for the start or the end of the path.")
+      .def_rw("velocity", &PathState::velocity, "Path velocity ds/dt (not negative).")
+      .def_rw("acceleration", &PathState::acceleration, "Path acceleration d2s/dt2.")
+      .def(nb::self == nb::self)
+      .def(nb::self != nb::self)
+      .def("__reduce__",
+           [](const PathState& s) {
+             return nb::make_tuple(nb::type<PathState>(),
+                                   nb::make_tuple(s.position, s.velocity, s.acceleration));
+           })
+      .def("__repr__", [](const PathState& s) {
+        std::ostringstream os;
+        os << "PathState(position=";
+        if (s.position)
+          os << *s.position;
+        else
+          os << "None";
+        os << ", velocity=" << s.velocity << ", acceleration=" << s.acceleration << ")";
+        return os.str();
+      });
+}
+
 }  // namespace
 
 void bindParameterizers(nb::module_& m) {
+  bindStates(m);
   auto param = nb::class_<Parameterizer>(
       m, "Parameterizer",
       "A time-parameterized trajectory mapping time t in [0, duration] to joint positions "
@@ -94,6 +168,12 @@ void bindParameterizers(nb::module_& m) {
           nb::arg("times"),
           "Time parameterization at `times`: path position s and its time derivatives "
           "(sd, sdd, sddd). Scalar -> 4 floats, 1D array -> 4 arrays.")
+      .def("joint_state", &Parameterizer::jointState, nb::arg("time"),
+           "JointState at one time in [0, duration], to continue this trajectory with "
+           "vegam.plan_waypoints(..., start=state).")
+      .def("path_state", &Parameterizer::pathState, nb::arg("time"),
+           "PathState at one time in [0, duration], to continue this trajectory on the same path "
+           "with vegam.plan(..., start=state).")
       .def(
           "time_at_path_position",
           [](const Parameterizer& p, nb::handle positionsArg) -> nb::object {

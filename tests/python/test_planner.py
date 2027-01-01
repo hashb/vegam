@@ -50,7 +50,7 @@ def test_plan_returns_trajectory_and_diagnostics():
     raw_traj = algo.TOPPRA3(path, joint_limits(6)).compute_trajectory()
     assert raw_plan.ok and raw_traj is not None
     assert raw_plan.trajectory.duration == pytest.approx(raw_traj.duration, rel=1e-12)
-    second = ta.plan(path, joint_limits(6, jerk=False), intervals=80, cycle_time=0.004)
+    second = ta.plan(path, joint_limits(6, jerk=False), options=ta.fast_plan_options(intervals=80, cycle_time=0.004))
     assert second.ok
     assert second.trajectory.duration / 0.004 == pytest.approx(round(second.trajectory.duration / 0.004), abs=1e-6)
 
@@ -69,14 +69,16 @@ def test_plan_reports_invalid_input_as_a_status():
     assert instance.problem_data.status == ta.ReturnCode.ERR_INVALID_INPUT
     assert "dof mismatch" in instance.problem_data.message
 
-    # Invalid plan options also return ERR_INVALID_INPUT.
-    bad_algo = ta.plan(path, joint_limits(3), algorithm="fastest")
-    assert bad_algo.status == ta.ReturnCode.ERR_INVALID_INPUT and not bad_algo.ok
-    assert "algorithm" in bad_algo.data.message
-    bad_param = ta.plan(path, joint_limits(3), parameterizer="Cubic")
-    assert bad_param.status == ta.ReturnCode.ERR_INVALID_INPUT
+    # Options that cannot be built raise where they are built.
+    for make in (ta.fast_plan_options, ta.strict_plan_options):
+        with pytest.raises(ValueError, match="algorithm"):
+            make(algorithm="fastest")
+        with pytest.raises(ValueError, match="Cubic"):
+            make(output="Cubic")
     bad_opts = ta.plan(path, joint_limits(3), options="not_options")
     assert bad_opts.status == ta.ReturnCode.ERR_INVALID_INPUT
+    with pytest.raises(TypeError, match="duration"):
+        ta.plan(path, joint_limits(3), duration=3.0)
 
     # PlanOptions and OutputType work directly with vegam.plan (without mutating caller options).
     opts = ta.PlanOptions()
@@ -85,9 +87,9 @@ def test_plan_reports_invalid_input_as_a_status():
     opts.output = ta.OutputType.QuinticSpline
     from_opts = ta.plan(path, joint_limits(3, jerk=False), options=opts)
     assert from_opts.ok and isinstance(from_opts.trajectory, ta.parameterizer.QuinticSpline)
-    override = ta.plan(path, joint_limits(3, jerk=False), options=opts, parameterizer="const_accel")
-    assert override.ok and isinstance(override.trajectory, ta.parameterizer.ConstAccel)
-    assert opts.output == ta.OutputType.QuinticSpline  # caller options unchanged
+    const_accel = ta.fast_plan_options(output="const_accel")
+    other = ta.plan(path, joint_limits(3, jerk=False), options=const_accel)
+    assert other.ok and isinstance(other.trajectory, ta.parameterizer.ConstAccel)
 
 
 def test_failures_carry_the_diagnostics_and_the_best_attempt():
@@ -96,7 +98,7 @@ def test_failures_carry_the_diagnostics_and_the_best_attempt():
     enforcement.max_iterations = 1
     enforcement.grid_refinements = 0
     enforcement.uniform_slowdown = False
-    result = ta.plan(path, joint_limits(6), intervals=6, enforcement=enforcement)
+    result = ta.plan(path, joint_limits(6), options=ta.fast_plan_options(intervals=6, enforcement=enforcement))
     assert result.status == ta.ReturnCode.ERR_LIMITS_NOT_SATISFIED
     assert result.trajectory is not None and not result.ok  # the best attempt
     assert result.data.max_limit_ratio is not None
@@ -128,7 +130,7 @@ def test_failures_carry_the_diagnostics_and_the_best_attempt():
 def test_slowdown_is_reported():
     path = random_path(seed=3, n=6)
     enforcement = ta.LimitEnforcementOptions(max_iterations=1, grid_refinements=0)
-    result = ta.plan(path, joint_limits(6), intervals=6, enforcement=enforcement)
+    result = ta.plan(path, joint_limits(6), options=ta.fast_plan_options(intervals=6, enforcement=enforcement))
     assert result.ok
     assert result.data.time_scaling > 1
     assert "slowed down uniformly" in result.data.message
@@ -176,7 +178,7 @@ def test_constant_custom_path_explains_how_to_request_a_hold(jerk):
     class DeclaredHold(Hold):
         is_constant = True
 
-    held = ta.plan(DeclaredHold(1), limits, duration=0.5)
+    held = ta.plan(DeclaredHold(1), limits, options=ta.fast_plan_options(duration=0.5))
     assert held.data.stationary and held.data.limits_satisfied
     assert held.trajectory.duration == 0.5
     np.testing.assert_array_equal(held.trajectory([0, 0.5]), [[0.25], [0.25]])
@@ -194,7 +196,7 @@ def test_motion_between_gridpoints_is_not_a_stationary_hold():
 
     path = Bump(1)
     assert path.eval(1 / 16)[0] == pytest.approx(1.0)
-    result = ta.plan(path, joint_limits(1, jerk=False), intervals=4)
+    result = ta.plan(path, joint_limits(1, jerk=False), options=ta.fast_plan_options(intervals=4))
     assert result.status == ta.ReturnCode.ERR_INVALID_INPUT
     assert result.trajectory is None and not result.data.stationary
     assert "refine the grid" in result.data.message
@@ -242,7 +244,7 @@ def test_third_order_const_accel_is_available_with_a_warning():
     assert isinstance(default.trajectory, ta.Parameterizer)
     assert isinstance(default.trajectory, ta.parameterizer.QuinticSpline)
     with pytest.warns(RuntimeWarning, match="ConstAccel.*acceleration jumps"):
-        result = ta.plan(line, limits, intervals=10, parameterizer="ConstAccel")
+        result = ta.plan(line, limits, options=ta.fast_plan_options(intervals=10, output="ConstAccel"))
     assert result.ok and isinstance(result.trajectory, ta.parameterizer.ConstAccel)
     assert isinstance(result.trajectory, ta.Parameterizer)
     assert len(result.data.warnings) == 1
@@ -281,7 +283,7 @@ def test_fixed_joint_position_bound_applies_between_gridpoints(deviation):
 
     smoothing.upper_bound = [1, 1]
     smoothed = ta.smooth_path(path, deviation, np.linspace(0, 1, 17), smoothing)
-    ok = ta.plan(smoothed, joint_limits(2, jerk=False), intervals=16)
+    ok = ta.plan(smoothed, joint_limits(2, jerk=False), options=ta.fast_plan_options(intervals=16))
     assert ok.ok, ok.data.message
     assert smoothed(0.5)[0] == pytest.approx(1)
 
@@ -304,14 +306,14 @@ def test_a_feasible_target_duration_is_reached_on_bisected_gridpoints():
     # (2.04124 s): the gridpoints are bisected before the target is rejected.
     line = ta.SplineInterpolator([0, 1], [0, 1])
     limits = [constraint.JointVelocity([1]), constraint.JointAcceleration([1])]
-    result = ta.plan(line, limits, intervals=3, duration=2.02)
+    result = ta.plan(line, limits, options=ta.fast_plan_options(intervals=3, duration=2.02))
     assert result.ok, result.data.message
     assert result.trajectory.duration == pytest.approx(2.02)
     assert len(result.data.gridpoints) > 4
     assert "bisected" in result.data.message
     # A target the limits exclude is still rejected, with the duration
     # reached on the gridpoints used.
-    result = ta.plan(line, limits, intervals=3, duration=1.9)
+    result = ta.plan(line, limits, options=ta.fast_plan_options(intervals=3, duration=1.9))
     assert result.status == ta.ReturnCode.ERR_TARGET_DURATION
     assert "time-optimal duration on" in result.data.message
     assert result.data.minimum_duration is not None
@@ -339,10 +341,12 @@ def test_small_slowdown_does_not_skip_target_duration_refinement():
     result = ta.plan(
         path,
         limits,
-        intervals=8,
-        duration=4.2,
-        enforcement=ta.LimitEnforcementOptions(max_iterations=3),
-        toppra3=ta.TOPPRA3Options(tolerance=1e-4),
+        options=ta.fast_plan_options(
+            intervals=8,
+            duration=4.2,
+            enforcement=ta.LimitEnforcementOptions(max_iterations=3),
+            toppra3=ta.TOPPRA3Options(tolerance=1e-4),
+        ),
     )
     assert result.ok, result.data.message
     assert result.trajectory.duration == pytest.approx(4.2)
@@ -355,25 +359,13 @@ def test_silent_option_ignores_and_guards():
     second = joint_limits(3, jerk=False)
 
     # Conflicting gridpoints and intervals passed together.
-    assert (
-        ta.plan(path, second, gridpoints=np.linspace(0, 1, 11), intervals=20).status == ta.ReturnCode.ERR_INVALID_INPUT
-    )
-    # Keyword overrides clear conflicting fields copied from PlanOptions without mutating options.
-    opts_intervals = ta.PlanOptions(intervals=50)
-    custom_grid = np.linspace(0, 1, 21)
-    overridden_grid = ta.plan(path, second, options=opts_intervals, gridpoints=custom_grid)
-    assert overridden_grid.ok
-    assert opts_intervals.intervals == 50 and len(opts_intervals.gridpoints) == 0
-
-    opts_grid = ta.PlanOptions(gridpoints=custom_grid)
-    overridden_intervals = ta.plan(path, second, options=opts_grid, intervals=40)
-    assert overridden_intervals.ok
-    assert len(opts_grid.gridpoints) == 21 and opts_grid.intervals == 0
+    with pytest.raises(ValueError, match="not both"):
+        ta.fast_plan_options(gridpoints=np.linspace(0, 1, 11), intervals=20)
 
     # toppra3 options are ignored whenever TOPPRA solves.
     t3 = ta.TOPPRA3Options(max_iterations=25)
-    assert ta.plan(path, second, toppra3=t3).ok
-    assert ta.plan(path, second, algorithm="toppra", toppra3=t3).ok
+    assert ta.plan(path, second, options=ta.fast_plan_options(toppra3=t3)).ok
+    assert ta.plan(path, second, options=ta.fast_plan_options(algorithm="toppra", toppra3=t3)).ok
 
     # Negative smooth_path tolerance rejected.
     with pytest.raises(ValueError):
@@ -409,7 +401,7 @@ def test_numeric_options_reject_text_fractions_and_overflow():
     limits = joint_limits(2, jerk=False)
     integers: list[Any] = [50, 50.0, np.int64(50), np.float64(50)]
     for good in integers:
-        result = ta.plan(path, limits, intervals=good)
+        result = ta.plan(path, limits, options=ta.fast_plan_options(intervals=good))
         assert result.ok
         assert ta.fast_plan_options(intervals=good).intervals == 50
     invalid: dict[str, list[Any]] = {
@@ -418,9 +410,12 @@ def test_numeric_options_reject_text_fractions_and_overflow():
         "cycle_time": ["5", 10**400],
     }
     for name, bad in [(name, bad) for name, values in invalid.items() for bad in values]:
-        result = ta.plan(path, limits, **{name: bad})
-        assert result.status == ta.ReturnCode.ERR_INVALID_INPUT, (name, bad)
-        assert result.data.message
+        with pytest.raises((TypeError, ValueError, OverflowError)):
+            result = ta.plan(path, limits, options=ta.fast_plan_options(**{name: bad}))
+            # Only the plan knows that 10**12 intervals are too many.
+            raise (
+                ValueError(result.data.message) if result.status == ta.ReturnCode.ERR_INVALID_INPUT else AssertionError
+            )
     with pytest.raises(ValueError, match="intervals must be an integer"):
         ta.fast_plan_options(intervals=2.9)  # ty: ignore[invalid-argument-type]
     with pytest.raises(TypeError, match="intervals must be a number"):
@@ -437,7 +432,7 @@ def test_a_failing_log_handler_does_not_change_the_planner_status():
 
     line = ta.SplineInterpolator([0, 1], [0, 1])
     with ta.log_handler(fail_to_log):
-        result = ta.plan(line, [constraint.JointVelocity([1])], intervals=-1)
+        result = ta.plan(line, [constraint.JointVelocity([1])], options=ta.fast_plan_options(intervals=-1))
     assert result.status == ta.ReturnCode.ERR_INVALID_INPUT
     assert result.trajectory is None
 
@@ -531,7 +526,7 @@ def test_fast_plan_options_and_recovery():
         constraint.JointJerk([59.35232, 99.38513]),
     ]
     clean_path = ta.BlendedPath(waypoints, 0.02)
-    clean_result = ta.plan(clean_path, limits, algorithm="toppra3")
+    clean_result = ta.plan(clean_path, limits, options=ta.fast_plan_options(algorithm="toppra3"))
     assert clean_result.ok, clean_result.data.message
     assert clean_result.data.warnings == []
     assert clean_result.trajectory is not None
@@ -608,13 +603,17 @@ def test_strict_plan_options():
 
     # fast_mode kwarg overrides the preset on vegam.plan() for TOPPRA3.
     path = random_path(dof=3, n=6, seed=7)
-    r_fast = ta.plan(path, joint_limits(3, True), algorithm="toppra3", fast_mode=True)
-    r_strict = ta.plan(path, joint_limits(3, True), algorithm="toppra3", fast_mode=False)
+    r_fast = ta.plan(path, joint_limits(3, True), options=ta.fast_plan_options(algorithm="toppra3", fast_mode=True))
+    r_strict = ta.plan(path, joint_limits(3, True), options=ta.fast_plan_options(algorithm="toppra3", fast_mode=False))
     assert r_fast.ok and r_strict.ok
     assert len(r_fast.data.gridpoints) < len(r_strict.data.gridpoints)
 
     # Validation rejects non-positive samples_per_segment.
-    bad = ta.plan(path, joint_limits(3, True), enforcement=ta.LimitEnforcementOptions(samples_per_segment=0))
+    bad = ta.plan(
+        path,
+        joint_limits(3, True),
+        options=ta.fast_plan_options(enforcement=ta.LimitEnforcementOptions(samples_per_segment=0)),
+    )
     assert bad.status == ta.ReturnCode.ERR_INVALID_INPUT
 
     # Planning with strict_plan_options() succeeds cleanly.

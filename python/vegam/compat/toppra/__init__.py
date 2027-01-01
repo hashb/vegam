@@ -8,8 +8,8 @@ Import it in place of toppra::
 
 The defaults follow toppra 0.6 with a fixed grid, no limit enforcement and
 cubic spline output. See :class:`algorithm.ParameterizationAlgorithm` for
-vegam's options. Only rest-to-rest motions and interpolation discretization
-are supported. ``TOPPRAsd`` stretches the time-optimal profile uniformly.
+vegam's options. Only interpolation discretization is supported. ``TOPPRAsd``
+stretches the time-optimal profile uniformly and only between ends at rest.
 """
 
 import logging

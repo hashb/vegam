@@ -50,7 +50,7 @@ def joint_limits():
 
 
 def plan(path, limits, **kwargs):
-    result = vegam.plan(path, limits, **kwargs)
+    result = vegam.plan(path, limits, options=vegam.fast_plan_options(**kwargs))
     if not result.ok:
         raise RuntimeError(f"{result.status.name}: {result.data.message}")
     return result.trajectory

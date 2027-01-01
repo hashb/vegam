@@ -149,6 +149,24 @@ struct ZuegigOptions {
 VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
                              const PlanOptions& options = fastPlanOptions());
 
+/// Like plan(), but the trajectory starts and ends with the given states along the path. A
+/// default-constructed PathState is at rest at the start or end of the path. Use
+/// `trajectory->pathState(t)` to continue an earlier trajectory on the same path.
+///
+/// States outside the path or the limits, and negative path velocities, yield
+/// ReturnCode::ERR_INVALID_INPUT. A state may exceed a limit by a relative tolerance of 2e-3, since
+/// states of an earlier trajectory can lie on a limit, give or take its tolerance. Near a moving
+/// end, the motion can exceed the limits by 1e-3. A state within the limits from which no motion
+/// stays within them yields the status of the solver that fails. Options `duration` and
+/// `cycle_time` require a motion that starts and ends at rest, and uniform slowdown is never
+/// applied to a moving start or end.
+///
+/// The second-order TOPPRA with OutputType::ConstAccel chooses the acceleration at both ends
+/// itself and ignores PathState::acceleration.
+VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
+                             const PathState& start, const PathState& end,
+                             const PlanOptions& options = fastPlanOptions());
+
 /// Plan a rest-to-rest trajectory interpolating `waypoints` without throwing (backed by
 /// zuegig's interior-point solver, with a Bellman search as a fallback). Unlike plan(),
 /// which parameterizes a fixed geometric path, planWaypoints() jointly optimizes the
@@ -169,6 +187,26 @@ VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstrain
 /// ReturnCode::ERR_INVALID_INPUT; solver failures yield ReturnCode::ERR_FAIL_FEASIBLE.
 VEGAM_EXPORT PlanResult planWaypoints(const Vectors& waypoints,
                                       const LinearConstraintPtrs& constraints,
+                                      const ZuegigOptions& options = {});
+
+/// Like planWaypoints(), but the trajectory starts and ends with the given joint states. A
+/// default-constructed JointState is at rest at the first or last waypoint. Use
+/// `trajectory->jointState(t)` to continue an earlier trajectory.
+///
+/// A state with a position is added before the first or after the last waypoint, or replaces that
+/// waypoint if it is at the same position. One waypoint is then enough. Position-dependent limits
+/// and waypointTimes() refer to the waypoints including added ones.
+///
+/// States outside the velocity or acceleration limits, or inside them with an acceleration that
+/// must carry the joint past a velocity limit, yield ReturnCode::ERR_INVALID_INPUT. A state may
+/// exceed a limit by a relative tolerance of 1e-3, since states of an earlier trajectory can lie
+/// on a limit. That limit is then extended to the state in the first or last segment.
+/// ReturnCode::ERR_FAIL_FEASIBLE means that no motion was found, for example when a joint is too
+/// fast to stop before a position bound. Options `duration` and `cycle_time` require a motion that
+/// starts and ends at rest.
+VEGAM_EXPORT PlanResult planWaypoints(const Vectors& waypoints,
+                                      const LinearConstraintPtrs& constraints,
+                                      const JointState& start, const JointState& end,
                                       const ZuegigOptions& options = {});
 
 }  // namespace vegam

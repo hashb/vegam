@@ -15,10 +15,12 @@ from ..._vegam import (
     LinearConstraint,
     OutputType,
     Parameterizer,
+    PathState,
     PlanOptions,
     ReturnCode,
 )
 from ..._vegam import ParameterizationData as _NativeData
+from ...parameterizer import QuinticSpline as _QuinticSpline
 from . import ParametrizeConstAccel, ParametrizeSpline, QuinticSpline
 
 __all__ = [
@@ -120,12 +122,10 @@ class ParameterizationData:
 def _check_boundary_velocities(sd_start: float, sd_end: float) -> None:
     if sd_start < 0 or sd_end < 0:
         raise ValueError(f"Negative path velocities: path velocities must be positive: ({sd_start}, {sd_end})")
-    if sd_start != 0 or sd_end != 0:
-        raise NotImplementedError("vegam only computes rest-to-rest motions (sd_start = sd_end = 0).")
 
 
 class ParameterizationAlgorithm:
-    """Rest-to-rest parameterization matching toppra 0.6 defaults.
+    """Parameterization matching toppra 0.6 defaults.
 
     ``grid_selection="toppra"`` keeps the supplied or proposed grid fixed;
     ``"vegam"`` includes path breakpoints in proposed grids and enables adaptive
@@ -175,6 +175,7 @@ class ParameterizationAlgorithm:
         self._problem_data = ParameterizationData()
         self._problem_data.gridpoints = self._vegam.gridpoints
         self._duration: float | None = None
+        self._ends: tuple[float, float] = (0.0, 0.0)
         if self._toppra_spline and enforcement.enabled and enforcement.max_iterations > 0:
             logger.warning(
                 "Limit enforcement checks ConstAccel. The cubic ParametrizeSpline can still exceed limits "
@@ -217,6 +218,17 @@ class ParameterizationAlgorithm:
         """Feasible sets of squared path velocities, shape (N+1, 2)."""
         return self._vegam.compute_feasible_sets()
 
+    def _rebuild(self, options: PlanOptions, ends: tuple[float, float]) -> None:
+        # A vegam solver keeps the options and states it was constructed with.
+        start, end = (PathState(velocity=sd) for sd in ends)
+        self._vegam = self._vegam_class(self._vegam.path, self._vegam.constraints, options, start=start, end=end)
+        self._ends = ends
+
+    def _set_boundary_velocities(self, sd_start: float, sd_end: float) -> None:
+        _check_boundary_velocities(sd_start, sd_end)
+        if self._ends != (sd_start, sd_end):
+            self._rebuild(self._vegam.options, (sd_start, sd_end))
+
     @overload
     def compute_parameterization(
         self, sd_start: float = 0, sd_end: float = 0, return_data: Literal[False] = False
@@ -239,10 +251,10 @@ class ParameterizationAlgorithm:
         sd_end: float = 0,
         return_data: bool = False,
     ) -> _Profile | _ProfileWithSets:
-        """Compute the rest-to-rest parameterization, returning ``(sdd_vec, sd_vec, v_vec)``,
-        and the controllable sets ``K`` with ``return_data``. ``v_vec`` is None, and so
+        """Compute the parameterization between the given path velocities at the ends, returning
+        ``(sdd_vec, sd_vec, v_vec)``, and the controllable sets ``K`` with ``return_data``. ``v_vec`` is None, and so
         are ``sdd_vec`` and ``sd_vec`` on failure."""
-        _check_boundary_velocities(sd_start, sd_end)
+        self._set_boundary_velocities(sd_start, sd_end)
         pd = self._problem_data
         pd._update(self._vegam.compute_parameterization())
         if return_data:
@@ -251,8 +263,9 @@ class ParameterizationAlgorithm:
         return pd.sdd_vec, pd.sd_vec, None
 
     def compute_trajectory(self, sd_start: float = 0, sd_end: float = 0) -> Parameterizer | ParametrizeSpline | None:
-        """Compute the rest-to-rest trajectory, or return None on failure."""
-        _check_boundary_velocities(sd_start, sd_end)
+        """Compute the trajectory between the given path velocities at the ends, or return None
+        on failure."""
+        self._set_boundary_velocities(sd_start, sd_end)
         data = self._vegam.compute_parameterization()
         pd = self._problem_data
         pd._update(data)
@@ -263,7 +276,9 @@ class ParameterizationAlgorithm:
             return self._vegam.core.make_parameterizer()
         assert pd.sd_vec is not None and pd.gridpoints is not None
         if self._vegam.options.output == OutputType.QuinticSpline:
-            return QuinticSpline(self._vegam.path, pd.gridpoints, pd.sd_vec)
+            native = self._vegam.core.make_parameterizer()
+            assert isinstance(native, _QuinticSpline)
+            return QuinticSpline(self._vegam.path, pd.gridpoints, pd.sd_vec, native.path_accelerations)
         output = ParametrizeSpline if self._toppra_spline else ParametrizeConstAccel
         return output(self._vegam.path, pd.gridpoints, pd.sd_vec)
 
@@ -293,10 +308,14 @@ class TOPPRAsd(TOPPRA):
         if not desired_duration > 0:
             raise ValueError("Desired duration must be positive.")
         self._duration = float(desired_duration)
-        # A vegam solver keeps the options it was constructed with.
         options = self._vegam.options
         options.duration = self._duration
-        self._vegam = self._vegam_class(self._vegam.path, self._vegam.constraints, options)
+        self._rebuild(options, (0.0, 0.0))
+
+    def _set_boundary_velocities(self, sd_start: float, sd_end: float) -> None:
+        super()._set_boundary_velocities(sd_start, sd_end)
+        if sd_start != 0 or sd_end != 0:
+            raise NotImplementedError("vegam stretches motions to a duration only between ends at rest.")
 
     @overload
     def compute_parameterization(

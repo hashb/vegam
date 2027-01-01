@@ -80,8 +80,8 @@ def test_waypoint_options_and_duration_and_cycle_time():
     corner = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
     sym = _limits([2.0, 2.0], [5.0, 5.0], [40.0, 40.0])
 
-    base_opts = ZuegigOptions(lower_bound=[-0.05, -0.05], upper_bound=[1.05, 1.05])
-    bounded = plan_waypoints(corner, sym, options=base_opts, max_path_deviation=0.05)
+    base_opts = ZuegigOptions(lower_bound=[-0.05, -0.05], upper_bound=[1.05, 1.05], max_path_deviation=0.05)
+    bounded = plan_waypoints(corner, sym, options=base_opts)
     assert bounded.ok, bounded.data.message
     min_dur = bounded.trajectory.duration
     assert bounded.data.minimum_duration == pytest.approx(min_dur)
@@ -96,14 +96,16 @@ def test_waypoint_options_and_duration_and_cycle_time():
         assert dist <= 0.05 + 1e-5
 
     target = min_dur * 1.5
-    timed = plan_waypoints(corner, sym, options=base_opts, duration=target, cycle_time=0.004)
+    timed_opts = ZuegigOptions(base_opts)
+    timed_opts.duration, timed_opts.cycle_time = target, 0.004
+    timed = plan_waypoints(corner, sym, options=timed_opts)
     assert timed.ok, timed.data.message
     assert timed.trajectory.duration >= target - 1e-12
     assert timed.trajectory.duration < target + 0.004 + 1e-12
     ticks = timed.trajectory.duration / 0.004
     assert ticks == pytest.approx(round(ticks), abs=1e-9)
 
-    short = plan_waypoints(corner, sym, duration=min_dur * 0.25)
+    short = plan_waypoints(corner, sym, options=ZuegigOptions(duration=min_dur * 0.25))
     assert not short.ok
     assert short.status == vegam.ReturnCode.ERR_TARGET_DURATION
     assert isinstance(short.trajectory, vegam.parameterizer.CubicSpline)
@@ -134,7 +136,9 @@ def test_asymmetric_intersection_duplicates_and_plan_waypoint_times():
     assert np.all(np.abs(qddd) <= j * (1.0 + 1e-5))
 
     dup_poses = np.array([[0.0, 0.0], [0.5, 0.2], [0.50001, 0.19999], [1.0, 0.0]])
-    dup = plan_waypoints(dup_poses, _limits([2.0, 2.0], [5.0, 5.0], [40.0, 40.0]), duplicate_tolerance=1e-4)
+    dup = plan_waypoints(
+        dup_poses, _limits([2.0, 2.0], [5.0, 5.0], [40.0, 40.0]), options=ZuegigOptions(duplicate_tolerance=1e-4)
+    )
     assert dup.ok and dup.trajectory.waypoint_times[1] == dup.trajectory.waypoint_times[2]
 
     stat = plan_waypoints([[0.5, 0.5], [0.5, 0.5]], _limits([2.0, 2.0], [5.0, 5.0], [40.0, 40.0]))
@@ -207,9 +211,9 @@ def test_plan_waypoints_returns_invalid_input_without_raising():
         plan_waypoints(poses, [vel, acc, asym_jrk]),
         plan_waypoints([[0.0, 0.0]], [vel, acc, jrk]),
         plan_waypoints([[0.0, 0.0], [1.0]], [vel, acc, jrk]),
-        plan_waypoints(poses, [vel, acc, jrk], global_steps=-1),
-        plan_waypoints(poses, [vel, acc, jrk], duration=-0.1),
-        plan_waypoints(poses, [vel, acc, jrk], cycle_time=-0.01),
+        plan_waypoints(poses, [vel, acc, jrk], options=ZuegigOptions(global_steps=-1)),
+        plan_waypoints(poses, [vel, acc, jrk], options=ZuegigOptions(duration=-0.1)),
+        plan_waypoints(poses, [vel, acc, jrk], options=ZuegigOptions(cycle_time=-0.01)),
         plan_waypoints(poses, [vel, acc, jrk], options="invalid"),  # ty: ignore[invalid-argument-type]
     ]:
         assert not bad_res.ok and not bool(bad_res)
@@ -254,25 +258,18 @@ def test_step_counts_must_be_integers(name):
         constraint.JointAcceleration([5.0, 5.0]),
         constraint.JointJerk([30.0, 30.0]),
     ]
-    integers: list[Any] = [8, 8.0, np.int64(8), np.float64(8)]
+    integers: list[Any] = [8, np.int64(8)]
     for good in integers:
-        assert plan_waypoints(poses, limits, **{name: good}).ok
+        assert plan_waypoints(poses, limits, options=ZuegigOptions(**{name: good})).ok
     invalid: list[Any] = [2.9, "5", float("inf"), float("nan"), 10**12, 10**400]
     for bad in invalid:
-        result = plan_waypoints(poses, limits, **{name: bad})
-        assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT, bad
-        assert result.data.message
+        with pytest.raises((TypeError, OverflowError)):
+            ZuegigOptions(**{name: bad})
 
 
 @pytest.mark.parametrize("name", ["duration", "cycle_time", "max_path_deviation", "duplicate_tolerance"])
 def test_numbers_must_not_be_text_or_overflow(name):
-    limits = [
-        constraint.JointVelocity([2.0, 2.0]),
-        constraint.JointAcceleration([5.0, 5.0]),
-        constraint.JointJerk([30.0, 30.0]),
-    ]
     invalid: list[Any] = ["5", 10**400]
     for bad in invalid:
-        result = plan_waypoints([[0.0, 0.0], [1.0, 0.5]], limits, **{name: bad})
-        assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT
-        assert result.data.message
+        with pytest.raises((TypeError, OverflowError)):
+            ZuegigOptions(**{name: bad})

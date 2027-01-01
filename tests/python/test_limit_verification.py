@@ -31,17 +31,21 @@ class TerminalAcceleration(c.LinearConstraint):
 def test_feasible_quintic_terminal_bound():
     # A TOPPRA quintic has zero acceleration at rest. The unrestricted result
     # already satisfies this additional terminal bound.
-    kwargs: dict[str, Any] = dict(intervals=4, parameterizer="QuinticSpline")
-    reference = vegam.plan(line(), limits(), **kwargs)
+    kwargs: dict[str, Any] = dict(intervals=4, output="QuinticSpline")
+    reference = vegam.plan(line(), limits(), options=vegam.fast_plan_options(**kwargs))
     assert reference.ok
     t = reference.trajectory
     assert abs(t.eval_path_position(t.duration)[2]) < 1e-9
-    r = vegam.plan(line(), [*limits(), TerminalAcceleration(-0.1, 0.1)], **kwargs)
+    r = vegam.plan(line(), [*limits(), TerminalAcceleration(-0.1, 0.1)], options=vegam.fast_plan_options(**kwargs))
     assert r.ok, (r.data.message, r.data.max_limit_ratio)
 
 
 def test_quintic_cannot_accept_required_negative_terminal_acceleration():
-    r = vegam.plan(line(), [*limits(), TerminalAcceleration(-2.0, -0.2)], intervals=4, parameterizer="QuinticSpline")
+    r = vegam.plan(
+        line(),
+        [*limits(), TerminalAcceleration(-2.0, -0.2)],
+        options=vegam.fast_plan_options(intervals=4, output="QuinticSpline"),
+    )
     assert r.status == vegam.ReturnCode.ERR_LIMITS_NOT_SATISFIED
     assert not r.data.limits_satisfied
 
@@ -53,8 +57,7 @@ def test_toppra3_const_accel_checks_the_selected_output():
         r = vegam.plan(
             line(),
             [*limits(), TerminalAcceleration(-0.1, 0.1), c.JointJerk([10.0])],
-            intervals=4,
-            parameterizer="ConstAccel",
+            options=vegam.fast_plan_options(intervals=4, output="ConstAccel"),
         )
     if r.ok:
         t = r.trajectory
@@ -73,11 +76,11 @@ def test_time_stretch_checks_both_ends_of_each_interpolated_row(option):
             return np.ones(n), np.zeros(n), np.zeros(n), np.ones((n, 1, 1)), g[:, None]
 
     constraints = [*limits(), Brake()]
-    assert vegam.plan(line(), constraints, intervals=4).ok
+    assert vegam.plan(line(), constraints, options=vegam.fast_plan_options(intervals=4)).ok
     # The outgoing acceleration still satisfies the row after stretching,
     # but the incoming acceleration no longer supplies the required braking.
     stretch: dict[str, Any] = {option: 2.4}
-    r = vegam.plan(line(), constraints, intervals=4, **stretch)
+    r = vegam.plan(line(), constraints, options=vegam.fast_plan_options(intervals=4, **stretch))
     assert r.status == vegam.ReturnCode.ERR_LIMITS_NOT_SATISFIED
     assert not r.data.limits_satisfied
     assert r.data.max_limit_ratio is not None
@@ -92,7 +95,7 @@ def test_finite_third_order_knot_between_unbounded_rows():
             zeros = np.zeros_like(fa)
             return fa, zeros, zeros, None, None, np.column_stack([cap, cap])
 
-    r = vegam.plan(line(), [*limits(), ZoneJerk()], intervals=4)
+    r = vegam.plan(line(), [*limits(), ZoneJerk()], options=vegam.fast_plan_options(intervals=4))
     assert r.ok, r.data.message
     t = r.trajectory
     mid = t.time_at_path_position(0.5)
@@ -101,7 +104,7 @@ def test_finite_third_order_knot_between_unbounded_rows():
 
 
 def test_explicit_sample_checks_a_known_slow_zone():
-    trajectory = vegam.plan(line(), limits(), intervals=4).trajectory
+    trajectory = vegam.plan(line(), limits(), options=vegam.fast_plan_options(intervals=4)).trajectory
     speed = c.JointVelocity([1.0], scale=lambda s: 0.05 if 0.501 < s < 0.502 else 1.0)
     t = trajectory.time_at_path_position(0.5015)
     assert speed.limit_ratios(trajectory, [t]).max() == pytest.approx(20.0)
@@ -110,7 +113,7 @@ def test_explicit_sample_checks_a_known_slow_zone():
 @pytest.mark.parametrize("output, order", [("ConstAccel", 2), ("QuinticSpline", 3)])
 def test_exact_terminal_time_keeps_the_last_interval_derivative(output, order):
     p = vegam.SplineInterpolator([0.0, 0.35])
-    r = vegam.plan(p, limits(), intervals=20, parameterizer=output)
+    r = vegam.plan(p, limits(), options=vegam.fast_plan_options(intervals=20, output=output))
     assert r.ok
     t = r.trajectory
     assert t.eval_path_position(t.duration)[0] == t.gridpoints[-1]
@@ -126,7 +129,11 @@ def test_zero_jerk_rejected_even_without_verification(method):
         jerk = c.JointJerk([0.0], scale=lambda s: 1.0)
     else:
         jerk = c.JointJerk(lambda s: [0.0], dof=1)
-    r = vegam.plan(line(), [*limits(), jerk], intervals=10, enforcement=vegam.LimitEnforcementOptions(enabled=False))
+    r = vegam.plan(
+        line(),
+        [*limits(), jerk],
+        options=vegam.fast_plan_options(intervals=10, enforcement=vegam.LimitEnforcementOptions(enabled=False)),
+    )
     assert r.status == vegam.ReturnCode.ERR_FAIL_JERK_REFINEMENT
 
 
@@ -186,12 +193,12 @@ class CheckedSpeed(c.LinearConstraint):
 def test_invalid_physical_ratios_cannot_fall_back_to_model(ratios):
     speed = CheckedSpeed(ratios)
     constraints = [speed, c.JointAcceleration([2.0])]
-    result = vegam.plan(line(), constraints, intervals=4)
+    result = vegam.plan(line(), constraints, options=vegam.fast_plan_options(intervals=4))
     assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT
     assert not result.data.limits_satisfied
     assert result.trajectory is None
     assert "compute_limit_ratios" in result.data.message
-    reference = vegam.plan(line(), limits(), intervals=4).trajectory
+    reference = vegam.plan(line(), limits(), options=vegam.fast_plan_options(intervals=4)).trajectory
     with pytest.raises(ValueError, match="compute_limit_ratios"):
         speed.max_limit_ratio(reference)
 
@@ -213,4 +220,4 @@ def test_ratio_availability_is_consistent_through_retiming(first_physical, expec
     assert not solver.problem_data.limits_satisfied
     for callback in (lambda s: None, lambda s: np.zeros((len(s), 4))[:, ::2]):
         constraints = [CheckedSpeed(callback), c.JointAcceleration([2.0])]
-        assert vegam.plan(line(), constraints, intervals=4, duration=3.0).ok
+        assert vegam.plan(line(), constraints, options=vegam.fast_plan_options(intervals=4, duration=3.0)).ok

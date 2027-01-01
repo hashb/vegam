@@ -441,9 +441,10 @@ Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, cons
 }
 
 Vector Toppra3Core::refineGridpoints(const Vector& input) const {
+  if (m_asToppra && !solvesDirectly()) return ToppraCore::refineGridpoints(input);
   const int epLevels = endpointRefinement();
   int ep0 = epLevels, ep1 = epLevels;
-  if (epLevels > 0 && input.size() >= 2 && curveMode() && hasThirdOrderConstraints() &&
+  if (epLevels > 0 && input.size() >= 2 && curveMode() && solvesDirectly() &&
       !m_customEndpointRefinement && epLevels < kEndpointRefinement) {
     const value_type span = input[input.size() - 1] - input[0];
     auto endLevels = [&](value_type s) {
@@ -455,7 +456,7 @@ Vector Toppra3Core::refineGridpoints(const Vector& input) const {
     ep0 = endLevels(input[0]);
     ep1 = endLevels(input[input.size() - 1]);
   }
-  const bool filterSmooth = hasThirdOrderConstraints() && m_generalThirdOrderConstraints.empty();
+  const bool filterSmooth = solvesDirectly() && m_generalThirdOrderConstraints.empty();
   return refinePathGridpoints(*m_path, input, m_baseGrid, m_limitSteps.get(), filterSmooth, ep0,
                               ep1);
 }

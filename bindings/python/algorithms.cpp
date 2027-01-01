@@ -239,8 +239,8 @@ void bindOptions(nb::module_& m) {
   nb::class_<PlanOptions> planOptions(
       m, "PlanOptions",
       "Configuration of a solve: the options of plan and of the TOPPRA and TOPPRA3 "
-      "constructors. The keyword arguments of vegam.plan override the same fields of its "
-      "options.");
+      "constructors. fast_plan_options and strict_plan_options accept the same fields as "
+      "keyword arguments.");
   withIntConversion(
       nb::enum_<PlanOptions::Algorithm>(planOptions, "Algorithm", "Solver used by plan.")
           .value("Auto", PlanOptions::Algorithm::Auto,
@@ -314,6 +314,20 @@ void bindOptions(nb::module_& m) {
   }
 }
 
+template <class Solver>
+void bindSolverInit(nb::class_<Solver, PathParameterizationAlgorithm>& cls) {
+  cls.def(
+      "__init__",
+      [](Solver* self, const GeometricPathPtr& path, LinearConstraintPtrs constraints,
+         const PlanOptions& options, const PathState& start, const PathState& end) {
+        new (self) Solver(path, std::move(constraints), start, end, options);
+      },
+      nb::arg("path"), nb::arg("constraints"),
+      nb::arg("options").sig("PlanOptions()") = PlanOptions(), nb::kw_only(),
+      nb::arg("start").sig("PathState()") = PathState(),
+      nb::arg("end").sig("PathState()") = PathState());
+}
+
 void bindSolversAndPlanner(nb::module_& m) {
   nb::class_<PathParameterizationAlgorithm>(m, "PathParameterizationAlgorithm")
       .def_prop_ro("options", &PathParameterizationAlgorithm::options, nb::rv_policy::copy,
@@ -333,7 +347,7 @@ void bindSolversAndPlanner(nb::module_& m) {
             reraiseInterrupt(vegam::detail::lastException(algo));
             return rc;
           },
-          "Compute a rest-to-rest parameterization and return its ReturnCode (never raises "
+          "Compute the parameterization and return its ReturnCode (never raises "
           "for invalid input).")
       .def("compute_feasible_sets",
            [](PathParameterizationAlgorithm& algo) {
@@ -351,15 +365,10 @@ void bindSolversAndPlanner(nb::module_& m) {
            "The trajectory of the last computation (the best attempt after "
            "ERR_LIMITS_NOT_SATISFIED or ERR_TARGET_DURATION); None after other failures.");
 
-  nb::class_<algorithm::TOPPRA, PathParameterizationAlgorithm>(m, "TOPPRA")
-      .def(nb::init<const GeometricPathPtr&, LinearConstraintPtrs, const PlanOptions&>(),
-           nb::arg("path"), nb::arg("constraints"),
-           nb::arg("options").sig("PlanOptions()") = PlanOptions());
-
-  nb::class_<algorithm::TOPPRA3, PathParameterizationAlgorithm>(m, "TOPPRA3")
-      .def(nb::init<const GeometricPathPtr&, LinearConstraintPtrs, const PlanOptions&>(),
-           nb::arg("path"), nb::arg("constraints"),
-           nb::arg("options").sig("PlanOptions()") = PlanOptions());
+  nb::class_<algorithm::TOPPRA, PathParameterizationAlgorithm> toppra(m, "TOPPRA");
+  bindSolverInit(toppra);
+  nb::class_<algorithm::TOPPRA3, PathParameterizationAlgorithm> toppra3(m, "TOPPRA3");
+  bindSolverInit(toppra3);
 
   // Internal: the gridpoints that TOPPRA (third_order false) or TOPPRA3 uses when
   // neither gridpoints nor intervals are set, before its adaptive refinement.
@@ -409,13 +418,13 @@ void bindSolversAndPlanner(nb::module_& m) {
   m.def("strict_plan_options", &strictPlanOptions,
         "Return a fresh PlanOptions populated with strict verification and solver settings.");
   m.def("_plan_with_cause",
-        [](const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
-           const PlanOptions& options) {
+        [](const GeometricPathPtr& path, const LinearConstraintPtrs& constraints, PathState start,
+           PathState end, PlanOptions options) {
           std::exception_ptr cause;
           PlanResult result;
           {
             nb::gil_scoped_release release;
-            result = vegam::detail::planWithCause(path, constraints, options, cause);
+            result = vegam::detail::planWithCause(path, constraints, start, end, options, cause);
           }
           return nb::make_tuple(std::move(result), pythonCause(cause));
         });
@@ -496,17 +505,20 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
 
   m.def(
       "_plan_waypoints_with_cause",
-      [](const Vectors& waypoints, const LinearConstraintPtrs& constraints,
-         const ZuegigOptions& options) {
+      // The states and options are copies: another thread can change those of the caller.
+      [](const Vectors& waypoints, const LinearConstraintPtrs& constraints, JointState start,
+         JointState end, ZuegigOptions options) {
         std::exception_ptr cause;
         PlanResult result;
         {
           nb::gil_scoped_release release;
-          result = vegam::detail::planWaypointsWithCause(waypoints, constraints, options, cause);
+          result = vegam::detail::planWaypointsWithCause(waypoints, constraints, start, end,
+                                                         options, cause);
         }
         return nb::make_tuple(std::move(result), pythonCause(cause));
       },
-      nb::arg("waypoints"), nb::arg("constraints"), nb::arg("options"));
+      nb::arg("waypoints"), nb::arg("constraints"), nb::arg("start"), nb::arg("end"),
+      nb::arg("options"));
 }
 
 }  // namespace

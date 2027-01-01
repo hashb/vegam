@@ -14,8 +14,9 @@
 #include "profile.hpp"
 #include "utils.hpp"
 #include "waypoints_ipm.hpp"
+#include "waypoints_start.hpp"
 
-// Minimum-time motion through waypoints, from rest to rest. The unknowns are the velocity and
+// Minimum-time motion through waypoints, between given states. The unknowns are the velocity and
 // acceleration of each joint at each waypoint. Between two waypoints, every joint follows its exact
 // time-optimal profile (step 1), stretched to the duration of the slowest joint (step 2). A joint
 // can have blocked intervals: durations longer than its minimum that it cannot realize (Block).
@@ -75,6 +76,10 @@ struct WaypointsSolver {
 
   struct Range {
     double lo, hi;
+  };
+
+  struct State {
+    double v{0.0}, a{0.0};
   };
 
   //! Compact 40-byte timing summary of a Zuegig Block (avoids copying 3 full Profile structs in DP hot loops)
@@ -301,6 +306,10 @@ struct WaypointsSolver {
   Trajectory next_;  // Candidate
   Trajectory seed_;  // Starting point of the Bellman search
 
+  // States at the start and at the end, zero if the motion starts or ends at rest
+  std::vector<double> v0_, a0_, v1_, a1_;  // [D]
+  bool start_moves_{false}, end_moves_{false};
+
   // Realization
   std::vector<Profile> out_profiles_;  // [S * D]
   Trajectory saved_;                   // Sections of save_sections()
@@ -320,6 +329,7 @@ struct WaypointsSolver {
 
   // Joint optimizer
   WaypointsIpm ipm_;
+  WaypointsStart ipm_start_;
   std::vector<double> joint_v_, joint_a_;  // [(N + 2) * D]
   std::vector<double> joint_h_;            // [S]
   std::vector<Profile> joint_profiles_;    // [D]
@@ -418,7 +428,7 @@ struct WaypointsSolver {
     }
     resize(D, arc_qp_, arc_qpp_, sec_full_blocks_, sv_l_, sa_l_, sv_r_, sa_r_, phase_sec_u_,
            dev_eval_p_, spl_m0_, spl_mS_, dof_headroom_, phase_u_, joint_profiles_, dof_is_tight_,
-           dof_order_, j_blocks_tmp_);
+           dof_order_, j_blocks_tmp_, v0_, a0_, v1_, a1_);
     resize(N, trid_sub_, trid_diag_, trid_sup_, trid_rhs_);
     resize(S, out_cum_times_, joint_h_, seed_h_, seed_h_best_, seed_ratio_, arc_ds_, arc_v_seg_,
            arc_a_pos_, arc_a_neg_, arc_j_, arc_tfwd_, arc_tbwd_, trial_t_sync_, t_other_min_,
@@ -434,6 +444,17 @@ struct WaypointsSolver {
     resize(S * 2 * D, other_iv_);
     resize(NP2 * kMaxStates1D, dp_v_, dp_a_, dp_val_dur_, dp_val_tie_, dp_next_);
     resize(NP2 * kMaxJointStates * D, j_v_, j_a_);
+  }
+
+  //! Write the states at the start and at the end to the first and last rows
+  void set_end_states(std::vector<double>& v, std::vector<double>& a) const {
+    const size_t last = limits_.size();  // S * D
+    for (size_t d = 0; d < num_dofs_; ++d) {
+      v[d] = v0_[d];
+      a[d] = a0_[d];
+      v[last + d] = v1_[d];
+      a[last + d] = a1_[d];
+    }
   }
 
   inline bool check_profile_pos_limits(const Profile& prof, const SectionLimits& lim) const {
@@ -517,57 +538,64 @@ struct WaypointsSolver {
     return sl;
   }
 
-  //! States of the C2 spline through the waypoints c0..c1 with rest at both ends, for one DoF and section durations h.
+  //! States of the C2 spline through the waypoints c0..c1, for one DoF and section durations h. The ends are at rest,
+  //! unless they are the start or the end of the motion.
   //! The first and last section have two pieces of constant jerk, out_m0 and out_mS are the accelerations in between.
   void solve_subchain_c2_spline_dof(size_t c0, size_t c1, size_t d, const double* h, double* out_v,
                                     double* out_a, double& out_m0, double& out_mS) {
-    const size_t sub_S = c1 - c0;
+    const size_t S = limits_.size() / num_dofs_, sub_S = c1 - c0;
     const size_t sub_N = sub_S - 1;
     const size_t D = num_dofs_;
+    const double p0 = pos_at(c0, d);
+    const double v0 = (c0 == 0) ? v0_[d] : 0.0;
+    const double a0 = (c0 == 0) ? a0_[d] : 0.0;
+    const double vS = (c1 == S) ? v1_[d] : 0.0;
+    const double aS = (c1 == S) ? a1_[d] : 0.0;
 
-    out_v[c0 * D + d] = 0.0;
-    out_a[c0 * D + d] = 0.0;
-    out_v[c1 * D + d] = 0.0;
-    out_a[c1 * D + d] = 0.0;
+    out_v[c0 * D + d] = v0;
+    out_a[c0 * D + d] = a0;
+    out_v[c1 * D + d] = vS;
+    out_a[c1 * D + d] = aS;
 
     if (sub_N == 0) {
-      out_m0 = 0.0;
-      out_mS = 0.0;
+      out_m0 = 0.5 * (a0 + aS);
+      out_mS = out_m0;
       return;
     }
 
     if (sub_N == 1) {
       const double h0 = h[c0];
       const double h1 = h[c0 + 1];
-      const double p0 = pos_at(c0, d);
       const double p1 = pos_at(c0 + 1, d);
       const double p2 = pos_at(c0 + 2, d);
       const double lhs = (h0 + h1) / 6.0;
-      const double rhs = 2.0 * (p2 - p1) / h1 - 2.0 * (p1 - p0) / h0;
+      const double rhs =
+          2.0 * (p2 - p1) / h1 - 2.0 * (p1 - p0) / h0 + v0 - vS + (h0 / 6.0) * a0 + (h1 / 6.0) * aS;
       const double a1 = (lhs > 1e-30) ? (rhs / lhs) : 0.0;
       out_a[(c0 + 1) * D + d] = a1;
-      out_v[(c0 + 1) * D + d] = 2.0 * (p1 - p0) / h0 + (h0 / 6.0) * a1;
+      out_v[(c0 + 1) * D + d] = 2.0 * (p1 - p0) / h0 - v0 - (h0 / 6.0) * a0 + (h0 / 6.0) * a1;
     } else {
       trid_sub_[0] = 0.0;
       trid_diag_[0] = h[c0] / 6.0 + h[c0 + 1] / 3.0;
       trid_sup_[0] = h[c0 + 1] / 6.0;
       trid_rhs_[0] = (pos_at(c0 + 2, d) - pos_at(c0 + 1, d)) / h[c0 + 1] -
-                     2.0 * (pos_at(c0 + 1, d) - pos_at(c0, d)) / h[c0];
+                     2.0 * (pos_at(c0 + 1, d) - p0) / h[c0] + v0 + (h[c0] / 6.0) * a0;
 
       for (size_t i = 1; i + 1 < sub_N; ++i) {
         const size_t k = c0 + i + 1;
         trid_sub_[i] = h[k - 1] / 6.0;
         trid_diag_[i] = (h[k - 1] + h[k]) / 3.0;
         trid_sup_[i] = h[k] / 6.0;
-        trid_rhs_[i] = (pos_at(k + 1, d) - pos_at(k, d)) / h[k] -  //
-                       (pos_at(k, d) - pos_at(k - 1, d)) / h[k - 1];
+        trid_rhs_[i] =
+            (pos_at(k + 1, d) - pos_at(k, d)) / h[k] - (pos_at(k, d) - pos_at(k - 1, d)) / h[k - 1];
       }
 
       trid_sub_[sub_N - 1] = h[c1 - 2] / 6.0;
       trid_diag_[sub_N - 1] = h[c1 - 2] / 3.0 + h[c1 - 1] / 6.0;
       trid_sup_[sub_N - 1] = 0.0;
       trid_rhs_[sub_N - 1] = 2.0 * (pos_at(c1, d) - pos_at(c1 - 1, d)) / h[c1 - 1] -
-                             (pos_at(c1 - 1, d) - pos_at(c1 - 2, d)) / h[c1 - 2];
+                             (pos_at(c1 - 1, d) - pos_at(c1 - 2, d)) / h[c1 - 2] - vS +
+                             (h[c1 - 1] / 6.0) * aS;
 
       for (size_t i = 1; i < sub_N; ++i) {
         const double w = trid_sub_[i] / trid_diag_[i - 1];
@@ -579,7 +607,7 @@ struct WaypointsSolver {
         out_a[(c0 + i + 1) * D + d] =
             (trid_rhs_[i] - trid_sup_[i] * out_a[(c0 + i + 2) * D + d]) / trid_diag_[i];
       }
-      out_v[(c0 + 1) * D + d] = 2.0 * (pos_at(c0 + 1, d) - pos_at(c0, d)) / h[c0] +
+      out_v[(c0 + 1) * D + d] = 2.0 * (pos_at(c0 + 1, d) - p0) / h[c0] - v0 - (h[c0] / 6.0) * a0 +
                                 (h[c0] / 6.0) * out_a[(c0 + 1) * D + d];
       for (size_t k = 2; k < sub_S; ++k) {
         const size_t idx = c0 + k;
@@ -591,10 +619,10 @@ struct WaypointsSolver {
 
     const double h0 = h[c0];
     const double hS = h[c1 - 1];
-    out_m0 = (4.0 / (h0 * h0)) * (pos_at(c0 + 1, d) - pos_at(c0, d)) -
+    out_m0 = (4.0 / (h0 * h0)) * (pos_at(c0 + 1, d) - p0 - h0 * v0) - (5.0 / 6.0) * a0 -
              (1.0 / 6.0) * out_a[(c0 + 1) * D + d];
-    out_mS = (4.0 / (hS * hS)) * (pos_at(c1 - 1, d) - pos_at(c1, d)) -
-             (1.0 / 6.0) * out_a[(c1 - 1) * D + d];
+    out_mS = (4.0 / (hS * hS)) * (hS * vS - (pos_at(c1, d) - pos_at(c1 - 1, d))) -
+             (5.0 / 6.0) * aS - (1.0 / 6.0) * out_a[(c1 - 1) * D + d];
   }
 
   void solve_seed_spline(size_t c0, size_t c1) {
@@ -717,16 +745,20 @@ struct WaypointsSolver {
           hmin = std::max(hmin, 0.25 * std::cbrt(std::abs(dp) / lim.j_max));
         }
         if (k == 0) {
-          h_cap_first = std::max(h_cap_first, lower_bound_1d(dp, 0.0, 0.0, 0.0, 0.0, lim));
+          const double stop = 2.0 * std::abs(v0_[d]) / std::min(lim.a_max, -lim.a_min);
+          h_cap_first =
+              std::max(h_cap_first, lower_bound_1d(dp, v0_[d], a0_[d], 0.0, 0.0, lim) + stop);
         }
         if (k + 1 == S) {
-          h_cap_last = std::max(h_cap_last, lower_bound_1d(dp, 0.0, 0.0, 0.0, 0.0, lim));
+          const double stop = 2.0 * std::abs(v1_[d]) / std::min(lim.a_max, -lim.a_min);
+          h_cap_last =
+              std::max(h_cap_last, lower_bound_1d(dp, 0.0, 0.0, v1_[d], a1_[d], lim) + stop);
         }
       }
       seed_h_[k] = std::max(hmin, 1e-5);
     }
-    // The first and the last section start or end at rest. Do not let them grow without bound to
-    // fix the limits: cap them at a multiple of their time from rest to rest.
+    // The states at the start and at the end are fixed. Do not let the first and last section grow
+    // without bound to fix the limits: cap them at a multiple of their time to or from rest.
     h_cap_first = std::max({h_cap_first * 3.0, seed_h_[0] * 4.0, 0.5});
     h_cap_last = std::max({h_cap_last * 3.0, seed_h_[S - 1] * 4.0, 0.5});
 
@@ -1032,13 +1064,23 @@ struct WaypointsSolver {
       arc_vcap_[k] = std::max(0.0, vcap);
     }
 
-    arc_vcap_[0] = 0.0;
-    arc_vcap_[S] = 0.0;
+    // The states at the start and at the end, along the path
+    double v_start = 0.0, a_start = 0.0, v_end = 0.0, a_end = 0.0;
+    for (size_t d = 0; d < num_dofs_; ++d) {
+      v_start += v0_[d] * arc_u_[d];
+      a_start += a0_[d] * arc_u_[d];
+      v_end += v1_[d] * arc_u_[(S - 1) * D + d];
+      a_end += a1_[d] * arc_u_[(S - 1) * D + d];
+    }
+    a_start = std::clamp(a_start, 0.0, arc_a_pos_[0]);
+    a_end = std::clamp(-a_end, 0.0, arc_a_neg_[S - 1]);
+    arc_vcap_[0] = std::clamp(v_start, 0.0, arc_v_seg_[0]);
+    arc_vcap_[S] = std::clamp(v_end, 0.0, arc_v_seg_[S - 1]);
     const int max_dev_iters = has_path_dev_limit_ ? 4 : 1;
 
     auto run_fwd_bwd_subchain = [&](size_t c0, size_t c1, const double* vc) {
       arc_vfwd_[c0] = vc[c0];
-      arc_afwd_[c0] = 0.0;
+      arc_afwd_[c0] = (c0 == 0) ? a_start : 0.0;
       for (size_t k = c0; k < c1; ++k) {
         if (arc_ds_[k] <= 1e-12) {
           arc_vfwd_[k + 1] = 0.0;
@@ -1061,7 +1103,7 @@ struct WaypointsSolver {
       }
 
       arc_vbwd_[c1] = vc[c1];
-      arc_abwd_[c1] = 0.0;
+      arc_abwd_[c1] = (c1 == S) ? a_end : 0.0;
       for (size_t k = c1; k-- > c0;) {
         if (arc_ds_[k] <= 1e-12) {
           arc_vbwd_[k] = 0.0;
@@ -1120,7 +1162,7 @@ struct WaypointsSolver {
               for (int bi = 0; bi < 14; ++bi) {
                 const double vm = 0.5 * (v_lo + v_hi);
                 double vf = arc_vfwd_[l];
-                double af = 0.0;
+                double af = (l == 0) ? a_start : 0.0;
                 size_t idx_f = r;
                 for (size_t m = l; m < r; ++m) {
                   if (arc_ds_[m] <= 1e-12) {
@@ -1147,7 +1189,7 @@ struct WaypointsSolver {
                   }
                 }
                 double vb = arc_vbwd_[r];
-                double ab = 0.0;
+                double ab = (r == S) ? a_end : 0.0;
                 size_t idx_b = l;
                 for (size_t m = r; m-- > l;) {
                   if (arc_ds_[m] <= 1e-12) {
@@ -1780,10 +1822,11 @@ struct WaypointsSolver {
     return {v_scale, a_scale};
   }
 
-  //! States at the waypoints of the time-optimal profiles from rest to rest over each monotonic run
+  //! States at the waypoints of the time-optimal profiles over each monotonic run. They start and end at rest, except
+  //! for the given states (v, a) at the start and at the end of the motion.
   template <typename GetPos, typename GetLim, typename GetBnd>
-  void sample_monotonic_run_profiles(size_t N, GetPos&& get_pos, GetLim&& get_lim,
-                                     GetBnd&& get_bnd) {
+  void sample_monotonic_run_profiles(size_t N, GetPos&& get_pos, GetLim&& get_lim, GetBnd&& get_bnd,
+                                     const State& start, const State& end) {
     const size_t S = N + 1;
     std::fill_n(run_prof_valid_.begin(), S + 1, static_cast<uint8_t>(0));
 
@@ -1826,7 +1869,8 @@ struct WaypointsSolver {
         env.a_max *= kMargin;
         env.j_max *= kMargin;
         const double p_end = get_pos(k_end);
-        if (compute_block(p_s, 0.0, 0.0, p_end, 0.0, 0.0, env, scratch_block_)) {
+        const State from = (k_start == 0) ? start : State{}, to = (k_end == S) ? end : State{};
+        if (compute_block(p_s, from.v, from.a, p_end, to.v, to.a, env, scratch_block_)) {
           const Profile& prof = scratch_block_.p_min;
           const double p_tol = 1e-12 * std::max(1.0, std::abs(p_end - p_s));
           bool monotone = true;
@@ -1882,22 +1926,24 @@ struct WaypointsSolver {
     sample_monotonic_run_profiles(
         N, [&](size_t k) { return pos_at(k, d); },
         [&](size_t k) -> const SectionLimits& { return lim_at(k, d); },
-        [&](size_t k) -> const WaypointBounds& { return bnd_at(k, d); });
+        [&](size_t k) -> const WaypointBounds& { return bnd_at(k, d); }, {v0_[d], a0_[d]},
+        {v1_[d], a1_[d]});
   }
 
-  void set_rest_ends_1d(size_t S) {
-    for (size_t k : {size_t{0}, S}) {
-      dp_v_[k * kMaxStates1D] = 0.0;
-      dp_a_[k * kMaxStates1D] = 0.0;
-      dp_count_[k] = 1;
-    }
+  //! The start and the end have a single candidate, which is their state
+  void set_ends_1d(size_t S, const State& start, const State& end) {
+    dp_v_[0] = start.v;
+    dp_a_[0] = start.a;
+    dp_v_[S * kMaxStates1D] = end.v;
+    dp_a_[S * kMaxStates1D] = end.a;
+    dp_count_[0] = dp_count_[S] = 1;
   }
 
   void build_global_lattice_1d(size_t N, size_t d, bool rich) {
     const size_t S = N + 1;
     compute_monotonic_run_profile_1d(N, d);
 
-    set_rest_ends_1d(S);
+    set_ends_1d(S, {v0_[d], a0_[d]}, {v1_[d], a1_[d]});
 
     const size_t cap_global = rich ? kMaxStates1D : std::min<size_t>(kMaxStates1D, 8);
 
@@ -2024,7 +2070,7 @@ struct WaypointsSolver {
                               size_t stride, double rel_rad, int mode, bool use_active_mask = false,
                               double hr_tol = 0.0) {
     const size_t S = N + 1;
-    set_rest_ends_1d(S);
+    set_ends_1d(S, {v0_[d], a0_[d]}, {v1_[d], a1_[d]});
 
     for (size_t k = 1; k <= N; ++k) {
       double* vs = &dp_v_[k * kMaxStates1D];
@@ -2206,6 +2252,48 @@ struct WaypointsSolver {
     return total;
   }
 
+  //! Starting point of the joint optimizer for moving ends. The first attempt follows the path from the exact states at
+  //! the ends. This is not possible for all states, so that the second one allows detours in the first and last section:
+  //! It uses the exact durations between the states of the fastest motion out of several with different speeds.
+  bool start_joint_ipm(size_t N, int attempt, double* v, double* a, double* h) {
+    constexpr int kSpeeds = 12;
+    constexpr double kSlowDown = 1.3;
+    if (attempt == 0) {
+      ipm_start_.follow_path(v, a, h);
+      return true;
+    }
+    const size_t S = N + 1, D = num_dofs_;
+    double best = kInf, slow_down = 1.0;
+    int i_best = 0;
+    for (int i = 0; i < kSpeeds && i <= i_best + 3; ++i, slow_down *= kSlowDown) {
+      ipm_start_.follow_path_at(slow_down, seed_v_.data(), seed_a_.data(), seed_h_.data());
+      set_end_states(cur_.v, cur_.a);
+      for (size_t k = 1; k <= N; ++k) {
+        for (size_t d = 0; d < D; ++d) {
+          double vk = seed_v_[k * D + d], ak = seed_a_[k * D + d];
+          project_state(vk, ak, bnd_at(k, d));
+          cv(k, d) = vk;
+          ca(k, d) = ak;
+        }
+      }
+      const double duration = evaluate_incumbent_all(S);
+      if (duration < best) {
+        best = duration;
+        i_best = i;
+        seed_ = cur_;
+      }
+    }
+    if (!std::isfinite(best)) {
+      return false;
+    }
+    for (size_t k = 0; k < S; ++k) {
+      h[k] = std::max(seed_.t_sync[k], 1e-9);
+    }
+    std::copy_n(&seed_.v[D], N * D, v + D);
+    std::copy_n(&seed_.a[D], N * D, a + D);
+    return true;
+  }
+
   //! Run the joint optimizer and store its states as the incumbent
   bool solve_joint_ipm(size_t N, double tie_break) {
     const size_t S = N + 1, D = num_dofs_;
@@ -2215,12 +2303,21 @@ struct WaypointsSolver {
     }
     joint_v_.assign((S + 1) * D, 0.0);
     joint_a_.assign((S + 1) * D, 0.0);
+    set_end_states(joint_v_, joint_a_);
+    WaypointsIpmStart moving_start;
+    if (start_moves_ || end_moves_) {
+      ipm_start_.set_problem(S, D, pos_.data(), limits_.data(), joint_v_.data(), joint_a_.data());
+      moving_start = [this, N](int attempt, double* v, double* a, double* h) {
+        return start_joint_ipm(N, attempt, v, a, h);
+      };
+    }
     const auto res = ipm_.solve(S, D, pos_.data(), limits_.data(), joint_v_.data(), joint_a_.data(),
-                                joint_h_.data(), tie_break);
+                                joint_h_.data(), tie_break, moving_start);
     if (!(res.duration > 0.0) || !std::isfinite(res.duration)) {
       return false;
     }
     joint_converged_ = res.ok;
+    set_end_states(cur_.v, cur_.a);
     for (size_t k = 1; k <= N; ++k) {
       for (size_t d = 0; d < D; ++d) {
         double v = joint_v_[k * D + d], a = joint_a_[k * D + d];
@@ -2232,11 +2329,12 @@ struct WaypointsSolver {
     return true;
   }
 
-  //! Length of the realized path relative to the polyline through the waypoints
+  //! Length of the realized path relative to the polyline through the waypoints. A moving end can require a detour, so its
+  //! section does not count.
   double path_length_ratio(size_t S) const {
     constexpr int kSamples = 12;
     double length = 0.0, polyline = 0.0;
-    for (size_t k = 0; k < S; ++k) {
+    for (size_t k = start_moves_ ? 1 : 0; k + (end_moves_ ? 1 : 0) < S; ++k) {
       const double t_sec = out_cum_times_[k] - ((k > 0) ? out_cum_times_[k - 1] : 0.0);
       double seg2 = 0.0;
       std::array<double, kSamples> step2{};
@@ -2291,11 +2389,31 @@ struct WaypointsSolver {
         }
       }
     }
+    // The states at the start and at the end also need to be along the line
+    for (const auto* x : {&v0_, &a0_, &v1_, &a1_}) {
+      double proj = 0.0, scale = 1.0;
+      for (size_t d = 0; d < num_dofs_; ++d) {
+        proj += (*x)[d] * phase_u_[d];
+        scale = std::max(scale, std::abs((*x)[d]));
+      }
+      for (size_t d = 0; d < num_dofs_; ++d) {
+        if (std::abs((*x)[d] - proj * phase_u_[d]) > 1e-11 * scale) {
+          return false;
+        }
+      }
+    }
     return true;
   }
 
   bool solve_collinear_phase_dp(size_t N, double& out_total_dur) {
     const size_t S = N + 1;
+    State start, end;  // along the line
+    for (size_t d = 0; d < num_dofs_; ++d) {
+      start.v += v0_[d] * phase_u_[d];
+      start.a += a0_[d] * phase_u_[d];
+      end.v += v1_[d] * phase_u_[d];
+      end.a += a1_[d] * phase_u_[d];
+    }
     phase_s_[0] = 0.0;
     for (size_t k = 0; k < S; ++k) {
       double ds = 0.0;
@@ -2325,10 +2443,10 @@ struct WaypointsSolver {
     sample_monotonic_run_profiles(
         N, [&](size_t k) { return phase_s_[k]; },
         [&](size_t k) -> const SectionLimits& { return phase_lims_[k]; },
-        [&](size_t k) -> const WaypointBounds& { return phase_bounds_[k]; });
+        [&](size_t k) -> const WaypointBounds& { return phase_bounds_[k]; }, start, end);
 
     auto run_scalar_dp = [&](bool local, double rad) -> bool {
-      set_rest_ends_1d(S);
+      set_ends_1d(S, start, end);
 
       for (size_t k = 1; k <= N; ++k) {
         double* vs = &dp_v_[k * kMaxStates1D];
@@ -2453,8 +2571,8 @@ struct WaypointsSolver {
         return false;
       }
       dp_path_[0] = 0;
-      phase_sv_[0] = 0.0;
-      phase_sa_[0] = 0.0;
+      phase_sv_[0] = start.v;
+      phase_sa_[0] = start.a;
       for (size_t k = 0; k < S; ++k) {
         const size_t j = dp_next_[k * kMaxStates1D + dp_path_[k]];
         dp_path_[k + 1] = j;
@@ -2480,12 +2598,7 @@ struct WaypointsSolver {
         next_.a[k * num_dofs_ + d] = a;
       }
     }
-    for (size_t d = 0; d < num_dofs_; ++d) {
-      next_.v[d] = 0.0;
-      next_.a[d] = 0.0;
-      next_.v[S * num_dofs_ + d] = 0.0;
-      next_.a[S * num_dofs_ + d] = 0.0;
-    }
+    set_end_states(next_.v, next_.a);
     double total = 0.0;
     for (size_t k = 0; k < S; ++k) {
       for (size_t d = 0; d < num_dofs_; ++d) {
@@ -2510,10 +2623,10 @@ struct WaypointsSolver {
     j_count_[0] = 1;
     j_count_[S] = 1;
     for (size_t d = 0; d < num_dofs_; ++d) {
-      jv(0, 0, d) = 0.0;
-      ja(0, 0, d) = 0.0;
-      jv(S, 0, d) = 0.0;
-      ja(S, 0, d) = 0.0;
+      jv(0, 0, d) = v0_[d];
+      ja(0, 0, d) = a0_[d];
+      jv(S, 0, d) = v1_[d];
+      ja(S, 0, d) = a1_[d];
     }
 
     auto solve_spl_for_scale = [&](double gamma, std::vector<double>& out_v,
@@ -2709,12 +2822,7 @@ struct WaypointsSolver {
 
     dp_path_[0] = 0;
     bool moved = false;
-    for (size_t d = 0; d < num_dofs_; ++d) {
-      next_.v[d] = 0.0;
-      next_.a[d] = 0.0;
-      next_.v[S * num_dofs_ + d] = 0.0;
-      next_.a[S * num_dofs_ + d] = 0.0;
-    }
+    set_end_states(next_.v, next_.a);
     for (size_t k = 0; k < S; ++k) {
       const size_t j = dp_next_[k * kMaxStates1D + dp_path_[k]];
       dp_path_[k + 1] = j;
@@ -3659,6 +3767,56 @@ struct WaypointsSolver {
     return changed;
   }
 
+  //! Values of a state at the start (direction 1) or at the end (direction -1) that need to be within the limits. The
+  //! last one is the velocity at which the acceleration can be zero, which the motion reaches after the start, or had
+  //! before the end.
+  static std::array<double, 3> values_at_end(double v, double a, double j_max, double direction) {
+    return {v, a, v + direction * a * std::abs(a) / (2.0 * j_max)};
+  }
+
+  //! Extend the limits of the section at one end slightly, so that they include a state that exceeds them by at most
+  //! kEndStateTolerance
+  static void allow_state(double v, double a, double direction, SectionLimits& lim) {
+    const auto [v_end, a_end, v_peak] = values_at_end(v, a, lim.j_max, direction);
+    lim.v_max = std::max({lim.v_max, v_end, v_peak});
+    lim.v_min = std::min({lim.v_min, v_end, v_peak});
+    lim.a_max = std::max(lim.a_max, a_end);
+    lim.a_min = std::min(lim.a_min, a_end);
+    // States from an earlier motion often leave no choice but to continue at the limits. Without
+    // any room, rounding errors make the durations of the joints incompatible.
+    constexpr double kRoom = 1.0 + 1e-6;
+    lim.v_max *= kRoom;
+    lim.v_min *= kRoom;
+    lim.a_max *= kRoom;
+    lim.a_min *= kRoom;
+    lim.j_max *= kRoom;
+  }
+
+  //! Find a state at the start or at the end that is outside of the limits of its section
+  static std::optional<EndStateViolation> find_end_state_violation(
+      const WaypointsProblem& problem, const std::vector<size_t>& sections) {
+    using Kind = EndStateViolation::Kind;
+    const size_t D = problem.num_dofs;
+    for (const bool at_end : {false, true}) {
+      const WaypointsState& state = at_end ? problem.end : problem.start;
+      const size_t section = at_end ? sections.back() : sections.front();
+      for (size_t d = 0; d < state.v.size(); ++d) {
+        const auto& lim = problem.limits[section * D + d];
+        const auto values = values_at_end(state.v[d], state.a[d], lim.j_max, at_end ? -1.0 : 1.0);
+        for (const Kind kind : {Kind::Velocity, Kind::Acceleration, Kind::VelocityPeak}) {
+          const double value = values[static_cast<size_t>(kind)];
+          const bool is_a = kind == Kind::Acceleration;
+          const double limit =
+              value > 0.0 ? (is_a ? lim.a_max : lim.v_max) : (is_a ? lim.a_min : lim.v_min);
+          if (std::abs(value) > (1.0 + kEndStateTolerance) * std::abs(limit)) {
+            return EndStateViolation{at_end, d, kind, value, limit};
+          }
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
   //! Merge runs of waypoints within the tolerance. Returns the kept waypoint of each run, and stores the sections between
   //! the runs. The first and last waypoint are always kept, a single one is left if all are the same.
   static std::vector<size_t> merge_duplicates(const WaypointsProblem& problem,
@@ -3681,7 +3839,7 @@ struct WaypointsSolver {
         kept.push_back(i);
       }
     }
-    if (kept.size() == 1 && within(0, last, 0.0)) {
+    if (kept.size() == 1 && within(0, last, 0.0) && problem.start == problem.end) {
       return kept;
     }
     // The last waypoint replaces the runs which are completely close to it
@@ -3722,11 +3880,14 @@ struct WaypointsSolver {
           a_lo = std::max(a_lo, li.a_min);
           a_hi = std::min(a_hi, li.a_max);
         }
-        // The speed can be reached from rest and reduced to rest within the position limits
+        // The speed can be reached and reduced within the position limits, from and to rest or the
+        // speed at the start and at the end
         const double up = lp.p_max - pos_at(k, d), down = pos_at(k, d) - lp.p_min;
-        v_hi = std::min({v_hi, std::sqrt(-2.0 * ln.a_min * up), std::sqrt(2.0 * lp.a_max * down)});
-        v_lo =
-            std::max({v_lo, -std::sqrt(2.0 * ln.a_max * down), -std::sqrt(-2.0 * lp.a_min * up)});
+        const double v02 = v0_[d] * v0_[d], v12 = v1_[d] * v1_[d];
+        v_hi = std::min(
+            {v_hi, std::sqrt(v12 - 2.0 * ln.a_min * up), std::sqrt(v02 + 2.0 * lp.a_max * down)});
+        v_lo = std::max(
+            {v_lo, -std::sqrt(v12 + 2.0 * ln.a_max * down), -std::sqrt(v02 - 2.0 * lp.a_min * up)});
         // A single DoF without deviation cannot overshoot where it reverses
         if (dev_lim_ == 0.0 && D == 1 &&
             (pos_at(k, d) - pos_at(k - 1, d)) * (pos_at(k + 1, d) - pos_at(k, d)) < 0.0) {
@@ -3770,9 +3931,11 @@ struct WaypointsSolver {
     return cleanup_reversals_and_blocked_jumps(N, out_dur, [](size_t, double) { return true; });
   }
 
+  //! Set the states at all internal waypoints to rest
   void stop_at_all_waypoints() {
     std::fill(cur_.v.begin(), cur_.v.end(), 0.0);
     std::fill(cur_.a.begin(), cur_.a.end(), 0.0);
+    set_end_states(cur_.v, cur_.a);
   }
 
   void keep_result(double duration) {
@@ -3848,6 +4011,7 @@ struct WaypointsSolver {
   Result search_bellman(size_t N, size_t global_steps, size_t local_steps) {
     const size_t S = N + 1, D = num_dofs_;
     reset_phase_sections();
+    set_end_states(one_d_v_, one_d_a_);
 
     // Stage 0: Fast multi-axis seeds, the C2 spline or a third-order profile over the arc length
     build_coupled_kinematic_seed(N);
@@ -4127,7 +4291,8 @@ struct WaypointsSolver {
     return pos_ok ? Result::ErrorSynchronizationCalculation : Result::ErrorPositionalLimits;
   }
 
-  //! Solve the motion from rest to rest over the given sections, and append it to the solution
+  //! Solve the motion over the given sections, and append it to the solution. It starts and ends at rest, except for the
+  //! first and last section of the problem.
   Result solve(const WaypointsProblem& problem, const size_t* waypoints, const size_t* sections,
                size_t S, WaypointsSolution& solution) {
     const size_t D = problem.num_dofs, N = S - 1;
@@ -4142,6 +4307,26 @@ struct WaypointsSolver {
     for (size_t k = 0; k < S; ++k) {
       std::copy_n(&problem.limits[sections[k] * D], D, &limits_[k * D]);
     }
+    const auto set_state = [&](const WaypointsState& state, double* v, double* a, size_t k,
+                               double direction) {
+      if (state.v.empty()) {
+        return false;
+      }
+      std::copy_n(state.v.begin(), D, v);
+      std::copy_n(state.a.begin(), D, a);
+      for (size_t d = 0; d < D; ++d) {
+        allow_state(v[d], a[d], direction, lim_at(k, d));
+      }
+      const auto moves = [](double x) { return x != 0.0; };
+      return std::any_of(v, v + D, moves) || std::any_of(a, a + D, moves);
+    };
+    if (waypoints[0] == 0) {
+      start_moves_ = set_state(problem.start, v0_.data(), a0_.data(), 0, 1.0);
+    }
+    if ((waypoints[S] + 1) * D == problem.positions.size()) {
+      end_moves_ = set_state(problem.end, v1_.data(), a1_.data(), N, -1.0);
+    }
+    stop_at_all_waypoints();
 
     Result status = Result::Working;
     if (N == 0) {
@@ -4201,6 +4386,12 @@ WaypointsSolution solve_waypoints(const WaypointsProblem& problem) {
   // Without deviation, the motion stops at all corners. The straight lines between them are independent.
   const bool split = problem.max_path_deviation == 0.0 && problem.num_dofs > 1;
   solution.status = Result::Working;
+  if (!solution.sections.empty()) {
+    solution.violation = WaypointsSolver::find_end_state_violation(problem, solution.sections);
+    if (solution.violation) {
+      solution.status = Result::ErrorInvalidInput;
+    }
+  }
   for (size_t first = 0, last = 0; first + 1 < kept.size() && solution.status == Result::Working;
        first = last) {
     last = split ? first + 1 : kept.size() - 1;

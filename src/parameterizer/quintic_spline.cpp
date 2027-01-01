@@ -14,7 +14,7 @@ namespace vegam {
 namespace detail {
 
 Vector computePathAccelerations(const Vector& gridpoints, const Vector& x,
-                                bool zeroEndAcceleration) {
+                                std::optional<value_type> first, std::optional<value_type> last) {
   const Eigen::Index N = gridpoints.size() - 1;
   Vector a(N + 1);
   for (Eigen::Index k = 1; k < N; ++k) {
@@ -24,14 +24,16 @@ Vector computePathAccelerations(const Vector& gridpoints, const Vector& x,
                             h1 / (h2 * (h1 + h2)) * x[k + 1];
     a[k] = 0.5 * dxds;
   }
-  if (zeroEndAcceleration) {
-    a[0] = a[N] = 0;
-  } else {
-    a[0] = (x[1] - x[0]) / (2 * (gridpoints[1] - gridpoints[0]));
-    a[N] = (x[N] - x[N - 1]) / (2 * (gridpoints[N] - gridpoints[N - 1]));
-  }
+  a[0] = first ? *first : (x[1] - x[0]) / (2 * (gridpoints[1] - gridpoints[0]));
+  a[N] = last ? *last : (x[N] - x[N - 1]) / (2 * (gridpoints[N] - gridpoints[N - 1]));
   limitPathAccelerations(gridpoints, x, a);
   return a;
+}
+
+Vector computePathAccelerations(const Vector& gridpoints, const Vector& x,
+                                bool zeroEndAcceleration) {
+  const std::optional<value_type> ends = zeroEndAcceleration ? std::optional(0.0) : std::nullopt;
+  return computePathAccelerations(gridpoints, x, ends, ends);
 }
 
 void limitPathAccelerations(const Vector& gridpoints, const Vector& x, Vector& a,

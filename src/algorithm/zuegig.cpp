@@ -25,6 +25,12 @@ namespace {
 using Eigen::Index;
 
 constexpr value_type kDurationTolerance = 1e-9;
+// States at the ends below this fraction of the limits are rounding errors of a state at rest
+constexpr value_type kRestTolerance = 1e-9;
+// Allowed violation of the position bounds by the states at the ends, relative to the bounds but
+// at least to 1. The solver accepts as much in between, so states of an earlier trajectory can
+// have it.
+constexpr value_type kBoundTolerance = 1e-7;
 
 value_type quantizedDuration(value_type base, value_type cycle_time) {
   if (!(cycle_time > 0)) return base;
@@ -61,7 +67,7 @@ void validateOptions(const ZuegigOptions& options) {
 
 void validateInputs(const Vectors& waypoints, const Vectors& v_min, const Vectors& v_max,
                     const Vectors& a_min, const Vectors& a_max, const Vectors& jerk,
-                    const ZuegigOptions& options) {
+                    const JointState& start, const JointState& end, const ZuegigOptions& options) {
   if (waypoints.size() < 2) throw std::invalid_argument("Need at least two nonempty poses.");
   const std::size_t S = waypoints.size() - 1;
   if (v_min.size() != S || v_max.size() != S || a_min.size() != S || a_max.size() != S ||
@@ -80,6 +86,12 @@ void validateInputs(const Vectors& waypoints, const Vectors& v_min, const Vector
   }
   for (const auto& q : waypoints)
     if (q.size() != dof || !q.allFinite()) throw std::invalid_argument("Invalid waypoint.");
+  for (const auto* state : {&start, &end})
+    for (const auto* x : {&state->velocity, &state->acceleration})
+      if (x->size() > 0 && (x->size() != dof || !x->allFinite()))
+        throw std::invalid_argument(std::string("The velocity and acceleration of the ") +
+                                    (state == &start ? "start" : "end") +
+                                    " state must be empty or have one finite value per joint.");
   if (options.lower_bound.size() > 0 && options.lower_bound.size() != dof)
     throw std::invalid_argument("lower_bound must be empty or have size dof.");
   if (options.upper_bound.size() > 0 && options.upper_bound.size() != dof)
@@ -90,12 +102,53 @@ void validateInputs(const Vectors& waypoints, const Vectors& v_min, const Vector
       const value_type hi = options.upper_bound.size() > 0 ? options.upper_bound[d] : infty;
       if (!(lo <= hi) || lo == infty || hi == -infty)
         throw std::invalid_argument("Position bounds must define a non-empty interval.");
-      for (const auto& q : waypoints) {
-        if (q[d] < lo || q[d] > hi)
+      const value_type scale = std::max({value_type(1), std::isfinite(lo) ? std::abs(lo) : 0,
+                                         std::isfinite(hi) ? std::abs(hi) : 0});
+      for (std::size_t i = 0; i <= S; ++i) {
+        const bool given =
+            (i == 0 && start.position.size() > 0) || (i == S && end.position.size() > 0);
+        const value_type tol = given ? kBoundTolerance * scale : 0;
+        if (waypoints[i][d] < lo - tol || waypoints[i][d] > hi + tol)
           throw std::invalid_argument("Waypoint lies outside position bounds.");
       }
     }
   }
+}
+
+// State for the solver, empty at rest. The limits are those of the adjacent section.
+zuegig::WaypointsState solverState(const JointState& state, const Vector& v_min,
+                                   const Vector& v_max, const Vector& a_min, const Vector& a_max) {
+  zuegig::WaypointsState result;
+  const Index dof = v_max.size();
+  const Vector v = state.velocity.size() > 0 ? state.velocity : Vector(Vector::Zero(dof));
+  const Vector a = state.acceleration.size() > 0 ? state.acceleration : Vector(Vector::Zero(dof));
+  const auto at_rest = [](const Vector& x, const Vector& lo, const Vector& hi) {
+    return (x.array() <= kRestTolerance * hi.array()).all() &&
+           (x.array() >= kRestTolerance * lo.array()).all();
+  };
+  if (at_rest(v, v_min, v_max) && at_rest(a, a_min, a_max)) return result;
+  result.v.assign(v.data(), v.data() + dof);
+  result.a.assign(a.data(), a.data() + dof);
+  return result;
+}
+
+std::string describe(const zuegig::EndStateViolation& violation, double unit) {
+  using Kind = zuegig::EndStateViolation::Kind;
+  const bool is_acceleration = violation.kind == Kind::Acceleration;
+  const double scale = is_acceleration ? 1.0 / (unit * unit) : 1.0 / unit;
+  std::ostringstream msg;
+  msg << "The " << (violation.at_end ? "end" : "start") << " state is outside the limits: ";
+  if (violation.kind == Kind::VelocityPeak) {
+    msg << "the velocity of joint " << violation.dof
+        << (violation.at_end ? " must have been " : " will reach ") << violation.value * scale
+        << (violation.at_end ? " before its acceleration" : " until its acceleration is zero");
+    if (violation.at_end) msg << " at the jerk limit";
+  } else {
+    msg << "the " << (is_acceleration ? "acceleration" : "velocity") << " of joint "
+        << violation.dof << " is " << violation.value * scale;
+  }
+  msg << ", the limit is " << violation.limit * scale << ".";
+  return msg.str();
 }
 
 PlanResult makeStationaryResult(const Vectors& waypoints, const ZuegigOptions& options) {
@@ -118,9 +171,10 @@ PlanResult makeStationaryResult(const Vectors& waypoints, const ZuegigOptions& o
 // the solution does not depend on their scale.
 double characteristicTimeUnit(const zuegig::WaypointsProblem& problem) {
   const std::size_t D = problem.num_dofs, S = problem.limits.size() / D;
+  const bool moving_ends = !problem.start.v.empty() || !problem.end.v.empty();
   double log_sum = 0.0, weight = 0.0;
   for (std::size_t d = 0; d < D; ++d) {
-    bool moves = false;
+    bool moves = moving_ends;
     double v = 0.0, a = 0.0, j = 0.0;
     for (std::size_t k = 0; k < S; ++k) {
       const auto& lim = problem.limits[k * D + d];
@@ -142,8 +196,12 @@ double characteristicTimeUnit(const zuegig::WaypointsProblem& problem) {
   return std::isnormal(cube) && std::isnormal(1.0 / cube) ? unit : 1.0;
 }
 
-// Expresses the limits in a time unit of `unit` seconds
-void scaleLimits(zuegig::WaypointsProblem& problem, double unit) {
+// Expresses the limits and the states at the ends in a time unit of `unit` seconds
+void scaleProblem(zuegig::WaypointsProblem& problem, double unit) {
+  for (auto* state : {&problem.start, &problem.end}) {
+    for (double& v : state->v) v *= unit;
+    for (double& a : state->a) a *= unit * unit;
+  }
   for (auto& lim : problem.limits) {
     lim.v_min *= unit;
     lim.v_max *= unit;
@@ -297,9 +355,10 @@ PlanResult convertTrajectory(const zuegig::WaypointsSolution& solution, const Ve
 
 PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vectors& v_max,
                        const Vectors& a_min, const Vectors& a_max, const Vectors& jerk,
+                       const JointState& start, const JointState& end,
                        const ZuegigOptions& options) {
   validateOptions(options);
-  validateInputs(waypoints, v_min, v_max, a_min, a_max, jerk, options);
+  validateInputs(waypoints, v_min, v_max, a_min, a_max, jerk, start, end, options);
 
   const Index dof = v_max.front().size();
   const std::size_t D = static_cast<std::size_t>(dof);
@@ -326,9 +385,20 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
                                 has_upper ? options.upper_bound[j] : infty});
   }
 
+  problem.start = solverState(start, v_min.front(), v_max.front(), a_min.front(), a_max.front());
+  problem.end = solverState(end, v_min.back(), v_max.back(), a_min.back(), a_max.back());
+  const bool moving_ends = !problem.start.v.empty() || !problem.end.v.empty();
+  if (moving_ends && (options.duration > 0 || options.cycle_time > 0))
+    throw std::invalid_argument(
+        "duration and cycle_time require a motion that starts and ends at rest.");
+
   const double unit = characteristicTimeUnit(problem);
-  scaleLimits(problem, unit);
+  scaleProblem(problem, unit);
   zuegig::WaypointsSolution solution = zuegig::solve_waypoints(problem);
+  if (solution.violation) throw std::invalid_argument(describe(*solution.violation, unit));
+  if (moving_ends && solution.status == zuegig::Result::Working && solution.sections.empty())
+    throw std::invalid_argument(
+        "The start and end states are the same and moving, so there is no motion to plan.");
   if (solution.status != zuegig::Result::Working) {
     if (solution.status == zuegig::Result::ErrorPositionalLimits)
       throw std::runtime_error(

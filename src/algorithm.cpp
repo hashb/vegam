@@ -34,7 +34,6 @@ namespace vegam {
 
 namespace {
 constexpr value_type kDefaultXCap = 1e6;
-constexpr value_type kPathJumpTolerance = 1e-6;
 constexpr value_type kHeadroomRefinement = 0.5;
 constexpr value_type kSmallSlowdown = 1 + 1e-3;
 constexpr int kSolvesBeforeSlowdown = 4;
@@ -158,10 +157,12 @@ void detail::AlgorithmCore::setGridpoints(const Vector& gridpoints) {
   invalidateGrid();
 }
 
-void detail::AlgorithmCore::configureOrRecordError(const PlanOptions& options) {
+void detail::AlgorithmCore::configureOrRecordError(const PathState& start, const PathState& end,
+                                                   const PlanOptions& options) {
   m_planOptions = options;
   if (!m_inputError.empty()) return;
   try {
+    setEndStates(start, end);
     configure(options);
   } catch (const std::invalid_argument& e) {
     m_inputError = e.what();
@@ -182,6 +183,12 @@ void detail::AlgorithmCore::configure(const PlanOptions& options) {
   setTargetDuration(options.duration);
   setCycleTime(options.cycle_time);
   setOutputType(options.output);
+  // The solver chooses the accelerations then.
+  if (constantAccelerationOutput()) m_start.acceleration = m_end.acceleration = 0;
+  if (hasMovingEnd() && (options.duration > 0 || options.cycle_time > 0))
+    throw std::invalid_argument(
+        "duration and cycle_time need a start and an end at rest: the motion is slowed down "
+        "uniformly to take longer, which would change the given velocities.");
   m_planOptions = options;
 }
 
@@ -216,7 +223,7 @@ void detail::AlgorithmCore::preparePathAndGrid() {
                                   "The second derivative of the path"};
     for (int order = 0; order <= requiredPathContinuity(); ++order) {
       value_type where = 0;
-      if (pp->derivativeJump(order, &where) <= kPathJumpTolerance) continue;
+      if (pp->derivativeJump(order, &where) <= detail::kPathJumpTolerance) continue;
       std::ostringstream oss;
       oss << names[order] << " is discontinuous at s = " << where
           << (order == 0   ? "."
@@ -534,6 +541,8 @@ void detail::AlgorithmCore::estimateVelocityScale() {
         if (fa[r] != 0) u = std::min(u, std::abs(headroom / fa[r]));
       }
     }
+    if (i == 0) m_endAccelerationScale[0] = u;
+    if (i == N1 - 1) m_endAccelerationScale[1] = u;
     xGrid[static_cast<std::size_t>(i)] = x;
     if (std::isfinite(u) && u > 0) us.emplace_back(u, weightAt(i));
   }
@@ -721,9 +730,30 @@ void detail::AlgorithmCore::restoreSolution(ParameterizationData data) {
   m_data = std::move(data);
 }
 
+template <class Solve>
+ReturnCode detail::AlgorithmCore::solveOrLoosen(Solve&& solve) {
+  if (!hasMovingEnd()) return solve();
+  // From a state near the edge of what the limits allow, only the untightened limits may leave a
+  // motion: loosen tightened limits until they do.
+  const detail::MessageLog messages = m_messages;
+  ReturnCode status = solve();
+  while (limitsEnforced() && ((excludesStart(status) && allowToleranceNear(0)) ||
+                              (excludesEnd(status) && allowToleranceNear(1)))) {
+    m_messages = messages;
+    status = solve();
+  }
+  for (const value_type fraction : {0.5, 1.0}) {
+    if (!tightenedTooMuch(status)) break;
+    m_messages = messages;
+    loosenLimitScales(fraction);
+    status = solve();
+  }
+  return status;
+}
+
 ReturnCode detail::AlgorithmCore::enforceLimits() {
   m_pendingStretch = 0;
-  for (std::size_t c = 0; c < m_limitScale.size(); ++c) initLimitScale(c, m_limitScale[c]);
+  initLimitScales();
   m_stagesCompiled = m_needSecondOrderResolve = false;
   const bool enforce = limitsEnforced();
   const int iterations = enforce ? m_enforcement.max_iterations : 1;
@@ -734,7 +764,7 @@ ReturnCode detail::AlgorithmCore::enforceLimits() {
   ReturnCode rc = ReturnCode::OK;
   Vector secondOrderX, secondOrderA;
   if (reachability) {
-    rc = solveSecondOrder();
+    rc = solveOrLoosen([this] { return solveSecondOrder(); });
     if (rc != ReturnCode::OK) return rc;
     secondOrderX = m_data.path_velocities_squared;
     secondOrderA = m_data.path_accelerations;
@@ -746,12 +776,12 @@ ReturnCode detail::AlgorithmCore::enforceLimits() {
   for (int it = 0; it < iterations; ++it) {
     m_solveIndex = it;
     if (!reachability) {
-      rc = solveDirect();
+      rc = solveOrLoosen([this] { return solveDirect(); });
     } else {
       if (it > 0) {
         if (!m_stagesCompiled || m_needSecondOrderResolve) {
           m_needSecondOrderResolve = false;
-          rc = solveSecondOrder();
+          rc = solveOrLoosen([this] { return solveSecondOrder(); });
           if (rc == ReturnCode::OK) {
             secondOrderX = m_data.path_velocities_squared;
             secondOrderA = m_data.path_accelerations;
@@ -786,7 +816,7 @@ ReturnCode detail::AlgorithmCore::enforceLimits() {
       best_ratio = ratio;
       recordLimitingSample(ratio);
       best_violated = m_violatedIntervals;
-      const bool satisfied = ratio <= 1 + m_enforcement.tolerance &&
+      const bool satisfied = ratio <= 1 + limitTolerance() &&
                              std::all_of(m_violatedIntervals.begin(), m_violatedIntervals.end(),
                                          [](char v) { return v == 0; });
       if (satisfied || it + 1 == iterations) {
@@ -796,7 +826,7 @@ ReturnCode detail::AlgorithmCore::enforceLimits() {
       best = m_data;
     }
     if (it > 0 && !std::isfinite(ratio) && !std::isfinite(best_ratio)) break;
-    if (m_enforcement.uniform_slowdown && it + 1 >= kSolvesBeforeSlowdown && ratio <= best_ratio &&
+    if (canScaleTime() && it + 1 >= kSolvesBeforeSlowdown && ratio <= best_ratio &&
         ratio <= 1.004) {
       if (const value_type st = requiredStretch(*trajectory, kSmallSlowdown);
           st <= kSmallSlowdown) {
@@ -808,7 +838,7 @@ ReturnCode detail::AlgorithmCore::enforceLimits() {
   }
   if (best) restoreSolution(std::move(*best));
   m_data.limits_satisfied =
-      best_ratio <= 1 + m_enforcement.tolerance &&
+      best_ratio <= 1 + limitTolerance() &&
       std::all_of(best_violated.begin(), best_violated.end(), [](char v) { return v == 0; });
   m_violatedIntervals.assign(m_N, 0);
   for (Eigen::Index k = 0; k < m_N; ++k)
@@ -924,19 +954,37 @@ ReturnCode detail::AlgorithmCore::computeFeasibleSets() {
 
 ReturnCode detail::AlgorithmCore::computeUnchecked() {
   const auto start = std::chrono::steady_clock::now();
-  if (m_adaptedGrid.size() > 0) {
-    m_adaptedGrid.resize(0);
-    m_initialized = false;
+  if (m_splineBetweenEnds) m_initialized = m_initialGridReady = m_splineBetweenEnds = false;
+  auto solve = [this] {
+    if (m_adaptedGrid.size() > 0) {
+      m_adaptedGrid.resize(0);
+      m_initialized = false;
+    }
+    m_gridRefinement = 0;
+    resetDiagnostics();
+    m_samples->beginSolve(m_constraints.size());
+    if (!m_initialized) {
+      m_toolCurves.reset();
+      m_torqueCurve.reset();
+    }
+    initialize();
+    if (m_stationary && hasMovingEnd())
+      throw std::invalid_argument(
+          "The path does not move, so it cannot start or end with a path velocity or "
+          "acceleration.");
+    return m_stationary ? computeStationary() : computeImpl();
+  };
+  ReturnCode rc = solve();
+  const bool failed = rc == ReturnCode::ERR_LIMITS_NOT_SATISFIED ||
+                      rc == ReturnCode::ERR_FAIL_FORWARD_PASS ||
+                      rc == ReturnCode::ERR_FAIL_CONTROLLABLE;
+  if (failed && hasMovingEnd() && usesReachability() && canOptimizeSpline()) {
+    // A spline through a second-order solution can leave the limits where the acceleration
+    // switches, and between moving ends slowing down does not help.
+    m_splineBetweenEnds = true;
+    m_initialized = m_initialGridReady = false;
+    rc = solve();
   }
-  m_gridRefinement = 0;
-  resetDiagnostics();
-  m_samples->beginSolve(m_constraints.size());
-  if (!m_initialized) {
-    m_toolCurves.reset();
-    m_torqueCurve.reset();
-  }
-  initialize();
-  const ReturnCode rc = m_stationary ? computeStationary() : computeImpl();
   const bool hadMsg = !m_messages.str().empty();
   if (!m_stationary) reportOutputWarnings();
   if (rc == ReturnCode::OK) m_data.failure_position.reset();
@@ -983,9 +1031,10 @@ std::vector<Eigen::Index> detail::AlgorithmCore::findVelocityDips(value_type thr
 }
 
 bool detail::AlgorithmCore::slowDownAndRecord(value_type largest) {
+  if (!canScaleTime()) return false;
   const value_type excess = m_data.max_limit_ratio.value_or(infty),
                    ratio = slowDownToLimits(largest);
-  if (!(ratio <= 1 + m_enforcement.tolerance)) return false;
+  if (!(ratio <= 1 + limitTolerance())) return false;
   m_data.limits_satisfied = true;
   recordLimitingSample(ratio);
   m_messages << "Limit enforcement: the output exceeded its limits by a factor " << excess
@@ -1006,6 +1055,12 @@ bool detail::AlgorithmCore::markIntervalsForRefinement(ReturnCode rc,
   if (rc == ReturnCode::ERR_FAIL_CONTROLLABLE || rc == ReturnCode::ERR_FAIL_JERK_REFINEMENT ||
       forTarget)
     return true;
+  if (excludesStart(rc)) {
+    // The controllable set is too small at the start because the grid is too coarse after it.
+    const Vector& g = m_data.gridpoints;
+    for (Eigen::Index k = 0; k < m_N && g[k] < g[0] + m_settleDistance[0]; ++k) markData[k] = 1;
+    return false;
+  }
   if (rc == ReturnCode::ERR_FAIL_FORWARD_PASS) {
     if (m_failedStage < 0 || m_failedStage >= m_N) return true;
     for (Eigen::Index k = std::max<Eigen::Index>(0, m_failedStage - 1);
@@ -1030,6 +1085,7 @@ bool detail::AlgorithmCore::markIntervalsForRefinement(ReturnCode rc,
 ReturnCode detail::AlgorithmCore::computeImpl() {
   m_enforcementSolves = 0;
   m_data.time_scaling = 1;
+  checkEndStates();
   return finishComputation(enforceLimits());
 }
 
@@ -1051,11 +1107,11 @@ bool detail::AlgorithmCore::targetMissed(value_type targetGain) const {
 }
 
 bool detail::AlgorithmCore::canRefineGrid(ReturnCode rc) const {
-  return rc == ReturnCode::OK
-             ? limitsEnforced()
-             : (rc == ReturnCode::ERR_FAIL_CONTROLLABLE ||
-                rc == ReturnCode::ERR_FAIL_JERK_REFINEMENT ||
-                (rc == ReturnCode::ERR_FAIL_FORWARD_PASS && !m_startVelocityInfeasible));
+  return rc == ReturnCode::OK ? limitsEnforced()
+                              : (rc == ReturnCode::ERR_FAIL_CONTROLLABLE ||
+                                 rc == ReturnCode::ERR_FAIL_JERK_REFINEMENT ||
+                                 (rc == ReturnCode::ERR_FAIL_FORWARD_PASS &&
+                                  (!m_startVelocityInfeasible || excludesStart(rc))));
 }
 
 void detail::AlgorithmCore::useAdaptedGrid(Vector grid) {
@@ -1187,12 +1243,19 @@ bool detail::AlgorithmCore::refineGridOnce(ReturnCode& rc, value_type& targetGai
 
 ReturnCode detail::AlgorithmCore::finishComputation(ReturnCode rc) {
   value_type targetGain = infty;
-  while (m_gridRefinement < m_enforcement.grid_refinements && refineGridOnce(rc, targetGain)) {
+  const auto mayRefine = [&] {
+    // A narrow passage next to a given state only opens up on a fine grid.
+    const bool excluded = limitsEnforced() && (excludesStart(rc) || excludesEnd(rc));
+    return m_enforcement.grid_refinements > 0 &&
+           m_gridRefinement < m_enforcement.grid_refinements + (excluded ? 2 : 0);
+  };
+  while (mayRefine() && refineGridOnce(rc, targetGain)) {
   }
   if (rc != ReturnCode::OK) return m_data.status = rc;
   if (!limitsEnforced()) return m_data.status = applyTargetDuration();
   const value_type best_ratio = m_data.max_limit_ratio.value_or(0);
   if (!m_data.limits_satisfied && m_enforcement.uniform_slowdown) slowDownAndRecord(infty);
+  if (!m_data.limits_satisfied) acceptMovingEndTolerance();
   if (!m_data.limits_satisfied) {
     m_messages << "Limit enforcement: the output trajectory exceeds its limits by a factor "
                << best_ratio << ".\n";
@@ -1228,7 +1291,7 @@ ReturnCode detail::AlgorithmCore::applyTargetDuration() {
                   "trajectory.\n";
     return ReturnCode::ERR_UNKNOWN;
   }
-  m_data.limits_satisfied = ratio <= 1 + m_enforcement.tolerance;
+  m_data.limits_satisfied = ratio <= 1 + limitTolerance();
   recordLimitingSample(ratio);
   if (!m_data.limits_satisfied) {
     m_messages << "Slowed down to the target duration, the trajectory exceeds its limits by a "
@@ -1324,7 +1387,7 @@ ReturnCode detail::AlgorithmCore::computeStationary() {
       }
       if (r >= 0) noteLimitRatio(c, g[i], r, worst);
     }
-  m_data.limits_satisfied = worst <= 1 + m_enforcement.tolerance;
+  m_data.limits_satisfied = worst <= 1 + limitTolerance();
   recordLimitingSample(worst);
   if (!m_data.limits_satisfied) {
     m_messages << "The path does not move, and rest exceeds a limit by a factor " << worst

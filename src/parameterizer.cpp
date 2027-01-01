@@ -14,6 +14,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 
 namespace vegam {
 
@@ -317,6 +318,37 @@ void Parameterizer::evalInto(value_type t, int order, Eigen::Ref<Vector> out) co
   };
   detail::evalDerivativesSingleInInterval(*this, t, -1, 1u << order, pick(0), pick(1), pick(2),
                                           pick(3));
+}
+
+namespace {
+value_type timeOnTrajectory(const Parameterizer& trajectory, value_type t, const char* name) {
+  const value_type T = trajectory.duration(), tol = 1e-9 * std::max(T, value_type(1));
+  if (!(t >= -tol && t <= T + tol))
+    throw std::invalid_argument(std::string(name) + ": the time must be in [0, duration()].");
+  return std::clamp(t, value_type(0), T);
+}
+}  // namespace
+
+JointState Parameterizer::jointState(value_type t) const {
+  t = timeOnTrajectory(*this, t, "jointState");
+  JointState state;
+  state.position.resize(m_configSize);
+  state.velocity.resize(m_dof);
+  state.acceleration.resize(m_dof);
+  Vector jerk(m_dof);
+  evalDerivativesSingle(t, state.position, state.velocity, state.acceleration, jerk);
+  return state;
+}
+
+PathState Parameterizer::pathState(value_type t) const {
+  t = timeOnTrajectory(*this, t, "pathState");
+  value_type s, sd, sdd, sddd;
+  evalPathPositionSingle(t, s, sd, sdd, sddd);
+  PathState state;
+  state.position = std::clamp(s, m_gridpoints[0], m_gridpoints[m_gridpoints.size() - 1]);
+  state.velocity = std::max(sd, value_type(0));
+  state.acceleration = sdd;
+  return state;
 }
 
 bool Parameterizer::tryEvalInto(value_type t, int order, Eigen::Ref<Vector> out,

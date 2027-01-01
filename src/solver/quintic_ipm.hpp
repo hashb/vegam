@@ -188,6 +188,9 @@ class QuinticIPM {
     bool warm_start = false;
     bool stop_at_first_valid = false;
     value_type init_barrier = 0.0;  // <= 0 selects default cold (0.60) / warm barrier
+    /// Multiplies how well a barrier problem must be solved before the barrier is reduced. Smaller
+    /// values keep a start with little room to some limits from stopping early.
+    value_type centering = 1.0;
     const ActiveSet* warm_active_set = nullptr;
   };
 

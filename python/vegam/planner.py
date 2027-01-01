@@ -3,15 +3,17 @@
 import operator
 import warnings
 from collections.abc import Sequence
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 from ._vegam import (
     GeometricPath,
+    JointState,
     LimitEnforcementOptions,
     LinearConstraint,
+    PathState,
     PlanOptions,
     PlanResult,
     TOPPRA3Options,
@@ -34,6 +36,8 @@ __all__ = [
     "plan_waypoints",
     "fast_plan_options",
     "strict_plan_options",
+    "JointState",
+    "PathState",
     "PlanOptions",
     "PlanResult",
     "ZuegigOptions",
@@ -142,9 +146,9 @@ def fast_plan_options(
     grid_refinements=2)`` for ``enforcement``, and ``TOPPRA3Options(max_iterations=30,
     tolerance=5e-4)`` for ``toppra3``; struct defaults on ``PlanOptions()`` remain unchanged.
 
-    Keyword arguments match :class:`PlanOptions` field names—specifically ``output``
-    (unlike :func:`vegam.plan`'s ``parameterizer``)—with the same parsing and
-    mutual-exclusion semantics as :func:`vegam.plan`.
+    Keyword arguments set the :class:`PlanOptions` fields of the same name. ``algorithm`` and
+    ``output`` also accept strings, such as ``"toppra3"`` and ``"ConstAccel"``.
+    ``gridpoints`` and ``intervals`` are mutually exclusive.
     """
     return _apply_plan_overrides(
         _fast_plan_options(),
@@ -180,9 +184,9 @@ def strict_plan_options(
     verification and solver work for tighter continuous-output bounds and higher robustness
     on challenging paths.
 
-    Keyword arguments match :class:`PlanOptions` field names—specifically ``output``
-    (unlike :func:`vegam.plan`'s ``parameterizer``)—with the same parsing and
-    mutual-exclusion semantics as :func:`vegam.plan`.
+    Keyword arguments set the :class:`PlanOptions` fields of the same name. ``algorithm`` and
+    ``output`` also accept strings, such as ``"toppra3"`` and ``"ConstAccel"``.
+    ``gridpoints`` and ``intervals`` are mutually exclusive.
     """
     return _apply_plan_overrides(
         _strict_plan_options(),
@@ -198,71 +202,69 @@ def strict_plan_options(
     )
 
 
+_Options = TypeVar("_Options", PlanOptions, ZuegigOptions)
+_State = TypeVar("_State", PathState, JointState)
+
+
+def _checked_state(name: str, state: _State | None, cls: type[_State], method: str) -> _State:
+    if state is None:
+        return cls()
+    if not isinstance(state, cls):
+        raise TypeError(
+            f"{name} must be a {cls.__name__}, such as trajectory.{method}(time), got {type(state).__name__}"
+        )
+    return state
+
+
+def _checked_options(options: _Options, cls: type[_Options]) -> _Options:
+    if not isinstance(options, cls):
+        raise TypeError(f"options must be a {cls.__name__} instance, got {type(options).__name__}")
+    return options
+
+
 def plan(
     path: GeometricPath,
     constraints: Sequence[LinearConstraint],
     *,
+    start: PathState | None = None,
+    end: PathState | None = None,
     options: PlanOptions | None = None,
-    algorithm: AlgorithmOption | None = None,
-    gridpoints: ArrayLike | None = None,
-    intervals: int | None = None,
-    enforcement: LimitEnforcementOptions | None = None,
-    toppra3: TOPPRA3Options | None = None,
-    duration: float | None = None,
-    cycle_time: float | None = None,
-    parameterizer: ParameterizerOption | None = None,
-    fast_mode: bool | None = None,
 ) -> PlanResult:
-    """Plan a rest-to-rest time parameterization of ``path`` subject to ``constraints``.
+    """Plan a time parameterization of ``path`` subject to ``constraints``.
+
+    The motion starts and ends at rest at the ends of the path, unless ``start`` or ``end``
+    say otherwise. To continue a running trajectory on the same path from time ``t``::
+
+        vegam.plan(path, constraints, start=trajectory.path_state(t))
 
     To let the trajectory deviate from a path with corners, smooth it first with
     :func:`vegam.smooth_path`.
 
-    :param options: Base :class:`PlanOptions`; keyword arguments below override its fields.
-        When ``None``, starts from :func:`vegam.fast_plan_options` (balanced leaning
-        toward performance). Pass ``PlanOptions()`` explicitly to use the struct defaults.
-    :param algorithm: ``"auto"`` selects ``TOPPRA3`` when any third-order constraint is
-        present and ``TOPPRA`` otherwise. Also accepts ``"toppra"``, ``"toppra3"``,
-        or :class:`PlanOptions.Algorithm`.
-    :param gridpoints: Strictly increasing 1D path positions spanning ``path.path_interval``.
-    :param intervals: Uniform grid interval count (mutually exclusive with ``gridpoints``).
-        Omit both to use automatic geometry-aware gridpoint proposal, which has a gridpoint
-        at each path position where limits step, and at least 100 intervals if limits change
-        continuously along the path.
-    :param enforcement: Continuous-output verification and tightening options. Because
-        verification is sample-based, narrow peaks can fall between samples.
-    :param toppra3: Third-order solver options for ``TOPPRA3``.
-    :param duration: Target duration [s] (``0`` for minimum time).
-    :param cycle_time: Controller cycle period [s] to quantize duration up to (``0`` disables).
-    :param parameterizer: Output parameterizer (``"ConstAccel"`` default for ``TOPPRA``;
-        ``"QuinticSpline"`` default for ``TOPPRA3`` for continuous joint acceleration on C2
-        paths). ``"ConstAccel"`` can jump in acceleration across gridpoints.
-    :param fast_mode: Enable fast-mode solver heuristics and torque/tool curve interpolation.
+    :param start: Position, velocity and acceleration along the path at the start of the
+        motion. Its position defaults to the start of the path.
+    :param end: The same at the end of the motion. Its position defaults to the end of the path.
+    :param options: Settings of the solver. When ``None``, :func:`vegam.fast_plan_options`
+        (balanced leaning toward performance). To change some of them, pass
+        ``vegam.fast_plan_options(duration=3.0)``. :func:`vegam.strict_plan_options` is the
+        slower and tighter preset, and ``PlanOptions()`` has the struct defaults.
     :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
         and the trajectory. Nothing is raised for invalid input or a failed solve: check
         ``result.ok`` before executing ``result.trajectory``, which is the best attempt
         on ``ERR_LIMITS_NOT_SATISFIED`` and ``ERR_TARGET_DURATION``.
+
+    States outside the limits are ``ERR_INVALID_INPUT``. So is a target ``duration`` or
+    ``cycle_time`` with a start or end that moves. When no motion between the states stays
+    within the limits, the status is that of the failed solve. ``TOPPRA`` with its default
+    ``ConstAccel`` output ignores the acceleration of the states.
     """
     try:
-        if options is None:
-            opts = _fast_plan_options()
-        elif isinstance(options, PlanOptions):
-            opts = PlanOptions(options)
-        else:
-            raise TypeError(f"options must be a PlanOptions instance, got {type(options).__name__}")
-        _apply_plan_overrides(
-            opts,
-            algorithm=algorithm,
-            gridpoints=gridpoints,
-            intervals=intervals,
-            enforcement=enforcement,
-            toppra3=toppra3,
-            duration=duration,
-            cycle_time=cycle_time,
-            output=parameterizer,
-            fast_mode=fast_mode,
+        result, cause = _plan_with_cause(
+            path,
+            _constraint_tuple(constraints),
+            _checked_state("start", start, PathState, "path_state"),
+            _checked_state("end", end, PathState, "path_state"),
+            _fast_plan_options() if options is None else _checked_options(options, PlanOptions),
         )
-        result, cause = _plan_with_cause(path, _constraint_tuple(constraints), opts)
     except (ValueError, TypeError, OverflowError) as exc:
         return _invalid_plan_result(str(exc))
     return _checked(result, cause)
@@ -272,18 +274,17 @@ def plan_waypoints(
     waypoints: ArrayLike,
     constraints: Sequence[LinearConstraint],
     *,
+    start: JointState | None = None,
+    end: JointState | None = None,
     options: ZuegigOptions | None = None,
-    max_path_deviation: float | None = None,
-    duplicate_tolerance: float | None = None,
-    lower_bound: ArrayLike | None = None,
-    upper_bound: ArrayLike | None = None,
-    duration: float | None = None,
-    cycle_time: float | None = None,
-    global_steps: int | None = None,
-    local_steps: int | None = None,
-    smoothing_steps: int | None = None,
 ) -> PlanResult:
-    """Plan a rest-to-rest trajectory interpolating ``waypoints``.
+    """Plan a trajectory interpolating ``waypoints``.
+
+    The motion starts at rest at the first waypoint and ends at rest at the last one, unless
+    ``start`` or ``end`` say otherwise. To move on from time ``t`` of a running trajectory to
+    new waypoints::
+
+        vegam.plan_waypoints(new_waypoints, constraints, start=trajectory.joint_state(t))
 
     Backed by ``zuegig``'s interior-point solver, with a Bellman search as a fallback:
     jointly optimizes inter-waypoint motion and arrival times rather than parameterizing
@@ -301,51 +302,27 @@ def plan_waypoints(
 
     :param waypoints: 2D array-like of joint positions, shape ``(num_waypoints, dof)``.
     :param constraints: Sequence of joint velocity, acceleration, and jerk constraints.
-    :param options: Base :class:`ZuegigOptions`; keyword arguments below override its fields.
-        When ``None``, starts from ``ZuegigOptions()``.
-    :param max_path_deviation: Maximum Euclidean deviation from the waypoint polyline
-        (``inf`` = unconstrained).
-    :param duplicate_tolerance: L-infinity threshold for collapsing near-duplicate waypoints
-        (``0`` collapses exact duplicates only).
-    :param lower_bound: Optional per-joint lower position bounds (empty or size ``dof``).
-    :param upper_bound: Optional per-joint upper position bounds (empty or size ``dof``).
-    :param duration: Target duration [s] (``0`` for minimum time).
-    :param cycle_time: Controller cycle period [s] to quantize duration up to (``0`` disables).
-    :param global_steps: Global per-joint DP budget of the fallback search (``>= 0``).
-    :param local_steps: Coupled local DP budget of the fallback search (``>= 0``).
-    :param smoothing_steps: Zero-duration-cost slack-axis smoothing passes (``>= 0``).
+    :param start: Joint position, velocity and acceleration at the start of the motion. A
+        position is added before the first waypoint, unless it is the same.
+    :param end: The same at the end of the motion. A position is added after the last waypoint.
+    :param options: Settings of the solver, such as
+        ``ZuegigOptions(duration=3.0, max_path_deviation=0.05)``. Defaults to ``ZuegigOptions()``.
     :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
         and the trajectory. Nothing is raised for invalid input or a failed solve: check
         ``result.ok`` before executing ``result.trajectory``, which is the best attempt on
         ``ERR_TARGET_DURATION``.
+
+    States outside the velocity or acceleration limits, or within them but certain to cross
+    one, are ``ERR_INVALID_INPUT``. So is a target ``duration`` or ``cycle_time`` with a start
+    or end that moves. ``ERR_FAIL_FEASIBLE`` means that the solver found no motion.
     """
     try:
-        if options is None:
-            opts = ZuegigOptions()
-        elif isinstance(options, ZuegigOptions):
-            opts = ZuegigOptions(options)
-        else:
-            raise TypeError(f"options must be a ZuegigOptions instance, got {type(options).__name__}")
-        if max_path_deviation is not None:
-            opts.max_path_deviation = _number("max_path_deviation", max_path_deviation)
-        if duplicate_tolerance is not None:
-            opts.duplicate_tolerance = _number("duplicate_tolerance", duplicate_tolerance)
-        if lower_bound is not None:
-            opts.lower_bound = np.asarray(lower_bound, dtype=float)
-        if upper_bound is not None:
-            opts.upper_bound = np.asarray(upper_bound, dtype=float)
-        if duration is not None:
-            opts.duration = _number("duration", duration)
-        if cycle_time is not None:
-            opts.cycle_time = _number("cycle_time", cycle_time)
-        if global_steps is not None:
-            opts.global_steps = _integer("global_steps", global_steps)
-        if local_steps is not None:
-            opts.local_steps = _integer("local_steps", local_steps)
-        if smoothing_steps is not None:
-            opts.smoothing_steps = _integer("smoothing_steps", smoothing_steps)
         result, cause = _plan_waypoints_with_cause(
-            np.asarray(waypoints, dtype=float), _constraint_tuple(constraints), opts
+            np.asarray(waypoints, dtype=float),
+            _constraint_tuple(constraints),
+            _checked_state("start", start, JointState, "joint_state"),
+            _checked_state("end", end, JointState, "joint_state"),
+            ZuegigOptions() if options is None else _checked_options(options, ZuegigOptions),
         )
     except (ValueError, TypeError, OverflowError) as exc:
         return _invalid_plan_result(str(exc))

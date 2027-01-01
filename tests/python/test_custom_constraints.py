@@ -112,8 +112,8 @@ def test_second_order_matches_the_builtin_constraints(constant_f):
             assert traj is not None
             durations.append(traj.duration)
         assert durations[1] == pytest.approx(durations[0], rel=1e-9)
-    reference = vegam.plan(path, builtin_second_order(), algorithm="toppra")
-    result = vegam.plan(path, python, algorithm="toppra")
+    reference = vegam.plan(path, builtin_second_order(), options=vegam.fast_plan_options(algorithm="toppra"))
+    result = vegam.plan(path, python, options=vegam.fast_plan_options(algorithm="toppra"))
     assert result.ok and result.data.limits_satisfied
     assert result.trajectory.duration == pytest.approx(reference.trajectory.duration, rel=1e-9)
 
@@ -124,8 +124,10 @@ def test_third_order_matches_joint_jerk():
     result = vegam.plan(path, builtin_second_order() + [Jerk(JLIM)])
     assert result.ok and result.data.limits_satisfied
     assert result.trajectory.duration == pytest.approx(reference.trajectory.duration, rel=2e-3)
-    ref_grid = vegam.plan(path, builtin_second_order() + [c.JointJerk(JLIM)], intervals=60)
-    res_grid = vegam.plan(path, builtin_second_order() + [Jerk(JLIM)], intervals=60)
+    ref_grid = vegam.plan(
+        path, builtin_second_order() + [c.JointJerk(JLIM)], options=vegam.fast_plan_options(intervals=60)
+    )
+    res_grid = vegam.plan(path, builtin_second_order() + [Jerk(JLIM)], options=vegam.fast_plan_options(intervals=60))
     assert ref_grid.ok and res_grid.ok
     assert res_grid.trajectory.duration == pytest.approx(ref_grid.trajectory.duration, rel=1e-4)
     traj = result.trajectory
@@ -296,7 +298,9 @@ def test_constraints_without_limit_ratios_are_not_checked():
     for cls in (Unchecked, NotCheckable):
         acc = cls(ALIM)
         assert acc.limit_ratios(0.0, *sample).max() < 0
-        result = vegam.plan(make_path(), [c.JointVelocity(VLIM), acc], algorithm="toppra")
+        result = vegam.plan(
+            make_path(), [c.JointVelocity(VLIM), acc], options=vegam.fast_plan_options(algorithm="toppra")
+        )
         assert result.ok
 
 
@@ -449,8 +453,8 @@ def test_stretch_rechecks_custom_minimum_speed(method):
 
     path = vegam.SplineInterpolator([0.0, 1.0])
     limits = [MinimumSpeed(), c.JointAcceleration([2])]
-    assert vegam.plan(path, limits, algorithm=method).ok
-    result = vegam.plan(path, limits, algorithm=method, duration=20)
+    assert vegam.plan(path, limits, options=vegam.fast_plan_options(algorithm=method)).ok
+    result = vegam.plan(path, limits, options=vegam.fast_plan_options(algorithm=method, duration=20))
     assert result.status == vegam.ReturnCode.ERR_LIMITS_NOT_SATISFIED
     assert not result.data.limits_satisfied
 
@@ -461,7 +465,7 @@ def test_unfinished_refinement_checks_custom_jerk_rows():
 
     path = vegam.SplineInterpolator([0.0, 1.0])
     limits = [c.JointVelocity([1]), c.JointAcceleration([2]), ModelOnlyJerk([0.01])]
-    result = vegam.plan(path, limits, toppra3=vegam.TOPPRA3Options(max_iterations=0))
+    result = vegam.plan(path, limits, options=vegam.fast_plan_options(toppra3=vegam.TOPPRA3Options(max_iterations=0)))
     assert not result.ok
     assert not result.data.limits_satisfied
 

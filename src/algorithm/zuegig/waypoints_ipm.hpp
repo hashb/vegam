@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 
 namespace vegam::detail::zuegig {
@@ -12,6 +13,10 @@ struct WaypointsIpmResult {
   double duration{0.0};
   int iterations{0};
 };
+
+//! Writes the starting point of an attempt (0 or 1) for moving ends to rows 1..S-1 of v and a, and to h. Returns false if
+//! there is none. It can violate the limits.
+using WaypointsIpmStart = std::function<bool(int attempt, double* v, double* a, double* h)>;
 
 //! Joint interior-point optimizer over all waypoint velocities and accelerations and all section durations.
 /*!
@@ -29,9 +34,10 @@ class WaypointsIpm {
   //! tie_break: weight of a secondary cost on accelerations and velocity changes, relative to the duration. It
   //! determines the motion of joints that do not limit the duration. Larger values give shorter paths, but longer
   //! durations.
+  //! moving_start: required unless the motion starts and ends at rest
   WaypointsIpmResult solve(size_t sections, size_t dofs, const double* pos,
                            const WaypointsSectionLimits* limits, double* v, double* a, double* h,
-                           double tie_break);
+                           double tie_break, const WaypointsIpmStart& moving_start = {});
 
   //! Jerks of the equally long pieces of the last solution in one section, for the given boundary states.
   //! Returns the number of pieces, or zero if there are more than seven of them.

@@ -94,6 +94,8 @@ void detail::AlgorithmCore::compileStages() {
     m_stageDirty.assign(static_cast<std::size_t>(N1), 0);
   }
 
+  // boundEndAccelerations() changes these stages afterwards.
+  if (hasMovingEnd()) m_stageDirty.front() = m_stageDirty[N1 - 2] = m_stageDirty.back() = 1;
   for (Eigen::Index i = 0; i < N1; ++i) {
     const std::size_t ui = static_cast<std::size_t>(i);
     if (!full && !m_stageDirty[ui]) continue;
@@ -108,6 +110,7 @@ void detail::AlgorithmCore::compileStages() {
     bool coeffInfeasible = !full && m_stageCoeffInfeasible[ui] != 0;
     bool stageInfeasible = coeffInfeasible;
     bool restOk = true;
+    value_type atGridpoint = m_xCap;
     for (const ConstraintParams& p : m_params) {
       const value_type kappa = m_limitScale[p.cid][i];
       if (p.hasLinear()) {
@@ -140,6 +143,7 @@ void detail::AlgorithmCore::compileStages() {
       if (p.hasXbounds) {
         xb[0] = std::max(xb[0], kappa * kappa * p.xbound[ui][0]);
         xb[1] = std::min(xb[1], kappa * kappa * p.xbound[ui][1]);
+        atGridpoint = std::min(atGridpoint, kappa * kappa * p.xbound[ui][1]);
         if (between) {
           // Tangent cap keeping piecewise-linear x <= 1/w(s)^2 between gridpoints (see docs/design.md).
           const value_type bi = kappa * kappa * p.xbound[ui][1];
@@ -164,6 +168,9 @@ void detail::AlgorithmCore::compileStages() {
         }
       }
     }
+    // A given velocity can lie on its limit, above the cap between gridpoints.
+    if (hasMovingEnd() && (i == 0 || i == m_N))
+      xb[1] = std::max(xb[1], std::min(i == 0 ? startX() : endX(), atGridpoint));
     m_xBounds[ui] = xb;
     m_uBounds[ui] = ub;
     const value_type scale0 = m_xScale / (2 * m_deltas[std::min<Eigen::Index>(i, m_N - 1)]);
@@ -175,6 +182,7 @@ void detail::AlgorithmCore::compileStages() {
     m_stageRestFeasible[ui] = restOk ? 1 : 0;
   }
 
+  if (hasMovingEnd()) boundEndAccelerations();
   m_stagesCompiled = true;
   m_compiledBetween = between;
   m_anyStageExcludesRest = false;
@@ -191,15 +199,22 @@ ReturnCode detail::AlgorithmCore::computeControllableSets() {
   Matrix& K = m_data.controllable_sets;
   if (K.rows() != N + 1 || K.cols() != 2) K.setZero(N + 1, 2);
   const value_type abs_tol = detail::kAbsTol * m_xScale;
-  if (m_xBounds[N][0] > abs_tol || m_xBounds[N][1] < -abs_tol) {
-    m_messages << "Zero end velocity violates the velocity bounds at the "
-                  "end of the path.\n";
+  const value_type xEnd = endX(), endSlack = 2 * limitTolerance() * xEnd + abs_tol;
+  if (m_xBounds[N][0] > xEnd + endSlack || m_xBounds[N][1] < xEnd - endSlack) {
+    if (xEnd > 0)
+      m_messages << "The end path velocity " << m_end.velocity
+                 << " violates the velocity bounds at the end of the path (at most "
+                 << std::sqrt(std::max(m_xBounds[N][1], value_type(0))) << ").\n";
+    else
+      m_messages << "Zero end velocity violates the velocity bounds at the "
+                    "end of the path.\n";
     m_data.failure_position = m_data.gridpoints[N];
     return ReturnCode::ERR_FAIL_CONTROLLABLE;
   }
-  K.row(N) << 0, 0;
+  K.row(N).setConstant(xEnd > 0 ? std::clamp(xEnd, m_xBounds[N][0], m_xBounds[N][1]) : 0);
+  const bool propagateLower = m_anyStageExcludesRest || xEnd > 0;
   m_lp2d->resetWarmStart();
-  if (m_anyStageExcludesRest) m_lp2dMin->resetWarmStart();
+  if (propagateLower) m_lp2dMin->resetWarmStart();
   Eigen::Vector2d y;
   const Eigen::Vector2d cMax(0, 1);   // maximize x
   const Eigen::Vector2d cMin(0, -1);  // minimize x
@@ -237,8 +252,9 @@ ReturnCode detail::AlgorithmCore::computeControllableSets() {
     }
     const value_type hi = std::max(xb[0], y[1]);
     value_type lo = xb[0];
-    // Propagate lower controllable bound when rest is excluded at this or a later stage.
-    if (m_anyStageExcludesRest && hi > xb[0] && !(lo_next <= 0 && m_stageRestFeasible[ui])) {
+    // Propagate lower controllable bound when rest is excluded at this or a later stage, or when
+    // the path ends with a velocity.
+    if (propagateLower && hi > xb[0] && !(lo_next <= 0 && m_stageRestFeasible[ui])) {
       value_type uProbe = 0;
       if (!forwardStep(i, xb[0], lo_next, hi_next, uProbe)) {
         Eigen::Vector2d yMin;

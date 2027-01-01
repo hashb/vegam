@@ -438,9 +438,7 @@ def _run_case(case: BaselineCase) -> tuple[dict[str, Any], Any]:
     res = vegam.plan(
         path,
         limits,
-        algorithm=case.algorithm,
-        cycle_time=case.cycle_time,
-        intervals=case.intervals,
+        options=vegam.fast_plan_options(algorithm=case.algorithm, cycle_time=case.cycle_time, intervals=case.intervals),
     )
     assert res.ok and res.trajectory is not None, f"{case.case_id} failed: {res.status} {res.data.message}"
     n_grid = int(len(res.data.gridpoints)) if res.data.gridpoints is not None else 0

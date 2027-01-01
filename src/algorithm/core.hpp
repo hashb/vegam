@@ -6,9 +6,11 @@
 #define VEGAM_SRC_ALGORITHM_CORE_HPP
 
 #include <algorithm>
+#include <array>
 #include <exception>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -91,7 +93,10 @@ class MessageLog {
 class AlgorithmCore {
  public:
   void configure(const PlanOptions& options);
-  void configureOrRecordError(const PlanOptions& options);
+  void configureOrRecordError(const PathState& start, const PathState& end,
+                              const PlanOptions& options);
+  /// Takes the states of plan() and cuts the path at their positions.
+  void setEndStates(const PathState& start, const PathState& end);
   std::exception_ptr lastException() const { return m_lastException; }
   const PlanOptions& options() const { return m_planOptions; }
 
@@ -209,6 +214,45 @@ class AlgorithmCore {
   }
   virtual int requiredPathContinuity() const { return 1; }
 
+  /// Whether the motion starts or ends in a given state that is not rest. Scaling time would
+  /// change it.
+  bool hasMovingEnd() const { return isMoving(m_start) || isMoving(m_end); }
+  static bool isMoving(const PathState& state) {
+    return state.velocity > 0 || state.acceleration != 0;
+  }
+  value_type startX() const { return m_start.velocity * m_start.velocity; }
+  value_type endX() const { return m_end.velocity * m_end.velocity; }
+  bool canScaleTime() const { return m_enforcement.uniform_slowdown && !hasMovingEnd(); }
+  /// The path acceleration that the output has at the start (0) or end (1) of the path, unset
+  /// where the solver chooses it.
+  virtual std::optional<value_type> fixedEndAcceleration(int end) const {
+    return (end == 0 ? m_start : m_end).acceleration;
+  }
+  /// Throws std::invalid_argument if a limit excludes a given state.
+  void checkEndStates();
+  /// Accepted excess of a limit: that of the enforcement, or of a given state.
+  value_type limitTolerance() const;
+  /// Accepts a solution between moving ends that exceeds the limits only slightly.
+  bool acceptMovingEndTolerance();
+  /// Leaves the first and last interval room to start and end with the given acceleration.
+  void boundEndAccelerations();
+  /// Path length over which the motion can settle from a given state.
+  value_type settleDistance(int end) const;
+  void initLimitScales();
+  /// How much a safety margin must be dropped at path position s because of a given state nearby:
+  /// 1 at a moving end, falling to 0 over the distance in which the motion can settle.
+  value_type endRelief(value_type s) const;
+  /// Whether the start velocity lies just outside what the grid says can be controlled.
+  bool excludesStart(ReturnCode rc) const;
+  /// Whether the limits just before a moving end leave no velocity from which to reach it.
+  bool excludesEnd(ReturnCode rc) const;
+  /// Uses more of the limit tolerance near the start (0) or the end (1). False when all is used.
+  bool allowToleranceNear(int end);
+  /// Whether a given end state can be why a solve with tightened limits failed.
+  bool tightenedTooMuch(ReturnCode rc) const;
+  void loosenLimitScales(value_type fraction);
+  template <class Solve>
+  ReturnCode solveOrLoosen(Solve&& solve);
   void stretchTime(value_type c);
   void sampleTrajectory(const Parameterizer& trajectory, bool incremental = false);
   ParameterizerPtr sampleOutput(bool incremental = false);
@@ -257,6 +301,8 @@ class AlgorithmCore {
   void compileStages();
   ReturnCode computeControllableSets();
   virtual bool usesReachability() const { return true; }
+  /// Whether the algorithm can also optimize a QuinticSpline output itself, without jerk limits.
+  virtual bool canOptimizeSpline() const { return false; }
   virtual bool handlesSecondOrderDirectly(std::size_t /*cid*/) const { return false; }
   virtual ReturnCode solveDirect() { return ReturnCode::ERR_UNKNOWN; }
   virtual ReturnCode computeForwardPass() = 0;
@@ -314,6 +360,13 @@ class AlgorithmCore {
   Eigen::Index m_failedStage = -1;
   bool m_startVelocityInfeasible = false, m_initialGridReady = false;
   value_type m_targetDuration = 0, m_cycleTime = 0, m_xScale = 1, m_xCap = 1e6;
+  PathState m_start, m_end;
+  std::array<value_type, 2> m_endAccelerationScale{infty, infty};
+  std::array<value_type, 2> m_endRatio{1, 1};  // limit ratios of the given states, at least 1
+  std::array<value_type, 2> m_settleDistance{0, 0};
+  bool m_splineBetweenEnds = false;                 // whether the spline itself is optimized
+  bool m_looseNearEnds = false;                     // whether to use the tolerance of moving ends
+  std::array<value_type, 2> m_raiseNearEnds{0, 0};  // how much the scales there exceed 1
   PlanOptions m_planOptions;
   LimitEnforcementOptions m_enforcement;
   EnforcementTuning m_tuning;
