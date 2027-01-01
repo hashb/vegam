@@ -1023,3 +1023,28 @@ TEST(Zuegig, JointOptimizationTinySectionsAndTightPositionBounds) {
     }
   }
 }
+
+TEST(Zuegig, DurationScalesWithLimits) {
+  // Scaling the velocity, acceleration and jerk limits by k, k^2 and k^3 stretches the time by
+  // 1/k. With fixed thresholds in seconds, k = 0.1 was 1.6% longer and k = 1000 failed.
+  const Vectors poses = {
+      (Vector(5) << -0.5297580334, -0.1180643773, 0.7299506988, -0.4936709999, -0.00739126441)
+          .finished(),
+      (Vector(5) << -0.3253386985, 0.552104531, 0.3396922777, -0.466011799, -1.075958639)
+          .finished(),
+      (Vector(5) << -0.2485876715, 1.221304079, 1.460090609, -0.9391240973, -0.5739162342)
+          .finished(),
+      (Vector(5) << -1.348667126, -0.4305043035, 0.8703130541, -0.8814499412, 0.7799985254)
+          .finished()};
+  const Vector v = (Vector(5) << 1.91, 2.63, 1.44, 1.5, 2.64).finished();
+  const Vector a = (Vector(5) << 7.86, 3.49, 4.2, 6.06, 6.55).finished();
+  const Vector j = (Vector(5) << 72.2, 97.9, 61.7, 45.3, 98.1).finished();
+  const PlanResult base = planWaypoints(poses, makeLimits(v, a, j));
+  check(base, poses, v, a, j);
+  for (const double k : {1e-6, 1e-3, 0.00333, 0.1, 0.5, 2.0, 30.0, 1e3}) {
+    const PlanResult scaled = planWaypoints(poses, makeLimits(k * v, k * k * a, k * k * k * j));
+    ASSERT_TRUE(scaled.ok()) << scaled.data.message;
+    EXPECT_NEAR(scaled.trajectory->duration() * k / base.trajectory->duration(), 1.0, 1e-4)
+        << "k=" << k;
+  }
+}

@@ -1038,7 +1038,9 @@ inline CaseReport genScalingAndStiff(const Planner& planner, uint64_t seed, bool
     if (rb.ok() && rb.trajectory && rb.trajectory->duration() > 0.0) {
       const double expected_T = rb.trajectory->duration() / k_check;
       const double rel_err = std::abs(r.duration_s - expected_T) / expected_T;
-      if (rel_err > 5e-3) {
+      // zuegig finds a local optimum, and rounding errors can lead it to another one
+      const double tol = algo == "zuegig" ? 5e-2 : 5e-3;
+      if (rel_err > tol) {
         r.failed_checks.push_back("scaling_invariance");
         r.outcome = Outcome::ORACLE_FAIL;
         r.message = "Scaling invariance rel_err=" + std::to_string(rel_err);

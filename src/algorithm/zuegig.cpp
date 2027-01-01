@@ -113,6 +113,60 @@ PlanResult makeStationaryResult(const Vectors& waypoints, const ZuegigOptions& o
   return result;
 }
 
+// The solver compares times, velocities and accelerations with fixed thresholds.
+// Returns a time unit, in seconds, in which the limits are of the order of 1, so that
+// the solution does not depend on their scale.
+double characteristicTimeUnit(const zuegig::detail::WaypointsProblem& problem) {
+  const std::size_t D = problem.num_dofs, S = problem.limits.size() / D;
+  double log_sum = 0.0, weight = 0.0;
+  for (std::size_t d = 0; d < D; ++d) {
+    bool moves = false;
+    double v = 0.0, a = 0.0, j = 0.0;
+    for (std::size_t k = 0; k < S; ++k) {
+      const auto& lim = problem.limits[k * D + d];
+      moves = moves || problem.positions[(k + 1) * D + d] != problem.positions[k * D + d];
+      v = std::max({v, lim.v_max, -lim.v_min});
+      a = std::max({a, lim.a_max, -lim.a_min});
+      j = std::max(j, lim.j_max);
+    }
+    if (!moves) continue;
+    // Time to move by 1 from rest to rest if only the tightest of the limits applied. Limits
+    // that are too high to matter have no effect, and slow joints count for more.
+    const double time = std::max({1.0 / v, 2.0 / std::sqrt(a), std::cbrt(32.0 / j)});
+    log_sum += time * std::log(time);
+    weight += time;
+  }
+  const double unit = weight > 0.0 ? std::exp(log_sum / weight) : 1.0;
+  // The jerk limits are scaled by its cube
+  const double cube = unit * unit * unit;
+  return std::isnormal(cube) && std::isnormal(1.0 / cube) ? unit : 1.0;
+}
+
+// Expresses the limits in a time unit of `unit` seconds
+void scaleLimits(zuegig::detail::WaypointsProblem& problem, double unit) {
+  for (auto& lim : problem.limits) {
+    lim.v_min *= unit;
+    lim.v_max *= unit;
+    lim.a_min *= unit * unit;
+    lim.a_max *= unit * unit;
+    lim.j_max *= unit * unit * unit;
+  }
+}
+
+// Converts a solution in a time unit of `unit` seconds back to seconds
+void unscaleSolution(zuegig::detail::WaypointsSolution& solution, double unit) {
+  for (double& t : solution.cumulative_times) t *= unit;
+  for (auto& prof : solution.profiles) {
+    for (double& t : prof.t) t *= unit;
+    for (double& t : prof.t_sum) t *= unit;
+    for (double& v : prof.v) v /= unit;
+    for (double& a : prof.a) a /= unit * unit;
+    for (double& j : prof.j) j /= unit * unit * unit;
+    prof.vf /= unit;
+    prof.af /= unit * unit;
+  }
+}
+
 void evalActivePhaseAt(const zuegig::Profile& prof, double tau_mid, double& phase_start,
                        double& p_ph, double& v_ph, double& a_ph, double& j_ph) {
   if (tau_mid >= prof.t_sum.back()) {
@@ -272,7 +326,9 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
                                 has_upper ? options.upper_bound[j] : infty});
   }
 
-  const zuegig::detail::WaypointsSolution solution = zuegig::detail::solve_waypoints(problem);
+  const double unit = characteristicTimeUnit(problem);
+  scaleLimits(problem, unit);
+  zuegig::detail::WaypointsSolution solution = zuegig::detail::solve_waypoints(problem);
   if (solution.status != zuegig::Result::Working) {
     if (solution.status == zuegig::Result::ErrorPositionalLimits)
       throw std::runtime_error(
@@ -280,6 +336,7 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
     throw std::runtime_error("Zuegig solver failed with status " +
                              std::to_string(static_cast<int>(solution.status)) + ".");
   }
+  unscaleSolution(solution, unit);
   return convertTrajectory(solution, waypoints, dof, options);
 }
 
