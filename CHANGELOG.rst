@@ -13,12 +13,14 @@ Forthcoming
   return the state of a trajectory, to continue it with a new one. Rust has
   ``plan_between()`` and ``plan_waypoints_between()``, and WebAssembly takes
   ``start`` and ``end`` in the options.
-* ``planWaypoints()`` finds shorter motions with a second optimizer, which uses the
-  exact limits of each section: by 0.1% on average between states at rest, and by
-  up to several times between moving states. Planning takes about twice as long,
-  and three to four times as long with 20 or more waypoints.
-  ``exact_steps=0`` (C++: ``withExactSteps(0)``) switches it off, which gives the
-  earlier motions and planning times between states at rest.
+* ``planWaypoints()`` has a new optimizer, which uses the exact limits of each
+  section. It replaces the interior-point method and the search over sampled
+  states. Motions between states at rest are 0.1% shorter on average, and 2% with
+  ``max_path_deviation``. Planning takes about half as long with up to 8
+  waypoints, the same with up to 16, and about 3 times as long with more.
+* **Breaking:** The options ``global_steps`` and ``local_steps`` of
+  ``planWaypoints()`` / ``plan_waypoints()`` are removed, with their C++ setters.
+  The new optimizer has no options for its effort.
 * **Breaking:** In Python, ``plan()`` and ``plan_waypoints()`` take settings only
   as ``options=``, not as separate keywords: instead of ``plan(path, limits,
   duration=2.0)``, write ``plan(path, limits,

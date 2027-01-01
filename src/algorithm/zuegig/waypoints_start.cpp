@@ -14,7 +14,8 @@ namespace {
 
 constexpr double kMinDuration{1e-9};
 
-//! Motion along the path from a speed v and an acceleration a to a constant speed, which can also be slower
+//! Motion along the path from a speed v and an acceleration a to a constant speed, which can also
+//! be slower
 struct SpeedRamp {
   double v, a, j;
   double t[3];
@@ -123,7 +124,8 @@ void WaypointsStart::ramp_durations(double speed, double a0, double a1, double* 
            total_;
   };
   if (!fits(speed)) {
-    // Use the closest speed that can be reached and left within the path, if necessary with faster ramps
+    // Use the closest speed that can be reached and left within the path, if necessary with faster
+    // ramps
     double lo = std::max({v0_, v1_, 1e-3}), hi = speed;
     for (int i = 0; i < 20 && !fits(lo); ++i) {
       a_max *= 1.5;
@@ -154,8 +156,8 @@ void WaypointsStart::ramp_durations(double speed, double a0, double a1, double* 
   }
 }
 
-//! States with the least integral of the squared jerk for the given durations (block tridiagonal solve per DoF). The
-//! first and last rows of v and a are inputs.
+//! States with the least integral of the squared jerk for the given durations (block tridiagonal
+//! solve per DoF). The first and last rows of v and a are inputs.
 void WaypointsStart::minimum_jerk_states(double* v, double* a, const double* h) {
   for (size_t d = 0; d < D; ++d) {
     for (size_t k = 1; k < S; ++k) {

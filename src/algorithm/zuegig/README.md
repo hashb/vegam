@@ -4,14 +4,12 @@
 is a fork of [Ruckig](https://github.com/pantor/ruckig)
 ([Berscheid & Kröger, 2021](https://doi.org/10.15607/RSS.2021.XVII.015)). It extends Ruckig's
 point-to-point jerk-limited trajectory generation code to add support for
-intermediate waypoints. A structured primal-dual interior-point method
-(`waypoints_ipm.cpp`) optimizes the waypoint states and section durations
-together, between states at rest or, with the starting points of
-`waypoints_start.cpp`, between moving ones. A sequence of linear programs
-(`waypoints_exact.cpp`) then improves the result with the exact set of states that
-a section can connect in a given time (`reach.hpp`). A coarse-to-fine finite-horizon
-Bellman search in waypoint kinematic state space (`waypoints_calculator.cpp`) is the
-fallback. See
+intermediate waypoints. Starting from a fast guess (`waypoints_start.cpp`), a
+sequence of linear programs (`waypoints_exact.cpp`) optimizes the states at all
+waypoints and the durations of all sections together. It is based on the exact set of
+states that a section can connect in a given time (`reach.hpp`).
+`waypoints_calculator.cpp` chooses the starting points, and computes the exact
+profiles for the result. See
 [Zuegig waypoint planning](../../../docs/guide/zuegig.md).
 
 See `LICENSE` in this directory and the repository root `NOTICE` file for full

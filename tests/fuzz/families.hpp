@@ -2828,7 +2828,9 @@ inline CaseReport genZuegig(const Planner& planner, uint64_t seed, bool force,
           r.outcome = Outcome::ORACLE_FAIL;
           r.failed_checks.push_back("arc_length_bloat");
         }
-        if (std::isfinite(r.max_path_dev) && r.max_path_dev > 1e-3 * line_len + 1e-4) {
+        // Without a limit, the joints may leave the line if this is faster than the best motion on it
+        const bool faster = !std::isfinite(opts.max_path_deviation) && r.duration_ref_ratio < 0.999;
+        if (!faster && std::isfinite(r.max_path_dev) && r.max_path_dev > 1e-3 * line_len + 1e-4) {
           r.outcome = Outcome::ORACLE_FAIL;
           r.failed_checks.push_back("collinear_deviation");
         }

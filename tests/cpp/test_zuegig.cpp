@@ -9,7 +9,8 @@
 #include "algorithm/zuegig/block.hpp"
 #include "algorithm/zuegig/calculator_waypoints.hpp"
 #include "algorithm/zuegig/position.hpp"
-#include "algorithm/zuegig/waypoints_ipm.hpp"
+#include "algorithm/zuegig/waypoints_exact.hpp"
+#include "algorithm/zuegig/waypoints_start.hpp"
 
 using namespace vegam;
 namespace zuegig = vegam::detail::zuegig;
@@ -507,9 +508,6 @@ TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {
   expectInvalid(planWaypoints(poses, {wrong_dof, acc, jrk}));
   expectInvalid(planWaypoints({q0}, {vel, acc, jrk}));
   expectInvalid(planWaypoints({q0, infty * q1}, {vel, acc, jrk}));
-  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withGlobalSteps(-1)));
-  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withLocalSteps(-1)));
-  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withExactSteps(-1)));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withSmoothingSteps(-1)));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withMaxPathDeviation(-0.1)));
   expectInvalid(
@@ -949,24 +947,27 @@ TEST(Zuegig, JointOptimizerConvergesOnCircle) {
   }
   const std::vector<zuegig::WaypointsSectionLimits> limits(
       kSections * kDofs, {-1.0, 1.0, -3.0, 3.0, 20.0, -infty, infty});
-  zuegig::WaypointsIpm solver;
-  const auto result =
-      solver.solve(kSections, kDofs, pos.data(), limits.data(), v.data(), a.data(), h.data(), 2e-3);
-  EXPECT_TRUE(result.ok);
-  EXPECT_LT(result.iterations, 40);
+  const std::vector<zuegig::WaypointsStateBounds> bounds((kSections + 1) * kDofs,
+                                                         {-1.0, 1.0, -3.0, 3.0});
+  zuegig::WaypointsStart start;
+  start.set_problem(kSections, kDofs, pos.data(), limits.data(), v.data(), a.data());
+  start.follow_path(v.data(), a.data(), h.data());
+  zuegig::WaypointsExact solver;
+  solver.set_problem(kSections, kDofs, pos.data(), limits.data(), bounds.data());
+  const double duration = solver.solve(30, 1e-5, v.data(), a.data(), h.data());
   // The perimeter of the circle in the maximum norm is a lower bound at unit velocity
-  EXPECT_GT(result.duration, 4.0 * std::sqrt(2.0));
-  EXPECT_LT(result.duration, 7.0);
+  EXPECT_GT(duration, 4.0 * std::sqrt(2.0));
+  EXPECT_LT(duration, 7.0);
   double sum = 0.0;
   for (double hk : h) {
     EXPECT_GT(hk, 0.0);
     sum += hk;
   }
-  EXPECT_NEAR(sum, result.duration, 1e-9);
+  EXPECT_NEAR(sum, duration, 1e-9);
 }
 
 TEST(Zuegig, JointOptimizationShortensDensePaths) {
-  // Durations of the Bellman search alone: hexagon 6.95 s, star 11.39 s
+  // With a search for the states one waypoint after the other: hexagon 6.95 s, star 11.39 s
   const Vector v = Vector::Constant(2, 1.0), a = Vector::Constant(2, 3.0),
                j = Vector::Constant(2, 20.0);
   const auto polygon = [](const std::vector<double>& radii, std::size_t n_wp) {

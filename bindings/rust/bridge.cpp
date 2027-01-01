@@ -72,10 +72,7 @@ To zuegigOptionsFrom(const From& from) {
   to.upper_bound = convert(from.upper_bound);
   to.duration = from.duration;
   to.cycle_time = from.cycle_time;
-  to.global_steps = from.global_steps;
-  to.local_steps = from.local_steps;
   to.smoothing_steps = from.smoothing_steps;
-  to.exact_steps = from.exact_steps;
   return to;
 }
 

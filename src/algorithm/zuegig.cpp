@@ -41,9 +41,8 @@ value_type quantizedDuration(value_type base, value_type cycle_time) {
 }
 
 void validateOptions(const ZuegigOptions& options) {
-  if (options.global_steps < 0 || options.local_steps < 0 || options.smoothing_steps < 0 ||
-      options.exact_steps < 0)
-    throw std::invalid_argument("Invalid zuegig options: step counts must be >= 0.");
+  if (options.smoothing_steps < 0)
+    throw std::invalid_argument("Invalid zuegig options: smoothing_steps must be >= 0.");
   if (std::isnan(options.max_path_deviation) || options.max_path_deviation < 0)
     throw std::invalid_argument("Invalid zuegig options: max_path_deviation must be non-negative.");
   if (!std::isfinite(options.duplicate_tolerance) || options.duplicate_tolerance < 0)
@@ -378,10 +377,7 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
   problem.has_pos_limits = has_lower || has_upper;
   problem.max_path_deviation = options.max_path_deviation;
   problem.duplicate_tolerance = options.duplicate_tolerance;
-  problem.global_steps = static_cast<std::size_t>(options.global_steps);
-  problem.local_steps = static_cast<std::size_t>(options.local_steps);
   problem.smoothing_steps = static_cast<std::size_t>(options.smoothing_steps);
-  problem.exact_steps = static_cast<std::size_t>(options.exact_steps);
   problem.positions.reserve(waypoints.size() * D);
   for (const Vector& q : waypoints)
     problem.positions.insert(problem.positions.end(), q.data(), q.data() + dof);

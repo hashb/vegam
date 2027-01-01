@@ -567,26 +567,8 @@ impl ZuegigOptions {
     }
 
     #[must_use]
-    pub fn with_global_steps(mut self, global_steps: i32) -> Self {
-        self.global_steps = global_steps;
-        self
-    }
-
-    #[must_use]
-    pub fn with_local_steps(mut self, local_steps: i32) -> Self {
-        self.local_steps = local_steps;
-        self
-    }
-
-    #[must_use]
     pub fn with_smoothing_steps(mut self, smoothing_steps: i32) -> Self {
         self.smoothing_steps = smoothing_steps;
-        self
-    }
-
-    #[must_use]
-    pub fn with_exact_steps(mut self, exact_steps: i32) -> Self {
-        self.exact_steps = exact_steps;
         self
     }
 }
@@ -775,9 +757,8 @@ pub fn plan_between(
     plan_from_raw(r)
 }
 
-/// Plan a rest-to-rest trajectory interpolating `points` (backed by zuegig's
-/// interior-point solver, with a Bellman search as a fallback) using default
-/// [`ZuegigOptions`].
+/// Plan a rest-to-rest trajectory interpolating `points` (backed by zuegig)
+/// using default [`ZuegigOptions`].
 ///
 /// Accepts constant or position-dependent (stepped, scaled, or varying) joint
 /// velocity and acceleration constraints (symmetric or asymmetric with

@@ -633,10 +633,7 @@ ZuegigOptions parseZuegigOptions(const em::val& options) {
   if (has("upperBound")) opt.upper_bound = toVector(options["upperBound"]);
   if (has("duration")) opt.duration = options["duration"].as<double>();
   if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
-  if (has("globalSteps")) opt.global_steps = readInt(options, "globalSteps");
-  if (has("localSteps")) opt.local_steps = readInt(options, "localSteps");
   if (has("smoothingSteps")) opt.smoothing_steps = readInt(options, "smoothingSteps");
-  if (has("exactSteps")) opt.exact_steps = readInt(options, "exactSteps");
   return opt;
 }
 

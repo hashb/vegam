@@ -123,9 +123,8 @@ limits.delete();
 ```
 
 The optional fourth argument accepts `maxPathDeviation`, `duplicateTolerance`,
-`lowerBound`, `upperBound`, `duration`, `cycleTime`, `globalSteps`,
-`localSteps`, `smoothingSteps`, and `exactSteps` (with the C++ defaults). Per-waypoint arrival
-times are returned by `trajectory.waypointTimes()` (also available on `plan()`
+`lowerBound`, `upperBound`, `duration`, `cycleTime`, and `smoothingSteps` (with
+the C++ defaults). Per-waypoint arrival times are returned by `trajectory.waypointTimes()` (also available on `plan()`
 trajectories whose path has waypoints). `start` and `end` in the same argument
 are [moving states](guide/end-states.md), such as `trajectory.jointState(t)`. Limits scaled along the path are
 [best effort](guide/zuegig.md#position-dependent-limits). The

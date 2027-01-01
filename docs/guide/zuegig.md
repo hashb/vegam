@@ -126,48 +126,40 @@ fork of [Ruckig](https://github.com/pantor/ruckig)
 ([Berscheid & Kröger, 2021](../references.md#jerk-limited-waypoint-trajectories))
 that adds intermediate waypoints:
 
-1. A primal-dual interior-point method optimizes all waypoint velocities and
-   accelerations $(v_k, a_k)$ and all section durations $h_k$ at once. Within a
-   section, each joint moves with 4 to 12 equally long constant-jerk pieces, so
-   the limits are smooth functions of the states and of $h_k$. The Newton system
-   is block tridiagonal in the waypoints: an iteration is linear in waypoint
-   count, and 10 to 30 iterations are typical. Between states at rest, the start
-   is a spline that is stretched in time until it is inside the limits.
-   Stretching would change a moving state, so the start there speeds up and slows
-   down along the waypoints from the given velocities, and the limits are widened
-   at first and then reduced to their values.
-2. A second optimizer starts from this result and uses no pieces. It rests on one
-   observation: for a fixed duration, the states that a section can connect form a
-   convex set, and its boundary has a closed form. The fastest way to gain velocity
-   at each duration gives a limit for $v_{k+1}$, and the fastest way to cover
-   distance gives a limit for $p_{k+1}$. So the optimizer knows the exact limits of
-   every section and their derivatives, and improves all sections together with a
-   sequence of linear programs (at most `exact_steps`). Position bounds become a
-   limit on the distance that a joint needs to turn around. If it does not
-   converge, it tries other starts.
+1. The start is a guess of the velocities and accelerations $(v_k, a_k)$ at all
+   waypoints and of all section durations $h_k$. It follows the polyline through the
+   waypoints about as fast as the limits allow, and does not have to be possible.
+   With 24 or more sections, it is instead the optimized motion through the corners
+   and every fourth waypoint between them.
+2. An optimizer improves all of these values at once. It rests on one observation:
+   for a fixed duration, the states that a section can connect form a convex set, and
+   its boundary has a closed form. The fastest way to gain velocity in that time gives
+   a limit for $v_{k+1}$, and the fastest way to cover distance gives a limit for
+   $p_{k+1}$. So the optimizer knows the exact limits of every section and their
+   derivatives, without dividing it into pieces. It solves a sequence of linear
+   programs. Their matrices are block tridiagonal in the waypoints, so
+   the time for one is linear in the waypoint count. Position bounds become a limit on
+   the distance that a joint needs to turn around.
 3. The exact third-order time-optimal profiles of every section are synchronized
-   for these states.
-   Optional position bounds and polyline path deviation limits are enforced on
-   the result.
+   for these states. Optional position bounds and polyline path deviation limits are
+   enforced on the result. If it exceeds the path deviation, the second step is repeated
+   with a limit on the distance from the polyline.
+4. The problem is not convex, so the result is a local optimum. Between moving
+   states, a section that takes much longer than along the polyline is a sign of a
+   bad one. Then, the optimizer tries other starts, and the shortest motion wins.
    Between states at rest, if the resulting path is more than 22% longer than the
-   polyline through the waypoints, the optimization is repeated with a higher cost on such detours,
-   unless this makes the trajectory more than 10% longer in time. Between moving
-   states, the shortest duration wins.
-4. If the optimizer did not converge, or enforcing these limits made the
-   trajectory longer, a coarse-to-fine Bellman dynamic programming search in the
-   waypoint states runs as well (per-joint budget `global_steps`, coupled budget
-   `local_steps`). The second optimizer improves its result, and the shorter
-   trajectory is returned. Collinear waypoints
-   and paths with zero allowed deviation always use this search. With zero
-   deviation, the motion stops at every corner, and the straight lines between
-   the corners are solved separately.
-   `smoothing_steps` relaxes joints that do not limit the duration, at no cost
-   in time.
+   polyline through the waypoints, the optimization is repeated with a higher cost on
+   such detours, unless this makes the trajectory more than 10% longer in time.
+
+   Waypoints on a straight line are planned as the motion of a single joint. If the
+   joints can be more than 0.3% faster by leaving the line, they do, unless
+   `max_path_deviation` forbids it. With zero
+   allowed deviation, the motion stops at every corner, and the lines between the
+   corners are solved separately. `smoothing_steps` relaxes joints that do not limit the
+   duration, at no cost in time.
 5. The profiles are converted directly into a `PiecewisePolyPath` wrapped in
    `parameterizer::CubicSpline` (with exact uniform time-scaling when `duration`
    or `cycle_time` extends the minimum duration).
-
-The problem is not convex, so the result is a local optimum.
 
 ## Options
 
@@ -179,19 +171,20 @@ The problem is not convex, so the result is a local optimum.
 | `upper_bound` | `{}` | Optional per-joint upper position bounds (empty or size `dof`). |
 | `duration` | `0` | Target duration [s] (`0` = minimum time). Shorter targets return `ERR_TARGET_DURATION` with the unscaled trajectory. |
 | `cycle_time` | `0` | Controller period [s] to quantize duration up to (`0` = none). |
-| `global_steps` | `96` | Global per-joint DP budget of the fallback search (`>= 0`). |
-| `local_steps` | `16` | Coupled local DP budget of the fallback search (`>= 0`). |
 | `smoothing_steps` | `0` | Zero-duration-cost slack-axis smoothing passes (`>= 0`). |
-| `exact_steps` | `30` | Most steps of the second optimizer (`>= 0`, `0` = off). See [Planning time](#planning-time). |
 
 ## Planning time
 
-The second optimizer doubles the median planning time, and with 20 or more
-waypoints planning takes three to four times as long. Between states at rest, it
-shortens the motion by 0.1% on average, or by 0.6% with position bounds.
-If that is not worth the time, set `exact_steps` to 0. Keep it on between
-[moving states](end-states.md), where the motion can take several times as long
-without it.
+Median times for random waypoints and 1 to 8 joints, on one core of a cloud server:
+
+| Waypoints | Between states at rest | With `max_path_deviation` |
+|---|---|---|
+| 3 to 8 | 0.6 ms | 1.3 ms |
+| 9 to 16 | 3 ms | 6 ms |
+| 17 to 40 | 14 ms | 50 ms |
+
+Single problems can take several times as long, in particular with moving states or a
+tight path deviation limit, where more than one start is needed.
 
 ## Limitations
 

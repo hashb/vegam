@@ -9,20 +9,31 @@ namespace vegam::detail::zuegig {
 struct WaypointsSectionLimits;
 struct Reach;
 
-//! Local optimizer on the exact sets of reachable states
+//! Limits of the state of a DoF at a waypoint
+struct WaypointsStateBounds {
+  double v_min, v_max;
+  double a_min, a_max;
+};
+
+//! Accelerations at a waypoint from which the velocity does not have to exceed the limits of the
+//! sections before and after it
+std::pair<double, double> acceleration_range(const WaypointsSectionLimits& prev,
+                                             const WaypointsSectionLimits& next,
+                                             const WaypointsStateBounds& bounds, double v);
+
+//! Optimizer on the exact sets of reachable states
 /*!
- * WaypointsIpm divides the sections into a few pieces of constant jerk. Next to a state that lies
- * on a limit, there may be only a single motion that keeps the limits, which such pieces can miss.
- * Here, the variables are only the durations of the sections and the states at the waypoints. For a
- * fixed duration, the states that a DoF can connect are a convex set with a closed form (see
- * reach.hpp), which gives six constraints per section and DoF. Another four keep the distance that
- * a DoF needs to turn around within the position limits.
+ * The variables are the durations of the sections and the states at the waypoints. For a fixed
+ * duration, the states that a DoF can connect are a convex set with a closed form (see reach.hpp),
+ * which gives six constraints per section and DoF. Another four keep the distance that a DoF needs
+ * to turn around within the position limits.
  *
  * A sequence of linear programs in trust regions minimizes the total duration, plus a penalty for
- * the violation of the constraints. So the start does not need to be feasible. The sets are curved,
- * and have corners where phases of the motion vanish. If a step leaves them, the program is solved
- * again with additional tangents at the end of the step, which is a cutting-plane method for the
- * states.
+ * the violation of the constraints. So the start does not need to be feasible, and a fast one that
+ * is not leads to better results than a slow one that is. The sets are curved, and have corners
+ * where phases of the motion vanish. If a step leaves them, the program is solved again with
+ * additional tangents at the end of the step, which is a cutting-plane method for the states. The
+ * steps are curved, so that the speed can change a lot even if the sections are very short.
  */
 class WaypointsExact {
  public:
@@ -34,29 +45,46 @@ class WaypointsExact {
   };
   void set_turning(Turning turning) { turning_ = turning; }
 
-  //! The arguments are the same as for WaypointsIpm::solve(), and need to stay valid
+  //! Set the positions [(sections + 1) x dofs], the limits [sections x dofs], and the bounds of the
+  //! states [(sections + 1) x dofs, without the first and last row]. They need to stay valid.
   void set_problem(size_t sections, size_t dofs, const double* pos,
-                   const WaypointsSectionLimits* limits);
+                   const WaypointsSectionLimits* limits, const WaypointsStateBounds* bounds);
+
+  //! Keep the DoFs together within a distance of the straight lines between the waypoints, for each
+  //! section. The distance is that of a polynomial between the states, because the profiles are not
+  //! known yet. Null for no limit.
+  void set_tube(const double* max_distance) { tube_ = max_distance; }
+  void tube_distances(const double* v, const double* a, const double* h, double* distance);
 
   //! Improve the durations h and the states in rows 1..S-1 of v and a. Returns the total duration,
   //! or infinity if the constraints could not be satisfied.
   /*!
    * The cost of the distance from the given states, relative to the duration, keeps the DoFs that
-   * do not limit the duration from drifting away.
+   * do not limit the duration from drifting away. A fine search stays closer to the limits, for a
+   * start that only needs small changes.
    */
-  double solve(size_t max_steps, double stay_close, double* v, double* a, double* h);
+  double solve(size_t max_steps, double stay_close, double* v, double* a, double* h,
+               bool fine = false);
+  //! Whether the last solution did not need the additional steps to remove a violation
+  bool converged() const { return converged_; }
+  //! Sum of the violations of the solution, in units of time
+  double violation() const { return cur_.violation; }
 
  private:
   static constexpr size_t kMaxRows =
       10;  // constraints per section and DoF, the last 4 for position limits
 
+  static constexpr size_t kTubeRows = 2;  // per section, for its first and second half
+
   struct Point {
-    std::vector<double> v, a;  // [(S + 1) * D]
-    std::vector<double> h;     // [S]
-    std::vector<double> c;     // [S * D * R] constraints c <= 0, in units of time
-    std::vector<double> grad;  // [S * D * R * 5] by (h, v0, a0, v1, a1)
-    double duration;           // sum of h
-    double violation;          // sum of the largest violation in each section
+    std::vector<double> v, a;       // [(S + 1) * D]
+    std::vector<double> h;          // [S]
+    std::vector<double> c;          // [S * D * R] constraints c <= 0, in units of time
+    std::vector<double> grad;       // [S * D * R * 5] by (h, v0, a0, v1, a1)
+    std::vector<double> tube;       // [S * kTubeRows] constraints for the distance from the path
+    std::vector<double> tube_grad;  // [S * kTubeRows * (1 + 2X)] by h and both states
+    double duration;                // sum of h
+    double violation;               // sum of the largest violation in each section
   };
 
   //! Tangent of a constraint at other states
@@ -77,6 +105,14 @@ class WaypointsExact {
   //! Row g * (v, a) <= b at a waypoint
   struct StateRow {
     double g[2], b;
+    double s, l, ds, dl, comp;
+  };
+  //! Row of a tube constraint, which couples the DoFs: g * x - e <= b for x = (h, states at both
+  //! ends)
+  struct TubeRow {
+    size_t section;
+    const double* g;
+    double b;
     double s, l, ds, dl, comp;
   };
   //! Variables of a section: change h of the duration, and largest violation e, with -lower <= h <=
@@ -102,19 +138,28 @@ class WaypointsExact {
   size_t R{6};  // constraints per section and DoF
   Turning turning_{Turning::AtRest};
   const double* pos_{nullptr};
+  const double* tube_{nullptr};
   const WaypointsSectionLimits* limits_{nullptr};
+  const WaypointsStateBounds* bounds_{nullptr};
   Point cur_, trial_, best_, start_;
+  bool converged_{false};
   std::vector<double> anchor_;  // [(S + 1) * X] from cur_ to start_, in units of scale_
   double anchor_cost_{0.0};
-  std::vector<double> units_;  // [S] durations for the units of the constraints
-  std::vector<double> scale_;  // [(S + 1) * X] size of a step for (v, a)
+  std::vector<double> shortest_;  // [S] durations at the largest velocity
+  std::vector<double> units_;     // [S] durations for the units of the constraints
+  std::vector<double> turn_;      // [S * 2 * D] times to turn into the direction of a section
+  std::vector<double> scale_;     // [(S + 1) * X] size of a step for (v, a)
   std::vector<Cut> cuts_;
+  std::vector<double> tube_shift_;  // [S * kTubeRows] second-order correction
   double penalty_{0.0};
 
   // Linear program, in units of scale_
   std::vector<Row> rows_;
   std::vector<size_t> first_row_;  // [S * D + 1]
   std::vector<StateRow> state_rows_;
+  std::vector<TubeRow> tube_rows_;
+  std::vector<size_t> first_tube_row_;   // [S + 1]
+  std::vector<double> tube_g_;           // [S * kTubeRows * (1 + 2X)]
   std::vector<size_t> first_state_row_;  // [S * D + 1], empty for the first section
   std::vector<Section> sections_;
   std::vector<double> y_, dy_, rhs_;  // [(S + 1) * X]
@@ -129,7 +174,14 @@ class WaypointsExact {
   double merit(const Point& p) const { return p.duration + penalty_ * p.violation; }
   void evaluate_section(size_t k, size_t d, const double* x, Reach* out) const;
   void evaluate(Point& p) const;
+  void set_turn_times();
+  double evaluate_tube(size_t k, size_t half, double h, const double* v, const double* a,
+                       double* grad, bool distance = false) const;
+  void add_tube_row(size_t k, const double* grad, double c, double radius, double*& g);
+  double times_step(const TubeRow& r, double h, const double* x) const;
   void evaluate_cut(Cut& cut) const;
+  void stretch(Cut& cut, double factor) const;
+  double planned_value(size_t k, size_t first, size_t last, double value, const double* grad) const;
   bool add_cuts();
   void project(Point& p) const;
   void set_scales();
@@ -142,7 +194,7 @@ class WaypointsExact {
   bool solve_program(double radius);
   bool run_program(double radius);
   //! Whether factorize_chains() is faster than factorize_blocks()
-  bool use_chains() const { return S * S < (3 + D) * X * X / 4; }
+  bool use_chains() const { return !tube_ && S * S < (3 + D) * X * X / 4; }
   void assemble();
   void factorize_chains();
   void solve_chains();

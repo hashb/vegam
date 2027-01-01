@@ -31,13 +31,7 @@ struct ZuegigOptions {
   Vector upper_bound{};       ///< Optional per-joint upper position bounds (empty or size dof).
   value_type duration = 0;    ///< Target duration [s] (0 = minimum time).
   value_type cycle_time = 0;  ///< Controller period [s] to quantize duration up to (0 = none).
-  int global_steps = 96;      ///< Global per-joint DP budget of the fallback search (>= 0).
-  int local_steps = 16;       ///< Coupled local DP budget of the fallback search (>= 0).
   int smoothing_steps = 0;    ///< Zero-duration-cost slack-axis smoothing passes (>= 0).
-  /// Steps of the second optimizer, which shortens the motion with its exact limits (>= 0). With 0,
-  /// planning takes half the time or less. Motions between states at rest are then slightly
-  /// longer, and motions between moving states can be much longer.
-  int exact_steps = 30;
 
   [[nodiscard]] ZuegigOptions withMaxPathDeviation(value_type value) const& {
     ZuegigOptions copy(*this);
@@ -93,24 +87,6 @@ struct ZuegigOptions {
     cycle_time = value;
     return std::move(*this);
   }
-  [[nodiscard]] ZuegigOptions withGlobalSteps(int value) const& {
-    ZuegigOptions copy(*this);
-    copy.global_steps = value;
-    return copy;
-  }
-  [[nodiscard]] ZuegigOptions withGlobalSteps(int value) && {
-    global_steps = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] ZuegigOptions withLocalSteps(int value) const& {
-    ZuegigOptions copy(*this);
-    copy.local_steps = value;
-    return copy;
-  }
-  [[nodiscard]] ZuegigOptions withLocalSteps(int value) && {
-    local_steps = value;
-    return std::move(*this);
-  }
   [[nodiscard]] ZuegigOptions withSmoothingSteps(int value) const& {
     ZuegigOptions copy(*this);
     copy.smoothing_steps = value;
@@ -118,15 +94,6 @@ struct ZuegigOptions {
   }
   [[nodiscard]] ZuegigOptions withSmoothingSteps(int value) && {
     smoothing_steps = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] ZuegigOptions withExactSteps(int value) const& {
-    ZuegigOptions copy(*this);
-    copy.exact_steps = value;
-    return copy;
-  }
-  [[nodiscard]] ZuegigOptions withExactSteps(int value) && {
-    exact_steps = value;
     return std::move(*this);
   }
 
@@ -138,8 +105,7 @@ struct ZuegigOptions {
            upper_bound.size() == other.upper_bound.size() &&
            (upper_bound.size() == 0 || upper_bound == other.upper_bound) &&
            duration == other.duration && cycle_time == other.cycle_time &&
-           global_steps == other.global_steps && local_steps == other.local_steps &&
-           smoothing_steps == other.smoothing_steps && exact_steps == other.exact_steps;
+           smoothing_steps == other.smoothing_steps;
   }
   bool operator!=(const ZuegigOptions& other) const { return !(*this == other); }
 };
@@ -181,9 +147,8 @@ VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstrain
                              const PlanOptions& options = fastPlanOptions());
 
 /// Plan a rest-to-rest trajectory interpolating `waypoints` without throwing (backed by
-/// zuegig's interior-point solver, with a Bellman search as a fallback). Unlike plan(),
-/// which parameterizes a fixed geometric path, planWaypoints() jointly optimizes the
-/// inter-waypoint motion and arrival times.
+/// zuegig). Unlike plan(), which parameterizes a fixed geometric path, planWaypoints() jointly
+/// optimizes the inter-waypoint motion and arrival times.
 ///
 /// Accepts constant or position-dependent (stepped, scaled, or varying) JointVelocity and
 /// JointAcceleration constraints (symmetric or asymmetric with `lower < 0 < upper`) and symmetric

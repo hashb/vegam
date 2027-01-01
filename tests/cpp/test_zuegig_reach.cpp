@@ -202,26 +202,219 @@ void expectValid(const Parameterizer& trajectory, const Vectors& waypoints, cons
   }
 }
 
-TEST(ZuegigExact, RestToRestIsNotSlower) {
-  std::mt19937 rng(5);
-  double total = 0;
-  constexpr int kProblems = 30;
-  for (unsigned seed = 0; seed < kProblems; ++seed) {
-    SCOPED_TRACE(seed);
-    const int dof = 1 + static_cast<int>(seed % 9);  // the matrices are larger with 9 joints
-    const int count = seed % 5 == 0 ? 25 : 3 + static_cast<int>(seed % 7);
-    const Vectors waypoints = vegam_test::randomWaypoints(count, dof, seed);
-    const Limits3 l = randomJointLimits(dof, rng);
-    const PlanResult off =
-        planWaypoints(waypoints, l.constraints(), ZuegigOptions().withExactSteps(0));
-    const PlanResult on = planWaypoints(waypoints, l.constraints());
-    ASSERT_TRUE(off.ok() && on.ok());
-    expectValid(*on.trajectory, waypoints, l);
-    const double ratio = on.trajectory->duration() / off.trajectory->duration();
-    EXPECT_LT(ratio, 1 + 1e-3);
-    total += ratio;
+// Random problem with the same values for all standard libraries
+struct Problem {
+  Vectors waypoints;
+  Limits3 limits;
+};
+Problem referenceProblem(unsigned seed) {
+  std::mt19937 rng(seed);
+  const auto number = [&](double lo, double hi) {
+    return lo + (hi - lo) * static_cast<double>(rng() % 1001) / 1000;
+  };
+  const int dof = 1 + static_cast<int>(seed % 9);  // the matrices are larger with 9 joints
+  const int count = seed % 5 == 0 ? 25 : 3 + static_cast<int>(seed % 7);
+  Problem p{{}, {Vector(dof), Vector(dof), Vector(dof)}};
+  for (int d = 0; d < dof; ++d) {
+    p.limits.v[d] = number(1, 4);
+    p.limits.a[d] = number(5, 20);
+    p.limits.j[d] = number(50, 500);
   }
-  EXPECT_LT(total / kProblems, 1 - 3e-4);
+  for (int k = 0; k < count; ++k) {
+    Vector q(dof);
+    for (int d = 0; d < dof; ++d) q[d] = number(-1, 1);
+    p.waypoints.push_back(q);
+  }
+  return p;
+}
+
+//! Largest distance from the straight lines between the waypoints
+double pathDeviation(const Parameterizer& trajectory, const Vectors& waypoints) {
+  const Vector times = trajectory.waypointTimes();
+  double worst = 0;
+  for (size_t k = 0; k + 1 < waypoints.size(); ++k) {
+    const double t0 = times[static_cast<Eigen::Index>(k)],
+                 t1 = times[static_cast<Eigen::Index>(k) + 1];
+    const Vector line = waypoints[k + 1] - waypoints[k];
+    for (int i = 0; i <= 100; ++i) {
+      const Vector q = trajectory.evalSingle(t0 + (t1 - t0) * i / 100) - waypoints[k];
+      const double part = std::clamp(q.dot(line) / line.squaredNorm(), 0.0, 1.0);
+      worst = std::max(worst, (q - part * line).norm());
+    }
+  }
+  return worst;
+}
+
+TEST(ZuegigExact, RestToRestIsNotSlower) {
+  // Shortest durations of an earlier version, which combined an interior-point method, a Bellman
+  // search, and a sequence of linear programs
+  constexpr std::array<double, 20> kReference{
+      12.6801, 1.3718, 3.0389, 3.3060, 3.9761, 21.2858, 6.6071, 1.7985, 3.1576, 1.9942,
+      11.1130, 4.8538, 4.4240, 5.7877, 2.1392, 22.2230, 3.0805, 4.2718, 2.0484, 4.1707};
+  constexpr std::array<double, 20> kWithDeviation{
+      12.6801, 1.4238, 3.2815, 3.4299, 4.8046, 23.6076, 7.5426, 2.1098, 3.7316, 1.9942,
+      11.3972, 5.2435, 5.1271, 6.7376, 2.1765, 24.3037, 3.4706, 4.6399, 2.0484, 4.4999};
+  double total = 0, total_deviation = 0;
+  for (unsigned seed = 0; seed < kReference.size(); ++seed) {
+    SCOPED_TRACE(seed);
+    const auto [waypoints, l] = referenceProblem(seed);
+    const PlanResult result = planWaypoints(waypoints, l.constraints());
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    expectValid(*result.trajectory, waypoints, l);
+    const double ratio = result.trajectory->duration() / kReference[seed];
+    EXPECT_LT(ratio, 1.02);
+    total += ratio;
+
+    const auto options = ZuegigOptions().withMaxPathDeviation(0.1);
+    const PlanResult near = planWaypoints(waypoints, l.constraints(), options);
+    ASSERT_TRUE(near.ok()) << near.data.message;
+    expectValid(*near.trajectory, waypoints, l);
+    EXPECT_LT(pathDeviation(*near.trajectory, waypoints), 0.1 + 1e-5);
+    const double near_ratio = near.trajectory->duration() / kWithDeviation[seed];
+    EXPECT_LT(near_ratio, 1.05);
+    total_deviation += near_ratio;
+  }
+  EXPECT_LT(total / kReference.size(), 1.002);
+  EXPECT_LT(total_deviation / kReference.size(), 1);
+}
+
+TEST(ZuegigExact, StraightLineIsASingleJoint) {
+  // The slowest joint moves as if it was alone, and the others stay on the line
+  std::mt19937 rng(11);
+  for (unsigned seed = 0; seed < 20; ++seed) {
+    SCOPED_TRACE(seed);
+    const Limits3 alone = randomJointLimits(1, rng);
+    const Vector direction = (Vector(3) << 1, 0.5, -0.8).finished();
+    const Limits3 l{Vector::Constant(3, alone.v[0]), Vector::Constant(3, alone.a[0]),
+                    Vector::Constant(3, alone.j[0])};
+    Vectors scalar, waypoints;
+    for (int k = 0; k < 6; ++k) {
+      scalar.push_back(Vector::Constant(1, uniform(rng, -1, 1)));
+      waypoints.push_back(scalar.back()[0] * direction);
+    }
+    const PlanResult one = planWaypoints(scalar, alone.constraints());
+    const PlanResult three = planWaypoints(waypoints, l.constraints());
+    ASSERT_TRUE(one.ok() && three.ok());
+    expectValid(*three.trajectory, waypoints, l);
+    // Rounding can change which of several nearly equal motions is found, hence the tolerance
+    EXPECT_NEAR(one.trajectory->duration(), three.trajectory->duration(),
+                1e-3 * one.trajectory->duration());
+    for (int i = 0; i <= 200; ++i) {
+      const Vector q = three.trajectory->evalSingle(three.trajectory->duration() * i / 200);
+      EXPECT_LT((q - q[0] * direction).norm(), 1e-8);
+    }
+
+    // From the middle of that motion
+    const double t = 0.3 * three.trajectory->duration();
+    const JointState start = three.trajectory->jointState(t);
+    const Vector times = three.trajectory->waypointTimes();
+    Vectors rest{start.position};
+    for (size_t k = 0; k < waypoints.size(); ++k)
+      if (times[static_cast<Eigen::Index>(k)] > t + 1e-3) rest.push_back(waypoints[k]);
+    const PlanResult moving = planWaypoints(rest, l.constraints(1 + 2e-6), start, {});
+    ASSERT_TRUE(moving.ok()) << moving.data.message;
+    expectValid(*moving.trajectory, rest, l);
+    EXPECT_LT(moving.trajectory->duration(), (three.trajectory->duration() - t) * 1.001);
+  }
+}
+
+// Plan through many points of a known motion, from its start and from its middle. The known motion is a valid solution.
+TEST(ZuegigExact, DensePathIsAsFastAsAKnownMotion) {
+  std::mt19937 rng(13);
+  for (unsigned seed = 0; seed < 12; ++seed) {
+    SCOPED_TRACE(seed);
+    const Eigen::Index n = 1 + seed % 6;
+    const Limits3 l = randomJointLimits(n, rng);
+    Vectors corners;
+    for (int k = 0; k < 5; ++k) {
+      Vector q(n);
+      for (Eigen::Index i = 0; i < n; ++i) q[i] = uniform(rng, -1, 1);
+      corners.push_back(q);
+    }
+    const PlanResult known = planWaypoints(corners, l.constraints());
+    ASSERT_TRUE(known.ok());
+    const double duration = known.trajectory->duration();
+    for (const double from : {0.0, 0.37}) {
+      SCOPED_TRACE(from);
+      const int points = seed % 2 ? 80 : 40;
+      Vectors dense;
+      for (int k = 0; k <= points; ++k) {
+        dense.push_back(known.trajectory->evalSingle(duration * (from + (1 - from) * k / points)));
+      }
+      const JointState start = known.trajectory->jointState(duration * from);
+      const PlanResult result = planWaypoints(dense, l.constraints(1 + 2e-6), start, {});
+      ASSERT_TRUE(result.ok()) << result.data.message;
+      expectValid(*result.trajectory, dense, l);
+      EXPECT_LT(result.trajectory->duration(), duration * (1 - from) * 1.01);
+    }
+  }
+}
+
+// Plan again from a state shortly before a waypoint. In such a short section, all joints can need nearly the same
+// duration, and rounding errors matter.
+TEST(ZuegigExact, ReplansShortlyBeforeAWaypoint) {
+  std::mt19937 rng(17);
+  int slower = 0, problems = 0;
+  for (unsigned seed = 0; seed < 100; ++seed) {
+    SCOPED_TRACE(seed);
+    const Eigen::Index n = 3 + seed % 5;
+    const Limits3 l = randomJointLimits(n, rng);
+    Vectors waypoints;
+    Vector phase(n), frequency(n);
+    for (Eigen::Index i = 0; i < n; ++i) {
+      phase[i] = uniform(rng, 0, 6);
+      frequency[i] = uniform(rng, 0.2, 0.6);
+    }
+    for (int k = 0; k < 12; ++k) {
+      waypoints.push_back((phase + k * frequency).array().sin().matrix());
+    }
+    const PlanResult known = planWaypoints(waypoints, l.constraints());
+    ASSERT_TRUE(known.ok());
+    const double duration = known.trajectory->duration();
+    const Vector times = known.trajectory->waypointTimes();
+    for (const int k : {3, 5, 7}) {
+      SCOPED_TRACE(k);
+      const double t = times[k] - 0.0005 * duration;
+      const JointState start = known.trajectory->jointState(t);
+      Vectors rest{start.position};
+      rest.insert(rest.end(), waypoints.begin() + k, waypoints.end());
+      const PlanResult result = planWaypoints(rest, l.constraints(1 + 2e-6), start, {});
+      ASSERT_TRUE(result.ok()) << result.data.message;
+      expectValid(*result.trajectory, rest, l);
+      slower += result.trajectory->duration() > (duration - t) * 1.01;
+      ++problems;
+    }
+  }
+  // The positions of the known motion have rounding errors, too, so that a few of these starts are not quite possible
+  EXPECT_LE(slower, 10) << "of " << problems;
+}
+
+// The section between two waypoints that nearly coincide is very short, if the motion does not turn there
+TEST(ZuegigExact, NearlyEqualWaypointsAreNotSlowerThanStopping) {
+  std::mt19937 rng(23);
+  for (unsigned seed = 0; seed < 60; ++seed) {
+    SCOPED_TRACE(seed);
+    const Eigen::Index n = 1 + seed % 4;
+    const Limits3 l = randomJointLimits(n, rng);
+    const double distance = std::pow(10.0, -4.0 - seed % 6);
+    Vectors waypoints;
+    for (int k = 0; k < 6; ++k) {
+      Vector q(n);
+      for (Eigen::Index i = 0; i < n; ++i) q[i] = uniform(rng, -1, 1);
+      waypoints.push_back(q);
+      if (k % 2) waypoints.push_back(q + Vector::Constant(n, distance));
+    }
+    double stopping = 0.0;
+    for (size_t k = 1; k < waypoints.size(); ++k) {
+      const PlanResult one = planWaypoints({waypoints[k - 1], waypoints[k]}, l.constraints());
+      ASSERT_TRUE(one.ok());
+      stopping += one.trajectory->duration();
+    }
+    const PlanResult result = planWaypoints(waypoints, l.constraints());
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    expectValid(*result.trajectory, waypoints, l);
+    EXPECT_LT(result.trajectory->duration(), stopping * (1 + 1e-9));
+  }
 }
 
 // Plan from rest to rest, and again from the states at two times. That part of the first motion is a
@@ -232,7 +425,7 @@ void replan(bool bounds) {
   int slower = 0;
   for (unsigned seed = 0; seed < kProblems; ++seed) {
     SCOPED_TRACE(seed);
-    const int dof = 2 + static_cast<int>(seed % 6);
+    const int dof = 1 + static_cast<int>(seed % 7);
     const Vectors waypoints =
         vegam_test::randomWaypoints(4 + static_cast<int>(seed % 9), dof, 100 + seed);
     const Limits3 l = randomJointLimits(dof, rng);
@@ -283,10 +476,13 @@ TEST(ZuegigExact, LimitsThatDependOnTheSection) {
                                     std::make_shared<constraint::JointAcceleration>(l.a),
                                     std::make_shared<constraint::JointJerk>(l.j)};
   const PlanResult on = planWaypoints(waypoints, scaled);
-  const PlanResult off = planWaypoints(waypoints, scaled, ZuegigOptions().withExactSteps(0));
-  ASSERT_TRUE(on.ok() && off.ok()) << on.data.message;
+  const Limits3 slow{Vector(0.4 * l.v), l.a, l.j};
+  const PlanResult fast = planWaypoints(waypoints, l.constraints());
+  const PlanResult slowest = planWaypoints(waypoints, slow.constraints());
+  ASSERT_TRUE(on.ok() && fast.ok() && slowest.ok()) << on.data.message;
   expectValid(*on.trajectory, waypoints, l);
-  EXPECT_LT(on.trajectory->duration(), off.trajectory->duration() * (1 + 1e-4));
+  EXPECT_GT(on.trajectory->duration(), fast.trajectory->duration());
+  EXPECT_LT(on.trajectory->duration(), slowest.trajectory->duration());
   const Vector times = on.trajectory->waypointTimes();
   for (int i = 0; i <= 200; ++i) {
     const double t = times[2] + (times[3] - times[2]) * i / 200;

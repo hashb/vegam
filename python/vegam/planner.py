@@ -286,9 +286,8 @@ def plan_waypoints(
 
         vegam.plan_waypoints(new_waypoints, constraints, start=trajectory.joint_state(t))
 
-    Backed by ``zuegig``'s interior-point solver, with a Bellman search as a fallback:
-    jointly optimizes inter-waypoint motion and arrival times rather than parameterizing
-    a fixed geometric path.
+    Backed by ``zuegig``: jointly optimizes inter-waypoint motion and arrival times rather
+    than parameterizing a fixed geometric path.
 
     Accepts constant or position-dependent (stepped, scaled, or varying)
     :class:`~vegam.constraint.JointVelocity` and

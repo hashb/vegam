@@ -148,9 +148,10 @@ one almost every time. In the rare case that it finds none, keep the old motion.
 
 `plan_waypoints()` also finds a motion at least as fast almost every time. In our
 tests with random waypoints, continued from the middle of an earlier motion, about
-1 in 400 was more than 1% longer than the rest of the earlier one, and the worst
-took 2.3 times as long. With position bounds, it was 1 in 200. Without the second
-optimizer (`exact_steps` of 0), 1 in 7 was more than 1% longer.
+1 in 900 was more than 1% longer than the rest of the earlier one, and the worst
+was 2% longer. With position bounds, it was 1 in 600, and the worst took twice as
+long. If the next waypoint is less than a millisecond away, rounding errors matter,
+and it is about 1 in 60.
 
 If the waypoints ahead did not change, compare the durations and keep the old
 motion if it is faster, or if there is no new one:
