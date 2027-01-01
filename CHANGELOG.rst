@@ -34,6 +34,8 @@ Forthcoming
 * WebAssembly: ``plan()`` returns ``ERR_INVALID_INPUT`` for an unknown ``algorithm``
   and throws on a fractional or out-of-range ``intervals``. Results include
   ``warnings``, and those of ``planWaypoints()`` have all the fields of ``plan()``.
+* Move the internals of the waypoint solver from the top-level namespace
+  ``zuegig`` to ``vegam::detail::zuegig``. Trajectories are unchanged.
 
 0.0.8 (2027-01-01)
 ------------------
