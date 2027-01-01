@@ -66,6 +66,8 @@ Python 3.10+ on Linux (x86-64 and aarch64), macOS (Apple silicon), and Windows
 uv pip install pyvegam
 ```
 
+The package named `vegam` on PyPI is an unrelated project.
+
 For other languages, see the documentation:
 
 - **C++**: [Getting started](https://docs.vegam.fyi/getting-started.html#c) and
@@ -84,7 +86,8 @@ For other languages, see the documentation:
   [Constraints](https://docs.vegam.fyi/guide/constraints.html)
 - [Examples](https://docs.vegam.fyi/examples.html) and the
   [MuJoCo UR5e gallery](https://docs.vegam.fyi/mujoco-examples.html)
-- [Porting from toppra](https://docs.vegam.fyi/porting.html)
+- [Choosing a tool](https://docs.vegam.fyi/choosing-a-tool.html): vegam,
+  toppra, Ruckig, or MoveIt 2, and [Porting from toppra](https://docs.vegam.fyi/porting.html)
 - [How vegam works](https://docs.vegam.fyi/guide/index.html) and
   [Research references](https://docs.vegam.fyi/references.html)
 

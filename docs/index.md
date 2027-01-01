@@ -14,6 +14,9 @@ whose only dependency is Eigen, with Python bindings modeled on
 [toppra](https://github.com/hungpham2511/toppra), plus Rust, WebAssembly, and
 ROS 2 support.
 
+Install it with `uv pip install pyvegam`, then `import vegam`. See
+[Getting started](getting-started.md#install) for C++, Rust, and other options.
+
 ```python
 import numpy as np
 import vegam
@@ -63,6 +66,8 @@ layer that matches what you need today:
   gets vegam installed and running your first 10-line trajectory in Python or
   C++. The [5-step tutorial](tutorial.md) walks through waypoints, jerk limits,
   corner blending, controller ticks, and reading diagnostics.
+  [Which tool should I use?](choosing-a-tool.md) compares vegam with toppra,
+  Ruckig, and MoveIt 2.
 
 2. User guide *(building a real application)*
 : [Paths and timing](guide/paths.md) for choosing splines, blends, smoothing,
@@ -101,6 +106,7 @@ layer that matches what you need today:
 concepts
 getting-started
 tutorial
+choosing-a-tool
 ```
 
 ```{toctree}

@@ -1,9 +1,40 @@
 # TOPPRA3: jerk and torque-rate limits
 
-Phase 2 extends time-optimal path parameterization to third-order
-constraints—joint jerk, Cartesian tool jerk, and joint torque rate—which
-depend on path jerk $\dddot s$ and nonlinear products of $\dot s$ and
-$\ddot s$:
+`TOPPRA3` finds the fastest way to move a robot along a fixed path while
+limiting jerk, which is how quickly acceleration changes. It limits joint jerk,
+Cartesian tool jerk, and joint torque rate, together with the velocity,
+acceleration, and torque limits that [TOPP-RA](toppra.md) handles.
+
+Use it when sudden changes in acceleration would shake the arm, disturb the
+payload, or trip the controller. Motions usually take longer than without a
+jerk limit, and planning takes more time. You do not need to select it:
+{py:func}`vegam.plan` uses `TOPPRA3` whenever a constraint limits jerk or torque
+rate:
+
+```python
+import numpy as np
+import vegam
+from vegam import constraint
+
+path = vegam.SplineInterpolator([[0.0, 0.0], [0.5, 0.8], [1.0, 0.2]], bc_type="clamped")
+result = vegam.plan(
+    path,
+    [
+        constraint.JointVelocity(2.0 * np.ones(2)),
+        constraint.JointAcceleration(5.0 * np.ones(2)),
+        constraint.JointJerk(30.0 * np.ones(2)),  # selects TOPPRA3
+    ],
+)
+```
+
+The rest of this page explains how it works. To choose jerk limits in practice,
+start with the [tutorial](../tutorial.md).
+
+## Why jerk needs a different solver
+
+`TOPPRA3` is the second phase of [vegam's pipeline](index.md). Third-order
+constraints depend on path jerk $\dddot s$ and nonlinear products of $\dot s$
+and $\ddot s$:
 
 $$
 \dddot q = q' \dddot s + 3 q'' \dot s \ddot s + q''' \dot s^3 .

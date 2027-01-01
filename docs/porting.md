@@ -5,6 +5,8 @@ Migrate existing Python scripts from
 steps: drop in `vegam.compat.toppra` first, then adopt the native API for jerk
 and torque-rate limits, Cartesian tool limits, and `vegam.plan`.
 
+Not sure whether to switch? See [Which tool should I use?](choosing-a-tool.md)
+
 ## Step 1: Drop-in compatibility (`vegam.compat.toppra`)
 
 Replace

@@ -16,6 +16,11 @@ wheels are available for Python 3.10+ on Linux (`x86-64` and `aarch64`), macOS
 uv pip install pyvegam
 ```
 
+:::{important}
+The package named `vegam` on PyPI is an unrelated project. Install `pyvegam`,
+then `import vegam`.
+:::
+
 To build from a local repository checkout instead, you only need a C++17
 compiler—CMake, Ninja, Eigen, and nanobind are fetched automatically when not
 installed:
