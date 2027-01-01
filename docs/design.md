@@ -153,7 +153,12 @@ constructs a unit-invariant grid from path geometry:
 `TOPPRA` seeds toppra's interpolation-error bisection
 (`GeometricPath::proposeGridpoints`, the one public gridpoint proposer) with
 the `TOPPRA3` grid for `PiecewisePolyPath` inputs so short blends are never
-skipped.
+skipped. That seed already follows the path, so the bisection stops at an error
+of `2.5e-4` there instead of `1e-4`, which saves about a third of the gridpoints.
+Without limit enforcement it still goes to `1e-4`, because nothing would correct
+what a coarser grid overshoots between gridpoints.
+The intervals next to the ends of the path and to each limit step are then halved
+`4` times toward that point, where the acceleration changes most.
 
 ## Blended paths and path smoothing
 

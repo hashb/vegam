@@ -197,7 +197,7 @@ void detail::AlgorithmCore::setLimitEnforcement(const LimitEnforcementOptions& o
     throw std::invalid_argument("LimitEnforcementOptions: samples_per_segment must be at least 1.");
   if (options != m_enforcement) {
     m_enforcement = options;
-    invalidateResult();
+    invalidateGrid();  // The default grid depends on whether limits are enforced.
   }
 }
 
@@ -646,10 +646,10 @@ ReturnCode detail::AlgorithmCore::solveSecondOrder() {
   return ReturnCode::OK;
 }
 
-Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, double maxErrThreshold,
-                                                int minNbPoints) {
+Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, int minNbPoints,
+                                                double maxErrThreshold) {
   const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path);
-  if (!pp) return path.proposeGridpoints(maxErrThreshold, 100, 0, minNbPoints);
+  if (!pp) return path.proposeGridpoints(1e-4, 100, 0, minNbPoints);
   Vector seed = algorithm::Toppra3Core::proposeGridpoints(path);
   const std::size_t nSeg = pp->numSegments();
   if (nSeg > 1 && seed.size() >= 2) {
@@ -685,9 +685,34 @@ Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, doubl
 }
 
 Vector detail::AlgorithmCore::defaultGridpoints() const {
-  return m_limitSteps->anyContinuous()
-             ? proposeGridpoints(*m_path, 1e-4, kContinuousLimitIntervals + 1)
-             : proposeGridpoints(*m_path);
+  // Without enforcement nothing corrects what a coarser grid overshoots between gridpoints.
+  return proposeGridpoints(*m_path,
+                           m_limitSteps->anyContinuous() ? kContinuousLimitIntervals + 1 : 100,
+                           limitsEnforced() ? kMaxGridError : 1e-4);
+}
+
+// The path acceleration changes most at the ends of the path and at limit steps, so halve the
+// intervals there repeatedly toward that point. Leaves a grid the caller chose alone.
+Vector detail::AlgorithmCore::refineGridpoints(const Vector& gridpoints) const {
+  if (m_gridpointsInput.size() > 0 || m_requestedN > 0) return gridpoints;
+  const Eigen::Index n = gridpoints.size();
+  auto refineAt = [&](Eigen::Index i) {
+    return i == 0 || i + 1 == n || m_limitSteps->isStep(gridpoints[i]);
+  };
+  std::vector<value_type> out{gridpoints[0]};
+  for (Eigen::Index i = 1; i < n; ++i) {
+    const value_type left = gridpoints[i - 1], right = gridpoints[i];
+    const bool atLeft = refineAt(i - 1), atRight = refineAt(i);
+    const value_type length = (atLeft && atRight ? 0.5 : 1.0) * (right - left);
+    auto add = [&](value_type s) {
+      if (s > out.back() && s < right) out.push_back(s);
+    };
+    for (int l = kGridHalvings; atLeft && l > 0; --l) add(left + std::ldexp(length, -l));
+    if (atLeft && atRight) add(left + length);
+    for (int l = 1; atRight && l <= kGridHalvings; ++l) add(right - std::ldexp(length, -l));
+    out.push_back(right);
+  }
+  return Eigen::Map<const Vector>(out.data(), static_cast<Eigen::Index>(out.size()));
 }
 
 void detail::AlgorithmCore::restoreSolution(ParameterizationData data) {

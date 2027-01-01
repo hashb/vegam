@@ -136,11 +136,17 @@ struct QuinticProblem {
 struct IntervalKinematicsX {
   value_type D = 0, x0 = 0, a0 = 0, x1 = 0, a1 = 0;
   value_type v0 = 0, v1 = 0, iv0 = 0, iv1 = 0;  // iv = 1 / (2 v) = dv / dx
-  value_type beta = 0, alpha = 0, M = 0, T = 0, invT = 0, invT2 = 0, dv = 0;
+  value_type beta = 0, alpha = 0, M = 0, invM = 0, T = 0, invT = 0, invT2 = 0, dv = 0;
   value_type P1 = 0, P2 = 0;
   std::array<value_type, 4> gTv{};  // grad T w.r.t. (v0, a0, v1, a1)
   std::array<value_type, 4> gTx{};  // grad T w.r.t. (x0, a0, x1, a1)
 
+  bool computePrimalFromV(value_type D_, value_type inv2D, value_type x0_, value_type v0_,
+                          value_type a0_, value_type x1_, value_type v1_, value_type a1_,
+                          bool checkP1, bool checkP2);
+  bool computePrimal(value_type D_, value_type x0_, value_type a0_, value_type x1_, value_type a1_,
+                     bool checkP1, bool checkP2);
+  void computeDerivs(value_type iv0_, value_type iv1_);
   bool compute(value_type D_, value_type x0_, value_type a0_, value_type x1_, value_type a1_,
                bool checkP1, bool checkP2);
   void evalSample(const QuinticBasis& b, value_type& sd, value_type& sdd, value_type& sddd) const;
@@ -220,15 +226,23 @@ class QuinticIPM {
   struct WorkBox3 {
     value_type a, b, c, e, rhs;  // s = rhs - (a * sddd + b * sd*sdd + c * sd^3 + e * sd) > 0
   };
+  /// Precomputed Gram matrix of (p1, p2) scaled by invR2 (g11 < 0 encodes invR2 <= 0).
+  struct WorkNorm2 {
+    value_type g11, g12, g22;
+  };
+  /// Precomputed Gram matrix of (p1, 3*p2, p3) scaled by invR2 (g11 < 0 encodes invR2 <= 0).
+  struct WorkNorm3 {
+    value_type g11, g12, g13, g22, g23, g33;
+  };
   struct CompactWork {
     std::vector<std::uint32_t> knotBox2Begin, knotBox2End;    // indexed by activeKnots
     std::vector<std::uint32_t> knotNorm2Begin, knotNorm2End;  // indexed by activeKnots
     std::vector<std::uint32_t> sampleBegin;                   // indexed by activeIntervals (+1)
     std::vector<FlatSample> samples;
     std::vector<WorkBox2> knotBox2, sampBox2;
-    std::vector<FlatNorm2> knotNorm2, sampNorm2;
+    std::vector<WorkNorm2> knotNorm2, sampNorm2;
     std::vector<WorkBox3> sampBox3;
-    std::vector<FlatNorm3> sampNorm3;
+    std::vector<WorkNorm3> sampNorm3;
   };
 
   /// Active window description (for O(|W|) local retries or full-grid solves).
@@ -256,7 +270,8 @@ class QuinticIPM {
   Band3Cholesky m_chol;
   Band5Cholesky m_chol5;
   std::vector<value_type> m_Hexact, m_Hgn;
-  std::vector<IntervalKinematicsX> m_kin;
+  std::vector<IntervalKinematicsX> m_kin, m_kinTrial;
+  std::vector<value_type> m_inv2D, m_vCur, m_vBuf, m_ivBuf;
   std::vector<value_type> m_slacks, m_slacksTrial, m_invSlacks, m_lam, m_lamTmp, m_dlam;
   Vector m_xRef, m_vRef, m_gF, m_bInv, m_du;
   Vector m_xTrial, m_aTrial, m_xBest, m_aBest, m_xSafe, m_aSafe;

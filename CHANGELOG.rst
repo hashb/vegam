@@ -14,6 +14,11 @@ Forthcoming
 * ``planWaypoints()`` / ``plan_waypoints()`` now solves in a time unit that fits
   the limits. Fixed thresholds in seconds made some motions with very low or high
   limits a few percent longer or shorter, or made them fail.
+* Plan faster. Plans without jerk limits use about a third fewer default
+  gridpoints when limits are enforced, and are then about 1.3 times as fast on
+  splines and 1.1 times on blended paths. Their durations change by -4% to +0.4% (0.6% shorter on average).
+  Plans with jerk limits are about 7% faster in fast mode and keep their
+  durations.
 
 0.0.8 (2027-01-01)
 ------------------
