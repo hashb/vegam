@@ -16,6 +16,33 @@
 #include "waypoints_ipm.hpp"
 
 
+// Minimum-time motion through waypoints, from rest to rest. The unknowns are the velocity and
+// acceleration of each joint at each waypoint. Between two waypoints, every joint follows its exact
+// time-optimal profile (step 1), stretched to the duration of the slowest joint (step 2). A joint
+// can have blocked intervals: durations longer than its minimum that it cannot realize (Block).
+//
+// WaypointsSolver::solve() works in these stages:
+//   1. optimize_joint() optimizes all states and durations at once with an interior-point
+//      method (waypoints_ipm.cpp).
+//   2. search_bellman() runs if that did not converge, or if its motion got longer when it was
+//      realized. It starts from two seeds, searches the states of each joint alone, then refines
+//      all joints around the best states so far, with a search radius that shrinks from pass to
+//      pass. The shorter motion is kept.
+//   3. realize_incumbent() computes the exact profiles of both stages, enforces the position
+//      and path deviation limits, and slows down sections with a reversal or a blocked interval.
+//
+// Time is in the unit that solveZuegig() chooses (characteristicTimeUnit()), in which the limits
+// are of the order of 1. So the absolute thresholds on times, velocities and accelerations do not
+// depend on the scale of the limits.
+//
+// The numbers in this file are of two kinds:
+//   - Very small ones, up to about 1e-5, are tolerances. They absorb rounding errors, or detect
+//     a length, duration or change of zero.
+//   - Larger ones are heuristics: search radii, candidate states, margins and iteration counts.
+//     They trade duration against run time. Comments explain what the main ones do, but the exact
+//     values have no recorded derivation. After a change, compare durations and run the fuzzer with
+//     FUZZ_PLANNERS=zuegig (see CONTRIBUTING.md).
+
 namespace vegam::detail::zuegig {
 
 namespace {
@@ -25,10 +52,15 @@ struct WaypointsSolver {
 
     static constexpr double kEps {std::numeric_limits<double>::epsilon()};
     static constexpr double kInf {std::numeric_limits<double>::infinity()};
+    // Relative margin between the waypoint states and their limits
     static constexpr double kLimitMargin {1e-9};
+    // Relative difference below which two durations are equal, see lex_better()
     static constexpr double kDurTieTol {1e-12};
+    // Candidate states per waypoint in the search of one joint and of all joints. The run time grows
+    // with the square.
     static constexpr size_t kMaxStates1D {11};
     static constexpr size_t kMaxJointStates {5};
+    // Same as Profile::t_max
     static constexpr double kMaxValidDuration {1e12};
 
     struct WaypointBounds {
@@ -89,6 +121,8 @@ struct WaypointsSolver {
         if (d_a > d_b + tol) {
             return false;
         }
+        // Of two equal durations, prefer the one with the smaller sum of the minimum times of the
+        // joints
         const double tie_tol = 1e-13 * std::max({1.0, std::abs(t_a), std::abs(t_b)});
         return t_a < t_b - tie_tol;
     }
@@ -649,6 +683,8 @@ struct WaypointsSolver {
                     hmin = std::max(hmin, (-dp) / (-lim.v_min));
                 }
                 if (std::abs(dp) > 1e-14) {
+                    // The waypoints are passed in motion, so start far below the time from rest to rest,
+                    // which is cbrt(32 * |dp| / j_max) or about 3.2 * cbrt(|dp| / j_max)
                     hmin = std::max(hmin, 0.25 * std::cbrt(std::abs(dp) / lim.j_max));
                 }
                 if (k == 0) {
@@ -660,14 +696,20 @@ struct WaypointsSolver {
             }
             seed_h_[k] = std::max(hmin, 1e-5);
         }
+        // The first and the last section start or end at rest. Do not let them grow without bound to
+        // fix the limits: cap them at a multiple of their time from rest to rest.
         h_cap_first = std::max({h_cap_first * 3.0, seed_h_[0] * 4.0, 0.5});
         h_cap_last = std::max({h_cap_last * 3.0, seed_h_[S - 1] * 4.0, 0.5});
 
         auto eval_spline_ratios = [&]() -> double {
             solve_seed_spline(0, S);
+            // Aim slightly below the limits
             return eval_c2_spline_ratios(0, S, 0.992, h_cap_first, h_cap_last, true);
         };
 
+        // Scale each duration by the limit ratio of its section. The first 6 iterations use smoothed
+        // and damped ratios and can also shorten sections. The others only stretch the sections that
+        // exceed a limit.
         constexpr int kMaxIter = 16;
         for (int it = 0; it < kMaxIter; ++it) {
             const double max_r = eval_spline_ratios();
@@ -810,6 +852,7 @@ struct WaypointsSolver {
     void build_arc_length_seed(size_t N) {
         const size_t S = N + 1;
         const size_t D = num_dofs_;
+        // Margin to the limits
         constexpr double s = 0.99;
 
         for (size_t k = 0; k < S; ++k) {
@@ -879,6 +922,9 @@ struct WaypointsSolver {
                 cos_turn += ul * ur;
             }
             bool straddled_corner = false;
+            // A turn of 60 degrees or more at a waypoint is a corner, where the seed stops. So is a turn
+            // of more than 26 degrees if the direction changes by about 70 degrees or more together with
+            // a neighboring waypoint.
             if (cos_turn < 0.9) {
                 if (k >= 2 && arc_ds_[k - 2] > 1e-12) {
                     double dot2 = 0.0;
@@ -918,6 +964,7 @@ struct WaypointsSolver {
                 const double qppd = arc_qpp_[d];
                 if (std::abs(qppd) > 1e-12) {
                     const double a_eff = (qppd > 0.0) ? b.a_max : -b.a_min;
+                    // The curvature may use 95% of the acceleration limit, the rest is for changing the speed
                     vcap = std::min(vcap, std::sqrt(std::max(0.0, 0.95 * a_eff / std::abs(qppd))));
                 }
             }
@@ -1220,6 +1267,7 @@ struct WaypointsSolver {
                 bool unif_dev_ok = true;
                 if (unif_valid && has_path_dev_limit_) {
                     for (size_t k = sc0; k < sc1; ++k) {
+                        // Margin for the deviation between the few samples of eval_seg_hermite_dev()
                         if (eval_seg_hermite_dev(k) > 0.92 * dev_lim_) {
                             unif_dev_ok = false;
                             break;
@@ -1380,6 +1428,7 @@ struct WaypointsSolver {
                         const double worst_dist = eval_seg_hermite_dev(k);
                         if (worst_dist > 0.92 * dev_lim_) {
                             any_dev_viol = true;
+                            // The deviation grows with the square of the speed. Reduce it a bit more than needed.
                             const double scale_v = std::min(0.65, 0.8 * std::sqrt(dev_lim_ / worst_dist));
                             for (size_t wk : {k, k + 1}) {
                                 if (wk < 1 || wk > N || arc_is_corner_[wk]) {
@@ -1442,6 +1491,10 @@ struct WaypointsSolver {
         for (size_t d = 0; d < num_dofs_; ++d) {
             t_floor = std::max(t_floor, blk_at(k, d).t_min);
         }
+        // A section that takes much longer than the slowest joint needs is stretched by a blocked
+        // interval. Such sections stand out as a slowdown, or a joint moves back and forth in them. The
+        // absolute part ignores very short sections. The same test rejects candidates in the searches
+        // below.
         return t_floor > 1e-6 && cur_.t_sync[k] > std::max(1.5 * t_floor, t_floor + 0.015);
     }
 
@@ -1460,12 +1513,15 @@ struct WaypointsSolver {
             dot_l += prev_d * seg_d;
             dot_r += seg_d * next_d;
         }
+        // Only check smooth parts of the path, with turns of less than 32 degrees at both ends of the
+        // section
         if (ls2 <= 1e-8 || lp2 <= 1e-18 || ln2 <= 1e-18
             || dot_l <= 0.85 * std::sqrt(lp2 * ls2)
             || dot_r <= 0.85 * std::sqrt(ls2 * ln2)) {
             return false;
         }
         const double ls = std::sqrt(ls2);
+        // Tolerate slow backward motion, up to 4% of the mean speed
         const double v_tol = std::max(0.04 * (ls / t_sec), 5e-4);
         for (int j = 1; j < 12; ++j) {
             const double t_eval = t_sec * (static_cast<double>(j) / 12.0);
@@ -1711,6 +1767,7 @@ struct WaypointsSolver {
                     env.j_max = std::min(env.j_max, lk.j_max);
                 }
 
+                // Keep the states of the run a little inside the limits
                 constexpr double kMargin = 0.998;
                 env.v_min *= kMargin;
                 env.v_max *= kMargin;
@@ -2605,6 +2662,7 @@ struct WaypointsSolver {
                 }
             }
             const double tk = synchronize_section_exact(&next_.blocks[k * num_dofs_]);
+            // On dense paths, do not accept one much slower section in exchange for faster ones elsewhere
             if (N >= 16 && cur_.t_sync[k] > 1e-6 && tk > std::max(2.0 * cur_.t_sync[k], 0.02)) {
                 return false;
             }
@@ -2767,6 +2825,8 @@ struct WaypointsSolver {
         }
 
         dev_times_.clear();
+        // Uniform samples and the turning points of all joints, which the uniform ones can miss. The
+        // largest sample is refined with a golden-section search below.
         constexpr size_t kUniform = 24;
         for (size_t s = 0; s <= kUniform; ++s) {
             dev_times_.push_back(t_sec * (static_cast<double>(s) / static_cast<double>(kUniform)));
@@ -3133,6 +3193,8 @@ struct WaypointsSolver {
                 return t_try;
             }
             if (t_bump > kMaxValidDuration) {
+                // Step 2 failed for numerical reasons, and no blocked interval tells where the next
+                // feasible duration is. Try longer durations, with growing relative steps.
                 static constexpr std::array<double, 12> kNudge {1e-6, 1e-4, 1e-3, 1e-2, 0.05, 0.15, 0.35, 0.75, 1.5, 3.0, 6.0, 12.0};
                 t_bump = t_try * (1.0 + kNudge[std::min(retry, 11)]) + 1e-9;
             }
@@ -3285,6 +3347,7 @@ struct WaypointsSolver {
                         }
                         new_span += tj;
                     }
+                    // Removing a slowdown must not cost much time, removing a reversal may
                     return is_rev || (new_span <= old_span + 0.05);
                 };
                 if (test_gamma(0.0)) {
@@ -3631,6 +3694,9 @@ struct WaypointsSolver {
     //! Joint optimization, returns whether the Bellman search is not needed. If the path takes wide detours between the
     //! waypoints, try to avoid them at a small cost in duration.
     bool optimize_joint(size_t N) {
+        // kTieBreak weighs the secondary cost of WaypointsIpm::solve(). The path may be up to 22%
+        // longer than the polyline through the waypoints. Otherwise larger weights are tried, which may
+        // cost up to 10% in duration. The values are documented in docs/guide/zuegig.md.
         constexpr double kTieBreak = 2e-3, kMaxLengthRatio = 1.22, kMaxDurationRatio = 1.1;
         double duration = kInf;
         bool good = false;
@@ -3727,6 +3793,8 @@ struct WaypointsSolver {
                 }
 
                 if (is_1d) {
+                    // Search radii around the best states, relative to the range of speeds and accelerations
+                    // in active_scale()
                     const std::array<double, 4> z_rads {0.45, 0.16, 0.07, 0.025};
                     for (size_t zi = 0; zi < z_rads.size(); ++zi) {
                         const int mode = (zi == 0) ? 2 : 3;
@@ -3778,6 +3846,9 @@ struct WaypointsSolver {
         }
 
         // Stage 2 and 3: Joint sweeps of all DoFs, and coarse-to-fine sweeps of single DoFs coupled to the others
+        // Search radii around the best states, from coarse to fine. Joint sweeps use them for the
+        // change of speed, and sweeps of single DoFs relative to active_scale(). Small budgets skip the
+        // finest radii.
         static constexpr std::array<double, 3> kUpfrontRad {0.28, 0.18, 0.12};
         static constexpr std::array<double, 5> kZoomRadii {0.75, 0.35, 0.15, 0.06, 0.025};
         const size_t max_zooms = (local_steps <= 4) ? 2 : ((local_steps <= 8) ? 3 : kZoomRadii.size());
@@ -3840,6 +3911,8 @@ struct WaypointsSolver {
                             &other_iv_[k * (2 * D)],
                             other_iv_count_[k]
                         );
+                        // On dense paths, do not accept one much slower section in exchange for faster ones
+                        // elsewhere
                         if (N >= 16 && cur_.t_sync[k] > 1e-6 && tk > std::max(2.0 * cur_.t_sync[k], 0.02)) {
                             return false;
                         }
@@ -3987,6 +4060,7 @@ bool is_corner(const WaypointsProblem& problem, size_t a, size_t b, size_t c) {
         l2_r += dr * dr;
         dot_lr += dl * dr;
     }
+    // Turns of less than 1.4e-5 rad are rounding errors
     return dot_lr < (1.0 - 1e-10) * std::sqrt(l2_l) * std::sqrt(l2_r);
 }
 

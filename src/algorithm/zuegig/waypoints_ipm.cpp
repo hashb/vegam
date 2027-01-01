@@ -8,6 +8,22 @@
 
 #include "calculator_waypoints.hpp"
 
+// Structured primal-dual interior-point method for the waypoint states and section durations.
+//
+//   minimize    the sum of the section durations h_k, plus a small tie-breaking cost
+//   subject to  -1 <= g_i <= 1, the scaled jerk, acceleration and velocity of each joint
+//
+// Each joint moves with M equally long constant-jerk pieces per section (SectionBasis), so that the
+// constraints are smooth functions of the states and of h_k. waypoints_calculator.cpp then replaces
+// the pieces by the exact time-optimal profiles between the same states, which are never slower.
+//
+// Each iteration eliminates the unknowns inside a section and its duration, then solves a block
+// tridiagonal system over the waypoints. The step follows Mehrotra's predictor-corrector scheme.
+//
+// kRelativeGap is the accuracy of the duration. The other constants of Impl are heuristics for fast
+// and robust convergence, without a recorded derivation. The problem is not convex, so changing
+// them can lead to another local optimum.
+
 namespace vegam::detail::zuegig {
 
 namespace {
@@ -140,6 +156,8 @@ struct WaypointsIpm::Impl {
     static constexpr double kProximal {0.1};        // regularization of the section durations
     static constexpr double kMaxShrink {0.5};       // largest relative reduction of a section duration per step
     static constexpr double kBoundary {0.99};       // fraction of the step to the linearized boundary
+    // The step is reduced by kBacktrack until it is feasible. Below kPoorStep, the next iteration is
+    // a Gauss-Newton one.
     static constexpr double kBacktrack {0.6};
     static constexpr double kPoorStep {0.1};
     static constexpr double kDualRange {100.0};     // multipliers stay within this factor of mu / slack
@@ -534,6 +552,8 @@ struct WaypointsIpm::Impl {
         for (int it = 0;; ++it) {
             const double worst = evaluate<M>(pos, v, a, h, w_.data(), g_.data());
             if (worst < start_) break;
+            // The jerk falls with the cube of the stretch, hence the cube root. Velocities and
+            // accelerations fall more slowly: if they are still too high, continue in steps of 10%.
             if (it > 200 || !std::isfinite(worst)) return res;
             const double c = (it == 0) ? std::max(1.05, std::cbrt(worst / (0.9 * start_))) : 1.1;
             for (size_t i = 0; i < (S + 1) * D; ++i) {
@@ -566,6 +586,7 @@ struct WaypointsIpm::Impl {
                 return std::min(t, kBoundary / r);
             };
             const auto max_dual = [&](double target, bool corrected) {
+                // Step to 99% of the distance at which a multiplier becomes zero
                 double r = 0.99;
                 for (size_t i = 0; i < nc; ++i) {
                     const double cp = corrected ? corr_p_[i] : 0.0, cm = corrected ? corr_m_[i] : 0.0;
@@ -590,6 +611,7 @@ struct WaypointsIpm::Impl {
                 }
                 ga *= inc;
                 const double ratio = ga / mu;
+                // Mehrotra's heuristic: the better the predictor step, the smaller the target
                 target = mu * std::min(1.0, std::max(1e-3, ratio * ratio * ratio));
                 // Second-order term of the constraints along the step, and of the complementarity products
                 retract<M>(tp, v, a, h);
@@ -599,6 +621,7 @@ struct WaypointsIpm::Impl {
                     const double e = std::min(0.5, std::max(-0.5, gt_[i] - g_[i] - tp * dg_[i]));
                     const double dlp = lp_[i] * dg_[i] / sp - lp_[i], dlm = -lm_[i] * dg_[i] / sm - lm_[i];
                     const double f = tp * tp;
+                    // Safeguard: bound the second-order corrections relative to mu
                     corr_p_[i] = std::min(std::max(lp_[i] * e + f * dlp * dg_[i], -10 * mu), 10 * mu);
                     corr_m_[i] = std::min(std::max(-lm_[i] * e - f * dlm * dg_[i], -10 * mu), 10 * mu);
                 }
@@ -610,6 +633,7 @@ struct WaypointsIpm::Impl {
             double tp = max_step();
             const double td = max_dual(target, true);
             int ls = 0;
+            // Each constraint has to keep 0.5% of its slack. 0.6^30 is 2e-7: the step has failed by then.
             for (; ls < 30; ++ls, tp *= kBacktrack) {
                 retract<M>(tp, v, a, h);
                 if (!(evaluate<M>(pos, vn_.data(), an_.data(), hn_.data(), wn_.data(), gt_.data()) < 1.0)) continue;
@@ -679,6 +703,7 @@ struct WaypointsIpm::Impl {
             }
             ratio += r / static_cast<double>(S);
         }
+        // In long sections, the ramps to full velocity are short compared with equally long pieces
         if (S <= 12 || ratio > 3.0) {
             return 12;
         }

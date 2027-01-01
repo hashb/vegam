@@ -367,6 +367,8 @@ inline std::array<double, N-1> poly_monic_derivative(const std::array<double, N>
 }
 
 // Safe Newton Method
+// Step size at which the iteration stops, relative for roots above 1. Ruckig uses the same value as
+// an absolute size.
 constexpr double tolerance {1e-14};
 
 // Calculate a single zero of polynom p(x) inside [lbound, ubound]

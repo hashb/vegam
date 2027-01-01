@@ -23,6 +23,9 @@ struct Bound {
 
 //! A single-dof kinematic profile with position, velocity, acceleration and jerk
 class Profile {
+    // Tolerances from Ruckig: eps for the limits, precision for the final state. They are absolute.
+    // Time is in a unit in which the limits are of the order of 1 (see waypoints_calculator.cpp),
+    // positions are in the unit of the caller.
     constexpr static double v_eps {1e-12};
     constexpr static double a_eps {1e-12};
     constexpr static double j_eps {1e-12};
@@ -31,6 +34,7 @@ class Profile {
     constexpr static double v_precision {1e-8};
     constexpr static double a_precision {1e-10};
 
+    // Longest valid duration, also from Ruckig
     constexpr static double t_max {1e12};
 
 public:
