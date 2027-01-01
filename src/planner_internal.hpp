@@ -12,6 +12,11 @@ namespace detail {
 PlanResult planWithCause(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
                          const PlanOptions& options, std::exception_ptr& cause);
 
+/// planWaypoints() that also retains the exception that a limit function threw in `cause`
+/// (null if none), like planWithCause().
+PlanResult planWaypointsWithCause(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
+                                  const ZuegigOptions& options, std::exception_ptr& cause);
+
 }  // namespace detail
 }  // namespace vegam
 

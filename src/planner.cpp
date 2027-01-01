@@ -116,6 +116,7 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
   cause = nullptr;
   PlanResult result;
   auto fail = [&](ReturnCode status, const char* message) {
+    cause = std::current_exception();
     result.trajectory = nullptr;
     result.data = ParameterizationData();
     result.data.status = status;
@@ -150,6 +151,14 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
 
 PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
                          const ZuegigOptions& options) {
+  std::exception_ptr cause;
+  return detail::planWaypointsWithCause(waypoints, constraints, options, cause);
+}
+
+PlanResult detail::planWaypointsWithCause(const Vectors& waypoints,
+                                          const LinearConstraintPtrs& constraints,
+                                          const ZuegigOptions& options, std::exception_ptr& cause) {
+  cause = nullptr;
   const auto start = std::chrono::steady_clock::now();
   auto elapsed = [&]() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -258,12 +267,15 @@ PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& c
       }
     }
   } catch (const std::invalid_argument& e) {
+    cause = std::current_exception();
     fail(ReturnCode::ERR_INVALID_INPUT, e.what());
     return result;
   } catch (const std::exception& e) {
+    cause = std::current_exception();
     fail(ReturnCode::ERR_UNKNOWN, e.what());
     return result;
   } catch (...) {
+    cause = std::current_exception();
     fail(ReturnCode::ERR_UNKNOWN, "planWaypoints: unknown exception.");
     return result;
   }

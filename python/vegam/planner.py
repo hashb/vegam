@@ -1,8 +1,9 @@
 """Plan a trajectory and return its status, diagnostics, and optional output."""
 
+import operator
 import warnings
 from collections.abc import Sequence
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -16,7 +17,7 @@ from ._vegam import (
     TOPPRA3Options,
     ZuegigOptions,
     _invalid_plan_result,
-    _plan_waypoints,
+    _plan_waypoints_with_cause,
     _plan_with_cause,
 )
 from ._vegam import (
@@ -57,6 +58,33 @@ def _parse_algorithm(algorithm: AlgorithmOption) -> PlanOptions.Algorithm:
     raise ValueError(f"algorithm must be 'auto', 'toppra', 'toppra3', or PlanOptions.Algorithm, got {algorithm!r}")
 
 
+def _number(name: str, value: Any) -> float:
+    """Convert a numeric option, but not text that ``float()`` would parse."""
+    if isinstance(value, (str, bytes, bytearray)):
+        raise TypeError(f"{name} must be a number, got {value!r}")
+    return float(value)
+
+
+def _integer(name: str, value: Any) -> int:
+    """Convert an integer option. Whole floats such as ``50.0`` are fine, ``int()`` would truncate others."""
+    try:
+        return operator.index(value)
+    except TypeError:
+        number = _number(name, value)
+    if not number.is_integer():
+        raise ValueError(f"{name} must be an integer, got {value!r}")
+    return int(number)
+
+
+def _checked(result: PlanResult, cause: BaseException | None) -> PlanResult:
+    """Raise an interrupt (KeyboardInterrupt, SystemExit) from a callback, and emit the warnings."""
+    if cause is not None and not isinstance(cause, Exception):
+        raise cause
+    for message in result.data.warnings:
+        warnings.warn(message, RuntimeWarning, stacklevel=3)
+    return result
+
+
 def _apply_plan_overrides(
     opts: PlanOptions,
     *,
@@ -81,16 +109,16 @@ def _apply_plan_overrides(
         if opts.gridpoints.size > 0:
             opts.intervals = 0
     if intervals is not None:
-        opts.intervals = int(intervals)
+        opts.intervals = _integer("intervals", intervals)
         opts.gridpoints = np.empty(0, dtype=float)
     if enforcement is not None:
         opts.enforcement = enforcement
     if toppra3 is not None:
         opts.toppra3 = toppra3
     if duration is not None:
-        opts.duration = float(duration)
+        opts.duration = _number("duration", duration)
     if cycle_time is not None:
-        opts.cycle_time = float(cycle_time)
+        opts.cycle_time = _number("cycle_time", cycle_time)
     if fast_mode is not None:
         opts.fast_mode = bool(fast_mode)
     return opts
@@ -235,15 +263,9 @@ def plan(
             fast_mode=fast_mode,
         )
         result, cause = _plan_with_cause(path, _constraint_tuple(constraints), opts)
-    except (ValueError, TypeError) as exc:
-        cause = None
-        result = _invalid_plan_result(str(exc))
-    # Only an interrupt (KeyboardInterrupt, SystemExit) raised by a callback propagates.
-    if cause is not None and not isinstance(cause, Exception):
-        raise cause
-    for message in result.data.warnings:
-        warnings.warn(message, RuntimeWarning, stacklevel=2)
-    return result
+    except (ValueError, TypeError, OverflowError) as exc:
+        return _invalid_plan_result(str(exc))
+    return _checked(result, cause)
 
 
 def plan_waypoints(
@@ -305,26 +327,26 @@ def plan_waypoints(
         else:
             raise TypeError(f"options must be a ZuegigOptions instance, got {type(options).__name__}")
         if max_path_deviation is not None:
-            opts.max_path_deviation = float(max_path_deviation)
+            opts.max_path_deviation = _number("max_path_deviation", max_path_deviation)
         if duplicate_tolerance is not None:
-            opts.duplicate_tolerance = float(duplicate_tolerance)
+            opts.duplicate_tolerance = _number("duplicate_tolerance", duplicate_tolerance)
         if lower_bound is not None:
             opts.lower_bound = np.asarray(lower_bound, dtype=float)
         if upper_bound is not None:
             opts.upper_bound = np.asarray(upper_bound, dtype=float)
         if duration is not None:
-            opts.duration = float(duration)
+            opts.duration = _number("duration", duration)
         if cycle_time is not None:
-            opts.cycle_time = float(cycle_time)
+            opts.cycle_time = _number("cycle_time", cycle_time)
         if global_steps is not None:
-            opts.global_steps = int(global_steps)
+            opts.global_steps = _integer("global_steps", global_steps)
         if local_steps is not None:
-            opts.local_steps = int(local_steps)
+            opts.local_steps = _integer("local_steps", local_steps)
         if smoothing_steps is not None:
-            opts.smoothing_steps = int(smoothing_steps)
-        result = _plan_waypoints(np.asarray(waypoints, dtype=float), _constraint_tuple(constraints), opts)
-    except (ValueError, TypeError) as exc:
-        result = _invalid_plan_result(str(exc))
-    for message in result.data.warnings:
-        warnings.warn(message, RuntimeWarning, stacklevel=2)
-    return result
+            opts.smoothing_steps = _integer("smoothing_steps", smoothing_steps)
+        result, cause = _plan_waypoints_with_cause(
+            np.asarray(waypoints, dtype=float), _constraint_tuple(constraints), opts
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        return _invalid_plan_result(str(exc))
+    return _checked(result, cause)
