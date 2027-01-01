@@ -1,4 +1,19 @@
 // Sampling of the output trajectory for limit enforcement.
+//
+// sample() evaluates value / limit for every constraint at samples of the trajectory:
+//   1. buildBaseSamples() spaces samples evenly in time in each interval, and puts one just
+//      inside each end, since accelerations and jerks can jump at gridpoints. Slow intervals get
+//      more samples. If limits change inside intervals, so do long ones, so that samples are at
+//      most about kPositionLimitResolution of the path apart.
+//   2. Path breakpoints inside an interval get a sample on both sides, and the pieces between
+//      them get more the more q' turns (findBreakpointKinks(), addPieceFractions()).
+//   3. PeakSearch puts a parabola through three neighboring samples. Where its peak may exceed
+//      the limit, another sample is taken there.
+//
+// Samples are evaluated in chunks, from the tool and torque curves where these exist. When only
+// part of a solution changed, intervals that kept their solution and were within the limits are
+// skipped.
+//
 // Ideas from intrinsic-core (https://github.com/intrinsic-ai/intrinsic-core); no code included.
 
 #include "output_samples.hpp"

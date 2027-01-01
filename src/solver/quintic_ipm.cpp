@@ -113,6 +113,7 @@ bool factorWithChol(Chol& chol, const std::vector<value_type>& H, bool exactTry)
     return false;
   }
   if (chol.computeScaling(H)) {
+    // Try the smallest regularization first: each larger one distorts the Newton step more.
     for (const value_type reg : {1e-11, 1e-8, 1e-5, 1e-3, 1e-1}) {
       chol.loadScaled(H, reg, true);
       if (chol.factorize(1e-14)) return true;
@@ -1277,6 +1278,8 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
   const std::size_t totalRows = prob.knotBox2.size() + prob.knotNorm2.size() +
                                 prob.sampBox2.size() + prob.sampNorm2.size() +
                                 prob.sampBox3.size() + prob.sampNorm3.size();
+  // Small problems evaluate every row. Larger ones keep a working set of the rows near their limit
+  // and check the others only now and then.
   const bool useWS = totalRows > 400 && nActiveIv > 8;
   const bool fullWin = nActiveIv == static_cast<std::size_t>(N);
 
@@ -1701,7 +1704,10 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
   value_type Mf = static_cast<value_type>(M);
   value_type invM = 1.0 / Mf;
   const value_type tol = std::max<value_type>(opts.tolerance, 1e-11);
+  // stop_at_first_valid ends at a relative gap of 3e-2, see TOPPRA3Options.
   const value_type effTol = opts.stop_at_first_valid ? std::max<value_type>(tol, 3e-2) : tol;
+  // Relative gap M * mu / F to start from. A cold start needs a large one to get away from the
+  // limits. A warm start is close to the solution, and a small one keeps it there.
   const value_type initGamma0 =
       opts.init_barrier > 0.0
           ? opts.init_barrier
@@ -1709,8 +1715,14 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
   value_type mu = std::max<value_type>(1e-12, initGamma0 * F * invM);
   for (std::size_t j = 0; j < M; ++j) m_lam[j] = mu * m_invSlacks[j];
 
+  // How well a barrier problem must be solved before mu is reduced, as the Newton decrement over
+  // M * mu. Smaller values keep the iterates closer to the central path.
   const value_type centerThreshFine = (effTol >= 5e-4) ? 1.0e-1 : ((effTol >= 1e-4) ? 5e-2 : 1e-2);
+  // Fraction-to-the-boundary rule: one step uses up at most this share of a slack or multiplier.
+  // 0.995 is a common choice in the literature.
   constexpr value_type kXi = 0.995;
+  // Multipliers are kept within these factors of mu / slack, their value on the central path, so
+  // that the Hessian stays close to that of the barrier.
   constexpr value_type kDualLo = 1e-5;
   constexpr value_type kDualHi = 1e5;
 
@@ -2623,6 +2635,7 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
       }
       if (evalWindowState(m_xTrial, m_aTrial, true, Fnew, logSumNew, cnt)) {
         const value_type phiNew = Fnew - mu * logSumNew;
+        // Armijo condition with the usual factor of 1e-4, plus room for rounding errors.
         if (phiNew <= phi0 - 1e-4 * alpha * dec + 1e-14 * std::abs(phi0)) return true;
       }
       alpha *= 0.5;
@@ -2663,6 +2676,9 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
       }
       const value_type muHat = kMu / std::max<value_type>(F, 1e-12);
       const value_type cThresh = (muHat > 0.15) ? 0.35 : centerThreshFine;
+      // Reduce mu by a constant factor at first and superlinearly near the solution. The factor of
+      // 0.2 and the exponent of 1.5 are the defaults of IPOPT. Above a gap of 15%, where the
+      // barrier problems need not be solved well, mu drops a bit more slowly.
       const value_type mDrop = (muHat > 0.15) ? 0.25 : 0.20;
       if (dec <= cThresh * kMu && kMu > effTol * F) {
         const value_type nextHat = std::min<value_type>(mDrop * muHat, muHat * std::sqrt(muHat));

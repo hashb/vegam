@@ -1,4 +1,20 @@
-// Iterative limit verification, tightening, and uniform slowdown.
+// Limit verification, tightening, and uniform slowdown of the output trajectory.
+//
+// The loop that solves, checks and solves again is AlgorithmCore::enforceLimits() in
+// src/algorithm.cpp. This file has its steps:
+//   - checkAndTightenLimits() compares the sampled ratios (value / limit, see
+//     output_samples.cpp) with 1 + tolerance. Samples from an interpolated curve that are within
+//     the error of the curve are checked again with the exact functions. Where a limit is
+//     exceeded, it is scaled down at the gridpoints around that interval, for the next solve.
+//     TOPPRA3 may instead add a collocation point there (handleViolation()).
+//   - headroomRatio() corrects the ratio for limits with a part that does not depend on the
+//     motion, such as gravity torques: slowing down only shrinks the rest.
+//   - slowDownToLimits() is the fallback. requiredStretch() finds the smallest uniform time
+//     stretch that brings all samples within the limits, by bisection on the samples that
+//     exceed them. It then checks all samples again, since a ratio can also grow.
+//   - checkModelRows() covers custom constraints that cannot evaluate a ratio. It checks the
+//     rows of their discretized model at the gridpoints.
+//
 // Ideas from intrinsic-core (https://github.com/intrinsic-ai/intrinsic-core); no code included.
 
 #include "algorithm/core.hpp"

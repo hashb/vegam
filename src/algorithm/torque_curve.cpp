@@ -1,3 +1,17 @@
+// Fits polynomials to the joint torques along the path, so that the solvers and the output
+// verification need not call the inverse dynamics at every sample. The header has the equations.
+//
+// The torque is tau = a(s) sdd + b(s) sd^2 + c(s). evaluateNode() gets the three coefficients at
+// one position from three calls of the inverse dynamics tau(q, qd, qdd):
+//   c = tau(q, 0, 0),  a = tau(q, 0, q') - c,  b = tau(q, q', q'') - c.
+// build() fits them once per path, separately on each span between path breakpoints, where b can
+// jump, and limit steps. addPieces() puts a quartic through five equally spaced points.
+//
+// matches() and matchesRate() then call the functions between these points, for motions that
+// reach the limits, and compare. If the error is above kMaxError (torque) or kMaxRateError
+// (torque rate) of the limit, the piece is halved, up to kMaxSplits times. Functions that do not
+// have the form above, such as those with friction, keep failing. Their curve is not used, and
+// the constraints call them directly. If only the rate fails, the torque stays on the curve.
 #include "algorithm/torque_curve.hpp"
 
 #include <algorithm>
@@ -11,6 +25,9 @@ namespace vegam {
 namespace detail {
 
 namespace {
+// Where a piece is checked, as a fraction of its length from either end. The error of a quartic
+// through five equally spaced points is largest at about 0.09. The error of its derivative, which
+// the torque rate uses, is largest at the ends.
 constexpr value_type kMaxError = 2e-4, kMaxRateError = 5e-4, kCheckQuarticAt = 0.09,
                      kCheckRateAt = 0.025;
 constexpr int kMaxSplits = 8;

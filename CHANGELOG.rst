@@ -23,6 +23,8 @@ Forthcoming
   ``plan_waypoints()`` are best effort. Limits with scale points are exact, but
   functions are read at 9 points per segment, so a narrow slow zone can be missed,
   and the trajectory is not checked.
+* Describe the algorithms and main constants in the comments of the ``TOPPRA3``
+  and limit enforcement sources.
 
 0.0.8 (2027-01-01)
 ------------------

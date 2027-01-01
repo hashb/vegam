@@ -32,6 +32,8 @@ using V3 = Eigen::Vector3d;
 using vegam::detail::ToolCurve;
 using vegam::detail::TorqueCurve;
 
+// Collocation points closer than this fraction of an interval count as the same point. Another
+// one there would nearly repeat the rows of the first.
 constexpr value_type kSampleSpacing = 0.02;
 
 inline value_type tightenedHeadroom(value_type scaleLimit, value_type tight, value_type g,
@@ -643,6 +645,9 @@ bool Toppra3Core::handleViolation(std::size_t c, Eigen::Index k, value_type thet
   const std::size_t bucket = theta < (1.0 / 3.0) ? 0u : (theta < (2.0 / 3.0) ? 1u : 2u);
   auto& slot = m_pendingSamples[static_cast<std::size_t>(k)][bucket];
   if (r > slot.second) slot = {theta, r};
+  // The next solve gets a collocation point at theta. Returning true relies on that alone, for
+  // violations above 0.2% (0.1% for some jerk limits) in the first solves. Otherwise the limits
+  // nearby are tightened too.
   if (lastRetry) return false;
   if (fastMode()) return m_solveIndex == 0 && r > 1.0 + 2e-3;
   if (lc.order() != 3)
@@ -1761,6 +1766,8 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
       const value_type wAk = std::max(wA[k], wA[k + 1]);
       m_problem.bulgeWeight[k] = 5e-4 * tIv * wAk * wAk;
     }
+    // The weight of 3e-4 is kept from the jerk-jump regularization of the earlier SLP solver. The
+    // width of the quadratic part of the penalty grows with N.
     m_problem.knotJumpPenalty = 3e-4 * tScale;
     m_problem.knotJumpHuber = std::max<value_type>(2e-2, 5e-5 * static_cast<value_type>(N));
   } else {
@@ -2260,6 +2267,7 @@ ReturnCode Toppra3Core::buildInitialGuess(Vector& x, Vector& a, bool& restFeasib
   // Also scale down when !restFeasible so all upper velocity/accel/jerk limits start feasible
   // before Phase-I resolves the few zero/negative-headroom rows.
   if (std::isfinite(gamma) && gamma > 0.0 && (restFeasible || gamma < 1.0)) {
+    // Stay 6% below the limits: the interior-point method must start strictly inside them.
     const value_type gSafe = 0.94 * std::min<value_type>(gamma, 1.0);
     const value_type g2 = gSafe * gSafe;
     x *= g2;
@@ -2338,7 +2346,8 @@ bool Toppra3Core::coarseWarmStart(Vector& x, Vector& a, bool& restFeasible, valu
   const Vector& g = m_data.gridpoints;
   const solver::QuinticProblem& fine = m_problem;
 
-  // 1. Select coarse knots (adaptive stride capped to preserve accuracy on large grids).
+  // 1. Select coarse knots (adaptive stride capped to preserve accuracy on large grids), which
+  // leaves 128 to 160 intervals, plus limit steps, on grids of 512 to 1536.
   const Eigen::Index stride = std::clamp<Eigen::Index>(N / 128, 4, 12);
   std::vector<Eigen::Index> idx;
   idx.reserve(static_cast<std::size_t>(N / stride + 16));
@@ -2747,6 +2756,8 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
   ipmOpts.max_iterations = m_options.max_iterations >= 30
                                ? std::max(m_options.max_iterations, N >= 800 ? 80 : 50)
                                : m_options.max_iterations;
+  // In fast mode, a gap of 1e-3 is enough. A first solve whose output is verified may stop at
+  // 2e-3, since it is solved again if it exceeds a limit.
   const bool fastDefaultTol = fastMode() && m_options.tolerance >= 1e-4;
   ipmOpts.tolerance = fastDefaultTol
                           ? std::max<value_type>(m_options.tolerance,
