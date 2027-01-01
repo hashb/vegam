@@ -11,6 +11,9 @@ Forthcoming
 * Credit every paper vegam refers to in ``NOTICE``. Credit Chen & Ding (2026),
   which inspired the ``TOPPRA3`` interior-point solver, and Berscheid & Kröger
   (2021), the Ruckig paper, in the documentation, README, and citation metadata.
+* ``planWaypoints()`` / ``plan_waypoints()`` now solves in a time unit that fits
+  the limits. Fixed thresholds in seconds made some motions with very low or high
+  limits a few percent longer or shorter, or made them fail.
 
 0.0.8 (2027-01-01)
 ------------------
