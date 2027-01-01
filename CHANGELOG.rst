@@ -2,9 +2,18 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.9 (2027-01-01)
+------------------
 
+* **Breaking:** In C++, ``planWaypoints()`` returns ``ERR_INVALID_INPUT`` for
+  subclasses of ``JointVelocity``, ``JointAcceleration``, and ``JointJerk``. It
+  planned with the limits of the base class and ignored the subclass's overrides
+  before.
+* **Breaking:** The shared library exports only the public API
+  (``VEGAM_EXPORT``), not the internal solver symbols: 370 symbols instead of
+  1,107 on Linux. This also replaces ``WINDOWS_EXPORT_ALL_SYMBOLS`` for
+  Windows DLLs. Code that links ``vegam::detail`` or other internals must build
+  vegam as a static library.
 * Add the Zenodo DOI for all versions, `10.5281/zenodo.25845258
   <https://doi.org/10.5281/zenodo.25845258>`_, to the README, ``CITATION.cff``,
   and the documentation.
@@ -16,16 +25,13 @@ Forthcoming
   limits a few percent longer or shorter, or made them fail.
 * Plan faster. Plans without jerk limits use about a third fewer default
   gridpoints when limits are enforced, and are then about 1.3 times as fast on
-  splines and 1.1 times on blended paths. Their durations change by -4% to +0.4% (0.6% shorter on average).
-  Plans with jerk limits are about 7% faster in fast mode and keep their
-  durations.
+  splines and 1.1 times on blended paths. Their durations change by -4% to +0.4%
+  (0.6% shorter on average). Plans with jerk limits are about 7% faster in fast
+  mode and keep their durations.
 * Document that position-dependent limits of ``planWaypoints()`` /
   ``plan_waypoints()`` are best effort.
 * Describe the algorithms and main constants in the comments of the ``TOPPRA3``
   and limit enforcement sources.
-* ``planWaypoints()`` returns ``ERR_INVALID_INPUT`` for subclasses of
-  ``JointVelocity``, ``JointAcceleration``, and ``JointJerk``. It planned with the
-  limits of the base class and ignored the subclass's overrides before.
 * ``plan_waypoints()`` passes on ``KeyboardInterrupt`` and ``SystemExit`` from limit
   functions, as ``plan()`` does. Python integer options such as ``intervals`` and
   ``global_steps`` reject fractions and strings (``50.0`` still works), other numeric
@@ -36,10 +42,6 @@ Forthcoming
   ``warnings``, and those of ``planWaypoints()`` have all the fields of ``plan()``.
 * Move the internals of the waypoint solver from the top-level namespace
   ``zuegig`` to ``vegam::detail::zuegig``. Trajectories are unchanged.
-* The shared library exports only the public API (``VEGAM_EXPORT``), not the
-  internal solver symbols: 370 symbols instead of 1,107 on Linux. This also
-  replaces ``WINDOWS_EXPORT_ALL_SYMBOLS`` for Windows DLLs. Code that links
-  ``vegam::detail`` or other internals must build vegam as a static library.
 
 0.0.8 (2027-01-01)
 ------------------
