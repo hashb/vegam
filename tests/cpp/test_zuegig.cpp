@@ -12,6 +12,7 @@
 #include "algorithm/zuegig/waypoints_ipm.hpp"
 
 using namespace vegam;
+namespace zuegig = vegam::detail::zuegig;
 
 namespace {
 
@@ -945,9 +946,9 @@ TEST(Zuegig, JointOptimizerConvergesOnCircle) {
     pos[2 * k] = std::cos(phi);
     pos[2 * k + 1] = std::sin(phi);
   }
-  const std::vector<zuegig::detail::WaypointsSectionLimits> limits(
+  const std::vector<zuegig::WaypointsSectionLimits> limits(
       kSections * kDofs, {-1.0, 1.0, -3.0, 3.0, 20.0, -infty, infty});
-  zuegig::detail::WaypointsIpm solver;
+  zuegig::WaypointsIpm solver;
   const auto result =
       solver.solve(kSections, kDofs, pos.data(), limits.data(), v.data(), a.data(), h.data(), 2e-3);
   EXPECT_TRUE(result.ok);

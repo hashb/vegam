@@ -116,7 +116,7 @@ PlanResult makeStationaryResult(const Vectors& waypoints, const ZuegigOptions& o
 // The solver compares times, velocities and accelerations with fixed thresholds.
 // Returns a time unit, in seconds, in which the limits are of the order of 1, so that
 // the solution does not depend on their scale.
-double characteristicTimeUnit(const zuegig::detail::WaypointsProblem& problem) {
+double characteristicTimeUnit(const zuegig::WaypointsProblem& problem) {
   const std::size_t D = problem.num_dofs, S = problem.limits.size() / D;
   double log_sum = 0.0, weight = 0.0;
   for (std::size_t d = 0; d < D; ++d) {
@@ -143,7 +143,7 @@ double characteristicTimeUnit(const zuegig::detail::WaypointsProblem& problem) {
 }
 
 // Expresses the limits in a time unit of `unit` seconds
-void scaleLimits(zuegig::detail::WaypointsProblem& problem, double unit) {
+void scaleLimits(zuegig::WaypointsProblem& problem, double unit) {
   for (auto& lim : problem.limits) {
     lim.v_min *= unit;
     lim.v_max *= unit;
@@ -154,7 +154,7 @@ void scaleLimits(zuegig::detail::WaypointsProblem& problem, double unit) {
 }
 
 // Converts a solution in a time unit of `unit` seconds back to seconds
-void unscaleSolution(zuegig::detail::WaypointsSolution& solution, double unit) {
+void unscaleSolution(zuegig::WaypointsSolution& solution, double unit) {
   for (double& t : solution.cumulative_times) t *= unit;
   for (auto& prof : solution.profiles) {
     for (double& t : prof.t) t *= unit;
@@ -187,8 +187,8 @@ void evalActivePhaseAt(const zuegig::Profile& prof, double tau_mid, double& phas
   j_ph = prof.j[idx];
 }
 
-PlanResult convertTrajectory(const zuegig::detail::WaypointsSolution& solution,
-                             const Vectors& waypoints, Index dof, const ZuegigOptions& options) {
+PlanResult convertTrajectory(const zuegig::WaypointsSolution& solution, const Vectors& waypoints,
+                             Index dof, const ZuegigOptions& options) {
   const std::size_t num_sections = solution.sections.size();
   const std::size_t D = static_cast<std::size_t>(dof);
 
@@ -307,7 +307,7 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
   const bool has_lower = options.lower_bound.size() > 0;
   const bool has_upper = options.upper_bound.size() > 0;
 
-  zuegig::detail::WaypointsProblem problem;
+  zuegig::WaypointsProblem problem;
   problem.num_dofs = D;
   problem.has_pos_limits = has_lower || has_upper;
   problem.max_path_deviation = options.max_path_deviation;
@@ -328,7 +328,7 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
 
   const double unit = characteristicTimeUnit(problem);
   scaleLimits(problem, unit);
-  zuegig::detail::WaypointsSolution solution = zuegig::detail::solve_waypoints(problem);
+  zuegig::WaypointsSolution solution = zuegig::solve_waypoints(problem);
   if (solution.status != zuegig::Result::Working) {
     if (solution.status == zuegig::Result::ErrorPositionalLimits)
       throw std::runtime_error(
