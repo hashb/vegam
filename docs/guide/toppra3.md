@@ -1,15 +1,11 @@
 # TOPPRA3: jerk and torque-rate limits
 
-`TOPPRA3` finds the fastest way to move a robot along a fixed path while
-limiting jerk, which is how quickly acceleration changes. It limits joint jerk,
-Cartesian tool jerk, and joint torque rate, together with the velocity,
-acceleration, and torque limits that [TOPP-RA](toppra.md) handles.
+`algorithm::TOPPRA3` solves TOPP with third-order constraints: joint jerk, tool jerk, and joint torque
+rate, in addition to all second-order constraints of [TOPPRA](toppra.md). Bounding these reduces
+vibration, payload disturbance, and controller tracking errors, at the cost of a longer trajectory
+and a longer solve.
 
-Use it when sudden changes in acceleration would shake the arm, disturb the
-payload, or trip the controller. Motions usually take longer than without a
-jerk limit, and planning takes more time. You do not need to select it:
-{py:func}`vegam.plan` uses `TOPPRA3` whenever a constraint limits jerk or torque
-rate:
+{py:func}`vegam.plan` selects it when any constraint is third-order:
 
 ```python
 import numpy as np
@@ -27,38 +23,31 @@ result = vegam.plan(
 )
 ```
 
-The rest of this page explains how it works. To choose jerk limits in practice,
-start with the [tutorial](../tutorial.md).
+See [Path parameterization](parameterization.md) for the notation.
 
-## Why jerk needs a different solver
+(why-jerk-needs-a-different-solver)=
 
-`TOPPRA3` is the second phase of [vegam's pipeline](index.md). Third-order
-constraints depend on path jerk $\dddot s$ and nonlinear products of $\dot s$
-and $\ddot s$:
+## Why TOPP-RA does not extend to jerk
+
+The third-order chain rule
 
 $$
-\dddot q = q' \dddot s + 3 q'' \dot s \ddot s + q''' \dot s^3 .
+\dddot q = q' \dddot s + 3 q'' \dot s \ddot s + q''' \dot s^3 ,
 $$
 
-These terms are nonlinear in TOPP-RA's $(u, x)$ variables, and
-`ConstAccel`'s piecewise-constant acceleration jumps across gridpoints
-(infinite jerk). When third-order constraints are present, `TOPPRA3` optimizes
-the `QuinticSpline` nodal states directly with a banded nonlinear primal-dual
-interior-point solver (`solver::QuinticIPM`), while delegating pure
-second-order problems to `TOPPRA`.
+is nonlinear in the TOPP-RA variables $(u, x)$. The piecewise-constant $\ddot s$ of TOPP-RA also jumps at
+gridpoints, which is an unbounded jerk.
 
-## Smooth quintic parameterization
+(smooth-quintic-parameterization)=
 
-At each gridpoint $s_k$, `TOPPRA3` optimizes squared path velocity
-$x_k = \dot s_k^2$ and path acceleration $a_k = \ddot s_k$ jointly,
-interleaved as $(x_0, a_0, x_1, a_1, \dots)$, so adjacent intervals share both
-$\dot s_k$ and $\ddot s_k$.
+## Quintic parameterization
 
-On grid interval $[s_k, s_{k+1}]$ of length $\Delta_k = s_{k+1} - s_k$, the
-path velocity $\dot s(t)$ is the unique cubic Hermite polynomial matching
-$(\sqrt{x_k}, a_k)$ and $(\sqrt{x_{k+1}}, a_{k+1})$ over duration $T_k$.
-Requiring $\int_0^{T_k} \dot s(t)\,\mathrm{d}t = \Delta_k$ yields the
-closed-form interval duration
+The decision variables are the squared path velocity $x_k = \dot s_k^2$ and the path acceleration
+$a_k = \ddot s_k$ at every gridpoint. Adjacent intervals share both, so $\ddot s$ is continuous.
+
+On interval $k$, $\dot s(t)$ is the cubic Hermite polynomial through $(\sqrt{x_k}, a_k)$ and
+$(\sqrt{x_{k+1}}, a_{k+1})$. The condition $\int_0^{T_k} \dot s\,\mathrm{d}t = \Delta_k = s_{k+1} - s_k$ gives the
+interval duration in closed form:
 
 $$
 T_k = \frac{2\,\Delta_k}{\beta + \sqrt{\beta^2 + 4 \alpha \Delta_k}}, \qquad
@@ -66,105 +55,64 @@ T_k = \frac{2\,\Delta_k}{\beta + \sqrt{\beta^2 + 4 \alpha \Delta_k}}, \qquad
 \alpha = \frac{a_k - a_{k+1}}{12} .
 $$
 
-Integrating $\dot s(t)$ produces the default `parameterizer::QuinticSpline`
-trajectory: $s(t)$ is $C^2$ (matching $s_k, \dot s_k, \ddot s_k$ at every
-gridpoint), so on a $C^2$ geometric path $q(t)$ has continuous joint
-acceleration and finite, piecewise-continuous jerk (jerk may jump across
-gridpoints and path breakpoints).
+The output is a `parameterizer::QuinticSpline` with $C^2$ $s(t)$. On a $C^2$ path, joint acceleration is
+continuous, and jerk is finite and piecewise continuous, with jumps at gridpoints and path
+breakpoints.
 
-## Direct band-3 nonlinear IPM
+On a straight line, the duration is within 1% of the closed-form 7-phase S-curve.
 
-Instead of linearizing around an outer sequential linear program, `TOPPRA3`
-packs all knot and collocation constraints into flat contiguous pools and
-minimizes total duration $\sum_k T_k(x_k, a_k, x_{k+1}, a_{k+1})$ directly
-with a primal-dual logarithmic barrier interior-point method. The approach is
-inspired by [Chen & Ding (2026)](../references.md#jerk-constrained-topp-and-third-order-speed-planning),
-who solve the discretized jerk-limited problem directly with a feasible
-primal-dual interior-point method, banded Newton systems, and a warm start
-scaled into strict feasibility. `TOPPRA3` applies these ideas to the exact
-`QuinticSpline` kinematics, in both $x_k$ and $a_k$:
+(direct-band-3-nonlinear-ipm)=
 
-- **Exact second- and third-order constraints.** Second-order box limits
-  (velocity, acceleration, torque, tool axis acceleration) are linear in
-  $(x_k, a_k)$ at gridpoints. When `ToolCurve` is active (fast mode on
-  `PiecewisePolyPath`), tool Euclidean norms (`ToolAccelerationNorm`,
-  `ToolJerkNorm`) are enforced directly as smooth quadratic constraints without
-  inscribed-polygon faces; strict mode and non-curve paths use canonical
-  linearizations. Constraints are collocated at
-  $\theta \in \{0, \tfrac{1}{3}, \tfrac{2}{3}, 1\}$ per interval when enforced
-  (plus dense endpoint samples and dynamic violation samples inserted by limit
-  enforcement). Refined grids in strict mode use
-  $\theta \in \{0, \tfrac{1}{4}, \tfrac{1}{2}, \tfrac{3}{4}, 1\}$.
-- **Band-3 / Band-5 Newton steps.** Every interval couples only
-  $(x_k, a_k, x_{k+1}, a_{k+1})$, so the exact KKT Hessian has half-bandwidth 3
-  (expanding to band-5 when strict mode enables the $C^3$ knot jerk-jump
-  pseudo-Huber penalty) and solves in $O(N)$ time via `Band3Cholesky` /
-  `Band5Cholesky` with Jacobi scaling and Gershgorin regularization fallback.
-- **Exact time-scaling warm start & multigrid prolongation.** Any positive
-  profile can be projected into strict interior feasibility in a single exact
-  time-scaling step. When rest is infeasible, such as with positive lower
-  velocity bounds or static gravity torque, `TOPPRA3` first solves without the
-  limits that rest violates, then restores them with a damped Gauss-Newton
-  Phase-I. If that first solve fails, Phase-I starts from the second-order
-  `TOPPRA` profile. On long
-  grids ($N \ge 100$), a 2-level coarse-to-fine solve prolongates an exact
-  $C^2$ `QuinticSpline` warm start with zero additional robot callbacks.
-- **Dynamic active working set & $O(|W|)$ local retries.** Large problems
-  evaluate only near-active rows per Newton step and promote newly violated
-  rows automatically. Enforcement retries update only modified knots/intervals
-  and freeze unaffected regions into an $O(|W|)$ local window.
+## Direct banded interior-point method
+
+`TOPPRA3` minimizes $\sum_k T_k(x_k, a_k, x_{k+1}, a_{k+1})$ directly with a primal-dual interior-point
+method, without an outer sequential linearization. Constraints are collocated at relative positions
+$\theta \in \{0, \tfrac13, \tfrac23, 1\}$ in each interval, or
+$\{0, \tfrac14, \tfrac12, \tfrac34, 1\}$ on refined grids in strict mode.
 
 <div class="vviz" data-viz="refine"></div>
 
-### Endpoint and breakpoint handling
+- **Banded Newton steps.** Each interval couples only $(x_k, a_k, x_{k+1}, a_{k+1})$, so the KKT Hessian has
+  half-bandwidth 3 and factorizes in $O(N)$.
+- **Exact norm constraints.** In fast mode on a `PiecewisePolyPath`, tool acceleration and jerk norms are
+  smooth quadratic constraints. Otherwise, they are
+  [linearized with inscribed polytopes](../design.md#tool-norm-constraints).
+- **Time-scaling warm start.** If rest is strictly feasible, uniform time scaling moves any positive
+  profile into the strict interior in one step. If rest is infeasible, for example because of static
+  gravity torque or a positive lower velocity bound, the solver first drops the constraints that rest
+  violates and restores them with a damped Gauss-Newton Phase I.
+- **Two-level multigrid.** For $N \ge 100$, a coarse-grid solution is prolongated to the full grid as a
+  warm start, without additional model callbacks.
+- **Grid grading.** A jerk-limited start from rest has $s(t) - s_0 \propto t^3$, so the first and last
+  intervals are halved repeatedly. Path breakpoints, where $q'''$ jumps, are always gridpoints.
 
-Because rest-to-rest jerk-limited moves start with $s(t) - s_0 \propto t^3$
-when $a_0 = 0$ and $\dddot s_0 > 0$, `TOPPRA3` geometrically halves the first
-and last intervals (8 levels in strict mode; 6 in fast mode; 5 with curves, but
-8 at an end where $q' = 0$) and
-merges every `PiecewisePolyPath` breakpoint (where $q'''$ jumps) into the grid,
-snapping interior gridpoints within `0.2` of an interval onto the breakpoint to
-avoid sliver intervals.
+See [`solver::QuinticIPM`](../design.md#solver-quinticipm-and-toppra3-hot-paths) for the implementation.
 
-At an endpoint where $q' = 0$ (e.g., a clamped spline with zero end tangent),
-joint acceleration $\ddot q = q' a + q'' x$ vanishes at rest regardless of
-$a$, so $a$ is left free. A [moving end](end-states.md) has the velocity and
-acceleration of its state. Stretching a motion in time would change them, so the
-optimizer then starts from a short sequence of linear programs instead of the
-exact time scaling above. On a straight-line path, `TOPPRA3` matches the
-closed-form 7-phase S-curve within 1%.
+A [moving end](end-states.md) keeps the velocity and acceleration of its state. Stretching a
+motion in time would change them, so the optimizer then starts from a short sequence of linear
+programs instead of uniform time scaling.
 
-## Relation to jerk-constrained TOPP literature
+(relation-to-jerk-constrained-topp-literature)=
 
-Jerk-constrained time-optimal path parameterization has been studied through
-several complementary lenses:
+## Related work
 
-- [Consolini, Locatelli, & Minari (2022)](../references.md#jerk-constrained-topp-and-third-order-speed-planning)
-  introduced a sequential algorithm for jerk-limited speed planning, and
-  [Consolini & Locatelli (2024)](../references.md#jerk-constrained-topp-and-third-order-speed-planning)
-  analyzed the nonconvexity of the minimum-time jerk-constrained problem.
-- [Huang et al. (2023, S-TOPP)](../references.md#jerk-constrained-topp-and-third-order-speed-planning)
-  proposed sampling-based time-optimal path parameterization with jerk
-  constraints (and inspired the liquid-sloshing benchmark in
-  [Don't spill the drink](../mujoco-examples.md#dont-spill-the-drink)).
-- [Lee et al. (2024, ICRA)](../references.md#jerk-constrained-topp-and-third-order-speed-planning)
-  evaluated jerk-constrained time-optimal trajectory planning performance on
-  industrial manipulators.
-- [Chen & Ding (2026)](../references.md#jerk-constrained-topp-and-third-order-speed-planning)
-  solve the nonconvex problem directly with an interior-point method over squared
-  path velocities, whose Newton systems are pentadiagonal, and certify the global
-  optimality of the discretized solution in linear time. Their solver inspired
-  the one in `TOPPRA3`; vegam does not implement the optimality certificate.
+The solver is inspired by
+[Chen & Ding (2026)](../references.md#jerk-constrained-topp-and-third-order-speed-planning), who solve the
+discretized nonconvex problem over squared path velocities with a pentadiagonal primal-dual
+interior-point method, and certify global optimality in linear time. `TOPPRA3` applies the approach to
+the exact `QuinticSpline` kinematics in both $x_k$ and $a_k$. It does not implement the certificate, so
+its solution is a local optimum.
 
-`TOPPRA3` takes a direct band-3 nonlinear interior-point approach over the exact
-`QuinticSpline` parameterization—achieving millisecond-scale solves on typical
-6- and 7-DOF arms with no external LP/NLP solver dependency.
+Other approaches are sequential optimization
+([Consolini et al., 2022](../references.md#jerk-constrained-topp-and-third-order-speed-planning))
+and sampling-based TOPP
+([Huang et al., 2023](../references.md#jerk-constrained-topp-and-third-order-speed-planning)).
+[Lee et al. (2024)](../references.md#jerk-constrained-topp-and-third-order-speed-planning) evaluate
+jerk-constrained planning on industrial manipulators.
+
+(using-toppra3-directly)=
 
 ## Using `TOPPRA3` directly
-
-{py:func}`vegam.plan` selects `TOPPRA3` automatically whenever a third-order
-constraint is present. Instantiate `TOPPRA3` directly to inspect intermediate
-data or configure {py:class}`~vegam.TOPPRA3Options`:
 
 ```python
 import vegam
@@ -179,5 +127,3 @@ instance.problem_data.path_accelerations  # optimized path accelerations a_k at 
 strict = vegam.PlanOptions(fast_mode=False, toppra3=vegam.TOPPRA3Options(max_iterations=80, tolerance=1e-4))
 instance = algo.TOPPRA3(path, constraints, strict)
 ```
-
-Continue to Phase 3 in [Limit enforcement](limit-enforcement.md).

@@ -36,37 +36,38 @@
 > [!WARNING]
 > Under active development. Expect breaking changes until version 0.1.0
 
-vegam (VAY-gum, from Telugu వేగం, "speed") is a C++17 library 
-(with Python, Rust, and WebAssembly bindings) for
-time-optimal path parameterization (TOPP) of robot trajectories. Given a
-geometric path $q(s)$ in joint space and kinematic or dynamic constraints,
-vegam computes a time parameterization $s(t)$, from rest to rest or between moving
-states, that minimizes traversal duration while satisfying the constraints.
+vegam (VAY-gum, from Telugu వేగం, "speed") is a C++17 library for time-optimal path
+parameterization (TOPP), with Python, Rust, and WebAssembly bindings. Given a geometric
+path $q(s)$ in joint space, it computes the time parameterization $s(t)$, from rest to
+rest or between [moving states](https://docs.vegam.fyi/stable/guide/end-states.html), that
+minimizes the duration under kinematic and dynamic constraints.
 
-Building on [toppra](https://github.com/hungpham2511/toppra) (TOPP-RA), vegam
-adds third-order constraints (joint jerk, Cartesian tool jerk, and joint torque
-rate) via an interior-point solver (`TOPPRA3`), alongside joint velocity,
-acceleration, and torque limits and Cartesian tool velocity and acceleration
-limits. The `TOPPRA3` solver is inspired by
-[Chen & Ding (2026)](https://arxiv.org/abs/2612.21150), and waypoint planning
-builds on [Ruckig](https://github.com/pantor/ruckig). See
-[Research references](https://docs.vegam.fyi/references.html) for all the papers
+- **Second-order constraints** (joint velocity, acceleration, and torque; tool velocity
+  and acceleration) are solved with TOPP-RA, based on
+  [toppra](https://github.com/hungpham2511/toppra).
+- **Third-order constraints** (joint jerk, tool jerk, and joint torque rate) are solved
+  with `TOPPRA3`, a nonlinear interior-point method inspired by
+  [Chen & Ding (2026)](https://arxiv.org/abs/2612.21150).
+- **Waypoint planning** without a fixed path builds on
+  [Ruckig](https://github.com/pantor/ruckig).
+
+See [Research references](https://docs.vegam.fyi/references.html) for all the papers
 behind vegam.
 
-Documentation is published at [docs.vegam.fyi](https://docs.vegam.fyi/).
+Read the documentation at [docs.vegam.fyi](https://docs.vegam.fyi/).
 
 
 ## Installation
 
-For Python, install `pyvegam` from PyPI and import it as `vegam`. Wheels target
-Python 3.10+ on Linux (x86-64 and aarch64), macOS (Apple silicon), and Windows
-(x86-64).
+For Python 3.10 and newer on Linux (x86-64 and aarch64), macOS (Apple silicon), and
+Windows (x86-64):
 
 ```bash
 uv pip install pyvegam
 ```
 
-The package named `vegam` on PyPI is an unrelated project.
+The package is called `pyvegam`, and you import it as `vegam`. The package named `vegam`
+on PyPI is an unrelated project.
 
 For other languages, see the documentation:
 
@@ -80,8 +81,8 @@ For other languages, see the documentation:
 
 - [Getting started](https://docs.vegam.fyi/getting-started.html): plan your
   first trajectory in Python or C++
-- [5-step Python tutorial](https://docs.vegam.fyi/tutorial.html): waypoints,
-  jerk limits, blending, controller ticks, and diagnostics
+- [Python tutorial](https://docs.vegam.fyi/tutorial.html): waypoints,
+  jerk limits, corner blending, and controller cycles
 - [Core concepts](https://docs.vegam.fyi/concepts.html) and
   [Constraints](https://docs.vegam.fyi/guide/constraints.html)
 - [Examples](https://docs.vegam.fyi/examples.html) and the

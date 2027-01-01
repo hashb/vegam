@@ -1,66 +1,72 @@
 # Zuegig waypoint planning
 
-Jointly optimize inter-waypoint joint-space motion and arrival times when you
-do not need to follow a fixed geometric path.
+`plan_waypoints()` plans jerk-limited motion through waypoints without a fixed path, from rest to
+rest or between [states you give](end-states.md). `plan()` parameterizes a given $q(s)$.
+`plan_waypoints()` optimizes the waypoint velocities, accelerations, and arrival times jointly, so
+the geometry between waypoints is free. Durations can therefore be shorter than for a spline through
+the same waypoints.
 
-`planWaypoints()` / `plan_waypoints()` is available in C++, Python, Rust, and
+```python
+import numpy as np
+from vegam import ZuegigOptions, constraint, plan_waypoints
+
+waypoints = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
+limits = [
+    constraint.JointVelocity([2.0, 2.0]),
+    constraint.JointAcceleration([5.0, 5.0]),
+    constraint.JointJerk([40.0, 40.0]),
+]
+options = ZuegigOptions(max_path_deviation=0.05, cycle_time=0.004)
+result = plan_waypoints(waypoints, limits, options=options)
+assert result.ok, result.data.message
+print(result.trajectory.duration, result.trajectory.waypoint_times)
+```
+
+The trajectory interpolates every waypoint exactly. It is a $C^2$ piecewise cubic in time, with
+piecewise-constant jerk. The function returns the same `PlanResult` type as `plan()`, and is also
+available in [C++](#c-example), [Rust](#rust-example), and
 [WebAssembly](../wasm.md#waypoint-planning).
 
-Unlike `plan()`, which parameterizes a fixed geometric path, `planWaypoints()`
-is backed by `zuegig`'s exact jerk-limited multi-waypoint solver. It jointly
-optimizes the waypoint velocities, accelerations, and section durations
-directly against exact single-segment time-optimal profiles. Because the
-inter-waypoint geometry is free, it can achieve shorter durations than
-parameterizing a fixed spline through the same waypoints.
+## Limitations
 
-Properties of the solution:
+- Only `JointVelocity`, `JointAcceleration`, and `JointJerk` are supported. Use `plan()` for
+  torque, tool, and custom constraints.
+- Jerk bounds must be symmetric. Velocity and acceleration bounds can be asymmetric, with
+  `lower < 0 < upper`.
+- The problem is nonconvex, and the result is a local optimum.
+- There is no collision checking. `max_path_deviation` bounds the deviation from the polyline
+  through the waypoints.
+- Unlike `plan()`, it does not verify the output trajectory. `limits_satisfied` is always `True`
+  for a returned trajectory, and `max_limit_ratio` is not set.
 
-- returns the same `PlanResult` / `Plan` and `Parameterizer` / `Trajectory`
-  types as `plan()` (specifically `parameterizer::CubicSpline`, or
-  `parameterizer::Stationary` when duration is zero);
-- interpolates every waypoint exactly and reports each arrival time via
-  `trajectory->waypointTimes()` / `trajectory.waypoint_times` /
-  `trajectory.waypoint_times()`;
-- starts and ends at rest (zero velocity and acceleration), or in the
-  [states you give](end-states.md);
-- is a $C^2$ cubic polynomial in time with piecewise-constant joint jerk;
-- satisfies constant or position-dependent (stepped, scaled, or varying)
-  `JointVelocity` and `JointAcceleration` constraints (symmetric or asymmetric
-  with `lower < 0 < upper`) and symmetric `JointJerk` constraints, plus optional
-  `max_path_deviation`, `lower_bound` / `upper_bound`, `duration`, and
-  `cycle_time`. Position-dependent limits are
-  [best effort](#position-dependent-limits).
+(position-dependent-limits)=
 
 ## Position-dependent limits
 
-With `S + 1` waypoints, segment `k = 0..S-1` between two waypoints covers the
-positions `[k / S, (k + 1) / S]`. Each segment gets one constant limit per joint,
-the tightest one found inside it, so a slow zone slows down every segment it
-touches.
+With $S + 1$ waypoints, segment $k$ covers the path positions $[k/S, (k+1)/S]$. Each segment gets
+one constant bound per joint, the tightest one inside it. A slow zone therefore affects every
+segment that it overlaps. Support for bounds given as functions is best effort:
 
-Support for limits that are given as functions is best effort:
+- **Scale points are exact.** With `scale=(positions, factors)` in Python,
+  `Limits(...).scaled(positions, factors)` in C++, or `{ s, v }` in WebAssembly, the minimum over
+  each segment is exact.
+- **Functions are sampled** at 9 points per segment. A zone wider than an eighth of a segment is
+  always found. A narrower one can be missed, and the trajectory then violates the bound although
+  the status is `OK`. For a smooth function, the minimum can lie between two samples, which allows
+  a small violation.
 
-- **Scale points are exact.** For limits scaled by points, such as
-  `scale=(positions, factors)` in Python, `Limits(...).scaled(positions, factors)`
-  in C++, or `{ s, v }` in WebAssembly, the tightest limit in each segment is found
-  exactly.
-- **Functions are sampled.** A function of the position is read at 9 points per
-  segment: next to both ends and at every eighth in between. A slow zone that
-  falls between two of these points is missed, and the motion can then exceed the
-  limit there, although the status is `OK`. A zone wider than an eighth of a segment
-  is always found. Where a function varies smoothly, its lowest value can lie between
-  two points, so the motion can exceed the limit slightly.
-- **Post-solve verification.** `planWaypoints()` verifies the returned
-  trajectory against all constraints on dense samples per spline interval and
-  populates `limits_satisfied`, `max_limit_ratio`, `limiting_constraint`, and
-  `limiting_position` in `result.data`. If a narrow slow zone in a limit
-  function was missed during solving and the sampled ratio exceeds `1 + 5e-4`
-  (with up to `1e-3` additional allowance at moving endpoints),
-  `planWaypoints()` still returns `OK` with the trajectory, sets
-  `limits_satisfied = False`, and records a warning in `result.data.warnings`.
+Use scale points for narrow slow zones. In Rust, varying limits are always functions.
 
-If a narrow slow zone matters, give it as scale points, or make it wider than an
-eighth of a segment. In Rust, limits that vary are always functions.
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `max_path_deviation` | $\infty$ | Maximum Euclidean deviation from the waypoint polyline in joint space |
+| `duration` | `0` | Target duration [s], `0` for minimum time. Infeasible targets return `ERR_TARGET_DURATION` with the time-optimal trajectory. |
+| `cycle_time` | `0` | Controller period [s] to round the duration up to, `0` for none |
+| `lower_bound`, `upper_bound` | none | Joint position bounds |
+| `duplicate_tolerance` | `0` | $L_\infty$ threshold for merging consecutive waypoints. `0` merges only exact duplicates. |
+| `smoothing_steps` | `0` | Smoothing passes for joints that do not limit the duration, at no cost in time |
 
 ## C++ example
 
@@ -88,24 +94,6 @@ const Vector arrivals = result.trajectory->waypointTimes();
 Vector q = result.trajectory->evalSingle(0.5);  // position at t = 0.5 s
 ```
 
-## Python example
-
-```python
-import numpy as np
-from vegam import ZuegigOptions, constraint, plan_waypoints
-
-waypoints = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
-limits = [
-    constraint.JointVelocity([2.0, 2.0]),
-    constraint.JointAcceleration([5.0, 5.0]),
-    constraint.JointJerk([40.0, 40.0]),
-]
-options = ZuegigOptions(max_path_deviation=0.05, cycle_time=0.004)
-result = plan_waypoints(waypoints, limits, options=options)
-assert result.ok, result.data.message
-print(result.trajectory.duration, result.trajectory.waypoint_times)
-```
-
 ## Rust example
 
 ```rust
@@ -126,57 +114,31 @@ println!("{} {:?}", result.trajectory.duration(), result.trajectory.waypoint_tim
 
 ## How it works
 
-`planWaypoints()` delegates the solve to `zuegig` (`src/algorithm/zuegig`), a
-fork of [Ruckig](https://github.com/pantor/ruckig)
-([Berscheid & Kröger, 2021](../references.md#jerk-limited-waypoint-trajectories))
-that adds intermediate waypoints:
+The solver is `zuegig` (`src/algorithm/zuegig`), a fork of
+[Ruckig](https://github.com/pantor/ruckig)
+([Berscheid & Kröger, 2021](../references.md#jerk-limited-waypoint-trajectories)) that adds
+intermediate waypoints.
 
-1. The start is a guess of the velocities and accelerations $(v_k, a_k)$ at all
-   waypoints and of all section durations $h_k$. It follows the polyline through the
-   waypoints about as fast as the limits allow, and does not have to be possible.
-   With 24 or more sections, it is instead the optimized motion through the corners
-   and every fourth waypoint between them.
-2. An optimizer improves all of these values at once. It rests on one observation:
-   for a fixed duration, the states that a section can connect form a convex set, and
-   its boundary has a closed form. The fastest way to gain velocity in that time gives
-   a limit for $v_{k+1}$, and the fastest way to cover distance gives a limit for
-   $p_{k+1}$. So the optimizer knows the exact limits of every section and their
-   derivatives, without dividing it into pieces. It solves a sequence of linear
-   programs. Their matrices are block tridiagonal in the waypoints, so
-   the time for one is linear in the waypoint count. Position bounds become a limit on
-   the distance that a joint needs to turn around.
-3. The exact third-order time-optimal profiles of every section are synchronized
-   for these states. Optional position bounds and polyline path deviation limits are
-   enforced on the result. If it exceeds the path deviation, the second step is repeated
-   with a limit on the distance from the polyline.
-4. The problem is not convex, so the result is a local optimum. Between moving
-   states, a section that takes much longer than along the polyline is a sign of a
-   bad one. Then, the optimizer tries other starts, and the shortest motion wins.
-   Between states at rest, if the resulting path is more than 22% longer than the
-   polyline through the waypoints, the optimization is repeated with a higher cost on
-   such detours, unless this makes the trajectory more than 10% longer in time.
-
-   Waypoints on a straight line are planned as the motion of a single joint. If the
-   joints can be more than 0.3% faster by leaving the line, they do, unless
-   `max_path_deviation` forbids it. With zero
-   allowed deviation, the motion stops at every corner, and the lines between the
-   corners are solved separately. `smoothing_steps` relaxes joints that do not limit the
-   duration, at no cost in time.
-5. The profiles are converted directly into a `PiecewisePolyPath` wrapped in
-   `parameterizer::CubicSpline` (with exact uniform time-scaling when `duration`
-   or `cycle_time` extends the minimum duration).
-
-## Options
-
-| Option | Default | Meaning |
-|---|---|---|
-| `max_path_deviation` | `infty` | Maximum Euclidean deviation from the waypoint polyline (`>= 0`). |
-| `duplicate_tolerance` | `0` | L-infinity threshold for collapsing consecutive near-duplicate waypoints (`0` collapses exact duplicates only). |
-| `lower_bound` | `{}` | Optional per-joint lower position bounds (empty or size `dof`). |
-| `upper_bound` | `{}` | Optional per-joint upper position bounds (empty or size `dof`). |
-| `duration` | `0` | Target duration [s] (`0` = minimum time). Shorter targets return `ERR_TARGET_DURATION` with `trajectory` null and the unscaled trajectory in `best_attempt`. |
-| `cycle_time` | `0` | Controller period [s] to quantize duration up to (`0` = none). |
-| `smoothing_steps` | `0` | Zero-duration-cost slack-axis smoothing passes (`>= 0`). |
+1. **Initial guess.** Start from waypoint velocities, accelerations $(v_k, a_k)$, and section
+   durations $h_k$ that follow the polyline near the limits (need not be feasible). With 24 or more
+   sections, start from the optimized motion through the corners and every fourth waypoint.
+2. **Exact-limits optimization.** For a fixed duration, the states a section can connect form a
+   convex set with a closed-form boundary (maximum velocity gain and maximum distance in that time).
+   The optimizer uses those exact limits and their derivatives in a sequence of block-tridiagonal
+   linear programs, linear in the waypoint count. Position bounds limit turnaround distance.
+3. **Exact profiles and limits.** Compute and synchronize the exact third-order time-optimal
+   profiles per section, and enforce position bounds and `max_path_deviation`. If the path exceeds
+   `max_path_deviation`, repeat step 2 with a limit on distance from the polyline.
+4. **Local-optima and line handling.** The problem is nonconvex. Between moving states, retry from
+   other starts if a section takes much longer than along the polyline, keeping the shortest motion.
+   Between rest states, if the path is more than 22% longer than the polyline, repeat with a detour
+   penalty unless that makes the trajectory more than 10% slower. Collinear waypoints are solved as
+   one joint (leaving the line only if more than 0.3% faster and allowed by `max_path_deviation`);
+   zero deviation stops at every corner. `smoothing_steps` relaxes non-limiting joints at no cost
+   in time.
+5. **Output.** Convert the profiles directly to a `PiecewisePolyPath` in
+   `parameterizer::CubicSpline`, with uniform time scaling when `duration` or `cycle_time` extends
+   the minimum duration.
 
 ## Planning time
 
@@ -190,16 +152,6 @@ Median times for random waypoints and 1 to 8 joints, on one core of a cloud serv
 
 Dense waypoints on drawn shapes, such as 200 on a spiral or a gear, take 10 to 30 ms.
 
-Single problems can take several times as long, in particular with moving states or a
-tight path deviation limit, where more than one start is needed. Therefore the mean is
-1.5 to 2 times the median, and 4 to 5 times with `max_path_deviation`.
-
-## Limitations
-
-- Only `JointVelocity` and `JointAcceleration` bounds (symmetric or asymmetric
-  with `lower < 0 < upper`) and symmetric `JointJerk` bounds (constant or
-  position-dependent). Custom, Cartesian, and torque constraints are not
-  supported.
-- Position-dependent limits are [best effort](#position-dependent-limits).
-- Collision checking is not performed.
-- Global optimality is not guaranteed across non-convex multi-axis couplings.
+Single problems can take several times as long, especially with moving states or a tight
+`max_path_deviation`, where more than one start is needed. The mean is therefore 1.5 to 2 times the
+median, and 4 to 5 times with `max_path_deviation`.

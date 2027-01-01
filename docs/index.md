@@ -1,28 +1,29 @@
 # vegam
 
-**Time-optimal path parameterization for robots. Fast. Smooth. Extensible.**
+vegam is a library for time-optimal path parameterization (TOPP). Given a geometric
+path $q(s)$ in joint space, it computes the time parameterization $s(t)$ that
+minimizes the duration of a rest-to-rest motion, subject to kinematic and dynamic
+constraints.
 
-Suppose you have already found a safe, collision-free path for your robot—a
-list of joint positions or a smooth curve connecting waypoints. That path
-tells the robot *where* to go, not *how fast* to move.
+It supports second- and third-order constraints: joint velocity, acceleration, jerk,
+torque, and torque rate, and Cartesian tool velocity, acceleration, and jerk. You can
+also write your own. vegam is a C++17 library whose only dependency is Eigen, with
+bindings for Python, Rust, and WebAssembly.
 
-**vegam** computes the fastest timing along that path, from rest to rest or
-between [moving states](guide/end-states.md), while
-respecting physical limits on joint velocity, acceleration, **jerk**, torque,
-torque rate, and Cartesian tool motion. It is a self-contained C++17 library
-whose only dependency is Eigen, with Python bindings modeled on
-[toppra](https://github.com/hungpham2511/toppra), plus Rust, WebAssembly, and
-ROS 2 support.
+The path stays fixed and is not checked for collisions. It can come from a planner
+such as MoveIt 2 or OMPL, or from waypoints. Motions start and end at rest by default,
+or between [moving states](guide/end-states.md).
 
-Install it with `uv pip install pyvegam`, then `import vegam`. See
-[Getting started](getting-started.md#install) for C++, Rust, and other options.
+```bash
+uv pip install pyvegam
+```
 
 ```python
 import numpy as np
 import vegam
 from vegam import constraint
 
-# 1. Define a smooth path through 6-joint waypoints (where to go).
+# Geometric path: a C2 cubic spline through 6-DOF waypoints [rad].
 waypoints = np.array(
     [
         [0.0, -1.2, 1.4, -1.6, -1.5, 0.0],
@@ -33,71 +34,39 @@ waypoints = np.array(
 )
 path = vegam.SplineInterpolator(waypoints, bc_type="clamped")
 
-# 2. Declare the robot's physical limits (how fast and smoothly it may move).
+# Symmetric joint limits [rad/s, rad/s², rad/s³].
 limits = [
     constraint.JointVelocity(2.0 * np.ones(6)),
     constraint.JointAcceleration(5.0 * np.ones(6)),
     constraint.JointJerk(30.0 * np.ones(6)),
 ]
 
-# 3. Compute the fastest safe timing and sample it for your controller.
 result = vegam.plan(path, limits)
 assert result.ok, result.data.message
+
+# Sample q(t) and its first three time derivatives, each of shape (500, 6).
 traj = result.trajectory
 q, qd, qdd, qddd = traj.eval_derivatives(np.linspace(0, traj.duration, 500))
 ```
 
-In the animation below, the same 6-DOF UR5e path is timed twice: first with
-velocity and acceleration limits only (`TOPPRA`), and then with a joint jerk
-limit added (`TOPPRA3`). Adding the jerk limit replaces abrupt acceleration
-jumps with smooth ramps at a modest cost in total duration.
+The animation compares two parameterizations of the same path: second-order
+(`TOPPRA`), with discontinuous acceleration, and third-order (`TOPPRA3`), with bounded
+jerk and a 14% longer duration.
 
 <div class="vviz" data-viz="ur5e"></div>
 
-## Choose your path
+## Where to go next
 
-The documentation is organized in five layers, from plain-English intuition at
-the top to solver internals and research papers at the bottom. Start at the
-layer that matches what you need today:
-
-1. Start here *(new to path timing)*
-: [Core concepts](concepts.md) explains paths, timing, velocity, acceleration,
-  and jerk with no math prerequisites. [Getting started](getting-started.md)
-  gets vegam installed and running your first 10-line trajectory in Python or
-  C++. The [5-step tutorial](tutorial.md) walks through waypoints, jerk limits,
-  corner blending, controller ticks, and reading diagnostics.
-  [Which tool should I use?](choosing-a-tool.md) compares vegam with toppra,
-  Ruckig, and MoveIt 2.
-
-2. User guide *(building a real application)*
-: [Paths and timing](guide/paths.md) for choosing splines, blends, smoothing,
-  and cycle alignment; [Constraints](guide/constraints.md) for joint limits,
-  torques, Cartesian tool bounds, path-varying zones, and custom constraints;
-  [Results, errors, and tuning](guide/diagnostics.md) for status codes, logs,
-  and solver options; [Zuegig waypoint planning](guide/zuegig.md);
-  [Moving start and end states](guide/end-states.md) for changing a motion while
-  the robot moves;
-  and [Porting from toppra](porting.md).
-
-3. Examples & integrations *(learn by running)*
-: Side-by-side UR5e physics demos in the [MuJoCo UR5e gallery](mujoco-examples.md),
-  short runnable scripts in [Python examples](examples.md),
-  [C++, Pinocchio, and ROS 2](cpp-examples.md),
-  [Rust bindings](rust.md), and [WebAssembly](wasm.md).
-
-4. Deep dive & research *(math, internals, and papers)*
-: [How vegam works](guide/index.md) introduces the three-phase pipeline,
-  followed by [Path parameterization](guide/parameterization.md),
-  [TOPP-RA](guide/toppra.md), [TOPPRA3](guide/toppra3.md), and
-  [Limit enforcement](guide/limit-enforcement.md).
-  [Design and internals](design.md) covers `QuinticIPM`, `LP2D`, gridpoint
-  selection, and blending/smoothing algorithms.
-  [Research references](references.md) collects the annotated bibliography and
-  paper DOIs.
-
-5. API reference *(exact signatures)*
-: [API overview](api/index.md), [Python API](api/python.rst), and
-  [C++ API](api/cpp.rst).
+- **New to TOPP?** Read [Core concepts](concepts.md), then
+  [Getting started](getting-started.md) and the [tutorial](tutorial.md).
+- **Not sure vegam fits?** [Which tool should I use?](choosing-a-tool.md)
+  compares it with toppra, Ruckig, and MoveIt 2.
+- **Replanning while moving?** See [Moving start and end states](guide/end-states.md).
+- **Already using toppra?** See [Porting from toppra](porting.md).
+- **Planning failed, or the motion is slower than expected?** See
+  [Results, errors, and tuning](guide/diagnostics.md).
+- **Interested in the algorithms?** [How vegam works](guide/index.md) covers the
+  reachability analysis, the interior-point solver, and limit enforcement.
 
 ```{toctree}
 :hidden:
@@ -123,7 +92,7 @@ porting
 
 ```{toctree}
 :hidden:
-:caption: Examples & integrations
+:caption: Examples and languages
 
 mujoco-examples
 examples
@@ -134,7 +103,7 @@ wasm
 
 ```{toctree}
 :hidden:
-:caption: Deep dive & research
+:caption: How it works
 
 Overview <guide/index>
 guide/parameterization

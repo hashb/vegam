@@ -1,17 +1,13 @@
 # WebAssembly
 
-vegam builds to a WebAssembly ES module with embind bindings
-(`bindings/wasm.cpp`) for browsers, web workers, and Node.js. It exposes paths,
-joint and Cartesian constraints, `plan()`, the waypoint planner, and
-trajectory sampling.
+vegam builds to a WebAssembly ES module with embind bindings (`bindings/wasm.cpp`) for browsers, web
+workers, and Node.js. It has paths, joint velocity, acceleration, and jerk constraints, Cartesian tool
+constraints, both planners, and trajectory sampling. Torque and custom constraints are not bound.
 
-## Build with Emscripten
+## Build
 
-Install the
-[Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html)
-(CI uses 7.0.5), then configure with `emcmake`. Eigen is downloaded because
-the Emscripten toolchain only searches its own sysroot for packages (to use a
-local copy, pass `-DEigen3_DIR=<prefix>/share/eigen3/cmake`).
+Install the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html)
+(CI uses 7.0.5), then run:
 
 ```bash
 source /path/to/emsdk/emsdk_env.sh
@@ -21,12 +17,13 @@ cmake --build build-wasm --parallel
 node tests/wasm/smoke.mjs build-wasm/wasm/vegam.js
 ```
 
-The build writes `build-wasm/wasm/vegam.js` (about 55 KB) and `vegam.wasm`
-(about 1.8 MB, 580 KB gzipped). Serve them side by side.
+This writes `vegam.js` (about 55 KB) and `vegam.wasm` (about 1.8 MB, or 580 KB gzipped)
+to `build-wasm/wasm/`. Serve them from the same folder.
 
-The module uses native WebAssembly exceptions (`-fwasm-exceptions`) and 128-bit
-SIMD (`-msimd128`; turn it off with `-DVEGAM_WASM_SIMD=OFF`). Both are
-supported by current Chrome, Firefox, Safari, and Node.js 18+.
+The module uses native WebAssembly exceptions (`-fwasm-exceptions`) and 128-bit SIMD (`-msimd128`,
+disable with `-DVEGAM_WASM_SIMD=OFF`). Current Chrome, Firefox, Safari, and Node.js 18+ support both.
+The Emscripten toolchain searches only its own sysroot, so CMake downloads Eigen. To use a local copy,
+pass `-DEigen3_DIR=<prefix>/share/eigen3/cmake`.
 
 ## Quickstart
 
@@ -54,16 +51,16 @@ path.delete();
 limits.delete();
 ```
 
-`path.waypointPositions()` gives the path position of each input waypoint,
-`path.smooth(tolerance)` smooths a path within a scalar or per-joint tube, and
-`trajectory.timeAtPathPosition(s)` maps path position `s` back to arrival time
-in seconds.
+- `path.smooth(tolerance)` smooths a path within a scalar or per-joint tube.
+- `path.waypointPositions()` returns the path position of each waypoint.
+- `trajectory.timeAtPathPosition(s)` returns the arrival time at path position `s`.
 
-## Cartesian limits (`SerialChain`)
+(cartesian-limits-serialchain)=
 
-Tool constraints evaluate a `SerialChain` directly in C++, so no JavaScript
-callbacks run during a solve. Build it from URDF joint origins (`xyz`, `rpy`)
-and axes, ending with fixed transforms to the tool point:
+## Tool limits
+
+Tool constraints evaluate a `SerialChain` in C++, so a solve makes no JavaScript callbacks. Build it from
+the URDF joint origins (`xyz`, `rpy`) and axes, ending with fixed transforms to the tool point:
 
 ```js
 const chain = new vegam.SerialChain();
@@ -77,18 +74,16 @@ limits.toolJerkNorm(chain, 30.0);
 limits.toolAcceleration(chain, [3, 3, 1]);  // per axis (x, y, z), symmetric
 ```
 
-`chain.pose(q)` returns the 4×4 tool pose (column-major, matching three.js
-`Matrix4.fromArray`). `chain.toolStates(q, qd, qdd, qddd)` returns position,
-velocity, acceleration, and jerk of the tool point (12 values per sample) for
-plotting. Derivatives come from a third-order Taylor expansion through the
-chain, so they are exact.
+`chain.pose(q)` returns the 4×4 tool pose, column-major as in three.js `Matrix4.fromArray`.
+`chain.toolStates(q, qd, qdd, qddd)` returns the position, velocity, acceleration, and jerk of the tool
+point, 12 values per sample. The derivatives are exact, from a third-order Taylor expansion through the
+chain.
 
 ## Path-varying limits
 
-Every constraint takes an optional last argument `scale = { s: [...], v: [...] }`,
-a piecewise-linear factor on the limit as a function of path position `s`. For
-example, to apply Cartesian limits only while a gripper holds an item (path
-positions `sPick` to `sPlace`) and relax them elsewhere:
+Every constraint takes an optional last argument `scale = { s: [...], v: [...] }`, a piecewise-linear
+factor on the bound as a function of path position. A repeated position is a step. This example applies
+a tool acceleration limit only between pick and place:
 
 ```js
 const [s0, s1] = path.interval();
@@ -101,10 +96,8 @@ limits.toolAccelerationNorm(chain, 3.0, carrying);
 
 ## Waypoint planning
 
-`planWaypoints` takes a flat row-major array of joint poses and a `Constraints`
-object containing `jointVelocity`, `jointAcceleration`, and `jointJerk`
-limits (constant or scaled along the path), returning the same non-throwing
-result shape as `plan()`:
+`planWaypoints` optimizes the geometry between waypoints along with the timing. It supports joint
+velocity, acceleration, and jerk constraints:
 
 ```js
 const limits = new vegam.Constraints();
@@ -122,45 +115,31 @@ r.trajectory.delete();
 limits.delete();
 ```
 
-The optional fourth argument accepts `maxPathDeviation`, `duplicateTolerance`,
-`lowerBound`, `upperBound`, `duration`, `cycleTime`, and `smoothingSteps` (with
-the C++ defaults). Per-waypoint arrival times are returned by `trajectory.waypointTimes()` (also available on `plan()`
-trajectories whose path has waypoints). `start` and `end` in the same argument
-are [moving states](guide/end-states.md), such as `trajectory.jointState(t)`. Limits scaled along the path are
-[best effort](guide/zuegig.md#position-dependent-limits). The
-[zuegig waypoint planning guide](guide/zuegig.md) covers the solver details
-and limitations.
+The other options are `duplicateTolerance`, `lowerBound`, `upperBound`, `duration`, `cycleTime`,
+`smoothingSteps`, and `start` / `end` ([moving states](guide/end-states.md), such as
+`trajectory.jointState(t)`). See [Zuegig waypoint planning](guide/zuegig.md) for what they do, and
+for [how limits that change along the path are handled](guide/zuegig.md#position-dependent-limits).
 
-## Options and error handling
+(options-and-error-handling)=
 
-`plan()` accepts `{ algorithm, output, intervals, gridpoints, duration,
-cycleTime, enforcement, toppra3, strict, fastMode, start, end }`:
+## Options
 
-- `algorithm`: `"auto"`, `"toppra"`, or `"toppra3"`. Any other string returns
-  `"ERR_INVALID_INPUT"`.
-- `output`: `"default"`, `"constAccel"`, or `"quinticSpline"`. Any other string
-  returns `"ERR_INVALID_INPUT"`.
-- `intervals` / `gridpoints`: uniform interval count (an integer of at most
-  1e6) or explicit array.
-- `duration` / `cycleTime`: fixed duration or controller tick period [s].
-- `enforcement`: boolean enabling continuous-output limit enforcement, or an
-  object `{ enabled, maxIterations, tolerance, gridRefinements, uniformSlowdown,
-  samplesPerSegment }`.
-- `toppra3`: object `{ maxIterations, tolerance, zeroEndAcceleration,
-  stopAtFirstValid }`.
-- `strict`: boolean selecting `strictPlanOptions()` instead of
-  `fastPlanOptions()`.
-- `fastMode`: boolean overriding `PlanOptions::fast_mode` explicitly.
-- `start` / `end`: [moving states](guide/end-states.md) `{ position, velocity,
-  acceleration }`, such as `trajectory.pathState(t)`. Every field is optional.
+`plan()` takes these options. All are optional:
 
-TypeScript declarations ship in `bindings/wasm/vegam.d.ts`.
+| Option | Meaning |
+|---|---|
+| `duration` | Target duration [s] |
+| `cycleTime` | Controller period to round the duration up to [s] |
+| `algorithm` | `"auto"`, `"toppra"`, or `"toppra3"` |
+| `intervals`, `gridpoints` | Initial [grid](guide/paths.md#gridpoints), as a uniform interval count or an array |
+| `strict` | Use the [strict preset](guide/diagnostics.md#fast-and-strict-options) |
+| `fastMode` | Override `PlanOptions::fast_mode` |
+| `enforcement` | `false` disables limit enforcement |
+| `start`, `end` | [Moving states](guide/end-states.md) `{ position, velocity, acceleration }`, such as `trajectory.pathState(t)` |
 
-Invalid arguments to the bindings (wrong array lengths, negative limits) throw
-a JavaScript `Error` with vegam's message. `plan()` and `planWaypoints()` report
-planning failures in their result object instead of throwing (unknown option
-keys, options of the wrong type, or fractional or out-of-range integer options
-throw `Error`):
+## Errors
+
+`plan()` reports planning errors in its result object:
 
 ```js
 { ok, status, message, warnings, duration, computeTime, trajectory,
@@ -169,8 +148,10 @@ throw `Error`):
   timeScaling }
 ```
 
-`status` is one of the `ReturnCode` names (`"OK"`, `"ERR_INVALID_INPUT"`, ...),
-and `warnings` is an array of strings, empty if there are none. `trajectory` is
-always `null` when `ok` is `false`; on `"ERR_LIMITS_NOT_SATISFIED"` and
-`"ERR_TARGET_DURATION"`, `bestAttempt` holds the best attempt for inspection
-only (free it with `.delete()` when non-null).
+`status` is `"OK"` or one of the
+[error codes](guide/diagnostics.md#errors-and-how-to-fix-them), such as
+`"ERR_INVALID_INPUT"`. On `"ERR_LIMITS_NOT_SATISFIED"` and `"ERR_TARGET_DURATION"`, `trajectory` is the best
+attempt, for inspection only. Check `ok` before executing it.
+
+Invalid arguments, such as wrong array lengths, negative limits, or options of the wrong type, throw a
+JavaScript `Error`.

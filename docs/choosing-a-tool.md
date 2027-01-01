@@ -2,8 +2,8 @@
 
 vegam, [toppra](https://github.com/hungpham2511/toppra),
 [Ruckig](https://github.com/pantor/ruckig), and MoveIt 2's built-in timing all
-turn robot positions into timed motion, but they solve different problems. The
-main question is whether the robot must stay on a path you already have.
+compute time-parameterized robot motion, but they solve different problems. The
+main distinction is whether the geometric path is fixed.
 
 ## Short answer
 
