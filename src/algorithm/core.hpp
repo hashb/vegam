@@ -111,8 +111,9 @@ class AlgorithmCore {
   ReturnCode computePathParameterization();
   ReturnCode computeFeasibleSets();
   void setLimitEnforcement(const LimitEnforcementOptions& options);
-  static Vector proposeGridpoints(const GeometricPath& path, double maxErrThreshold = 1e-4,
-                                  int minNbPoints = 100);
+  static Vector proposeGridpoints(const GeometricPath& path, int minNbPoints = 100);
+  /// How often refineGridpoints() halves an interval next to an end of the path or a limit step.
+  static constexpr int kGridHalvings = 4;
   int enforcementSolves() const { return m_enforcementSolves; }
   void setEnforcementTuning(const EnforcementTuning& tuning) {
     m_tuning = tuning;
@@ -198,7 +199,7 @@ class AlgorithmCore {
   virtual void initLimitScale(std::size_t /*cid*/, Vector& scale) const {
     scale.setOnes(m_data.gridpoints.size());
   }
-  virtual Vector refineGridpoints(const Vector& gridpoints) const { return gridpoints; }
+  virtual Vector refineGridpoints(const Vector& gridpoints) const;
   virtual bool constantAccelerationOutput() const {
     return m_outputType != OutputType::QuinticSpline;
   }

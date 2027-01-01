@@ -760,7 +760,7 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
   EXPECT_ANY_THROW(TOPPRA3::proposeGridpoints(*path, 15, 40, 39));
 
   // The proposal is the default of TOPPRA3 (with its refined end intervals);
-  // TOPPRA starts the proposal of toppra from it.
+  // TOPPRA starts the proposal of toppra from it and refines its end intervals too.
   const Vector v = Vector::Constant(6, 1.0), a = Vector::Constant(6, 5.0),
                j = Vector::Constant(6, 100.0);
   const Vector defaultProposal = TOPPRA3::proposeGridpoints(*path);
@@ -773,8 +773,27 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
   {
     const Vector& g = second.parameterizationData().gridpoints;
     const Vector proposed = detail::AlgorithmCore::proposeGridpoints(*path);
-    EXPECT_TRUE(g.size() == proposed.size() && g == proposed);
+    constexpr int halvings = detail::AlgorithmCore::kGridHalvings;
+    ASSERT_EQ(g.size(), proposed.size() + 2 * halvings);
+    EXPECT_EQ(g.segment(halvings + 1, proposed.size() - 2),
+              proposed.segment(1, proposed.size() - 2));
+    EXPECT_NEAR(g[1] - g[0], std::ldexp(proposed[1] - proposed[0], -halvings), 1e-12);
     EXPECT_GE(g.size(), defaultProposal.size());
+    // A limit step gets a gridpoint and finer intervals on both sides.
+    const double mid = 0.5 * (proposed[0] + proposed[proposed.size() - 1]);
+    const Vector at = Vector::Constant(2, mid), factors = (Vector(2) << 1.0, 0.5).finished();
+    algorithm::TOPPRA stepped(
+        path,
+        {std::make_shared<constraint::JointVelocity>(constraint::Limits(v).scaled(at, factors)),
+         std::make_shared<constraint::JointAcceleration>(a)});
+    EXPECT_EQ(stepped.computePathParameterization(), ReturnCode::OK);
+    EXPECT_GE(stepped.parameterizationData().gridpoints.size(), proposed.size() + 4 * halvings);
+    // Gridpoints that the caller chose stay as they are.
+    PlanOptions own;
+    own.gridpoints = proposed;
+    algorithm::TOPPRA chosen(path, limits(v, a), own);
+    EXPECT_EQ(chosen.computePathParameterization(), ReturnCode::OK);
+    EXPECT_EQ(chosen.parameterizationData().gridpoints, proposed);
     algorithm::TOPPRA secondUniform(path, limits(v, a), withIntervals(100));
     EXPECT_EQ(secondUniform.computePathParameterization(), ReturnCode::OK);
     EXPECT_EQ(secondUniform.parameterizationData().gridpoints.size(), 101);
