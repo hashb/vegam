@@ -199,15 +199,6 @@ tag yourself publishes nothing. Optional pre-push check:
   4. Add an **Active** tag ruleset targeting `v*` with **Restrict creations**,
      **Restrict updates**, and **Restrict deletions**, bypassing only this App.
      (Disable the ruleset temporarily to delete a mistaken tag.)
-- **Telegram alerts** of the nightly run:
-  1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and
-     copy the bot's token.
-  2. Send any message to the new bot, then open
-     `https://api.telegram.org/bot<token>/getUpdates` and copy the number in
-     `"chat":{"id":...}`.
-  3. Under **Settings > Secrets and variables > Actions**, add the repository
-     secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
-  4. Run **Actions > Telegram alert > Run workflow** to send a test message.
 
 ## License of contributions
 
