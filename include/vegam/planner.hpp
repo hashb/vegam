@@ -35,7 +35,8 @@ struct ZuegigOptions {
   int local_steps = 16;       ///< Coupled local DP budget of the fallback search (>= 0).
   int smoothing_steps = 0;    ///< Zero-duration-cost slack-axis smoothing passes (>= 0).
   /// Steps of the second optimizer, which shortens the motion with its exact limits (>= 0). With 0,
-  /// rest-to-rest motions take about half the planning time, but are slightly longer.
+  /// planning takes half the time or less. Motions between states at rest are then slightly
+  /// longer, and motions between moving states can be much longer.
   int exact_steps = 30;
 
   [[nodiscard]] ZuegigOptions withMaxPathDeviation(value_type value) const& {

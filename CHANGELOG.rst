@@ -15,7 +15,8 @@ Forthcoming
   ``start`` and ``end`` in the options.
 * ``planWaypoints()`` finds shorter motions with a second optimizer, which uses the
   exact limits of each section: by 0.1% on average between states at rest, and by
-  up to several times between moving states. Planning takes about twice as long.
+  up to several times between moving states. Planning takes about twice as long,
+  and three to four times as long with 20 or more waypoints.
   ``exact_steps=0`` (C++: ``withExactSteps(0)``) switches it off, which gives the
   earlier motions and planning times between states at rest.
 * **Breaking:** In Python, ``plan()`` and ``plan_waypoints()`` take settings only

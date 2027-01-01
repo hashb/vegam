@@ -186,8 +186,9 @@ The problem is not convex, so the result is a local optimum.
 
 ## Planning time
 
-The second optimizer takes about half of the planning time. Between states at
-rest, it shortens the motion by 0.1% on average, or by 0.6% with position bounds.
+The second optimizer doubles the median planning time, and with 20 or more
+waypoints planning takes three to four times as long. Between states at rest, it
+shortens the motion by 0.1% on average, or by 0.6% with position bounds.
 If that is not worth the time, set `exact_steps` to 0. Keep it on between
 [moving states](end-states.md), where the motion can take several times as long
 without it.
