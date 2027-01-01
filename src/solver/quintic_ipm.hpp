@@ -3,6 +3,8 @@
 // with band-3 (or band-5 with C^3 jerk-jump regularization) LDL^T solves.
 // Constraints are stored in flat contiguous arrays (QuinticProblem) for
 // cache-local sweeps and O(|W|) local-window retries.
+// Inspired by the direct banded interior-point solver of Chen & Ding, "Fast Jerk-Limited
+// Time-Optimal Path Parameterization with Global Optimality Certificates", arXiv:2612.21150, 2026.
 #ifndef VEGAM_SOLVER_QUINTIC_IPM_HPP
 #define VEGAM_SOLVER_QUINTIC_IPM_HPP
 

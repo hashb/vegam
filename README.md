@@ -47,7 +47,11 @@ Building on [toppra](https://github.com/hungpham2511/toppra) (TOPP-RA), vegam
 adds third-order constraints (joint jerk, Cartesian tool jerk, and joint torque
 rate) via an interior-point solver (`TOPPRA3`), alongside joint velocity,
 acceleration, and torque limits and Cartesian tool velocity and acceleration
-limits.
+limits. The `TOPPRA3` solver is inspired by
+[Chen & Ding (2026)](https://arxiv.org/abs/2612.21150), and waypoint planning
+builds on [Ruckig](https://github.com/pantor/ruckig). See
+[Research references](https://docs.vegam.fyi/references.html) for all the papers
+behind vegam.
 
 Documentation is published at [docs.vegam.fyi](https://docs.vegam.fyi/).
 
@@ -117,6 +121,6 @@ vegam is licensed under either of
 
 at your option.
 
-See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for additional attributions.
+See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for additional attributions and the papers vegam builds on.
 
 If you use vegam, please let me know. I would love to add a "_Used by_" section here.

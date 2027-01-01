@@ -116,6 +116,17 @@ If you use vegam in your research, please cite it:
   for third-order jerk-limited TOPP; inspired vegam's unified direct
   `QuinticSpline` band-3 nonlinear IPM inside [`TOPPRA3`](guide/toppra3.md).
 
+## Jerk-limited waypoint trajectories
+
+- **Berscheid, L., & Kröger, T. (2021).** *Jerk-limited Real-time Trajectory
+  Generation with Arbitrary Target States.* Robotics: Science and Systems XVII.
+  [doi:10.15607/RSS.2021.XVII.015](https://doi.org/10.15607/RSS.2021.XVII.015) ·
+  [arXiv:2105.04830](https://arxiv.org/abs/2105.04830)
+
+  Describes `ruckig`, the time-optimal point-to-point trajectory generator that
+  `zuegig` extends to intermediate waypoints for
+  [`planWaypoints()`](guide/zuegig.md).
+
 ## Task-specific and manipulation constraints
 
 - **Lee, J.-E., Sun, R., Bylard, A., & Sentis, L. (2024).** *Grasp Failure
@@ -162,6 +173,10 @@ If you use vegam in your research, please cite it:
   inspired the TOPP-RA performance techniques (precomputed constraint steps,
   preallocated stage-wise LPs, analytic forward pass) and iterative limit
   enforcement. No code from `intrinsic-core` is included.
+- **[ruckig](https://github.com/pantor/ruckig)** (MIT License, Lars Berscheid):
+  point-to-point trajectory generation code in `src/algorithm/zuegig`, through
+  the fork [`zuegig`](https://github.com/hashb/zuegig_int), which adds
+  intermediate waypoints.
 
 See the repository [`NOTICE`](https://github.com/hashb/vegam/blob/main/NOTICE)
 file for full license texts and asset attributions.

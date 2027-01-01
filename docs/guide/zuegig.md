@@ -94,7 +94,10 @@ println!("{} {:?}", result.trajectory.duration(), result.trajectory.waypoint_tim
 
 ## How it works
 
-`planWaypoints()` delegates the solve to `zuegig` (`src/algorithm/zuegig`):
+`planWaypoints()` delegates the solve to `zuegig` (`src/algorithm/zuegig`), a
+fork of [Ruckig](https://github.com/pantor/ruckig)
+([Berscheid & Kröger, 2021](../references.md#jerk-limited-waypoint-trajectories))
+that adds intermediate waypoints:
 
 1. A primal-dual interior-point method optimizes all waypoint velocities and
    accelerations $(v_k, a_k)$ and all section durations $h_k$ at once. Within a

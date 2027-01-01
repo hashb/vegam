@@ -33,3 +33,23 @@ references:
     end: 659
     year: 2018
     doi: "10.1109/TRO.2018.2819195"
+  - type: article
+    title: "Fast Jerk-Limited Time-Optimal Path Parameterization with Global Optimality Certificates"
+    authors:
+      - family-names: Chen
+        given-names: Yongxue
+      - family-names: Ding
+        given-names: Ye
+    year: 2026
+    doi: "10.48550/arXiv.2612.21150"
+    url: "https://arxiv.org/abs/2612.21150"
+  - type: conference-paper
+    title: "Jerk-limited Real-time Trajectory Generation with Arbitrary Target States"
+    authors:
+      - family-names: Berscheid
+        given-names: Lars
+      - family-names: Kröger
+        given-names: Torsten
+    collection-title: "Robotics: Science and Systems XVII"
+    year: 2021
+    doi: "10.15607/RSS.2021.XVII.015"

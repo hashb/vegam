@@ -46,7 +46,12 @@ gridpoints and path breakpoints).
 Instead of linearizing around an outer sequential linear program, `TOPPRA3`
 packs all knot and collocation constraints into flat contiguous pools and
 minimizes total duration $\sum_k T_k(x_k, a_k, x_{k+1}, a_{k+1})$ directly
-with a primal-dual logarithmic barrier interior-point method:
+with a primal-dual logarithmic barrier interior-point method. The approach is
+inspired by [Chen & Ding (2026)](../references.md#jerk-constrained-topp-and-third-order-speed-planning),
+who solve the discretized jerk-limited problem directly with a feasible
+primal-dual interior-point method, banded Newton systems, and a warm start
+scaled into strict feasibility. `TOPPRA3` applies these ideas to the exact
+`QuinticSpline` kinematics, in both $x_k$ and $a_k$:
 
 - **Exact second- and third-order constraints.** Second-order box limits
   (velocity, acceleration, torque, tool axis acceleration) are linear in
@@ -111,6 +116,11 @@ several complementary lenses:
 - [Lee et al. (2024, ICRA)](../references.md#jerk-constrained-topp-and-third-order-speed-planning)
   evaluated jerk-constrained time-optimal trajectory planning performance on
   industrial manipulators.
+- [Chen & Ding (2026)](../references.md#jerk-constrained-topp-and-third-order-speed-planning)
+  solve the nonconvex problem directly with an interior-point method over squared
+  path velocities, whose Newton systems are pentadiagonal, and certify the global
+  optimality of the discretized solution in linear time. Their solver inspired
+  the one in `TOPPRA3`; vegam does not implement the optimality certificate.
 
 `TOPPRA3` takes a direct band-3 nonlinear interior-point approach over the exact
 `QuinticSpline` parameterization—achieving millisecond-scale solves on typical

@@ -8,6 +8,9 @@ Forthcoming
 * Add the Zenodo DOI for all versions, `10.5281/zenodo.25845258
   <https://doi.org/10.5281/zenodo.25845258>`_, to the README, ``CITATION.cff``,
   and the documentation.
+* Credit every paper vegam refers to in ``NOTICE``. Credit Chen & Ding (2026),
+  which inspired the ``TOPPRA3`` interior-point solver, and Berscheid & Kröger
+  (2021), the Ruckig paper, in the documentation, README, and citation metadata.
 
 0.0.8 (2027-01-01)
 ------------------

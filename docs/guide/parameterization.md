@@ -94,7 +94,9 @@ $$
   jerk-constrained minimum-time speed planning is not convex in general.
   [TOPPRA3](toppra3.md) therefore optimizes the `QuinticSpline` nodal states
   directly with a banded nonlinear primal-dual interior-point solver
-  (`solver::QuinticIPM`), using exact time-scaling and multigrid warm starts.
+  (`solver::QuinticIPM`), inspired by
+  [Chen & Ding (2026)](../references.md#jerk-constrained-topp-and-third-order-speed-planning),
+  using exact time-scaling and multigrid warm starts.
   When rest is infeasible, it starts from a solve without the limits that rest
   violates (or from a second-order seed if that fails) and restores feasibility
   with a Phase-I step.
