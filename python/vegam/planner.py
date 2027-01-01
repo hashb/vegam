@@ -271,11 +271,11 @@ def plan_waypoints(
     :class:`~vegam.constraint.JointVelocity` and
     :class:`~vegam.constraint.JointAcceleration` constraints (symmetric or asymmetric
     with ``lower < 0 < upper``) and symmetric :class:`~vegam.constraint.JointJerk`
-    constraints. Position-dependent limits are mapped per segment ``k = 0..S-1`` on
-    ``[k / S, (k + 1) / S]`` using the conservative (tightest) bound over each
-    segment's interior ``(k / S, (k + 1) / S)``. Multiple constraints of the same
-    type are intersected. Per-waypoint arrival times are available via
-    ``result.trajectory.waypoint_times``.
+    constraints. Multiple constraints of the same type are intersected. Per-waypoint
+    arrival times are available via ``result.trajectory.waypoint_times``.
+
+    Position-dependent limits are best effort, see the `zuegig guide
+    <https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits>`__.
 
     :param waypoints: 2D array-like of joint positions, shape ``(num_waypoints, dof)``.
     :param constraints: Sequence of joint velocity, acceleration, and jerk constraints.

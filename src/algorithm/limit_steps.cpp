@@ -1,3 +1,19 @@
+// Finds the path positions where limits jump, and makes them gridpoints.
+//
+// find() sorts the limits of each constraint into constant, constant between steps, and
+// continuous:
+//   - Scale points are read directly: a position that appears twice with different factors is a
+//     step, and different factors at two neighboring positions are a ramp.
+//   - Limit functions are sampled at kSamples positions. Where two neighboring samples differ,
+//     search() bisects down to the last floating point number before the change. If it meets a
+//     third value on the way, the limits are continuous. A zone that lies between two samples
+//     goes unnoticed here; the output verification has its own resolution.
+//   - Custom constraints, subclasses, and functions that throw count as continuous.
+//
+// addTo() then puts a gridpoint at every step: it moves the nearest one there if it is within
+// kMoveWithin of the interval and free to move, and inserts one otherwise. Steps within
+// kSkipWithin of a gridpoint that cannot move are skipped, to avoid sliver intervals.
+// A gridpoint on a step has a limit on each side, and the solvers use the tighter one.
 #include "algorithm/limit_steps.hpp"
 
 #include <algorithm>

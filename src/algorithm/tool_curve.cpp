@@ -1,3 +1,19 @@
+// Fits polynomials to the tool motion along the path, so that the solvers and the output
+// verification need not call the tool functions at every sample. The header has the equations.
+//
+// With p(s) the tool position, the tool functions give p', p'' and p''' when they are called
+// with suitable joint derivatives (evaluateNode()). build() fits p' once per path, separately on
+// each span between path breakpoints and limit steps. addPieces() fits one piece:
+//   - with a jerk limit, a quintic through p', p'' and p''' at both ends;
+//   - with an acceleration limit, a quintic through p' and p'' at both ends and the middle;
+//   - with only a velocity limit, a quartic through p' at five points.
+// matches() compares the piece with further calls of the tool functions. If the relative error is
+// above kMaxError, the piece is halved, up to kMaxSplits times.
+//
+// This only works for functions that describe the motion of one point in a fixed frame.
+// restsWithoutMotion() rejects others, such as an acceleration that includes gravity. A curve
+// that is rejected, or that does not match after all splits, is not used, and the constraints
+// call their functions directly. setGrid() maps the curve to a grid without further calls.
 #include "algorithm/tool_curve.hpp"
 
 #include <algorithm>

@@ -19,6 +19,10 @@ Forthcoming
   splines and 1.1 times on blended paths. Their durations change by -4% to +0.4% (0.6% shorter on average).
   Plans with jerk limits are about 7% faster in fast mode and keep their
   durations.
+* Document that position-dependent limits of ``planWaypoints()`` /
+  ``plan_waypoints()`` are best effort.
+* Describe the algorithms and main constants in the comments of the ``TOPPRA3``
+  and limit enforcement sources.
 
 0.0.8 (2027-01-01)
 ------------------

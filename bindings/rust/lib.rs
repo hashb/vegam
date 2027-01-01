@@ -554,6 +554,8 @@ pub struct Diagnostics {
     pub path_velocities_squared: Vec<f64>,
     pub path_accelerations: Vec<f64>,
     pub max_limit_ratio: Option<f64>,
+    /// True when verification ran and all checked limits held. [`plan_waypoints`] sets
+    /// it without verifying the trajectory.
     pub limits_satisfied: bool,
     pub time_scaling: f64,
     /// Minimum duration in seconds before target duration and controller cycle adjustments.
@@ -684,11 +686,12 @@ pub fn plan_with(
 ///
 /// Accepts constant or position-dependent (stepped, scaled, or varying) joint
 /// velocity and acceleration constraints (symmetric or asymmetric with
-/// `lower < 0 < upper`) and symmetric joint jerk constraints. Position-dependent
-/// limits are mapped per segment `k = 0..S-1` on `[k / S, (k + 1) / S]` using the
-/// conservative (tightest) bound over each segment's interior `(k / S, (k + 1) / S)`.
-/// Multiple constraints of the same type are intersected. Per-waypoint arrival times
-/// are available via [`Trajectory::waypoint_times`].
+/// `lower < 0 < upper`) and symmetric joint jerk constraints. Multiple constraints
+/// of the same type are intersected. Per-waypoint arrival times are available via
+/// [`Trajectory::waypoint_times`].
+///
+/// Position-dependent limits are best effort, see the
+/// [zuegig guide](https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits).
 pub fn plan_waypoints(
     points: &[impl AsRef<[f64]>],
     constraints: &[Constraint],

@@ -1,3 +1,21 @@
+// Default gridpoints of TOPPRA3, and the refinement of its grids.
+//
+// proposeGridpoints() first describes how dense the grid should be, as a cumulative number of
+// intervals over the path position (GridCountProfile). It then places gridpoints at equal steps
+// of that number. For a PiecewisePolyPath:
+//   1. analyzePiecewisePoly() samples q' in every polynomial segment. It measures how much q'
+//      turns there, tells curved segments from straight ones, and finds the jumps of q', q''
+//      and q''' at the breakpoints. A curved segment next to a straight one is a blend.
+//   2. piecewisePolyCountProfile() gives each segment intervals by its length, or more if it
+//      turns a lot or is a blend. Intervals get shorter toward jumps and toward segments with
+//      shorter intervals, by at most a factor of 2 from one interval to the next.
+//   3. Breakpoints where the path changes noticeably (requiresBreakpoint()) become gridpoints.
+//      The grid passes over the others.
+// Other paths get equal intervals, more of them the more q' turns.
+//
+// refinePathGridpoints() prepares a grid for the solver: it moves gridpoints onto nearby
+// breakpoints or inserts the breakpoints, and halves the first and last intervals repeatedly
+// toward the ends of the path, where the acceleration changes most.
 #include "algorithm/toppra3_core.hpp"
 
 #include "tolerances.hpp"

@@ -126,7 +126,8 @@ The optional fourth argument accepts `maxPathDeviation`, `duplicateTolerance`,
 `lowerBound`, `upperBound`, `duration`, `cycleTime`, `globalSteps`,
 `localSteps`, and `smoothingSteps` (with the C++ defaults). Per-waypoint arrival
 times are returned by `trajectory.waypointTimes()` (also available on `plan()`
-trajectories whose path has waypoints). The
+trajectories whose path has waypoints). Limits scaled along the path are
+[best effort](guide/zuegig.md#position-dependent-limits). The
 [zuegig waypoint planning guide](guide/zuegig.md) covers the solver details
 and limitations.
 

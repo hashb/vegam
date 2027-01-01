@@ -156,12 +156,15 @@ PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constr
 ///
 /// Accepts constant or position-dependent (stepped, scaled, or varying) JointVelocity and
 /// JointAcceleration constraints (symmetric or asymmetric with `lower < 0 < upper`) and symmetric
-/// JointJerk constraints (`lower == -upper`). Position-dependent limits are mapped per segment
-/// `k = 0 .. waypoints.size() - 2` on `[k / S, (k + 1) / S]` using the conservative (tightest)
-/// bound over each segment's interior `(k / S, (k + 1) / S)`. Multiple constraints of the same type
-/// are intersected. Supports `duration` and `cycle_time` (exact uniform time-scaling; a `duration`
-/// shorter than `minimum_duration` returns ReturnCode::ERR_TARGET_DURATION with the unscaled
-/// trajectory as the best attempt). Per-waypoint arrival times are available via
+/// JointJerk constraints (`lower == -upper`). Multiple constraints of the same type are
+/// intersected.
+///
+/// Position-dependent limits are best effort, see
+/// https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits
+///
+/// Supports `duration` and `cycle_time` (exact uniform time-scaling; a `duration` shorter than
+/// `minimum_duration` returns ReturnCode::ERR_TARGET_DURATION with the unscaled trajectory as the
+/// best attempt). Per-waypoint arrival times are available via
 /// `result.trajectory->waypointTimes()`. Unsupported, missing, null, or invalid constraints yield
 /// ReturnCode::ERR_INVALID_INPUT; solver failures yield ReturnCode::ERR_FAIL_FEASIBLE.
 PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,

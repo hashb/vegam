@@ -25,11 +25,36 @@ Properties of the solution:
 - is a $C^2$ cubic polynomial in time with piecewise-constant joint jerk;
 - satisfies constant or position-dependent (stepped, scaled, or varying)
   `JointVelocity` and `JointAcceleration` constraints (symmetric or asymmetric
-  with `lower < 0 < upper`) and symmetric `JointJerk` constraints (mapped per
-  segment `k = 0..S-1` on `[k / S, (k + 1) / S]` using the conservative
-  tightest bound over each segment's interior), plus optional
+  with `lower < 0 < upper`) and symmetric `JointJerk` constraints, plus optional
   `max_path_deviation`, `lower_bound` / `upper_bound`, `duration`, and
-  `cycle_time`.
+  `cycle_time`. Position-dependent limits are
+  [best effort](#position-dependent-limits).
+
+## Position-dependent limits
+
+With `S + 1` waypoints, segment `k = 0..S-1` between two waypoints covers the
+positions `[k / S, (k + 1) / S]`. Each segment gets one constant limit per joint,
+the tightest one found inside it, so a slow zone slows down every segment it
+touches.
+
+Support for limits that are given as functions is best effort:
+
+- **Scale points are exact.** For limits scaled by points, such as
+  `scale=(positions, factors)` in Python, `Limits(...).scaled(positions, factors)`
+  in C++, or `{ s, v }` in WebAssembly, the tightest limit in each segment is found
+  exactly.
+- **Functions are sampled.** A function of the position is read at 9 points per
+  segment: next to both ends and at every eighth in between. A slow zone that
+  falls between two of these points is missed, and the motion can then exceed the
+  limit there, although the status is `OK`. A zone wider than an eighth of a segment
+  is always found. Where a function varies smoothly, its lowest value can lie between
+  two points, so the motion can exceed the limit slightly.
+- **The output is not checked.** Unlike `plan()`, `planWaypoints()` does not verify
+  the trajectory. `limits_satisfied` is `True` for every trajectory it returns, and
+  `max_limit_ratio` is not set.
+
+If a narrow slow zone matters, give it as scale points, or make it wider than an
+eighth of a segment. In Rust, limits that vary are always functions.
 
 ## C++ example
 
@@ -145,8 +170,9 @@ The problem is not convex, so the result is a local optimum.
 
 - Only `JointVelocity` and `JointAcceleration` bounds (symmetric or asymmetric
   with `lower < 0 < upper`) and symmetric `JointJerk` bounds (constant or
-  position-dependent, mapped conservatively per waypoint segment). Custom,
-  Cartesian, and torque constraints are not supported.
+  position-dependent). Custom, Cartesian, and torque constraints are not
+  supported.
+- Position-dependent limits are [best effort](#position-dependent-limits).
 - Rest-to-rest only.
 - Collision checking is not performed.
 - Global optimality is not guaranteed across non-convex multi-axis couplings.

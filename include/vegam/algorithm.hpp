@@ -68,6 +68,7 @@ struct ParameterizationData {
   std::optional<value_type>
       max_limit_ratio;            ///< Peak limit ratio; unset if unchecked or no checkable limits.
   bool limits_satisfied = false;  ///< True when verification ran and all checked limits held.
+                                  ///< planWaypoints() sets it without verifying the trajectory.
   value_type time_scaling = 1;    ///< Uniform slowdown factor applied by enforcement (>= 1).
   /// Minimum duration [s] on the active grid, before applying target duration or cycle quantization.
   std::optional<value_type> minimum_duration;

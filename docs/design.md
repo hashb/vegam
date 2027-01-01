@@ -263,8 +263,13 @@ independently against its limits. It covers 20 families of problems, from
 1-joint micro-motions to 6-joint tool motions through singularities, with
 constant and path-varying joint, torque, and tool limits. It runs on every pull
 request with both `strictPlanOptions()` and `fastPlanOptions()`, and nightly with
-new seeds. These runs leave out slow zones narrower than the
-[verification resolution](guide/limit-enforcement.md#path-varying-limits).
+new seeds.
+
+These runs use `--skip-narrow-drops`, which leaves out one kind of problem: a
+single slow zone that covers 0.1% to 5% of the path. Zones narrower than 0.5% can
+be missed because of the
+[verification resolution](guide/limit-enforcement.md#path-varying-limits). The
+wider ones should always be enforced, but the flag skips these problems too.
 
 ## Further reading
 
