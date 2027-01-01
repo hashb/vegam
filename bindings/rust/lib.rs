@@ -690,12 +690,8 @@ pub fn plan_with(
 /// of the same type are intersected. Per-waypoint arrival times are available via
 /// [`Trajectory::waypoint_times`].
 ///
-/// Position-dependent limits are best effort. Segment `k = 0..S-1` between two of the
-/// `S + 1` waypoints covers the positions `[k / S, (k + 1) / S]` and gets the tightest
-/// limit found inside. Closures are read at 9 points per segment, so a slow zone
-/// narrower than an eighth of a segment can be missed and its limit exceeded. The
-/// trajectory is not checked afterwards: [`Diagnostics::limits_satisfied`] is true for
-/// every trajectory returned, and [`Diagnostics::max_limit_ratio`] is `None`.
+/// Position-dependent limits are best effort, see the
+/// [zuegig guide](https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits).
 pub fn plan_waypoints(
     points: &[impl AsRef<[f64]>],
     constraints: &[Constraint],

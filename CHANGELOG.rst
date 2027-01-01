@@ -20,9 +20,7 @@ Forthcoming
   Plans with jerk limits are about 7% faster in fast mode and keep their
   durations.
 * Document that position-dependent limits of ``planWaypoints()`` /
-  ``plan_waypoints()`` are best effort. Limits with scale points are exact, but
-  functions are read at 9 points per segment, so a narrow slow zone can be missed,
-  and the trajectory is not checked.
+  ``plan_waypoints()`` are best effort.
 * Describe the algorithms and main constants in the comments of the ``TOPPRA3``
   and limit enforcement sources.
 

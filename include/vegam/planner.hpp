@@ -159,12 +159,8 @@ PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constr
 /// JointJerk constraints (`lower == -upper`). Multiple constraints of the same type are
 /// intersected.
 ///
-/// Position-dependent limits are best effort. Segment `k = 0 .. S - 1` between two of the `S + 1`
-/// waypoints covers the positions `[k / S, (k + 1) / S]` and gets the tightest limit found inside.
-/// Limits with scale points are exact. Limit functions are read at 9 points per segment, so a slow
-/// zone narrower than an eighth of a segment can be missed and its limit exceeded. The trajectory
-/// is not checked afterwards: `data.limits_satisfied` is true for every trajectory returned, and
-/// `data.max_limit_ratio` is unset.
+/// Position-dependent limits are best effort, see
+/// https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits
 ///
 /// Supports `duration` and `cycle_time` (exact uniform time-scaling; a `duration` shorter than
 /// `minimum_duration` returns ReturnCode::ERR_TARGET_DURATION with the unscaled trajectory as the

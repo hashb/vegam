@@ -172,9 +172,7 @@ The problem is not convex, so the result is a local optimum.
   with `lower < 0 < upper`) and symmetric `JointJerk` bounds (constant or
   position-dependent). Custom, Cartesian, and torque constraints are not
   supported.
-- Position-dependent limits are [best effort](#position-dependent-limits): a
-  limit function can have a narrow slow zone that is missed, and the output is
-  not checked.
+- Position-dependent limits are [best effort](#position-dependent-limits).
 - Rest-to-rest only.
 - Collision checking is not performed.
 - Global optimality is not guaranteed across non-convex multi-axis couplings.

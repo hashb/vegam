@@ -274,13 +274,8 @@ def plan_waypoints(
     constraints. Multiple constraints of the same type are intersected. Per-waypoint
     arrival times are available via ``result.trajectory.waypoint_times``.
 
-    Position-dependent limits are best effort. Segment ``k = 0..S-1`` between two of the
-    ``S + 1`` waypoints covers the positions ``[k / S, (k + 1) / S]`` and gets the
-    tightest limit found inside. Limits scaled by ``(positions, factors)`` are exact.
-    Functions are read at 9 points per segment, so a slow zone narrower than an eighth of
-    a segment can be missed and its limit exceeded. The trajectory is not checked
-    afterwards: ``data.limits_satisfied`` is ``True`` for every trajectory returned, and
-    ``data.max_limit_ratio`` is ``None``.
+    Position-dependent limits are best effort, see the `zuegig guide
+    <https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits>`__.
 
     :param waypoints: 2D array-like of joint positions, shape ``(num_waypoints, dof)``.
     :param constraints: Sequence of joint velocity, acceleration, and jerk constraints.
