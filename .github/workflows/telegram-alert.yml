@@ -1,0 +1,38 @@
+name: Telegram alert
+
+# Called by nightly.yml when a job failed: sends the failed jobs of the run to
+# Telegram. Run it by hand (Actions > Telegram alert > Run workflow) to send a
+# test message. See "One-time setup" in CONTRIBUTING.md for the two secrets.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      command:
+        description: Command of tools/ci/telegram.sh (failure or test)
+        type: string
+        required: true
+    secrets:
+      TELEGRAM_BOT_TOKEN:
+        required: false  # telegram.sh reports a missing secret
+      TELEGRAM_CHAT_ID:
+        required: false
+
+permissions:
+  contents: read
+  actions: read  # jobs of the run
+
+jobs:
+  send:
+    name: Send to Telegram
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Send the message
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COMMAND: ${{ inputs.command || 'test' }}
+        run: tools/ci/telegram.sh "$COMMAND"

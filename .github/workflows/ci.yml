@@ -10,12 +10,15 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:  # nightly.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow is the caller's name in a called workflow, so a nightly run
+  # and a push to main do not cancel each other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

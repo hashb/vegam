@@ -1,0 +1,97 @@
+name: Build wheels
+
+# Called by wheels.yml and nightly.yml. Builds and tests the sdist and the
+# wheels of pyvegam, and uploads them as the artifacts dist-*. It publishes
+# nothing: it is separate from wheels.yml so that nightly.yml can call it
+# without the write permissions of the publishing jobs.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  EIGEN_VERSION: "3.4.0"
+
+jobs:
+  sdist:
+    name: Source distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Install Eigen
+        run: tools/ci/install.sh eigen
+      - name: Build the sdist, and build and test a wheel from it
+        run: tools/ci/python.sh sdist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+
+  wheels:
+    name: Wheels (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64
+            os: ubuntu-latest
+          - name: Linux aarch64
+            os: ubuntu-24.04-arm
+          - name: macOS arm64
+            os: macos-latest
+          - name: Windows x86-64
+            os: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      # On Linux, cibuildwheel installs Eigen inside the build containers
+      # (before-all in pyproject.toml).
+      - name: Cache Eigen
+        if: runner.os != 'Linux'
+        id: eigen-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: ${{ runner.temp }}/eigen
+          key: eigen-${{ env.EIGEN_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install Eigen (from source, or the cache)
+        if: runner.os != 'Linux'
+        run: tools/ci/install.sh eigen
+
+      # sccache (CMAKE_C/CXX_COMPILER_LAUNCHER in pyproject.toml) on all
+      # platforms: on Linux, installed in the build containers (before-all);
+      # on macOS and Windows, installed on the host with local disk caching.
+      - name: Install sccache
+        if: runner.os != 'Linux'
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba  # v0.0.11
+        with:
+          disable_annotations: "true"
+      # Ninja with MSVC instead of the Visual Studio generator, which
+      # compiles the files of a target one after the other (4 minutes per
+      # wheel).
+      - name: Set up MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1
+        with:
+          arch: x64
+      - name: Use Ninja and MSVC (not the MinGW g++ on the PATH)
+        if: runner.os == 'Windows'
+        run: tools/ci/install.sh msvc
+
+      - uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93  # v4.4.0
+        with:
+          extras: uv
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: dist-wheels-${{ matrix.name }}
+          path: wheelhouse/*.whl
