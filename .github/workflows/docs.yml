@@ -5,6 +5,7 @@ name: Docs
 # - pushes to main publish to latest/;
 # - published GitHub Releases publish to vX.Y.Z/ (and update the stable alias);
 # - pull requests only build it (warnings are errors);
+# - nightly.yml calls it to only build it;
 # - manual runs (Actions > Docs > Run workflow) can build and publish any ref
 #   or backfill an older release tag (set ref to e.g. v0.0.4).
 on:
@@ -57,13 +58,19 @@ on:
         description: Overwrite an existing release version in R2
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      build_only:
+        description: Build without publishing
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 # One publish at a time so versions.json updates never race.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.ref) || 'docs-publish' }}
+  group: ${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.ref) || inputs.build_only && 'docs-build-only' || 'docs-publish' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -159,7 +166,7 @@ jobs:
   publish:
     name: Publish (${{ needs.build.outputs.target_version }})
     needs: build
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.build_only
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

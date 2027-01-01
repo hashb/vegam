@@ -1,7 +1,7 @@
 name: Docs Worker
 
 # Tests and deploys the Cloudflare Worker (docs/worker/) that serves versioned
-# documentation from R2 at docs.vegam.fyi.
+# documentation from R2 at docs.vegam.fyi. nightly.yml calls it to only test.
 on:
   push:
     branches: [main]
@@ -13,12 +13,18 @@ on:
       - "docs/worker/**"
       - ".github/workflows/docs-worker.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      build_only:
+        description: Test without deploying
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('docs-worker-pr-{0}', github.ref) || 'docs-worker' }}
+  group: ${{ github.event_name == 'pull_request' && format('docs-worker-pr-{0}', github.ref) || inputs.build_only && 'docs-worker-build-only' || 'docs-worker' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -45,7 +51,7 @@ jobs:
   deploy:
     name: Deploy
     needs: test
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && !inputs.build_only
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

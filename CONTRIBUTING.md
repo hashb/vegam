@@ -95,10 +95,19 @@ arguments to list its subcommands.
 | `tools/ci/rust.sh` | `lint`, `clippy`, `test`, `test-lib`, `standalone`, `package` |
 | `tools/ci/python.sh` | `test`, `types`, `sdist`, `docs` |
 | `tools/ci/release.sh` | `check`, `tag`, `github-release`, `trigger` (used by the release workflows) |
+| `tools/ci/telegram.sh` | `failure`, `test` (used by `telegram-alert.yml`) |
 
 Example: `tools/ci/cpp.sh asan` runs ASan/UBSan in `build-asan/`. Lint uses
 `tools/check_format.sh` and `tools/run_clang_tidy.sh build-clang clang-tidy-18`
 after `tools/ci/cpp.sh clang`.
+
+## Nightly run
+
+**Nightly** (`nightly.yml`, 04:00 UTC, or **Run workflow** by hand) runs
+everything except publishing on `main`: fuzzing with new seeds, all of CI, the
+wheels, `.deb` packages and crate, and the docs and docs Worker builds. If a job
+fails or times out, it sends the list of failed jobs to Telegram
+([setup](#one-time-setup)).
 
 ## Documentation and examples
 
@@ -190,6 +199,15 @@ tag yourself publishes nothing. Optional pre-push check:
   4. Add an **Active** tag ruleset targeting `v*` with **Restrict creations**,
      **Restrict updates**, and **Restrict deletions**, bypassing only this App.
      (Disable the ruleset temporarily to delete a mistaken tag.)
+- **Telegram alerts** of the nightly run:
+  1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and
+     copy the bot's token.
+  2. Send any message to the new bot, then open
+     `https://api.telegram.org/bot<token>/getUpdates` and copy the number in
+     `"chat":{"id":...}`.
+  3. Under **Settings > Secrets and variables > Actions**, add the repository
+     secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+  4. Run **Actions > Telegram alert > Run workflow** to send a test message.
 
 ## License of contributions
 

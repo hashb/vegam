@@ -1,4 +1,9 @@
-name: Nightly Fuzz
+name: Nightly
+
+# Runs every check of the repository on main, except publishing: long fuzz
+# runs with fresh seeds, CI, the packages (wheels, .deb, crate) and the docs.
+# If a job fails, telegram-alert.yml sends the failed jobs to Telegram.
+# Run it by hand with Actions > Nightly > Run workflow.
 
 on:
   schedule:
@@ -9,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nightly-fuzz-${{ github.ref }}
+  group: nightly-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -64,3 +69,57 @@ jobs:
         with:
           name: nightly-fuzz-sanitizer-failures
           path: build-asan-fuzz/out
+
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  wheels:
+    name: Wheels
+    uses: ./.github/workflows/wheels-build.yml
+
+  deb:
+    name: Debian packages
+    uses: ./.github/workflows/deb-build.yml
+
+  # The crate job of rust.yml.
+  crate:
+    name: Rust crate (cargo publish --dry-run)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Install Eigen and Rust 1.94+
+        run: tools/ci/install.sh eigen rust
+      - name: Package the crate and build it from the package
+        run: tools/ci/rust.sh package
+
+  docs:
+    name: Docs
+    uses: ./.github/workflows/docs.yml
+    with:
+      build_only: true
+
+  docs-worker:
+    name: Docs Worker
+    uses: ./.github/workflows/docs-worker.yml
+    with:
+      build_only: true
+
+  alert:
+    name: Alert
+    needs: [fuzz-100k, fuzz-sanitizers, ci, wheels, deb, crate, docs, docs-worker]
+    # A job that times out is "cancelled". cancelled() is only true if the
+    # whole run was cancelled, which needs no alert.
+    if: >-
+      !cancelled() &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    uses: ./.github/workflows/telegram-alert.yml
+    permissions:
+      contents: read
+      actions: read  # jobs of this run
+    with:
+      command: failure
+    secrets:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
