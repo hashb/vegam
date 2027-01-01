@@ -13,6 +13,8 @@ struct Row;
 struct Constraint;
 struct Callback;
 struct LimitFn;
+struct JointState;
+struct RawPathState;
 struct RawPlanOptions;
 struct RawResult;
 struct ZuegigOptions;
@@ -41,8 +43,9 @@ RawPlanOptions fast_plan_options();
 RawPlanOptions strict_plan_options();
 ZuegigOptions default_zuegig_options();
 RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> constraints,
-                const RawPlanOptions& options);
+                const RawPathState& start, const RawPathState& end, const RawPlanOptions& options);
 RawResult plan_waypoints(rust::Slice<const Row> points, rust::Slice<const Constraint> constraints,
+                         const JointState& start, const JointState& end,
                          const ZuegigOptions& options);
 
 std::size_t traj_dof(const Parameterizer& traj);
@@ -56,5 +59,7 @@ void eval_into(const Parameterizer& traj, double time, Buffer q, Buffer qd, Buff
                Buffer qddd);
 rust::Vec<Sample> eval_derivatives(const Parameterizer& traj, Values times);
 rust::Vec<Sample> sample_at_cycle(const Parameterizer& traj, double dt);
+JointState joint_state(const Parameterizer& traj, double time);
+RawPathState path_state(const Parameterizer& traj, double time);
 double time_at_path_position(const Parameterizer& traj, double s);
 }  // namespace vegam::bindings

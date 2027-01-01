@@ -98,6 +98,25 @@ pub mod ffi {
         smoothing_steps: i32,
     }
 
+    /// Joint state at the start or the end of a [`plan_waypoints_between`] motion. Empty
+    /// fields are zero, and an empty position is the first or last waypoint.
+    /// [`Trajectory::joint_state`] returns the state of a trajectory.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct JointState {
+        /// One position per joint, added before the first or after the last waypoint.
+        position: Vec<f64>,
+        /// One velocity per joint.
+        velocity: Vec<f64>,
+        /// One acceleration per joint.
+        acceleration: Vec<f64>,
+    }
+
+    struct RawPathState {
+        position: OptionalValue,
+        velocity: f64,
+        acceleration: f64,
+    }
+
     struct RawPlanOptions {
         algorithm: Algorithm,
         gridpoints: Vec<f64>,
@@ -240,11 +259,15 @@ pub mod ffi {
         fn solve(
             path: &SharedPtr<GeometricPath>,
             constraints: &[Constraint],
+            start: &RawPathState,
+            end: &RawPathState,
             options: &RawPlanOptions,
         ) -> Result<RawResult>;
         fn plan_waypoints(
             points: &[Row],
             constraints: &[Constraint],
+            start: &JointState,
+            end: &JointState,
             options: &ZuegigOptions,
         ) -> Result<RawResult>;
 
@@ -264,6 +287,8 @@ pub mod ffi {
         ) -> Result<()>;
         fn eval_derivatives(traj: &Parameterizer, times: &[f64]) -> Result<Vec<Sample>>;
         fn sample_at_cycle(traj: &Parameterizer, dt: f64) -> Result<Vec<Sample>>;
+        fn joint_state(traj: &Parameterizer, time: f64) -> Result<JointState>;
+        fn path_state(traj: &Parameterizer, time: f64) -> Result<RawPathState>;
         fn time_at_path_position(traj: &Parameterizer, s: f64) -> Result<f64>;
     }
 }

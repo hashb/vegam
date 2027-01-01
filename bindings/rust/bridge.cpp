@@ -82,6 +82,18 @@ OptionalValue optional(std::optional<double> value) {
   return {value.has_value(), value.value_or(0)};
 }
 
+vegam::PathState nativeState(const RawPathState& state) {
+  vegam::PathState out;
+  if (state.position.present) out.position = state.position.value;
+  out.velocity = state.velocity;
+  out.acceleration = state.acceleration;
+  return out;
+}
+
+vegam::JointState nativeState(const JointState& state) {
+  return {convert(state.position), convert(state.velocity), convert(state.acceleration)};
+}
+
 LinearConstraintPtrs nativeConstraints(rust::Slice<const Constraint> constraints) {
   LinearConstraintPtrs native;
   native.reserve(constraints.size());
@@ -240,16 +252,18 @@ ZuegigOptions default_zuegig_options() {
 }
 
 RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> constraints,
-                const RawPlanOptions& options) {
-  const auto result =
-      plan(path, nativeConstraints(constraints), optionsFrom<vegam::PlanOptions>(options));
+                const RawPathState& start, const RawPathState& end, const RawPlanOptions& options) {
+  const auto result = plan(path, nativeConstraints(constraints), nativeState(start),
+                           nativeState(end), optionsFrom<vegam::PlanOptions>(options));
   return toRawResult(result.status(), result.data, result.trajectory);
 }
 
 RawResult plan_waypoints(rust::Slice<const Row> points, rust::Slice<const Constraint> constraints,
+                         const JointState& start, const JointState& end,
                          const ZuegigOptions& options) {
-  const auto result = planWaypoints(waypoints(points), nativeConstraints(constraints),
-                                    zuegigOptionsFrom<vegam::ZuegigOptions>(options));
+  const auto result =
+      planWaypoints(waypoints(points), nativeConstraints(constraints), nativeState(start),
+                    nativeState(end), zuegigOptionsFrom<vegam::ZuegigOptions>(options));
   return toRawResult(result.status(), result.data, result.trajectory);
 }
 
@@ -297,6 +311,16 @@ rust::Vec<Sample> sample_at_cycle(const Parameterizer& traj, double dt) {
   Vectors q, qd, qdd, qddd;
   traj.sampleAtCycle(dt, ts, q, qd, qdd, qddd);
   return samples(traj, ts, q, qd, qdd, qddd);
+}
+
+JointState joint_state(const Parameterizer& traj, double time) {
+  const vegam::JointState state = traj.jointState(time);
+  return {convert(state.position), convert(state.velocity), convert(state.acceleration)};
+}
+
+RawPathState path_state(const Parameterizer& traj, double time) {
+  const vegam::PathState state = traj.pathState(time);
+  return {optional(state.position), state.velocity, state.acceleration};
 }
 
 double time_at_path_position(const Parameterizer& traj, double s) {

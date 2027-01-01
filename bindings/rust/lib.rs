@@ -27,7 +27,8 @@ use std::fmt;
 pub use constraints::Constraint;
 pub use cxx::Exception as Error;
 pub use ffi::{
-    LimitEnforcementOptions, PathSmoothingOptions, Sample, Toppra3Options, ZuegigOptions,
+    JointState, LimitEnforcementOptions, PathSmoothingOptions, Sample, Toppra3Options,
+    ZuegigOptions,
 };
 
 /// Boundary condition applied at both ends of a cubic spline.
@@ -284,6 +285,32 @@ impl From<ffi::RawPlanOptions> for PlanOptions {
     }
 }
 
+/// State along the path at the start or the end of a [`plan_between`] motion. The default is at
+/// rest at the start or the end of the path. [`Trajectory::path_state`] returns the state of a
+/// trajectory.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PathState {
+    /// Path position. `None` is the start or the end of the path.
+    pub position: Option<f64>,
+    /// Path velocity ds/dt, not negative.
+    pub velocity: f64,
+    /// Path acceleration d²s/dt².
+    pub acceleration: f64,
+}
+
+impl PathState {
+    fn to_raw(self) -> ffi::RawPathState {
+        ffi::RawPathState {
+            position: ffi::OptionalValue {
+                present: self.position.is_some(),
+                value: self.position.unwrap_or_default(),
+            },
+            velocity: self.velocity,
+            acceleration: self.acceleration,
+        }
+    }
+}
+
 fn rows(points: &[impl AsRef<[f64]>]) -> Vec<ffi::Row<'_>> {
     points
         .iter()
@@ -453,6 +480,23 @@ impl Trajectory {
     /// step can be shorter. At most one million samples are allowed.
     pub fn sample_at_cycle(&self, dt: f64) -> Result<Vec<Sample>, Error> {
         ffi::sample_at_cycle(&self.0, dt)
+    }
+
+    /// Joint state at one time in seconds, to continue this trajectory with
+    /// [`plan_waypoints_between`]. Times outside the trajectory are an error.
+    pub fn joint_state(&self, time: f64) -> Result<JointState, Error> {
+        ffi::joint_state(&self.0, time)
+    }
+
+    /// State along the path at one time in seconds, to continue this trajectory on the same path
+    /// with [`plan_between`]. Times outside the trajectory are an error.
+    pub fn path_state(&self, time: f64) -> Result<PathState, Error> {
+        let raw = ffi::path_state(&self.0, time)?;
+        Ok(PathState {
+            position: raw.position.into(),
+            velocity: raw.velocity,
+            acceleration: raw.acceleration,
+        })
     }
 
     /// Earliest time in seconds when the trajectory reaches path position s.
@@ -676,7 +720,52 @@ pub fn plan_with(
     constraints: &[Constraint],
     options: &PlanOptions,
 ) -> Result<Plan, PlanError> {
-    let r = ffi::solve(&path.0, constraints, &options.to_raw()).map_err(bridge_error)?;
+    plan_between(
+        path,
+        constraints,
+        &PathState::default(),
+        &PathState::default(),
+        options,
+    )
+}
+
+/// Like [`plan_with`], but the motion starts and ends with the given states along the path.
+///
+/// States outside the limits, or within them but certain to cross one, return
+/// [`ReturnCode::InvalidInput`]. So does a target `duration` or `cycle_time` with a start or end
+/// that moves. TOPPRA with its default [`OutputType::ConstAccel`] ignores the acceleration of the
+/// states.
+///
+/// ```
+/// use vegam::{plan, plan_between, Constraint, Path, PathState, PlanOptions};
+///
+/// let path = Path::cubic_spline(&[[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]])?;
+/// let limits = [
+///     Constraint::joint_velocity(&[2.0, 2.0])?,
+///     Constraint::joint_acceleration(&[5.0, 5.0])?,
+/// ];
+/// let running = plan(&path, &limits)?.trajectory;
+/// // Plan again from 0.3 s on, without stopping.
+/// let start = running.path_state(0.3)?;
+/// let next = plan_between(&path, &limits, &start, &PathState::default(), &PlanOptions::fast())?;
+/// assert!((next.trajectory.duration() - (running.duration() - 0.3)).abs() < 0.01);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn plan_between(
+    path: &Path,
+    constraints: &[Constraint],
+    start: &PathState,
+    end: &PathState,
+    options: &PlanOptions,
+) -> Result<Plan, PlanError> {
+    let r = ffi::solve(
+        &path.0,
+        constraints,
+        &start.to_raw(),
+        &end.to_raw(),
+        &options.to_raw(),
+    )
+    .map_err(bridge_error)?;
     plan_from_raw(r)
 }
 
@@ -709,6 +798,43 @@ pub fn plan_waypoints_with(
     constraints: &[Constraint],
     options: &ZuegigOptions,
 ) -> Result<Plan, PlanError> {
-    let r = ffi::plan_waypoints(&rows(points), constraints, options).map_err(bridge_error)?;
+    let rest = JointState::default();
+    plan_waypoints_between(points, constraints, &rest, &rest, options)
+}
+
+/// Like [`plan_waypoints_with`], but the motion starts and ends with the given joint states.
+///
+/// A state with a position is added before the first or after the last waypoint, or replaces that
+/// waypoint if it is at the same position. States outside the velocity or acceleration limits, or
+/// within them but certain to cross one, return [`ReturnCode::InvalidInput`]. So does a target
+/// `duration` or `cycle_time` with a start or end that moves. [`ReturnCode::FailFeasible`] means
+/// that no motion was found.
+///
+/// ```
+/// use vegam::{plan_waypoints, plan_waypoints_between, Constraint, JointState, ZuegigOptions};
+///
+/// let limits = [
+///     Constraint::joint_velocity(&[2.0, 2.0])?,
+///     Constraint::joint_acceleration(&[5.0, 5.0])?,
+///     Constraint::joint_jerk(&[50.0, 50.0])?,
+/// ];
+/// let running = plan_waypoints(&[[0.0, 0.0], [1.0, 0.5]], &limits)?.trajectory;
+/// // Head for a new goal from 0.3 s on, without stopping.
+/// let start = running.joint_state(0.3)?;
+/// let goal = [[0.2, 0.9]];
+/// let rest = JointState::default();
+/// let next = plan_waypoints_between(&goal, &limits, &start, &rest, &ZuegigOptions::default())?;
+/// assert_eq!(next.trajectory.joint_state(0.0)?.position, start.position);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn plan_waypoints_between(
+    points: &[impl AsRef<[f64]>],
+    constraints: &[Constraint],
+    start: &JointState,
+    end: &JointState,
+    options: &ZuegigOptions,
+) -> Result<Plan, PlanError> {
+    let r = ffi::plan_waypoints(&rows(points), constraints, start, end, options)
+        .map_err(bridge_error)?;
     plan_from_raw(r)
 }
