@@ -10,7 +10,7 @@ namespace constraint {
 /// Third-order joint torque-rate constraint: `lower <= d(tau)/dt <= upper` (requires TOPPRA3).
 /// Accepts either an analytic `InverseDynamicsDot` or a plain `InverseDynamics` (differentiated
 /// via scale-adapted central finite differences).
-class JointTorqueRate : public ThirdOrderComponentwiseConstraint {
+class VEGAM_EXPORT JointTorqueRate : public ThirdOrderComponentwiseConstraint {
  public:
   /// Time derivative of the inverse dynamics, d(tau)/dt at (q, qd, qdd, qddd).
   using InverseDynamicsDot = std::function<Vector(const Vector& q, const Vector& qd,

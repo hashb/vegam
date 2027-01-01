@@ -15,7 +15,7 @@ namespace parameterizer {
 /// Matches path position, path velocity, and path acceleration at every gridpoint
 /// (jerk may jump across gridpoints). Integrating the cubic Hermite path velocity over
 /// interval duration T gives `ds = (a_k - a_{k+1}) T^2 / 12 + (v_k + v_{k+1}) T / 2`.
-class QuinticSpline : public Parameterizer {
+class VEGAM_EXPORT QuinticSpline : public Parameterizer {
  public:
   /// From path velocities `vs` (sd) at `gridpoints`, the path accelerations estimated from
   /// them (0 at the ends when `zeroEndAcceleration`).

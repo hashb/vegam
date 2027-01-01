@@ -106,7 +106,9 @@ add_library(vegam::vegam ALIAS vegam)
 set_target_properties(vegam PROPERTIES
   VERSION ${PROJECT_VERSION}
   SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
-  WINDOWS_EXPORT_ALL_SYMBOLS ON)
+  # Only VEGAM_EXPORT (vegam/export.hpp) is exported.
+  CXX_VISIBILITY_PRESET hidden
+  VISIBILITY_INLINES_HIDDEN ON)
 configure_file(cmake/version.hpp.in include/vegam/version.hpp @ONLY)
 target_include_directories(vegam PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -160,6 +162,30 @@ if(VEGAM_BUILD_LIBFUZZER)
   target_link_options(vegam PUBLIC -fsanitize=address,undefined)
 endif()
 
+# vegam_internal: for the tests and the Python bindings, which use the internal
+# headers in src/. A shared vegam hides those symbols, so this is then a static
+# library of the same objects. Never link it together with vegam.
+get_target_property(VEGAM_LIBRARY_TYPE vegam TYPE)
+if(VEGAM_LIBRARY_TYPE STREQUAL "SHARED_LIBRARY")
+  if(WIN32)
+    target_compile_definitions(vegam INTERFACE VEGAM_SHARED)
+    if(MSVC)
+      # Exported classes with standard library and Eigen members or bases.
+      target_compile_options(vegam PUBLIC /wd4251 /wd4275)
+    endif()
+  endif()
+  add_library(vegam_internal STATIC EXCLUDE_FROM_ALL $<TARGET_OBJECTS:vegam>)
+  set_target_properties(vegam_internal PROPERTIES LINKER_LANGUAGE CXX)
+  target_include_directories(vegam_internal INTERFACE
+    $<TARGET_PROPERTY:vegam,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_features(vegam_internal INTERFACE cxx_std_17)
+  target_compile_options(vegam_internal INTERFACE
+    $<TARGET_PROPERTY:vegam,INTERFACE_COMPILE_OPTIONS>)
+  target_link_libraries(vegam_internal INTERFACE ${VEGAM_EIGEN_TARGET})
+else()
+  add_library(vegam_internal ALIAS vegam)
+endif()
+
 if(VEGAM_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests/cpp)
@@ -199,7 +225,7 @@ if(VEGAM_BUILD_PYTHON)
     bindings/python/constraints.cpp
     bindings/python/algorithms.cpp
   )
-  target_link_libraries(_vegam PRIVATE vegam)
+  target_link_libraries(_vegam PRIVATE vegam_internal)
   # For internal headers in src/ that are not installed.
   target_include_directories(_vegam PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_compile_definitions(_vegam PRIVATE VEGAM_VERSION="${PROJECT_VERSION}")

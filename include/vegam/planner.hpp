@@ -134,11 +134,11 @@ struct ZuegigOptions {
 /// Return the plan()-specific fast options (balanced leaning toward performance).
 /// Struct defaults in PlanOptions, LimitEnforcementOptions, and algorithm::TOPPRA3Options
 /// remain unchanged for direct TOPPRA and TOPPRA3 construction.
-[[nodiscard]] PlanOptions fastPlanOptions();
+[[nodiscard]] VEGAM_EXPORT PlanOptions fastPlanOptions();
 
 /// Return strict planning options prioritizing tightest continuous-output limit
 /// adherence and solver convergence over solve speed.
-[[nodiscard]] PlanOptions strictPlanOptions();
+[[nodiscard]] VEGAM_EXPORT PlanOptions strictPlanOptions();
 
 /// Plan a rest-to-rest trajectory without throwing (invalid inputs yield
 /// ERR_INVALID_INPUT; callback exceptions yield ERR_UNKNOWN). The solver is TOPPRA or
@@ -146,8 +146,8 @@ struct ZuegigOptions {
 /// are unset, the automatic grid has a gridpoint at each path position where limits step, and at
 /// least 100 intervals if limits change continuously along the path. Thread-safe if caller
 /// callbacks are thread-safe.
-PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
-                const PlanOptions& options = fastPlanOptions());
+VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
+                             const PlanOptions& options = fastPlanOptions());
 
 /// Plan a rest-to-rest trajectory interpolating `waypoints` without throwing (backed by
 /// zuegig's interior-point solver, with a Bellman search as a fallback). Unlike plan(),
@@ -167,8 +167,9 @@ PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constr
 /// best attempt). Per-waypoint arrival times are available via
 /// `result.trajectory->waypointTimes()`. Unsupported, missing, null, or invalid constraints yield
 /// ReturnCode::ERR_INVALID_INPUT; solver failures yield ReturnCode::ERR_FAIL_FEASIBLE.
-PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
-                         const ZuegigOptions& options = {});
+VEGAM_EXPORT PlanResult planWaypoints(const Vectors& waypoints,
+                                      const LinearConstraintPtrs& constraints,
+                                      const ZuegigOptions& options = {});
 
 }  // namespace vegam
 

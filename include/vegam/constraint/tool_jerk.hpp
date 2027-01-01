@@ -10,7 +10,7 @@ namespace constraint {
 
 /// Per-axis tool jerk constraint: `lower <= j(q, qd, qdd, qddd) <= upper` on selected `axes`
 /// (requires TOPPRA3).
-class ToolJerk : public ThirdOrderComponentwiseConstraint {
+class VEGAM_EXPORT ToolJerk : public ThirdOrderComponentwiseConstraint {
  public:
   /// Tool quantity as a function of the joint state.
   using Kinematics = std::function<Vector(const Vector& q, const Vector& qd, const Vector& qdd,

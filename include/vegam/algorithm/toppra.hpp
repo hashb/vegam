@@ -15,7 +15,7 @@ namespace algorithm {
 /// Time-optimal path parameterization based on reachability analysis (TOPP-RA)
 /// for second-order constraints (Pham & Pham, IEEE TRO 2018).
 /// Default output: parameterizer::ConstAccel.
-class TOPPRA : public PathParameterizationAlgorithm {
+class VEGAM_EXPORT TOPPRA : public PathParameterizationAlgorithm {
  public:
   /// Ignores `options.algorithm` and `options.toppra3`. Computations return
   /// ERR_INVALID_INPUT if any constraint has order > 2 (use TOPPRA3) or the input is invalid.

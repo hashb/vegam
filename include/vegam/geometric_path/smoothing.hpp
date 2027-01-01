@@ -28,13 +28,13 @@ struct PathSmoothingOptions {
 /// `tolerance` (`0` holds a joint exact; `inf` is rejected), preserving endpoints, end
 /// tangents, and optional position bounds. Degree <= 3 piecewise polynomial inputs with
 /// q' or q'' jumps are resampled onto a C2 baseline first.
-GeometricPathPtr smoothPath(const GeometricPathPtr& path, const Vector& tolerance,
-                            const Vector& samples = Vector(),
-                            const PathSmoothingOptions& options = {});
+VEGAM_EXPORT GeometricPathPtr smoothPath(const GeometricPathPtr& path, const Vector& tolerance,
+                                         const Vector& samples = Vector(),
+                                         const PathSmoothingOptions& options = {});
 /// Same tube `tolerance` for every joint.
-GeometricPathPtr smoothPath(const GeometricPathPtr& path, value_type tolerance,
-                            const Vector& samples = Vector(),
-                            const PathSmoothingOptions& options = {});
+VEGAM_EXPORT GeometricPathPtr smoothPath(const GeometricPathPtr& path, value_type tolerance,
+                                         const Vector& samples = Vector(),
+                                         const PathSmoothingOptions& options = {});
 
 }  // namespace vegam
 

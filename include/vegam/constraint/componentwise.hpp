@@ -9,7 +9,7 @@
 namespace vegam::constraint {
 
 /// Base class for constraints with componentwise `[lower(s), upper(s)]` box limits.
-class ComponentwiseConstraint : public LinearConstraint {
+class VEGAM_EXPORT ComponentwiseConstraint : public LinearConstraint {
   friend struct vegam::detail::ConstraintAccess;
 
  public:
@@ -80,7 +80,7 @@ class ComponentwiseConstraint : public LinearConstraint {
 
 /// Base class for third-order componentwise constraints (e.g., ToolJerk, JointTorqueRate),
 /// emitting paired `+-value <= (upper, -lower)` rows via third-order canonical decomposition.
-class ThirdOrderComponentwiseConstraint : public ComponentwiseConstraint {
+class VEGAM_EXPORT ThirdOrderComponentwiseConstraint : public ComponentwiseConstraint {
  public:
   int order() const override { return 3; }
   Eigen::Index nbThirdOrderRows() const override { return 2 * m_count; }

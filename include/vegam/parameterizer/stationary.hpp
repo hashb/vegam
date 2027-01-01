@@ -7,7 +7,7 @@ namespace vegam {
 namespace parameterizer {
 
 /// Holds the start configuration of a stationary path at rest for `duration`.
-class Stationary : public Parameterizer {
+class VEGAM_EXPORT Stationary : public Parameterizer {
  public:
   /// Holds the start of `path` for `duration` seconds.
   explicit Stationary(const GeometricPathPtr& path, value_type duration = 0);

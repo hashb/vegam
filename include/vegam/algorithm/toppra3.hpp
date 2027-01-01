@@ -12,7 +12,7 @@ namespace algorithm {
 /// nonlinear primal-dual interior-point solver (with native smooth Euclidean norm constraints),
 /// inspired by Chen & Ding, arXiv:2612.21150, 2026.
 /// Default output: parameterizer::QuinticSpline.
-class TOPPRA3 : public PathParameterizationAlgorithm {
+class VEGAM_EXPORT TOPPRA3 : public PathParameterizationAlgorithm {
  public:
   /// Accepts second- and third-order constraints. Ignores `options.algorithm`.
   TOPPRA3(const GeometricPathPtr& path, LinearConstraintPtrs constraints,

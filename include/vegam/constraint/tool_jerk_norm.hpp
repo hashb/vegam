@@ -17,7 +17,7 @@ namespace constraint {
 /// Euclidean norm tool jerk constraint: `|j(q, qd, qdd, qddd)|_2 <= limit(s)` on selected `axes`
 /// (requires TOPPRA3). Approximated conservatively by an inscribed 2D/3D polytope with
 /// `directions` faces (even, >= 6; see docs/design.md).
-class ToolJerkNorm : public LinearConstraint {
+class VEGAM_EXPORT ToolJerkNorm : public LinearConstraint {
  public:
   bool isPositionDependent() const override { return static_cast<bool>(m_limitFn); }
 

@@ -138,6 +138,12 @@ constraints, paths, parameterizers) follow semantic versioning. Solvers in `src/
 are internal, public algorithm classes cannot be subclassed, and the C++ ABI may
 change in minor releases.
 
+The library is compiled with hidden symbols. Mark new public classes and functions
+with `VEGAM_EXPORT` (`vegam/export.hpp`), but not inline functions or header-only
+structs. On Linux the `exported_symbols` test (`tools/check_exports.sh`) fails when a
+public symbol is missing or an internal one is exported. Code that needs internal
+symbols (tests, Python bindings) links `vegam_internal` instead of `vegam`.
+
 ## Releasing
 
 **Release** (`release.yml`) checks prerequisites upfront and dispatches the

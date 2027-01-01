@@ -15,7 +15,7 @@ namespace parameterizer {
 /// C2 cubic trajectory in time with piecewise-constant joint jerk (output of planWaypoints()).
 /// Wraps a cubic PiecewisePolyPath `q(s)` with uniform time scaling
 /// `s(t) = s_0 + (t / duration) * (s_1 - s_0)`.
-class CubicSpline : public Parameterizer {
+class VEGAM_EXPORT CubicSpline : public Parameterizer {
  public:
   /// Wrap a cubic PiecewisePolyPath `path`. When `duration == 0`, uses `path->length()` so
   /// `s(t) = s_0 + t`. Throws std::invalid_argument if `path` is null, not degree 3, has

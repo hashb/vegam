@@ -36,6 +36,10 @@ Forthcoming
   ``warnings``, and those of ``planWaypoints()`` have all the fields of ``plan()``.
 * Move the internals of the waypoint solver from the top-level namespace
   ``zuegig`` to ``vegam::detail::zuegig``. Trajectories are unchanged.
+* The shared library exports only the public API (``VEGAM_EXPORT``), not the
+  internal solver symbols: 370 symbols instead of 1,107 on Linux. This also
+  replaces ``WINDOWS_EXPORT_ALL_SYMBOLS`` for Windows DLLs. Code that links
+  ``vegam::detail`` or other internals must build vegam as a static library.
 
 0.0.8 (2027-01-01)
 ------------------

@@ -10,7 +10,7 @@ namespace constraint {
 
 /// Per-axis tool velocity constraint: `lower <= v(q, qd) <= upper` on selected `axes` (empty = all).
 /// `toolVelocity(q, qd)` must be linear in `qd`.
-class ToolVelocity : public ComponentwiseConstraint {
+class VEGAM_EXPORT ToolVelocity : public ComponentwiseConstraint {
  public:
   /// Tool quantity as a function of the joint state.
   using Kinematics = std::function<Vector(const Vector& q, const Vector& qd)>;

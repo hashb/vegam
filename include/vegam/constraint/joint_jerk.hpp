@@ -7,7 +7,7 @@ namespace vegam {
 namespace constraint {
 
 /// Third-order joint jerk constraint: `lower(s) <= d^3 q / dt^3 <= upper(s)` (requires TOPPRA3).
-class JointJerk : public ComponentwiseConstraint {
+class VEGAM_EXPORT JointJerk : public ComponentwiseConstraint {
  public:
   /// Limits on the joint jerks (a vector `jmax` gives `[-jmax, jmax]`).
   explicit JointJerk(const Limits& limits);

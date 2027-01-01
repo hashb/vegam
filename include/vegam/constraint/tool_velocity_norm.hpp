@@ -11,7 +11,7 @@ namespace vegam {
 namespace constraint {
 
 /// Euclidean norm tool speed constraint: `|v(q, qd)|_2 <= limit(s)` on selected `axes`.
-class ToolVelocityNorm : public LinearConstraint {
+class VEGAM_EXPORT ToolVelocityNorm : public LinearConstraint {
  public:
   /// Tool quantity as a function of the joint state.
   using Kinematics = std::function<Vector(const Vector& q, const Vector& qd)>;

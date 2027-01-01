@@ -7,6 +7,7 @@
 
 #include <Eigen/Core>
 
+#include <vegam/export.hpp>
 #include <vegam/log.hpp>
 
 namespace vegam {

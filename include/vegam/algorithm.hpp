@@ -54,7 +54,7 @@ enum class ReturnCode {
 };
 
 /// Name of a return code ("OK", "ERR_UNKNOWN", ...).
-const char* toString(ReturnCode code);
+VEGAM_EXPORT const char* toString(ReturnCode code);
 
 /// Results and diagnostics of the last computation of an algorithm, and of plan().
 struct ParameterizationData {
@@ -273,7 +273,7 @@ struct PlanOptions {
 /// reason in ParameterizationData::message. An exception thrown by a constraint or path
 /// callback yields ReturnCode::ERR_UNKNOWN.
 /// Movable, not copyable; implementation is pimpl-hidden.
-class PathParameterizationAlgorithm {
+class VEGAM_EXPORT PathParameterizationAlgorithm {
  public:
   /// Options the solver was constructed with.
   const PlanOptions& options() const;

@@ -12,7 +12,7 @@
 namespace vegam {
 
 /// Abstract geometric path mapping `s` in `pathInterval()` to `q(s)`.
-class GeometricPath {
+class VEGAM_EXPORT GeometricPath {
  public:
   GeometricPath() = default;
   /// A path whose configurations and derivatives both have `nDof` entries.
