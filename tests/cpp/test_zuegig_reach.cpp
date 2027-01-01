@@ -1,0 +1,298 @@
+// Reachable states of a section with a given duration (reach.hpp), and the optimizer that uses them.
+#include <gtest/gtest.h>
+
+#include <vegam/all.hpp>
+
+#include "algorithm/zuegig/block.hpp"
+#include "algorithm/zuegig/calculator_waypoints.hpp"
+#include "algorithm/zuegig/position.hpp"
+#include "algorithm/zuegig/reach.hpp"
+#include "algorithm/zuegig/utils.hpp"
+#include "limit_ratio_helpers.hpp"
+#include "test_random.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <random>
+#include <tuple>
+#include <vector>
+
+using namespace vegam;
+namespace zuegig = vegam::detail::zuegig;
+
+namespace {
+
+double uniform(std::mt19937& rng, double lo, double hi) {
+  return std::uniform_real_distribution<double>(lo, hi)(rng);
+}
+
+zuegig::ReachLimits randomLimits(std::mt19937& rng) {
+  return {uniform(rng, 0.5, 2), uniform(rng, 0.5, 2), -uniform(rng, 0.5, 2), uniform(rng, 0.5, 4)};
+}
+
+struct Motion {
+  double t, v0, a0, v1, a1, dp;
+};
+
+// Motion with a random jerk, which keeps the limits -v_max..v_max and a_min..a_max.
+Motion randomMotion(std::mt19937& rng, const zuegig::ReachLimits& l) {
+  constexpr double kStep = 1e-3;
+  double p = 0, v = uniform(rng, -0.7, 0.7) * l.v_max, a = uniform(rng, -0.3, 0.3);
+  Motion m{uniform(rng, 0.05, 4), v, a, 0, 0, 0};
+  double jerk = 0;
+  const int steps = static_cast<int>(m.t / kStep);
+  m.t = steps * kStep;
+  for (int i = 0; i < steps; ++i) {
+    if (rng() % 150 == 0) jerk = uniform(rng, -1, 1) * l.j_max;
+    double j = jerk;
+    // Full jerk back if the acceleration or the velocity at zero acceleration gets too large
+    const double peak = v + 0.5 * a * std::abs(a) / l.j_max;
+    if (a > 0.97 * l.a_max || peak > 0.95 * l.v_max) j = -l.j_max;
+    if (a < 0.97 * l.a_min || peak < -0.95 * l.v_max) j = l.j_max;
+    std::tie(p, v, a) = zuegig::integrate(kStep, p, v, a, j);
+  }
+  m.v1 = v;
+  m.a1 = a;
+  m.dp = p;
+  return m;
+}
+
+// Compares gradients with central differences. Next to a corner, both sides differ, which is allowed
+// for a few cases.
+template <size_t N, class F>
+bool gradientMatches(const F& f, std::array<double, N> x, const double* grad) {
+  constexpr double kStep = 1e-6;
+  for (size_t i = 0; i < N; ++i) {
+    const double at = x[i];
+    x[i] = at + kStep;
+    const double up = f(x);
+    x[i] = at - kStep;
+    const double down = f(x);
+    x[i] = at;
+    if (!(std::abs((up - down) / (2 * kStep) - grad[i]) < 1e-4 * (1 + std::abs(grad[i])))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+TEST(ZuegigReach, ContainsAllMotions) {
+  std::mt19937 rng(1);
+  for (int i = 0; i < 2000; ++i) {
+    const auto l = randomLimits(rng);
+    const zuegig::ReachLimits mirrored{l.v_max, -l.a_min, -l.a_max, l.j_max};
+    const Motion m = randomMotion(rng, l);
+    EXPECT_LE(m.v1 - m.v0, zuegig::max_velocity_change(m.t, m.a0, m.a1, l).value + 1e-9);
+    EXPECT_GE(m.v1 - m.v0, -zuegig::max_velocity_change(m.t, -m.a0, -m.a1, mirrored).value - 1e-9);
+    EXPECT_LE(m.dp, zuegig::max_displacement(m.t, m.v0, m.a0, m.v1, m.a1, l).value + 1e-9);
+    EXPECT_GE(m.dp,
+              -zuegig::max_displacement(m.t, -m.v0, -m.a0, -m.v1, -m.a1, mirrored).value - 1e-9);
+  }
+}
+
+TEST(ZuegigReach, FastestMotionsAreAtTheLimits) {
+  // The shortest duration for a displacement is the one at which it is the largest or smallest one.
+  std::mt19937 rng(2);
+  for (int i = 0; i < 2000; ++i) {
+    const auto l = randomLimits(rng);
+    const Motion m = randomMotion(rng, l);
+    zuegig::Profile input;
+    input.set_boundary(0, m.v0, m.a0, m.dp, m.v1, m.a1);
+    zuegig::PositionThirdOrderStep1 step1{0,       m.v0,     m.a0,    m.dp,    m.v1,   m.a1,
+                                          l.v_max, -l.v_max, l.a_max, l.a_min, l.j_max};
+    zuegig::Block block;
+    ASSERT_TRUE(step1.get_profile(input, block)) << i;
+    const zuegig::ReachLimits mirrored{l.v_max, -l.a_min, -l.a_max, l.j_max};
+    const double up = zuegig::max_displacement(block.t_min, m.v0, m.a0, m.v1, m.a1, l).value;
+    const double down =
+        -zuegig::max_displacement(block.t_min, -m.v0, -m.a0, -m.v1, -m.a1, mirrored).value;
+    EXPECT_LT(std::min(std::abs(up - m.dp), std::abs(down - m.dp)), 1e-7) << i;
+  }
+}
+
+TEST(ZuegigReach, Gradients) {
+  constexpr int kCases = 5000;
+  std::mt19937 rng(3);
+  int corners = 0;
+  for (int i = 0; i < kCases; ++i) {
+    const auto l = randomLimits(rng);
+    const Motion m = randomMotion(rng, l);
+    const std::array<double, 5> x{m.t, m.v0, m.a0, m.v1, m.a1};
+    const auto position = [&](const std::array<double, 5>& y) {
+      return zuegig::max_displacement(y[0], y[1], y[2], y[3], y[4], l).value;
+    };
+    const auto velocity = [&](const std::array<double, 5>& y) {
+      return zuegig::max_velocity_change(y[0], y[2], y[4], l).value;
+    };
+    corners += !gradientMatches(position, x,
+                                zuegig::max_displacement(m.t, m.v0, m.a0, m.v1, m.a1, l).grad);
+    corners += !gradientMatches(velocity, x, zuegig::max_velocity_change(m.t, m.a0, m.a1, l).grad);
+    for (const auto distance : {zuegig::stopping_distance, zuegig::resting_distance}) {
+      const auto [value, by_v, by_a] = distance(m.v0, m.a0, l.a_min, l.j_max);
+      if (!std::isfinite(value)) continue;
+      const double grad[2]{by_v, by_a};
+      corners += !gradientMatches<2>(
+          [&](const std::array<double, 2>& y) { return distance(y[0], y[1], l.a_min, l.j_max)[0]; },
+          {m.v0, m.a0}, grad);
+    }
+  }
+  EXPECT_LT(corners, kCases / 100);
+}
+
+TEST(ZuegigReach, StoppingDistances) {
+  // Full jerk down to the lowest acceleration, until the velocity is zero
+  std::mt19937 rng(4);
+  for (int i = 0; i < 300; ++i) {
+    const auto l = randomLimits(rng);
+    const double v0 = uniform(rng, 0, 2), a0 = uniform(rng, l.a_min, l.a_max);
+    constexpr double kStep = 1e-5;
+    double p = 0, v = v0, a = a0;
+    while (v > 0 || a > 0)
+      std::tie(p, v, a) = zuegig::integrate(kStep, p, v, a, a > l.a_min ? -l.j_max : 0.0);
+    const double turn = zuegig::stopping_distance(v0, a0, l.a_min, l.j_max)[0];
+    const double rest = zuegig::resting_distance(v0, a0, l.a_min, l.j_max)[0];
+    EXPECT_NEAR(turn, p, 3e-4);
+    EXPECT_GE(rest, turn - 1e-9);
+  }
+  // From a constant velocity to rest: twice the same ramp, v / 2 on average
+  EXPECT_NEAR(zuegig::resting_distance(1, 0, -10, 4)[0], 0.5, 1e-12);
+  // Away from the limit
+  EXPECT_LT(zuegig::stopping_distance(-1, 0.1, -1, 1)[0], -1e300);
+  EXPECT_LT(zuegig::resting_distance(-1, 0.1, -1, 1)[0], -1e300);
+}
+
+struct Limits3 {
+  Vector v, a, j;
+  LinearConstraintPtrs constraints(double room = 1) const {
+    return {std::make_shared<constraint::JointVelocity>(Vector(v * room)),
+            std::make_shared<constraint::JointAcceleration>(Vector(a * room)),
+            std::make_shared<constraint::JointJerk>(Vector(j * room))};
+  }
+};
+
+Limits3 randomJointLimits(int dof, std::mt19937& rng) {
+  Limits3 l{Vector(dof), Vector(dof), Vector(dof)};
+  for (int d = 0; d < dof; ++d) {
+    l.v[d] = uniform(rng, 1, 4);
+    l.a[d] = uniform(rng, 5, 20);
+    l.j[d] = uniform(rng, 50, 500);
+  }
+  return l;
+}
+
+void expectValid(const Parameterizer& trajectory, const Vectors& waypoints, const Limits3& l,
+                 const ZuegigOptions& options = {}) {
+  const Vector times = trajectory.waypointTimes();
+  ASSERT_EQ(times.size(), static_cast<Eigen::Index>(waypoints.size()));
+  for (size_t k = 0; k < waypoints.size(); ++k)
+    EXPECT_LT((trajectory.evalSingle(times[static_cast<Eigen::Index>(k)]) - waypoints[k]).norm(),
+              1e-7);
+  for (int i = 0; i <= 1000; ++i) {
+    const double t = trajectory.duration() * i / 1000;
+    EXPECT_LT((trajectory.evalSingle(t, 1).cwiseAbs().array() / l.v.array()).maxCoeff(), 1 + 1e-5);
+    EXPECT_LT((trajectory.evalSingle(t, 2).cwiseAbs().array() / l.a.array()).maxCoeff(), 1 + 1e-5);
+    EXPECT_LT((trajectory.evalSingle(t, 3).cwiseAbs().array() / l.j.array()).maxCoeff(), 1 + 1e-5);
+    if (options.upper_bound.size() > 0) {
+      const Vector q = trajectory.evalSingle(t);
+      EXPECT_LT((q - options.upper_bound).maxCoeff(), 1e-6);
+      EXPECT_GT((q - options.lower_bound).minCoeff(), -1e-6);
+    }
+  }
+}
+
+TEST(ZuegigExact, RestToRestIsNotSlower) {
+  std::mt19937 rng(5);
+  double total = 0;
+  constexpr int kProblems = 30;
+  for (unsigned seed = 0; seed < kProblems; ++seed) {
+    SCOPED_TRACE(seed);
+    const int dof = 1 + static_cast<int>(seed % 9);  // the matrices are larger with 9 joints
+    const int count = seed % 5 == 0 ? 25 : 3 + static_cast<int>(seed % 7);
+    const Vectors waypoints = vegam_test::randomWaypoints(count, dof, seed);
+    const Limits3 l = randomJointLimits(dof, rng);
+    const PlanResult off =
+        planWaypoints(waypoints, l.constraints(), ZuegigOptions().withExactSteps(0));
+    const PlanResult on = planWaypoints(waypoints, l.constraints());
+    ASSERT_TRUE(off.ok() && on.ok());
+    expectValid(*on.trajectory, waypoints, l);
+    const double ratio = on.trajectory->duration() / off.trajectory->duration();
+    EXPECT_LT(ratio, 1 + 1e-3);
+    total += ratio;
+  }
+  EXPECT_LT(total / kProblems, 1 - 3e-4);
+}
+
+// Plan from rest to rest, and again from the states at two times. That part of the first motion is a
+// valid solution, which the second one should not exceed.
+void replan(bool bounds) {
+  std::mt19937 rng(bounds ? 6 : 7);
+  constexpr int kProblems = 40;
+  int slower = 0;
+  for (unsigned seed = 0; seed < kProblems; ++seed) {
+    SCOPED_TRACE(seed);
+    const int dof = 2 + static_cast<int>(seed % 6);
+    const Vectors waypoints =
+        vegam_test::randomWaypoints(4 + static_cast<int>(seed % 9), dof, 100 + seed);
+    const Limits3 l = randomJointLimits(dof, rng);
+    ZuegigOptions options;
+    if (bounds) {
+      options.lower_bound = options.upper_bound = waypoints.front();
+      for (const Vector& q : waypoints) {
+        options.lower_bound = options.lower_bound.cwiseMin(q);
+        options.upper_bound = options.upper_bound.cwiseMax(q);
+      }
+      options.lower_bound.array() -= 0.01;
+      options.upper_bound.array() += 0.01;
+    }
+    const PlanResult full = planWaypoints(waypoints, l.constraints(), options);
+    ASSERT_TRUE(full.ok()) << full.data.message;
+    const double T = full.trajectory->duration();
+    const double t0 = uniform(rng, 0.05, 0.5) * T, t1 = uniform(rng, 0.6, 0.95) * T;
+    const JointState start = full.trajectory->jointState(t0), end = full.trajectory->jointState(t1);
+    const Vector times = full.trajectory->waypointTimes();
+    Vectors between{start.position};
+    for (size_t k = 0; k < waypoints.size(); ++k) {
+      const double t = times[static_cast<Eigen::Index>(k)];
+      if (t > t0 + 1e-3 * T && t < t1 - 1e-3 * T) between.push_back(waypoints[k]);
+    }
+    between.push_back(end.position);
+    const PlanResult result = planWaypoints(between, l.constraints(1 + 2e-6), start, end, options);
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    expectValid(*result.trajectory, between, l, options);
+    slower += result.trajectory->duration() > (t1 - t0) * 1.001;
+  }
+  EXPECT_LE(slower, 1);
+}
+
+TEST(ZuegigExact, ReplansAreNotSlower) { replan(false); }
+
+TEST(ZuegigExact, ReplansWithPositionBoundsAreNotSlower) { replan(true); }
+
+TEST(ZuegigExact, LimitsThatDependOnTheSection) {
+  // A slow zone in the middle: each section keeps its own limits
+  std::mt19937 rng(8);
+  const Limits3 l = randomJointLimits(3, rng);
+  const Vectors waypoints = vegam_test::randomWaypoints(6, 3, 9);
+  const auto limits = [&](const Vector& x) {
+    return constraint::Limits(x).scaled((Vector(4) << 0, 0.4, 0.6, 1).finished(),
+                                        (Vector(4) << 1, 0.4, 0.4, 1).finished());
+  };
+  const LinearConstraintPtrs scaled{std::make_shared<constraint::JointVelocity>(limits(l.v)),
+                                    std::make_shared<constraint::JointAcceleration>(l.a),
+                                    std::make_shared<constraint::JointJerk>(l.j)};
+  const PlanResult on = planWaypoints(waypoints, scaled);
+  const PlanResult off = planWaypoints(waypoints, scaled, ZuegigOptions().withExactSteps(0));
+  ASSERT_TRUE(on.ok() && off.ok()) << on.data.message;
+  expectValid(*on.trajectory, waypoints, l);
+  EXPECT_LT(on.trajectory->duration(), off.trajectory->duration() * (1 + 1e-4));
+  const Vector times = on.trajectory->waypointTimes();
+  for (int i = 0; i <= 200; ++i) {
+    const double t = times[2] + (times[3] - times[2]) * i / 200;
+    EXPECT_LT((on.trajectory->evalSingle(t, 1).cwiseAbs().array() / l.v.array()).maxCoeff(),
+              0.4 + 1e-5);
+  }
+}
+
+}  // namespace

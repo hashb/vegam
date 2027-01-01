@@ -5,6 +5,7 @@ add_executable(vegam_tests test_path.cpp test_end_states.cpp test_solvers.cpp te
   test_constraints.cpp test_constraint_cache.cpp test_robustness.cpp
   test_parameterizer_eval.cpp test_cobot_constraints.cpp
   test_limit_guarantees.cpp test_stationary.cpp test_planner.cpp test_zuegig.cpp
+  test_zuegig_reach.cpp
   test_concurrency.cpp test_log.cpp test_tool_curve.cpp
   test_torque_curve.cpp test_limit_steps.cpp)
 target_include_directories(vegam_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")

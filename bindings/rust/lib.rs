@@ -583,6 +583,12 @@ impl ZuegigOptions {
         self.smoothing_steps = smoothing_steps;
         self
     }
+
+    #[must_use]
+    pub fn with_exact_steps(mut self, exact_steps: i32) -> Self {
+        self.exact_steps = exact_steps;
+        self
+    }
 }
 
 impl Default for ZuegigOptions {

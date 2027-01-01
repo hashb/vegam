@@ -75,6 +75,7 @@ To zuegigOptionsFrom(const From& from) {
   to.global_steps = from.global_steps;
   to.local_steps = from.local_steps;
   to.smoothing_steps = from.smoothing_steps;
+  to.exact_steps = from.exact_steps;
   return to;
 }
 

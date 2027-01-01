@@ -54,6 +54,7 @@ struct WaypointsProblem {
   size_t global_steps{96};
   size_t local_steps{16};
   size_t smoothing_steps{0};
+  size_t exact_steps{30};
 };
 
 struct WaypointsSolution {

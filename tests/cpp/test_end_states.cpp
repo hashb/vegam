@@ -426,8 +426,8 @@ TEST(PathStates, SmallGridsKeepTheLimitsNextToMovingEnds) {
 }
 
 TEST(JointStates, ReplansInsideAMotion) {
-  // States on the limits leave almost no choice, so that some of these motions take much longer than
-  // the first one (see docs/guide/zuegig.md). Most of them take as long.
+  // The remaining part of the first motion is a valid solution. States on the limits leave almost no
+  // choice, so that the second motion has to find it again.
   constexpr int kSeeds = 20;
   int asFast = 0;
   for (unsigned seed = 1; seed <= kSeeds; ++seed) {
@@ -452,10 +452,10 @@ TEST(JointStates, ReplansInsideAMotion) {
     expectSameState(second.jointState(0), start);
     expectSameState(second.jointState(second.duration()), end);
     EXPECT_LT(worstRatio(second, limits), 1.0015);
-    asFast += second.duration() < 0.45 * T * 1.02;
+    asFast += second.duration() < 0.45 * T * 1.001;
     EXPECT_EQ(second.waypointTimes().size(), static_cast<Eigen::Index>(between.size()) + 2);
   }
-  EXPECT_GE(asFast, kSeeds / 2);
+  EXPECT_GE(asFast, kSeeds - 1);
 }
 
 TEST(JointStates, ReplansManyTimesInARow) {

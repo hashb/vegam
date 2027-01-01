@@ -34,6 +34,9 @@ struct ZuegigOptions {
   int global_steps = 96;      ///< Global per-joint DP budget of the fallback search (>= 0).
   int local_steps = 16;       ///< Coupled local DP budget of the fallback search (>= 0).
   int smoothing_steps = 0;    ///< Zero-duration-cost slack-axis smoothing passes (>= 0).
+  /// Steps of the second optimizer, which shortens the motion with its exact limits (>= 0). With 0,
+  /// rest-to-rest motions take about half the planning time, but are slightly longer.
+  int exact_steps = 30;
 
   [[nodiscard]] ZuegigOptions withMaxPathDeviation(value_type value) const& {
     ZuegigOptions copy(*this);
@@ -116,6 +119,15 @@ struct ZuegigOptions {
     smoothing_steps = value;
     return std::move(*this);
   }
+  [[nodiscard]] ZuegigOptions withExactSteps(int value) const& {
+    ZuegigOptions copy(*this);
+    copy.exact_steps = value;
+    return copy;
+  }
+  [[nodiscard]] ZuegigOptions withExactSteps(int value) && {
+    exact_steps = value;
+    return std::move(*this);
+  }
 
   bool operator==(const ZuegigOptions& other) const {
     return max_path_deviation == other.max_path_deviation &&
@@ -126,7 +138,7 @@ struct ZuegigOptions {
            (upper_bound.size() == 0 || upper_bound == other.upper_bound) &&
            duration == other.duration && cycle_time == other.cycle_time &&
            global_steps == other.global_steps && local_steps == other.local_steps &&
-           smoothing_steps == other.smoothing_steps;
+           smoothing_steps == other.smoothing_steps && exact_steps == other.exact_steps;
   }
   bool operator!=(const ZuegigOptions& other) const { return !(*this == other); }
 };

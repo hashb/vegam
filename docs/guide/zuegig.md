@@ -136,23 +136,34 @@ that adds intermediate waypoints:
    Stretching would change a moving state, so the start there speeds up and slows
    down along the waypoints from the given velocities, and the limits are widened
    at first and then reduced to their values.
-2. The exact third-order time-optimal profiles of every section are synchronized
-   for these states, which is never slower than the constant-jerk pieces.
+2. A second optimizer starts from this result and uses no pieces. It rests on one
+   observation: for a fixed duration, the states that a section can connect form a
+   convex set, and its boundary has a closed form. The fastest way to gain velocity
+   at each duration gives a limit for $v_{k+1}$, and the fastest way to cover
+   distance gives a limit for $p_{k+1}$. So the optimizer knows the exact limits of
+   every section and their derivatives, and improves all sections together with a
+   sequence of linear programs (at most `exact_steps`). Position bounds become a
+   limit on the distance that a joint needs to turn around. If it does not
+   converge, it tries other starts.
+3. The exact third-order time-optimal profiles of every section are synchronized
+   for these states.
    Optional position bounds and polyline path deviation limits are enforced on
    the result.
-   If the resulting path is more than 22% longer than the polyline through the
-   waypoints, the optimization is repeated with a higher cost on such detours,
-   unless this makes the trajectory more than 10% longer in time.
-3. If the optimizer did not converge, or enforcing these limits made the
+   Between states at rest, if the resulting path is more than 22% longer than the
+   polyline through the waypoints, the optimization is repeated with a higher cost on such detours,
+   unless this makes the trajectory more than 10% longer in time. Between moving
+   states, the shortest duration wins.
+4. If the optimizer did not converge, or enforcing these limits made the
    trajectory longer, a coarse-to-fine Bellman dynamic programming search in the
    waypoint states runs as well (per-joint budget `global_steps`, coupled budget
-   `local_steps`), and the shorter trajectory is returned. Collinear waypoints
+   `local_steps`). The second optimizer improves its result, and the shorter
+   trajectory is returned. Collinear waypoints
    and paths with zero allowed deviation always use this search. With zero
    deviation, the motion stops at every corner, and the straight lines between
    the corners are solved separately.
    `smoothing_steps` relaxes joints that do not limit the duration, at no cost
    in time.
-4. The profiles are converted directly into a `PiecewisePolyPath` wrapped in
+5. The profiles are converted directly into a `PiecewisePolyPath` wrapped in
    `parameterizer::CubicSpline` (with exact uniform time-scaling when `duration`
    or `cycle_time` extends the minimum duration).
 
@@ -171,6 +182,15 @@ The problem is not convex, so the result is a local optimum.
 | `global_steps` | `96` | Global per-joint DP budget of the fallback search (`>= 0`). |
 | `local_steps` | `16` | Coupled local DP budget of the fallback search (`>= 0`). |
 | `smoothing_steps` | `0` | Zero-duration-cost slack-axis smoothing passes (`>= 0`). |
+| `exact_steps` | `30` | Most steps of the second optimizer (`>= 0`, `0` = off). See [Planning time](#planning-time). |
+
+## Planning time
+
+The second optimizer takes about half of the planning time. Between states at
+rest, it shortens the motion by 0.1% on average, or by 0.6% with position bounds.
+If that is not worth the time, set `exact_steps` to 0. Keep it on between
+[moving states](end-states.md), where the motion can take several times as long
+without it.
 
 ## Limitations
 
@@ -179,7 +199,5 @@ The problem is not convex, so the result is a local optimum.
   position-dependent). Custom, Cartesian, and torque constraints are not
   supported.
 - Position-dependent limits are [best effort](#position-dependent-limits).
-- Motions between [moving states](end-states.md) that lie on the limits can be
-  slower than necessary.
 - Collision checking is not performed.
 - Global optimality is not guaranteed across non-convex multi-axis couplings.

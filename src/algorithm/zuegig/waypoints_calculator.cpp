@@ -13,6 +13,7 @@
 #include "position.hpp"
 #include "profile.hpp"
 #include "utils.hpp"
+#include "waypoints_exact.hpp"
 #include "waypoints_ipm.hpp"
 #include "waypoints_start.hpp"
 
@@ -22,12 +23,15 @@
 // can have blocked intervals: durations longer than its minimum that it cannot realize (Block).
 //
 // WaypointsSolver::solve() works in these stages:
-//   1. optimize_joint() optimizes all states and durations at once with an interior-point
-//      method (waypoints_ipm.cpp).
-//   2. search_bellman() runs if that did not converge, or if its motion got longer when it was
+//   1. optimize_joint() optimizes all states and durations at once. An interior-point method
+//      (waypoints_ipm.cpp) approximates each section by a few pieces of constant jerk.
+//      WaypointsExact (waypoints_exact.cpp) starts from its result and uses the exact set of
+//      states that a section can connect (reach.hpp). If this does not converge, other starts are
+//      tried.
+//   2. search_bellman() runs if none of them converged, or if the motion got longer when it was
 //      realized. It starts from two seeds, searches the states of each joint alone, then refines
 //      all joints around the best states so far, with a search radius that shrinks from pass to
-//      pass. The shorter motion is kept.
+//      pass. WaypointsExact then improves its result. The shorter motion is kept.
 //   3. realize_incumbent() computes the exact profiles of both stages, enforces the position
 //      and path deviation limits, and slows down sections with a reversal or a blocked interval.
 //
@@ -297,6 +301,7 @@ struct WaypointsSolver {
   bool has_path_dev_limit_{false};
   double dev_lim_{kInf};
   size_t smoothing_steps_{0};
+  size_t exact_steps_{0};
   std::vector<double> pos_;                  // [(N + 2) * D]
   std::vector<SectionLimits> limits_;        // [S * D]
   std::vector<WaypointBounds> wp_bounds_;    // [(N + 2) * D]
@@ -330,10 +335,12 @@ struct WaypointsSolver {
   // Joint optimizer
   WaypointsIpm ipm_;
   WaypointsStart ipm_start_;
+  WaypointsExact exact_;
   std::vector<double> joint_v_, joint_a_;  // [(N + 2) * D]
   std::vector<double> joint_h_;            // [S]
   std::vector<Profile> joint_profiles_;    // [D]
-  bool joint_converged_{false}, use_joint_profiles_{false};
+  // joint_has_pieces_: joint_v_ and joint_a_ are from WaypointsIpm, so its profiles belong to them
+  bool joint_converged_{false}, joint_has_pieces_{false}, use_joint_profiles_{false};
 
   // C2 spline seed
   std::vector<double> seed_h_, seed_h_best_, seed_ratio_;           // [S]
@@ -2294,29 +2301,83 @@ struct WaypointsSolver {
     return true;
   }
 
+  //! Weight of the secondary cost of WaypointsIpm::solve()
+  static constexpr double kTieBreak = 2e-3;
+  //! Cost of the distance from the start of WaypointsExact. The first one only holds the joints that do not limit the
+  //! duration, the second one also avoids most new detours.
+  static constexpr double kStayClose = 1e-5, kStayCloser = 0.1;
+
+  //! How run_joint() obtains the states
+  enum class Joint {
+    Pieces,  //!< WaypointsIpm
+    Exact,   //!< WaypointsExact, from the result of WaypointsIpm
+    //! The same, but WaypointsIpm gets slower motions at both ends. They are further away from the limits, which its
+    //! pieces can follow more easily.
+    ExactSlower,
+    //! WaypointsExact, from the fastest motion along the path, which can violate the limits
+    ExactDirect,
+    ExactAgain  //!< WaypointsExact, from the best motion so far
+  };
+
   //! Run the joint optimizer and store its states as the incumbent
-  bool solve_joint_ipm(size_t N, double tie_break) {
+  bool solve_joint_ipm(size_t N, double tie_break, Joint mode, double stay_close) {
     const size_t S = N + 1, D = num_dofs_;
     joint_converged_ = false;
+    joint_has_pieces_ = false;
     if ((has_path_dev_limit_ && dev_lim_ == 0.0) || (D > 1 && detect_collinearity(S))) {
       return false;
     }
     joint_v_.assign((S + 1) * D, 0.0);
     joint_a_.assign((S + 1) * D, 0.0);
     set_end_states(joint_v_, joint_a_);
+    if (mode == Joint::ExactSlower) {
+      constexpr double kSlower = 1.0 / 1.03;
+      for (size_t d = 0; d < D; ++d) {
+        for (size_t u : {d, S * D + d}) {
+          joint_v_[u] *= kSlower;
+          joint_a_[u] *= kSlower * kSlower;
+        }
+      }
+    }
     WaypointsIpmStart moving_start;
-    if (start_moves_ || end_moves_) {
+    if (mode != Joint::ExactAgain && (start_moves_ || end_moves_)) {
       ipm_start_.set_problem(S, D, pos_.data(), limits_.data(), joint_v_.data(), joint_a_.data());
-      moving_start = [this, N](int attempt, double* v, double* a, double* h) {
-        return start_joint_ipm(N, attempt, v, a, h);
+      moving_start = [this, N, mode](int attempt, double* v, double* a, double* h) {
+        return (attempt == 0 || mode != Joint::ExactSlower) && start_joint_ipm(N, attempt, v, a, h);
       };
     }
-    const auto res = ipm_.solve(S, D, pos_.data(), limits_.data(), joint_v_.data(), joint_a_.data(),
-                                joint_h_.data(), tie_break, moving_start);
-    if (!(res.duration > 0.0) || !std::isfinite(res.duration)) {
-      return false;
+    if (mode == Joint::ExactAgain) {
+      for (size_t k = 0; k < S; ++k) {
+        joint_h_[k] = best_cum_times_[k] - ((k > 0) ? best_cum_times_[k - 1] : 0.0);
+        for (size_t d = 0; d < D && k > 0; ++d) {
+          joint_v_[k * D + d] = best_profiles_[k * D + d].v[0];
+          joint_a_[k * D + d] = best_profiles_[k * D + d].a[0];
+        }
+      }
+    } else if (mode == Joint::ExactDirect) {
+      ipm_start_.follow_path_at(1.0, joint_v_.data(), joint_a_.data(), joint_h_.data());
+    } else {
+      const auto res = ipm_.solve(S, D, pos_.data(), limits_.data(), joint_v_.data(),
+                                  joint_a_.data(), joint_h_.data(), tie_break, moving_start);
+      if (!(res.duration > 0.0) || !std::isfinite(res.duration)) {
+        if (mode != Joint::ExactSlower) {
+          return false;
+        }
+        ipm_start_.follow_path(joint_v_.data(), joint_a_.data(), joint_h_.data());
+      }
+      joint_converged_ = res.ok;
+      joint_has_pieces_ = res.duration > 0.0;
     }
-    joint_converged_ = res.ok;
+    if (mode != Joint::Pieces) {
+      set_end_states(joint_v_, joint_a_);
+      exact_.set_problem(S, D, pos_.data(), limits_.data());
+      const double duration =
+          exact_.solve(exact_steps_, stay_close, joint_v_.data(), joint_a_.data(), joint_h_.data());
+      joint_converged_ = std::isfinite(duration);
+      if (!joint_converged_) {
+        return false;
+      }
+    }
     set_end_states(cur_.v, cur_.a);
     for (size_t k = 1; k <= N; ++k) {
       for (size_t d = 0; d < D; ++d) {
@@ -3351,6 +3412,85 @@ struct WaypointsSolver {
     return true;
   }
 
+  //! Fastest change from a state (v, a) to a constant velocity
+  struct Ramp {
+    double jerk;  // of the first phase, and the negative one of the last phase
+    std::array<double, 3> t;
+    double duration, displacement;
+  };
+
+  static Ramp ramp_to_velocity(double v, double a, double target, double a_max, double a_min,
+                               double j) {
+    const double s = target > v + 0.5 * a * std::abs(a) / j ? 1.0 : -1.0;
+    const double a_lim = s > 0.0 ? a_max : -a_min, sa = s * a, dv = s * (target - v);
+    double peak = std::sqrt(std::max(0.0, j * dv + 0.5 * sa * sa)), hold = 0.0;
+    if (peak > a_lim) {
+      peak = a_lim;
+      hold = (dv - (2.0 * peak * peak - sa * sa) / (2.0 * j)) / peak;
+    }
+    Ramp r{s * j, {std::max(0.0, (peak - sa) / j), hold, peak / j}, 0.0, 0.0};
+    for (size_t i = 0; i < 3; ++i) {
+      std::tie(r.displacement, v, a) = integrate(r.t[i], r.displacement, v, a,
+                                                 i == 0   ? r.jerk
+                                                 : i == 1 ? 0.0
+                                                          : -r.jerk);
+      r.duration += r.t[i];
+    }
+    return r;
+  }
+
+  //! Replace the profile of a DoF by one with a single velocity between the states at both ends. In contrast to the
+  //! profiles of step 2, it does not move further than necessary if the DoF has time left. Returns whether it exists and
+  //! keeps the position limits.
+  bool realize_with_plateau(size_t k, size_t d, double t_sec) {
+    const auto& lim = lim_at(k, d);
+    const double p0 = pos_at(k, d), dp = pos_at(k + 1, d) - p0;
+    const double v0 = cv(k, d), a0 = ca(k, d), v1 = cv(k + 1, d), a1 = ca(k + 1, d);
+    Ramp start{}, end{};  // the end is backwards in time
+    double cruise = 0.0;
+    const auto excess = [&](double v) {
+      start = ramp_to_velocity(v0, a0, v, lim.a_max, lim.a_min, lim.j_max);
+      end = ramp_to_velocity(v1, -a1, v, -lim.a_min, -lim.a_max, lim.j_max);
+      cruise = t_sec - start.duration - end.duration;
+      return cruise < 0.0 ? kInf : start.displacement + cruise * v + end.displacement - dp;
+    };
+    constexpr int kSamples = 24;
+    double lo = kInf, hi = kInf;
+    for (int i = 0; i <= kSamples && !std::isfinite(hi); ++i) {
+      const double v = lim.v_min + (lim.v_max - lim.v_min) * i / kSamples, f = excess(v);
+      if (f <= 0.0) {
+        lo = v;
+      } else if (std::isfinite(f) && std::isfinite(lo)) {
+        hi = v;
+      }
+    }
+    if (!std::isfinite(hi)) {
+      return false;
+    }
+    for (int i = 0; i < 60; ++i) {
+      const double v = 0.5 * (lo + hi);
+      (excess(v) > 0.0 ? hi : lo) = v;
+    }
+    if (!(std::abs(excess(lo)) <= 1e-9 * std::max(1.0, std::abs(dp)))) {
+      return false;
+    }
+    Profile p;
+    p.set_boundary(p0, v0, a0, p0 + dp, v1, a1);
+    p.t = {start.t[0], start.t[1], start.t[2], cruise, end.t[2], end.t[1], end.t[0]};
+    p.j = {start.jerk, 0.0, -start.jerk, 0.0, -end.jerk, 0.0, end.jerk};
+    for (size_t i = 0; i < 7; ++i) {
+      p.t_sum[i] = (i > 0 ? p.t_sum[i - 1] : 0.0) + p.t[i];
+      std::tie(p.p[i + 1], p.v[i + 1], p.a[i + 1]) =
+          integrate(p.t[i], p.p[i], p.v[i], p.a[i], p.j[i]);
+    }
+    p.t_sum[6] = t_sec;
+    if (!check_profile_pos_limits(p, lim)) {
+      return false;
+    }
+    prof_at(k, d) = p;
+    return true;
+  }
+
   double realize_exact_section(size_t k) {
     const double t_sync = cur_.t_sync[k];
     for (size_t d = 0; d < num_dofs_; ++d) {
@@ -3408,6 +3548,11 @@ struct WaypointsSolver {
         }
       }
       if (all_ok) {
+        for (size_t d = 0; has_pos_limits_ && exact_steps_ > 0 && d < num_dofs_; ++d) {
+          if (!check_profile_pos_limits(prof_at(k, d), lim_at(k, d))) {
+            realize_with_plateau(k, d, t_try);
+          }
+        }
         cur_.t_sync[k] = t_try;
         return t_try;
       }
@@ -3946,9 +4091,11 @@ struct WaypointsSolver {
 
   //! Joint optimization of all waypoint states and section durations, followed by the exact realization. The result is
   //! good if the optimization converged and the realization kept its duration.
-  bool run_joint(size_t N, double tie_break, double& out_dur, bool& out_good) {
+  bool run_joint(size_t N, double tie_break, Joint mode, double stay_close, double& out_dur,
+                 bool& out_good) {
     const size_t S = N + 1;
-    if (!solve_joint_ipm(N, tie_break) || !std::isfinite(evaluate_incumbent_all(S))) {
+    if (!solve_joint_ipm(N, tie_break, mode, stay_close) ||
+        !std::isfinite(evaluate_incumbent_all(S, mode == Joint::Pieces))) {
       return false;
     }
     double planned = 0.0;
@@ -3963,7 +4110,7 @@ struct WaypointsSolver {
     joint_a_ = cur_.a;
     bool pos_ok = true;
     reset_phase_sections();
-    use_joint_profiles_ = true;
+    use_joint_profiles_ = joint_has_pieces_;
     const bool ok = realize_incumbent(N, out_dur, pos_ok);
     use_joint_profiles_ = false;
     if (!ok) {
@@ -3978,33 +4125,121 @@ struct WaypointsSolver {
     return true;
   }
 
+  //! Whether the best motion between moving states takes much longer than directly along the path, in total or next to
+  //! the states. Then it may brake or make a detour that is not necessary.
+  bool is_much_slower_than_direct(size_t N) {
+    constexpr double kMaxTotal = 2.0, kMaxEnd = 3.0;
+    const size_t S = N + 1;
+    if (!std::isfinite(best_dur_)) {
+      return true;
+    }
+    set_end_states(seed_v_, seed_a_);
+    ipm_start_.set_problem(S, num_dofs_, pos_.data(), limits_.data(), seed_v_.data(),
+                           seed_a_.data());
+    ipm_start_.follow_path_at(1.0, seed_v_.data(), seed_a_.data(), seed_h_.data());
+    double total = 0.0;
+    for (size_t k = 0; k < S; ++k) {
+      total += seed_h_[k];
+    }
+    return best_dur_ > kMaxTotal * total || best_cum_times_[0] > kMaxEnd * seed_h_[0] ||
+           best_dur_ - best_cum_times_[S - 2] > kMaxEnd * seed_h_[S - 1];
+  }
+
   //! Joint optimization, returns whether the Bellman search is not needed. If the path takes wide detours between the
   //! waypoints, try to avoid them at a small cost in duration.
   bool optimize_joint(size_t N) {
-    // kTieBreak weighs the secondary cost of WaypointsIpm::solve(). The path may be up to 22%
-    // longer than the polyline through the waypoints. Otherwise larger weights are tried, which may
-    // cost up to 10% in duration. The values are documented in docs/guide/zuegig.md.
-    constexpr double kTieBreak = 2e-3, kMaxLengthRatio = 1.22, kMaxDurationRatio = 1.1;
-    double duration = kInf;
-    bool good = false;
-    if (!run_joint(N, kTieBreak, duration, good)) {
-      return false;
+    // The path may be up to 22% longer than the polyline through the waypoints. Otherwise larger
+    // weights than kTieBreak are tried, which may cost up to 10% in duration. The values are
+    // documented in docs/guide/zuegig.md.
+    constexpr double kMaxLengthRatio = 1.22, kMaxDurationRatio = 1.1;
+    double length_ratio = kInf;
+    // Keep the motion if it is the shortest, return whether it is good
+    const auto run_once = [&](Joint mode) {
+      double duration = kInf;
+      bool good = false;
+      if (!run_joint(N, kTieBreak, mode, kStayClose, duration, good)) {
+        return false;
+      }
+      if (duration < best_dur_) {
+        keep_result(duration);
+        length_ratio = path_length_ratio(N + 1);
+      }
+      return good;
+    };
+    // Next to position limits, the more cautious way to turn around is easier to realize
+    const auto run = [&](Joint mode) {
+      exact_.set_turning(WaypointsExact::Turning::AtRest);
+      bool good = run_once(mode);
+      if (!good && has_pos_limits_ && mode != Joint::Pieces) {
+        exact_.set_turning(WaypointsExact::Turning::Fastest);
+        good = run_once(mode);
+        exact_.set_turning(WaypointsExact::Turning::AtRest);
+      }
+      return good;
+    };
+    const bool moving = start_moves_ || end_moves_;
+    const Joint mode = exact_steps_ == 0 ? Joint::Pieces
+                       : moving          ? Joint::ExactSlower
+                                         : Joint::Exact;
+    bool good = run(mode);
+    // Try other starting points, also if the motion is suspiciously slow
+    if (moving && mode != Joint::Pieces) {
+      const bool first_good = good;
+      if (!good || is_much_slower_than_direct(N)) {
+        good = run(Joint::ExactDirect) || good;
+      }
+      if (!first_good) {
+        good = run(Joint::Pieces) || good;
+        good = run(Joint::Exact) || good;
+      }
+    } else if (!good && mode != Joint::Pieces) {
+      good = run(Joint::Pieces);
     }
-    keep_result(duration);
-    if (path_length_ratio(N + 1) <= kMaxLengthRatio) {
+    if (moving && good && mode != Joint::Pieces) {
+      if (num_dofs_ == 1) {
+        return false;  // the search of a single DoF is fast, and often finds other ways to turn around
+      }
+      return true;  // the velocities at the ends often need a detour, so the shortest motion wins
+    }
+    if (!(length_ratio > kMaxLengthRatio) || !std::isfinite(best_dur_)) {
       return good;
     }
-    for (double tie_break : {2e-2, 1e-1}) {
-      double short_path_duration = kInf;
+    double max_duration = kMaxDurationRatio * best_dur_;
+    bool found = false;
+    const auto run_shorter_path = [&](double tie_break, Joint m) {
+      double duration = kInf;
       bool converged = false;
-      if (run_joint(N, tie_break, short_path_duration, converged) &&
-          short_path_duration <= kMaxDurationRatio * duration &&
-          path_length_ratio(N + 1) <= kMaxLengthRatio) {
-        keep_result(short_path_duration);
-        return true;
+      if (run_joint(N, tie_break, m, kStayCloser, duration, converged) &&
+          duration <= max_duration && path_length_ratio(N + 1) <= kMaxLengthRatio) {
+        keep_result(duration);
+        max_duration = duration;
+        found = true;
+        good = converged || mode == Joint::Pieces;
+      }
+    };
+    for (double tie_break : {kTieBreak, 2e-2, 1e-1}) {
+      if (mode != Joint::Pieces) {
+        run_shorter_path(tie_break, mode);
+      } else if (tie_break == kTieBreak) {
+        continue;  // the same as above
+      }
+      run_shorter_path(tie_break, Joint::Pieces);
+      if (found) {
+        return good;
       }
     }
     return good;
+  }
+
+  //! Optimize the best motion further. This helps if all other starts of WaypointsExact ended where no valid motion
+  //! is close, because this motion is valid.
+  void refine_best(size_t N) {
+    double duration = kInf;
+    bool good = false;
+    if (run_joint(N, kTieBreak, Joint::ExactAgain, kStayClose, duration, good) &&
+        duration < best_dur_) {
+      keep_result(duration);
+    }
   }
 
   //! Coarse-to-fine Bellman search over the waypoint states. Its result is kept if it is shorter than the current one.
@@ -4300,6 +4535,7 @@ struct WaypointsSolver {
     dev_lim_ = problem.max_path_deviation;
     has_path_dev_limit_ = std::isfinite(dev_lim_);
     smoothing_steps_ = problem.smoothing_steps;
+    exact_steps_ = problem.exact_steps;
     allocate(D, N);
     for (size_t k = 0; k <= S; ++k) {
       std::copy_n(&problem.positions[waypoints[k] * D], D, &pos_[k * D]);
@@ -4347,7 +4583,11 @@ struct WaypointsSolver {
             N, [&](size_t k) { return pos_at(k, d); }, &run_prev_[d], &run_next_[d], D);
       }
       if (!optimize_joint(N)) {
+        const double joint_duration = best_dur_;
         status = search_bellman(N, problem.global_steps, problem.local_steps);
+        if (exact_steps_ > 0 && best_dur_ < joint_duration) {
+          refine_best(N);
+        }
       }
     }
     if (!std::isfinite(best_dur_)) {

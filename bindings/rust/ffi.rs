@@ -96,6 +96,7 @@ pub mod ffi {
         global_steps: i32,
         local_steps: i32,
         smoothing_steps: i32,
+        exact_steps: i32,
     }
 
     /// Joint state at the start or the end of a [`plan_waypoints_between`] motion. Empty

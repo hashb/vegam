@@ -250,7 +250,7 @@ def test_other_errors_in_limit_functions_are_reported():
     assert "no limit here" in result.data.message
 
 
-@pytest.mark.parametrize("name", ["global_steps", "local_steps", "smoothing_steps"])
+@pytest.mark.parametrize("name", ["global_steps", "local_steps", "smoothing_steps", "exact_steps"])
 def test_step_counts_must_be_integers(name):
     poses = [[0.0, 0.0], [1.0, 0.5]]
     limits = [
@@ -265,6 +265,23 @@ def test_step_counts_must_be_integers(name):
     for bad in invalid:
         with pytest.raises((TypeError, OverflowError)):
             ZuegigOptions(**{name: bad})
+
+
+def test_exact_steps_shorten_the_motion():
+    poses = [[0.0, 0.0], [1.0, 0.5], [0.5, 2.0], [-1.0, 1.0]]
+    limits = [
+        constraint.JointVelocity([2.0, 2.0]),
+        constraint.JointAcceleration([5.0, 5.0]),
+        constraint.JointJerk([30.0, 30.0]),
+    ]
+    options = ZuegigOptions(exact_steps=0)
+    assert options.exact_steps == 0
+    assert options != ZuegigOptions()
+    without = plan_waypoints(poses, limits, options=options)
+    shorter = plan_waypoints(poses, limits)
+    assert without.ok
+    assert shorter.ok
+    assert shorter.trajectory.duration < without.trajectory.duration
 
 
 @pytest.mark.parametrize("name", ["duration", "cycle_time", "max_path_deviation", "duplicate_tolerance"])

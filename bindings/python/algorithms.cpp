@@ -450,7 +450,7 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
             [](ZuegigOptions* self, value_type max_path_deviation, value_type duplicate_tolerance,
                std::optional<Vector> lower_bound, std::optional<Vector> upper_bound,
                value_type duration, value_type cycle_time, int global_steps, int local_steps,
-               int smoothing_steps) {
+               int smoothing_steps, int exact_steps) {
               new (self) ZuegigOptions();
               self->max_path_deviation = max_path_deviation;
               self->duplicate_tolerance = duplicate_tolerance;
@@ -461,13 +461,14 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
               self->global_steps = global_steps;
               self->local_steps = local_steps;
               self->smoothing_steps = smoothing_steps;
+              self->exact_steps = exact_steps;
             },
             nb::arg("max_path_deviation") = d.max_path_deviation,
             nb::arg("duplicate_tolerance") = d.duplicate_tolerance,
             nb::arg("lower_bound") = nb::none(), nb::arg("upper_bound") = nb::none(),
             nb::arg("duration") = d.duration, nb::arg("cycle_time") = d.cycle_time,
             nb::arg("global_steps") = d.global_steps, nb::arg("local_steps") = d.local_steps,
-            nb::arg("smoothing_steps") = d.smoothing_steps)
+            nb::arg("smoothing_steps") = d.smoothing_steps, nb::arg("exact_steps") = d.exact_steps)
         .def(nb::init<const ZuegigOptions&>(), nb::arg("other"))
         .def_rw("max_path_deviation", &ZuegigOptions::max_path_deviation,
                 "Maximum Euclidean deviation from the waypoint polyline (inf = unconstrained).")
@@ -482,6 +483,8 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
                 "Coupled local DP budget of the fallback search (>= 0).")
         .def_rw("smoothing_steps", &ZuegigOptions::smoothing_steps,
                 "Zero-duration-cost slack-axis smoothing passes (>= 0).")
+        .def_rw("exact_steps", &ZuegigOptions::exact_steps,
+                "Steps of the second optimizer, which shortens the motion (>= 0).")
         .def("__eq__", [](const ZuegigOptions& a, const ZuegigOptions& b) { return a == b; })
         .def("__ne__", [](const ZuegigOptions& a, const ZuegigOptions& b) { return a != b; })
         .def("__repr__", [](const ZuegigOptions& o) {
@@ -492,7 +495,7 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
              << ", upper_bound=" << optVectorRepr(o.upper_bound) << ", duration=" << o.duration
              << ", cycle_time=" << o.cycle_time << ", global_steps=" << o.global_steps
              << ", local_steps=" << o.local_steps << ", smoothing_steps=" << o.smoothing_steps
-             << ")";
+             << ", exact_steps=" << o.exact_steps << ")";
           return os.str();
         });
     nb::class_<ZuegigOptions> optsCls =

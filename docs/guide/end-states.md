@@ -146,16 +146,11 @@ States on a limit leave very little choice, which makes the problem harder than
 between two states at rest. `plan()` still finds a motion as fast as the earlier
 one almost every time. In the rare case that it finds none, keep the old motion.
 
-`plan_waypoints()` settles for a slower motion more often. Every motion is valid,
-but in our tests with random waypoints, continued from the middle of an earlier
-motion:
-
-- With a moving start or a moving end, most motions were as fast as the rest of
-  the earlier one. A few in 100 were more than 10% longer, and the worst took
-  2.4 times as long. With position bounds, 1 in 9 was more than 10% longer.
-- With a moving start and a moving end, 1 in 8 was more than 10% longer. Motions
-  of less than a few tenths of a second can take many times as long, because the
-  solver takes a detour to match both states.
+`plan_waypoints()` also finds a motion at least as fast almost every time. In our
+tests with random waypoints, continued from the middle of an earlier motion, about
+1 in 400 was more than 1% longer than the rest of the earlier one, and the worst
+took 2.3 times as long. With position bounds, it was 1 in 200. Without the second
+optimizer (`exact_steps` of 0), 1 in 7 was more than 1% longer.
 
 If the waypoints ahead did not change, compare the durations and keep the old
 motion if it is faster, or if there is no new one:

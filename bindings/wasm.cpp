@@ -636,6 +636,7 @@ ZuegigOptions parseZuegigOptions(const em::val& options) {
   if (has("globalSteps")) opt.global_steps = readInt(options, "globalSteps");
   if (has("localSteps")) opt.local_steps = readInt(options, "localSteps");
   if (has("smoothingSteps")) opt.smoothing_steps = readInt(options, "smoothingSteps");
+  if (has("exactSteps")) opt.exact_steps = readInt(options, "exactSteps");
   return opt;
 }
 

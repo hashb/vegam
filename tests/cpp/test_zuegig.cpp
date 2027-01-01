@@ -509,6 +509,7 @@ TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {
   expectInvalid(planWaypoints({q0, infty * q1}, {vel, acc, jrk}));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withGlobalSteps(-1)));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withLocalSteps(-1)));
+  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withExactSteps(-1)));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withSmoothingSteps(-1)));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withMaxPathDeviation(-0.1)));
   expectInvalid(
