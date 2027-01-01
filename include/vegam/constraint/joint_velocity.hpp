@@ -14,7 +14,7 @@ namespace constraint {
 
 /// Joint velocity constraint: `lower(s) <= q_s(s) sd <= upper(s)`, where `q_s` is the derivative
 /// of the path (bounds on `x = sd^2`).
-class JointVelocity : public ComponentwiseConstraint {
+class VEGAM_EXPORT JointVelocity : public ComponentwiseConstraint {
  public:
   /// Limits on the joint velocities (a vector `vmax` gives `[-vmax, vmax]`).
   explicit JointVelocity(const Limits& limits);

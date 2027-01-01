@@ -9,7 +9,7 @@ add_executable(vegam_tests test_path.cpp test_solvers.cpp test_toppra_lp.cpp tes
   test_torque_curve.cpp test_limit_steps.cpp)
 target_include_directories(vegam_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 find_package(Threads REQUIRED)
-target_link_libraries(vegam_tests PRIVATE vegam GTest::gtest_main Threads::Threads)
+target_link_libraries(vegam_tests PRIVATE vegam_internal GTest::gtest_main Threads::Threads)
 if(MSVC)
   # M_PI is only declared with _USE_MATH_DEFINES on MSVC.
   target_compile_definitions(vegam_tests PRIVATE _USE_MATH_DEFINES)
@@ -36,7 +36,7 @@ endif()
 # tests instead of the whole test suite.
 add_executable(vegam_tsan_tests EXCLUDE_FROM_ALL test_concurrency.cpp test_log.cpp)
 target_include_directories(vegam_tsan_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(vegam_tsan_tests PRIVATE vegam GTest::gtest_main Threads::Threads)
+target_link_libraries(vegam_tsan_tests PRIVATE vegam_internal GTest::gtest_main Threads::Threads)
 if(MSVC)
   target_compile_definitions(vegam_tsan_tests PRIVATE _USE_MATH_DEFINES)
   target_compile_options(vegam_tsan_tests PRIVATE /utf-8 /bigobj)
@@ -69,6 +69,12 @@ if(MSVC)
 else()
   target_compile_options(vegam_rt_eval_tests PRIVATE -Wall -Wextra -Wshadow
     -include "${CMAKE_CURRENT_SOURCE_DIR}/rt_eigen_assert.hpp")
+endif()
+
+get_target_property(vegam_type vegam TYPE)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND vegam_type STREQUAL "SHARED_LIBRARY")
+  add_test(NAME exported_symbols COMMAND ${PROJECT_SOURCE_DIR}/tools/check_exports.sh
+    $<TARGET_FILE:vegam> $<TARGET_FILE:vegam_internal>)
 endif()
 
 include(GoogleTest)

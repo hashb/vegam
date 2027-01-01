@@ -20,7 +20,7 @@ namespace vegam {
 /// evalInto() when exceptions on programmer error are acceptable) with pre-sized buffers; keep
 /// dropping the final ParameterizerPtr reference off the real-time thread so deallocation runs
 /// outside the control loop.
-class Parameterizer {
+class VEGAM_EXPORT Parameterizer {
  public:
   /// Construct from path velocities `vs` (sd = ds/dt) at `gridpoints`.
   Parameterizer(GeometricPathPtr path, const Vector& gridpoints, const Vector& vs);

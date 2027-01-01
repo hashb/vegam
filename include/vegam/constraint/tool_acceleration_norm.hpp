@@ -13,7 +13,7 @@ namespace constraint {
 /// Euclidean norm tool acceleration constraint: `|a(q, qd, qdd)|_2 <= limit(s)` on selected `axes`.
 /// Approximated conservatively by an inscribed polygon with `directions` faces (even, >= 4; see
 /// docs/design.md).
-class ToolAccelerationNorm : public LinearConstraint {
+class VEGAM_EXPORT ToolAccelerationNorm : public LinearConstraint {
  public:
   /// Tool quantity as a function of the joint state.
   using Kinematics = std::function<Vector(const Vector& q, const Vector& qd, const Vector& qdd)>;

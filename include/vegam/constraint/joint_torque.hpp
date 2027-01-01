@@ -18,7 +18,7 @@ namespace constraint {
 /// `inverseDynamics(q, qd, qdd)` (or overridden computeInverseDynamics) must compute
 /// `M(q) qdd + C(q, qd) qd + g(q)` with velocity terms quadratic in `qd`. Friction is not
 /// modeled: leave torque headroom for it in the limits.
-class JointTorque : public ComponentwiseConstraint {
+class VEGAM_EXPORT JointTorque : public ComponentwiseConstraint {
  public:
   /// Inverse dynamics tau(q, qd, qdd).
   using InverseDynamics =

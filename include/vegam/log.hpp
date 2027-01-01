@@ -3,6 +3,7 @@
 
 #include <functional>
 #include <string>
+#include <vegam/export.hpp>
 
 namespace vegam {
 
@@ -19,7 +20,7 @@ using LogHandler = std::function<void(LogLevel level, const std::string& message
 
 /// Install (or clear, if empty) the global log handler for messages >= minLevel.
 /// Thread-safe. By default no handler is installed and nothing is written.
-void setLogHandler(LogHandler handler, LogLevel minLevel = LogLevel::Warning);
+VEGAM_EXPORT void setLogHandler(LogHandler handler, LogLevel minLevel = LogLevel::Warning);
 
 }  // namespace vegam
 

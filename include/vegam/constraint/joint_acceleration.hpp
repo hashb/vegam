@@ -14,7 +14,7 @@ namespace constraint {
 
 /// Joint acceleration constraint: `lower(s) <= q_s(s) u + q_ss(s) x <= upper(s)`, where `q_s` and `q_ss`
 /// are the first and second derivatives of the path, `u = sdd` and `x = sd^2`.
-class JointAcceleration : public ComponentwiseConstraint {
+class VEGAM_EXPORT JointAcceleration : public ComponentwiseConstraint {
  public:
   /// Limits on the joint accelerations (a vector `amax` gives `[-amax, amax]`).
   explicit JointAcceleration(const Limits& limits);

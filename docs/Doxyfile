@@ -19,7 +19,7 @@ QUIET                  = YES
 WARN_IF_UNDOCUMENTED   = NO
 ENABLE_PREPROCESSING   = YES
 MACRO_EXPANSION        = YES
-PREDEFINED             = DOXYGEN
+PREDEFINED             = DOXYGEN VEGAM_EXPORT=
 # A documentation comment that does not match its declaration (for example a
 # \param naming an argument that was renamed) fails the docs build.
 WARN_IF_DOC_ERROR      = YES

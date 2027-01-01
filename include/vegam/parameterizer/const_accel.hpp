@@ -20,7 +20,7 @@ namespace parameterizer {
 /// Piecewise-constant path acceleration parameterizer (default output of TOPPRA).
 /// At interior gridpoints, evaluation uses the outgoing acceleration; at the final
 /// gridpoint, it uses the incoming acceleration. Sampled jerk omits impulses at jumps.
-class ConstAccel : public Parameterizer {
+class VEGAM_EXPORT ConstAccel : public Parameterizer {
  public:
   /// From path velocities `vs` (sd) at `gridpoints`.
   ConstAccel(GeometricPathPtr path, const Vector& gridpoints, const Vector& vs);

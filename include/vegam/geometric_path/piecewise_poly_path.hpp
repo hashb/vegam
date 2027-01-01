@@ -17,7 +17,7 @@
 namespace vegam {
 
 /// Cubic spline boundary condition ("not-a-knot", "clamped", "natural", or manual order 1/2).
-struct BoundaryCond {
+struct VEGAM_EXPORT BoundaryCond {
   /// Kind of boundary condition.
   enum Type {
     NotAKnot,  ///< Same third derivative on both sides of the second knot (the default).
@@ -78,11 +78,11 @@ struct BlendedWaypointsOptions {
 /// (scalar or per-joint; non-negative, 0 removes exact repeats only). Each run collapses
 /// to its first waypoint, except the final run which keeps the last waypoint to preserve
 /// the goal configuration. If `indices` is non-null, it receives the kept indices.
-Vectors removeDuplicateWaypoints(const Vectors &waypoints, const Vector &tolerance,
-                                 std::vector<std::size_t> *indices = nullptr);
+VEGAM_EXPORT Vectors removeDuplicateWaypoints(const Vectors &waypoints, const Vector &tolerance,
+                                              std::vector<std::size_t> *indices = nullptr);
 /// Same tolerance for every joint.
-Vectors removeDuplicateWaypoints(const Vectors &waypoints, value_type tolerance = 0,
-                                 std::vector<std::size_t> *indices = nullptr);
+VEGAM_EXPORT Vectors removeDuplicateWaypoints(const Vectors &waypoints, value_type tolerance = 0,
+                                              std::vector<std::size_t> *indices = nullptr);
 
 namespace detail {
 struct PathColumns;
@@ -92,7 +92,7 @@ std::vector<std::size_t> uniqueWaypointIndices(const Eigen::Ref<const Matrix> &w
 }  // namespace detail
 
 /// Piecewise polynomial path (scipy PPoly ordering: row `k` is `(s - breakpoints[i])^(deg - k)`).
-class PiecewisePolyPath : public GeometricPath {
+class VEGAM_EXPORT PiecewisePolyPath : public GeometricPath {
  public:
   /// From the coefficients of each segment (rows in scipy PPoly order, one column per joint)
   /// and the breakpoints (one more than segments, increasing), with optional (possibly

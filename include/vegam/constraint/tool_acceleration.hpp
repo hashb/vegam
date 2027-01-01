@@ -10,7 +10,7 @@ namespace constraint {
 
 /// Per-axis tool acceleration constraint: `lower <= a(q, qd, qdd) <= upper` on selected `axes`.
 /// `toolAcceleration` must be affine in `qdd` and quadratic in `qd` (may include a static offset).
-class ToolAcceleration : public ComponentwiseConstraint {
+class VEGAM_EXPORT ToolAcceleration : public ComponentwiseConstraint {
  public:
   /// Tool quantity as a function of the joint state.
   using Kinematics = std::function<Vector(const Vector& q, const Vector& qd, const Vector& qdd)>;

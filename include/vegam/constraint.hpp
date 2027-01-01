@@ -24,7 +24,7 @@ struct ConstraintAccess;
 /// Second-order canonical form at gridpoint s_i (u = sdd, x = sd^2):
 ///   `a_i u + b_i x + c_i = v_i`, `F_i v_i <= g_i`,
 ///   `xbound_i[0] <= x <= xbound_i[1]`, `ubound_i[0] <= u <= ubound_i[1]`.
-class LinearConstraint {
+class VEGAM_EXPORT LinearConstraint {
  public:
   LinearConstraint(const LinearConstraint&) = default;
   LinearConstraint& operator=(const LinearConstraint&) = delete;

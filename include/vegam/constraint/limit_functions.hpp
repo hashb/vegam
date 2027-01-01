@@ -24,24 +24,26 @@ using ScalarLimitFn = std::function<value_type(value_type s)>;
 /// Piecewise-linear scale factor interpolating knots `(positions[i], factors[i])`, clamped outside
 /// the knot range. Repeated positions create a step. `positions` must be finite and non-decreasing;
 /// `factors` must be finite and non-negative.
-ScalarLimitFn piecewiseLinearScale(const Vector& positions, const Vector& factors);
+VEGAM_EXPORT ScalarLimitFn piecewiseLinearScale(const Vector& positions, const Vector& factors);
 
 /// Multiply a nominal scalar limit by a non-negative finite factor at s.
-ScalarLimitFn scaledLimit(value_type nominal, ScalarLimitFn scale);
+VEGAM_EXPORT ScalarLimitFn scaledLimit(value_type nominal, ScalarLimitFn scale);
 
 /// Multiply a nominal scalar limit by a piecewise-linear scale defined at `(positions, factors)`.
-ScalarLimitFn scaledLimit(value_type nominal, const Vector& positions, const Vector& factors);
+VEGAM_EXPORT ScalarLimitFn scaledLimit(value_type nominal, const Vector& positions,
+                                       const Vector& factors);
 
 /// Wrap a symmetric vector limit function `s -> lim(s)` as `s -> (-lim(s), lim(s))`.
-BoundsLimitFn symmetricLimits(VectorLimitFn limitFn);
+VEGAM_EXPORT BoundsLimitFn symmetricLimits(VectorLimitFn limitFn);
 
 /// Scale constant `[lower, upper]` vector bounds by a path-position-dependent
 /// non-negative scalar factor `scaleFn(s)`.
-BoundsLimitFn scaledLimits(const Vector& lower, const Vector& upper, ScalarLimitFn scaleFn);
+VEGAM_EXPORT BoundsLimitFn scaledLimits(const Vector& lower, const Vector& upper,
+                                        ScalarLimitFn scaleFn);
 
 /// Per-component limits `[lower(s), upper(s)]` of a constraint: constant, or varying with the
 /// path position s. A vector converts to symmetric limits, so `JointVelocity(vmax)` works.
-class Limits {
+class VEGAM_EXPORT Limits {
  public:
   /// Symmetric constant limits `[-limit, limit]` (`limit` non-negative).
   template <class Derived>
