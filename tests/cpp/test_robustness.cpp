@@ -779,6 +779,12 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
               proposed.segment(1, proposed.size() - 2));
     EXPECT_NEAR(g[1] - g[0], std::ldexp(proposed[1] - proposed[0], -halvings), 1e-12);
     EXPECT_GE(g.size(), defaultProposal.size());
+    // Without limit enforcement the grid is finer.
+    PlanOptions unchecked;
+    unchecked.enforcement.enabled = false;
+    algorithm::TOPPRA open(path, limits(v, a), unchecked);
+    EXPECT_EQ(open.computePathParameterization(), ReturnCode::OK);
+    EXPECT_GT(open.parameterizationData().gridpoints.size(), g.size());
     // A limit step gets a gridpoint and finer intervals on both sides.
     const double mid = 0.5 * (proposed[0] + proposed[proposed.size() - 1]);
     const Vector at = Vector::Constant(2, mid), factors = (Vector(2) << 1.0, 0.5).finished();

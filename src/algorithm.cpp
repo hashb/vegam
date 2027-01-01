@@ -197,7 +197,7 @@ void detail::AlgorithmCore::setLimitEnforcement(const LimitEnforcementOptions& o
     throw std::invalid_argument("LimitEnforcementOptions: samples_per_segment must be at least 1.");
   if (options != m_enforcement) {
     m_enforcement = options;
-    invalidateResult();
+    invalidateGrid();  // The default grid depends on whether limits are enforced.
   }
 }
 
@@ -646,7 +646,8 @@ ReturnCode detail::AlgorithmCore::solveSecondOrder() {
   return ReturnCode::OK;
 }
 
-Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, int minNbPoints) {
+Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, int minNbPoints,
+                                                double maxErrThreshold) {
   const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path);
   if (!pp) return path.proposeGridpoints(1e-4, 100, 0, minNbPoints);
   Vector seed = algorithm::Toppra3Core::proposeGridpoints(path);
@@ -680,13 +681,14 @@ Vector detail::AlgorithmCore::proposeGridpoints(const GeometricPath& path, int m
       seed = Eigen::Map<const Vector>(refined.data(), static_cast<Eigen::Index>(refined.size()));
     }
   }
-  // The seed already follows the path's segments, so a looser error than for other paths will do.
-  return path.proposeGridpoints(2.5e-4, 100, 0, minNbPoints, std::move(seed));
+  return path.proposeGridpoints(maxErrThreshold, 100, 0, minNbPoints, std::move(seed));
 }
 
 Vector detail::AlgorithmCore::defaultGridpoints() const {
-  return m_limitSteps->anyContinuous() ? proposeGridpoints(*m_path, kContinuousLimitIntervals + 1)
-                                       : proposeGridpoints(*m_path);
+  // Without enforcement nothing corrects what a coarser grid overshoots between gridpoints.
+  return proposeGridpoints(*m_path,
+                           m_limitSteps->anyContinuous() ? kContinuousLimitIntervals + 1 : 100,
+                           limitsEnforced() ? kMaxGridError : 1e-4);
 }
 
 // The path acceleration changes most at the ends of the path and at limit steps, so halve the
