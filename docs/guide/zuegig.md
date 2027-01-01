@@ -1,10 +1,10 @@
 # Zuegig waypoint planning
 
 `plan_waypoints()` plans jerk-limited motion through waypoints without a fixed path, from rest to
-rest or between [states you give](end-states.md). `plan()` parameterizes a given $q(s)$.
-`plan_waypoints()` optimizes the waypoint velocities, accelerations, and arrival times jointly, so
-the geometry between waypoints is free. Durations can therefore be shorter than for a spline through
-the same waypoints.
+rest or between [states you give](end-states.md). `plan()` parameterizes a fixed $q(s)$.
+`plan_waypoints()` optimizes the waypoint velocities, accelerations, and arrival times jointly. The
+geometry between waypoints is free, and durations can be shorter than for a spline through the same
+waypoints.
 
 ```python
 import numpy as np
@@ -44,7 +44,7 @@ available in [C++](#c-example), [Rust](#rust-example), and
 ## Position-dependent limits
 
 With $S + 1$ waypoints, segment $k$ covers the path positions $[k/S, (k+1)/S]$. Each segment gets
-one constant bound per joint, the tightest one inside it. A slow zone therefore affects every
+one constant bound per joint, the tightest one inside it. A slow zone affects every
 segment that it overlaps. Support for bounds given as functions is best effort:
 
 - **Scale points are exact.** With `scale=(positions, factors)` in Python,
@@ -66,7 +66,7 @@ Use scale points for narrow slow zones. In Rust, varying limits are always funct
 | `cycle_time` | `0` | Controller period [s] to round the duration up to, `0` for none |
 | `lower_bound`, `upper_bound` | none | Joint position bounds |
 | `duplicate_tolerance` | `0` | $L_\infty$ threshold for merging consecutive waypoints. `0` merges only exact duplicates. |
-| `smoothing_steps` | `0` | Smoothing passes for joints that do not limit the duration, at no cost in time |
+| `smoothing_steps` | `0` | Smoothing passes for joints that do not limit the duration, without increasing it |
 
 ## C++ example
 

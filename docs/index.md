@@ -10,7 +10,7 @@ torque, and torque rate, and Cartesian tool velocity, acceleration, and jerk. Yo
 also write your own. vegam is a C++17 library whose only dependency is Eigen, with
 bindings for Python, Rust, and WebAssembly.
 
-The path stays fixed and is not checked for collisions. It can come from a planner
+vegam does not change the path or check it for collisions. It can come from a planner
 such as MoveIt 2 or OMPL, or from waypoints. Motions start and end at rest by default,
 or between [moving states](guide/end-states.md).
 

@@ -1,8 +1,8 @@
 # TOPPRA3: jerk and torque-rate limits
 
-`algorithm::TOPPRA3` solves TOPP with third-order constraints: joint jerk, tool jerk, and joint torque
-rate, in addition to all second-order constraints of [TOPPRA](toppra.md). Bounding these reduces
-vibration, payload disturbance, and controller tracking errors, at the cost of a longer trajectory
+`algorithm::TOPPRA3` solves TOPP with third-order constraints on joint jerk, tool jerk, and joint torque
+rate. It also supports the second-order constraints of [TOPPRA](toppra.md). Bounding jerk and torque
+rate reduces vibration, payload disturbance, and controller tracking errors, at the cost of a longer trajectory
 and a longer solve.
 
 {py:func}`vegam.plan` selects it when any constraint is third-order:
@@ -100,7 +100,7 @@ The solver is inspired by
 [Chen & Ding (2026)](../references.md#jerk-constrained-topp-and-third-order-speed-planning), who solve the
 discretized nonconvex problem over squared path velocities with a pentadiagonal primal-dual
 interior-point method, and certify global optimality in linear time. `TOPPRA3` applies the approach to
-the exact `QuinticSpline` kinematics in both $x_k$ and $a_k$. It does not implement the certificate, so
+the exact `QuinticSpline` kinematics in both $x_k$ and $a_k$. It does not compute the certificate, so
 its solution is a local optimum.
 
 Other approaches are sequential optimization

@@ -197,7 +197,7 @@ result = vegam.plan(path, limits + [CoupledAcceleration([0, 0, 0, 1, 1, 0], 4.0)
 [`examples/custom_constraints.py`](../examples.md#writing-custom-constraints-in-python) has this
 constraint, a kinetic energy bound, and a third-order constraint.
 
-### Which method to implement
+### Which method to override
 
 With `N` gridpoints, `m` variables (`nb_variables`), and `k` inequality rows (`nb_constraints`):
 

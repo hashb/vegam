@@ -19,7 +19,7 @@ import vegam.compat.toppra.constraint as constraint
 Class names, argument order, and method signatures match toppra. Differences:
 
 - `TOPPRAsd` requires `sd_start = sd_end = 0`; the other algorithms support moving ends.
-- `solver_wrapper` is ignored, and the discretization is always toppra's interpolation scheme.
+- `solver_wrapper` is ignored. The discretization is fixed to toppra's interpolation scheme.
 - `TOPPRAsd` reaches the desired duration by uniform time scaling of the time-optimal solution.
 - `PolynomialPath`, `solverwrapper`, and the OpenRAVE helpers are not provided.
 
@@ -47,13 +47,13 @@ instance = algo.TOPPRA(
 :::{warning}
 `ParametrizeSpline`, the default, fits a cubic spline to the timed gridpoints, and this spline can
 violate joint limits in between. `limit_enforcement` then checks the underlying `ConstAccel` profile,
-not the fitted spline. Use one of the path-exact parametrizers for verified output.
+not the fitted spline. Use one of the path-exact parameterizers for verified output.
 :::
 
 ## Step 2: Native API
 
-- **One-call planning.** `vegam.plan(path, constraints)` selects the solver by constraint order,
-  supports `duration` and `cycle_time` via `options`, and returns status codes instead of raising
+- **One-call planning.** `vegam.plan(path, constraints)` selects the solver by constraint order
+  and supports `duration` and `cycle_time` via `options`. It returns status codes instead of raising
   exceptions.
 - **Argument order.** The path comes before the constraints, and `SplineInterpolator` takes
   `waypoints` before the optional `path_positions`, which default to normalized chord length.

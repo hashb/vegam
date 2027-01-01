@@ -30,7 +30,7 @@ The check is sample-based, which leaves two gaps:
 | `ERR_FAIL_JERK_REFINEMENT` | No feasible third-order profile was found | Inspect `failure_position`. Check $C^2$ continuity and the jerk and torque-rate bounds. |
 | `ERR_LIMITS_NOT_SATISFIED` | The best attempt still violates a constraint | Inspect `limiting_constraint` and `limiting_position`. Smooth sharp corners, relax narrow slow zones, or increase `grid_refinements`. |
 | `ERR_TARGET_DURATION` | `duration` is below the time-optimal duration | Use at least `result.data.minimum_duration`. |
-| `ERR_FAIL_FEASIBLE` | `plan_waypoints()` found no motion, or `compute_feasible_sets()` no feasible set | Relax the joint limits, position bounds, or `max_path_deviation`. |
+| `ERR_FAIL_FEASIBLE` | `plan_waypoints()` did not find a motion, or `compute_feasible_sets()` did not find a feasible set | Relax the joint limits, position bounds, or `max_path_deviation`. |
 | `ERR_UNKNOWN` | A user callback raised an exception | Read `message` and fix the callback. |
 
 :::{important}

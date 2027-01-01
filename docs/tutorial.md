@@ -102,7 +102,7 @@ Times at the blend centers: [0.    0.489 1.185 1.674]
 
 ## Step 4: Align with the controller cycle
 
-Two options adjust the final duration:
+Adjust the final duration with these options:
 
 - `duration` sets a fixed duration by uniform time scaling.
 - `cycle_time` rounds the duration up to an integer multiple of the controller period, here
@@ -172,6 +172,6 @@ is below the static gravity load.
 - [Constraints](guide/constraints.md): torque, Cartesian tool,
   path-varying, and custom constraints.
 - [Results, errors, and tuning](guide/diagnostics.md): return codes,
-  option presets, and solver objects.
+  presets, and solver objects.
 - [MuJoCo gallery](mujoco-examples.md): task-level constraints in physics
   simulation.

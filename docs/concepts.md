@@ -13,9 +13,9 @@ has no notion of time. A **time parameterization** $s(t)$ maps time to path posi
 is monotone. Their composition $q(s(t))$ is the **trajectory**, which has velocities,
 accelerations, and jerks that a controller can track.
 
-vegam computes $s(t)$ for a given $q(s)$. This splits motion planning into two problems. A
+vegam computes $s(t)$ for a fixed $q(s)$. This splits motion planning into two problems. A
 geometric planner handles collision avoidance, and TOPP handles the actuator and task
-limits. Since $q(s)$ is fixed, the second problem has a single scalar unknown, whatever the
+limits. Since $q(s)$ is fixed, the second problem has one scalar unknown, whatever the
 number of joints.
 
 (velocity-acceleration-and-jerk)=
@@ -29,9 +29,9 @@ The order of a constraint is the highest derivative of $s(t)$ that it depends on
 | 2 | Joint velocity, acceleration, and torque; tool velocity and acceleration | Actuator limits, payload slip, suction grip, motion blur |
 | 3 | Joint jerk, tool jerk, joint torque rate | Vibration, sloshing, drive and gearbox load, controller tracking |
 
-Torque constraints use the rigid-body dynamics of the robot, so they account for
-configuration-dependent inertia, Coriolis terms, and gravity. Fixed acceleration limits do
-not, and have to be set for the worst case.
+Torque constraints use the rigid-body dynamics of the robot, which include
+configuration-dependent inertia, Coriolis terms, and gravity. Fixed acceleration limits ignore
+these effects and have to be set for the worst case.
 
 (two-solvers-one-function)=
 
@@ -50,8 +50,8 @@ not, and have to be set for the worst case.
 
 ## Paths from waypoints
 
-The path must be $C^1$ for second-order constraints and $C^2$ for third-order ones. There are
-three ways to get there:
+The path must be $C^1$ for second-order constraints and $C^2$ for third-order ones. To
+get such a path, use one of these:
 
 - **`SplineInterpolator`** fits a $C^2$ cubic spline that interpolates every waypoint. It can
   overshoot between sharp or closely spaced waypoints.
@@ -61,7 +61,7 @@ three ways to get there:
 - **`smooth_path`** minimizes the curvature of an existing path within a per-joint deviation
   tube.
 
-Blend curvature limits the speed through a corner, so a larger tolerance gives a shorter
+Blend curvature limits the speed through a corner. A larger tolerance gives a shorter
 duration:
 
 <div class="vviz" data-viz="blend"></div>
@@ -77,7 +77,7 @@ end while the robot is moving, pass a [start or end state](guide/end-states.md).
 ## Limit enforcement
 
 TOPP solvers enforce constraints at a finite set of gridpoints, and the trajectory can violate
-them in between. vegam samples the output trajectory between gridpoints, tightens the
-constraints or refines the grid where a sample exceeds its limit, and solves again.
+them in between. vegam samples the output trajectory between gridpoints. Where a
+sample exceeds its limit, it tightens the constraints or refines the grid, and solves again.
 `result.ok` is `True` only if all samples are within tolerance. See
 [Limit enforcement](guide/limit-enforcement.md) for the resolution of this check.

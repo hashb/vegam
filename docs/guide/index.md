@@ -1,6 +1,6 @@
 # How vegam works
 
-Mathematical formulation and solver architecture. None of this is needed to use the library.
+Mathematical formulation and solver architecture. You do not need this to use the library.
 
 Given a geometric path $q(s)$, vegam computes a time parameterization $s(t)$, from rest to rest
 or between [moving states](end-states.md), that minimizes the traversal time subject to kinematic

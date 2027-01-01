@@ -59,7 +59,7 @@ limits.delete();
 
 ## Tool limits
 
-Tool constraints evaluate a `SerialChain` in C++, so a solve makes no JavaScript callbacks. Build it from
+Tool constraints evaluate a `SerialChain` in C++. A solve does not call JavaScript. Build the chain from
 the URDF joint origins (`xyz`, `rpy`) and axes, ending with fixed transforms to the tool point:
 
 ```js
@@ -81,7 +81,7 @@ chain.
 
 ## Path-varying limits
 
-Every constraint takes an optional last argument `scale = { s: [...], v: [...] }`, a piecewise-linear
+Constraints take an optional last argument `scale = { s: [...], v: [...] }`, a piecewise-linear
 factor on the bound as a function of path position. A repeated position is a step. This example applies
 a tool acceleration limit only between pick and place:
 

@@ -107,7 +107,7 @@ The `Constraint::tool_*` closures can also express coupled, energy, or other kin
 ## Errors
 
 Building a path or a constraint returns `Result<_, vegam::Error>`. Planning returns
-`Result<Plan, PlanError>`. Both carry `data` with the grid, limit checks, and warnings. On failure,
+`Result<Plan, PlanError>`. Both have a `data` field with the grid, limit checks, and warnings. On failure,
 inspect `status` and `data.message`.
 
 The optional `trajectory` of a `PlanError` is the best attempt, for inspection only. It can violate

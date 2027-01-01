@@ -67,9 +67,8 @@ Piecewise-constant limits solve about as fast as constant ones. The automatic gr
 each step, so every interval has one bound. Steps are located from repeated scale points, or by
 sampling the limit function about 1000 times, plus about 50 calls per step.
 
-Continuously varying limits are slower. They need at least 100 intervals and denser verification. The
-same holds for position-dependent custom constraints, and for steps without a gridpoint on a
-user-supplied grid.
+Continuously varying limits, position-dependent custom constraints, and steps without a gridpoint on a
+user-supplied grid are slower. They need at least 100 intervals and denser verification.
 
 (numerical-hygiene-and-edge-cases)=
 

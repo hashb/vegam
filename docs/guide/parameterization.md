@@ -116,7 +116,7 @@ if (!traj->tryEvalDerivativesSingle(t, q, qd, qdd, qddd, &hint)) {
 }
 ```
 
-- `tryEvalInto` does the same for a single derivative order.
+- `tryEvalInto` does the same for one derivative order.
 - `evalDerivativesSingle` and `evalInto` throw `std::invalid_argument` on invalid input instead.
 - Release the last pointer to a trajectory outside the real-time thread, because that deallocates.
 - A custom `GeometricPath` must override the single-point `evalInto` without allocating.

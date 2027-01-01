@@ -5,8 +5,8 @@ A standalone CMake project, joint torque and tool constraints with
 
 ## Standalone CMake project
 
-`examples/cpp_project` plans a blended 6-DOF path, aligns the duration to a 250 Hz controller cycle, and
-writes the setpoints as CSV. It uses `find_package(vegam)`, or builds vegam from a checkout with
+`examples/cpp_project` plans a blended 6-DOF path and aligns the duration to a 250 Hz controller cycle. It
+writes the setpoints as CSV. The project uses `find_package(vegam)`, or builds vegam from a checkout with
 `-DVEGAM_SOURCE_DIR`:
 
 ```bash
@@ -48,7 +48,7 @@ which optimizes the geometry between waypoints along with the timing. See
 
 ## UR5e dynamics and tool limits with Pinocchio
 
-vegam has no dynamics or kinematics engine, so the robot model enters through callbacks. Both programs
+vegam has no dynamics or kinematics engine. The robot model enters through callbacks. Both programs
 load a UR5e URDF with a 5 kg payload at `tool0` and plan with three cumulative constraint sets:
 
 1. Joint velocity, acceleration, and jerk.

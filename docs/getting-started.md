@@ -102,8 +102,8 @@ time [s]  position [rad]  velocity [rad/s]  acceleration [rad/s²]
 - **Errors.** `plan` returns a status code for invalid input and infeasible problems
   instead of raising an exception. Check `result.ok` before you use `result.trajectory`.
   `result.status` and `result.data.message` describe the failure.
-- **Sampling.** `eval_derivatives(times)` returns `(q, qd, qdd, qddd)`, each of shape
-  `(len(times), dof)`.
+- **Sampling.** `eval_derivatives(times)` returns `(q, qd, qdd, qddd)`, each a
+  `(len(times), dof)` array.
 
 The [tutorial](tutorial.md) continues with a 6-DOF arm, jerk limits, and corner blending.
 

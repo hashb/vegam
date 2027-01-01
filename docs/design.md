@@ -27,8 +27,8 @@ differences.
 - **Constraint pools and working set.** Gridpoint and collocation constraints are packed into contiguous
   arrays (`FlatBox2`, `FlatNorm2`, `FlatBox3`, `FlatNorm3`). Above 400 rows, each Newton step evaluates
   only an active working set of near-active rows. Newly violated rows are promoted.
-- **Warm start.** For $N \ge 100$, a coarse solve with stride $N / 128$, clamped to $[4, 12]$, is
-  prolongated as a $C^2$ `QuinticSpline`. It keeps all limit steps and makes no model callbacks.
+- **Coarse-grid warm start.** For $N \ge 100$, a coarse solve with stride $N / 128$, clamped to $[4, 12]$, is
+  prolongated as a $C^2$ `QuinticSpline`. It keeps all limit steps and does not call the model.
   For moving-end problems, or when rest is infeasible and the relaxed solve fails, Phase I starts
   from the `TOPPRA` profile. Otherwise, when rest is infeasible, the solver first solves without
   the constraints that rest violates, then restores them with a damped Gauss-Newton Phase I.
@@ -43,7 +43,7 @@ differences.
 An allocation-free, warm-started incremental LP solver for two variables
 ([Seidel, 1991](references.md#numerical-optimization-and-differential-geometry)), with rows normalized in
 scaled coordinates. If boundary updates exceed a budget of `4 * nrows`, the remaining rows are shuffled
-with a fixed seed. This avoids worst-case quadratic behavior and keeps results deterministic across
+with a fixed seed. This avoids worst-case quadratic behavior and makes results deterministic across
 platforms.
 
 ## Fast and strict mode
@@ -71,8 +71,8 @@ verification without a retry.
 ### Interpolated tool motion (`src/algorithm/tool_curve.cpp`)
 
 Along a path, tool velocity, acceleration, and jerk depend only on the derivatives $p', p'', p'''$ of the
-tool position. In fast mode, `ToolCurve` samples the tool callbacks, fits piecewise quintics to $p'$
-(quartics if only the velocity is limited), and evaluates all model and verification samples from the
+tool position. In fast mode, `ToolCurve` samples the tool callbacks and fits piecewise quintics to $p'$
+(quartics if only the velocity is limited). All model and verification samples are evaluated from the
 fit.
 
 - **Scope.** The path is a `PiecewisePolyPath`, and the callbacks describe one point in a fixed frame.
@@ -142,8 +142,9 @@ consecutive samples are added to these.
 
 **Corrections:**
 
-- **Tightening.** A violation by a factor $r$ tightens the bound by $1 / (r \cdot 1.003)$, at gridpoints up to
-  1 (velocity), 2 (second-order), or 3 (third-order) away.
+- **Tightening.** A violation by a factor $r$ tightens the bound by $1 / (r \cdot 1.003)$ at nearby
+  gridpoints. The maximum distance is 1 gridpoint for velocity, 2 for second-order, and 3 for third-order
+  constraints.
 - **Collocation insertion.** On the first retry, a violation above $r = 1.002$ inside an interval inserts a
   collocation point there instead. Each interval can get up to 3.
 - **Small slowdown.** After 4 solves, a uniform time scale of at most 1.001 is accepted if it removes the
@@ -157,14 +158,14 @@ consecutive samples are added to these.
 ### Static headroom scaling
 
 Time scaling shrinks only the dynamic terms of an affine constraint, not its static term $F_c$, such as the
-gravity torque. Only the **headroom** $g - F_c$ is available for motion. Enforcement therefore tightens the
+gravity torque. Only the **headroom** $g - F_c$ is available for motion. Enforcement tightens the
 headroom instead of the bound, $F_a u + F_b x \le \text{scale}\,(g - F_c)$, and measures violations in
 headroom units by root-finding on $\lambda \mapsto \text{ratio}(\sqrt{\lambda}\,\dot q, \lambda\,\ddot q, \dots)$.
 
 ### Unit invariance
 
 Stage tolerances scale with an arc-length-weighted median of $\dot s^2$. Durations agree to about 9
-significant digits for path intervals from `1e-5` to `1e7` and motion scales from `1e-3` to `1e5`.
+digits for path intervals from `1e-5` to `1e7` and motion scales from `1e-3` to `1e5`.
 
 (tool-norm-constraints)=
 
@@ -176,7 +177,7 @@ With `ToolCurve`, `TOPPRA3` enforces tool acceleration and jerk norms as smooth 
 - **`ToolVelocityNorm`** is still exact: $x \le (\text{limit} / \|v'\|)^2$.
 - **`ToolAccelerationNorm`** is linearized with an inscribed `directions`-gon in the plane of its $u$ and $x$
   coefficient vectors. The inradius gap is at most $1 - \cos(\pi / \text{directions})$: 1.9% for 16 sides and
-  0.5% for 32. Polygon vertices are aligned so that rest and purely tangential starts and stops stay exact.
+  0.5% for 32. Polygon vertices are aligned so that rest and purely tangential starts and stops are exact.
 - **`ToolJerkNorm`** uses an inscribed polygon if the jerk coefficients span a plane, and an inscribed
   polyhedron in 3D. The default has 32 faces (truncated icosahedron, inradius 0.9226), and is carried along the
   path in a parallel-transport frame
@@ -191,13 +192,13 @@ With `ToolCurve`, `TOPPRA3` enforces tool acceleration and jerk norms as smooth 
 Each interior corner is replaced by a symmetric polynomial blend of degree 4 to 6 with continuous $q'$ and
 $q''$. The path position is the Euclidean arc length of the polyline.
 
-- **Bounded by `tolerance`:** a degree-6 profile concentrates curvature at the midpoint, and extends
-  $6.4 \cdot \text{tol} / |\Delta u|$ along each line, where $\Delta u$ is the change in the unit direction. This is
-  faster than a flatter degree-4 blend.
+- **Bounded by `tolerance`:** a degree-6 profile concentrates curvature at the midpoint, which is
+  faster than a flatter degree-4 blend. It extends $6.4 \cdot \text{tol} / |\Delta u|$ along each line, where
+  $\Delta u$ is the change in the unit direction.
 - **Bounded by segment length:** the blend approaches the flatter degree-4 shape, which is faster when
   acceleration binds.
-- **Convex hull:** each blend stays in the convex hull of its corner and endpoints. Waypoints within box joint
-  position limits therefore give a path within them.
+- **Convex hull:** each blend stays in the convex hull of its corner and endpoints. If the waypoints are
+  within box limits on joint position, so is the path.
 
 (path-smoothing-smoothpath)=
 
@@ -228,7 +229,7 @@ The fuzz harness in `tests/fuzz` plans random problems from 22 families and veri
 independently. They range from 1-joint micro-motions to 6-joint tool motions through singularities. It runs
 on every pull request with the strict and fast presets, and nightly with new seeds.
 
-`--skip-narrow-drops` excludes one family: a single slow zone that covers 0.1% to 5% of the path. Zones
+`--skip-narrow-drops` excludes one family: one slow zone that covers 0.1% to 5% of the path. Zones
 narrower than 0.5% are below the
 [verification resolution](guide/limit-enforcement.md#path-varying-limits). Wider zones should always be
 enforced, but the harness currently does not cover this case.

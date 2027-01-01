@@ -1,6 +1,6 @@
 # Paths and timing
 
-How to represent the geometric path $q(s)$, set the duration, and control the
+How to represent the geometric path $q(s)$ and set the duration, and how to control the
 discretization.
 
 ## Which path should I use?
@@ -111,7 +111,7 @@ with a scalar or per-joint tolerance:
 waypoints = vegam.remove_duplicate_waypoints(waypoints, 1e-6)
 ```
 
-Each run of duplicates collapses to its first waypoint, except the last run, which keeps the
+Each run of duplicates is reduced to its first waypoint, except the last run, which keeps the
 goal configuration. With explicit `path_positions`, use the returned indices:
 
 ```python
@@ -169,8 +169,8 @@ See [Gridpoint selection](../design.md#gridpoint-selection) for the algorithm.
 
 ## Custom paths
 
-Subclass {py:class}`vegam.GeometricPath` and implement the `path_interval` property and
-`__call__(self, path_positions, order=0)`, which returns $q$ or its derivative of the given
+Subclass {py:class}`vegam.GeometricPath` and define the `path_interval` property and
+`__call__(self, path_positions, order=0)`, which returns $q$ or its derivative of that
 order with respect to $s$:
 
 | `path_positions` | Return shape |

@@ -97,7 +97,7 @@ For other languages, see the documentation:
 
 See [CONTRIBUTING.md](https://github.com/hashb/vegam/blob/main/CONTRIBUTING.md) for how to run the C++, Python, and
 Rust tests and build the documentation. The standalone benchmarks
-live in [vegam_demos](https://github.com/hashb/vegam_demos/tree/main/benchmarks).
+live in [`vegam_demos`](https://github.com/hashb/vegam_demos/tree/main/benchmarks).
 
 
 ## Citing vegam

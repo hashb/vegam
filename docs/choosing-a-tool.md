@@ -2,8 +2,8 @@
 
 vegam, [toppra](https://github.com/hungpham2511/toppra),
 [Ruckig](https://github.com/pantor/ruckig), and MoveIt 2's built-in timing all
-compute time-parameterized robot motion, but they solve different problems. The
-main distinction is whether the geometric path is fixed.
+compute time-parameterized robot motion, but they solve different problems. They
+differ mainly in whether the geometric path is fixed.
 
 ## Short answer
 
@@ -16,17 +16,17 @@ main distinction is whether the geometric path is fixed.
 - **Pass through waypoints, with the motion between them free:** use vegam's
   [zuegig](guide/zuegig.md), or Ruckig Pro.
 - **Already using MoveIt 2:** start with its built-in timing. Add
-  [vegam_moveit](https://moveit.vegam.fyi/) (experimental) for jerk limits with
+  [`vegam_moveit`](https://moveit.vegam.fyi/) (experimental) for jerk limits with
   the timing computed in one step.
 - **No collision-free path yet:** use a motion planner such as MoveIt 2 or OMPL
-  first. None of the timing methods on this page avoids obstacles.
+  first. The timing methods on this page do not avoid obstacles.
 
 ## Comparison
 
 | | vegam | toppra | Ruckig (Community) | MoveIt 2 built-in |
 |---|---|---|---|---|
 | Input | Path, or waypoints with zuegig | Path | Current and target state | Planned joint path |
-| Stays on the given path | Yes with `plan()`, no with zuegig | Yes | No path: it chooses the motion | Within a tolerance |
+| Stays on the input path | Yes with `plan()`, no with zuegig | Yes | No path: it chooses the motion | Within a tolerance |
 | Joint velocity and acceleration limits | Yes | Yes | Yes | Yes |
 | Joint jerk limits | Yes | No | Yes | In a second step, with Ruckig smoothing |
 | Joint torque limits | Yes | Yes | No | No |
@@ -63,8 +63,8 @@ described in [Porting from toppra](porting.md).
 
 Ruckig answers "how do I get from this state to that one, starting now?" It is
 fast enough to run in every control cycle and accepts any start velocity and
-acceleration. It does not follow a given path, so it cannot keep a tool on a
-seam, and it does not limit torque or tool motion.
+acceleration. It does not follow a predefined path, so it cannot keep a tool on a
+weld line, and it does not limit torque or tool motion.
 
 vegam answers "how fast can I follow this path?" It runs before the motion
 starts.
@@ -80,7 +80,7 @@ limits joint velocity and acceleration. Jerk limits need a second step that
 smooths the result with Ruckig. See MoveIt's
 [time parameterization guide](https://moveit.picknik.ai/main/doc/examples/time_parameterization/time_parameterization_tutorial.html).
 
-[vegam_moveit](https://moveit.vegam.fyi/) is a planning response adapter that
+[`vegam_moveit`](https://moveit.vegam.fyi/) is a planning response adapter that
 uses vegam instead. It applies velocity, acceleration, and jerk limits in one
 step, and the rest of your MoveIt setup stays the same.
 

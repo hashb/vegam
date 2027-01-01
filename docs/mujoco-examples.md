@@ -58,7 +58,7 @@ inset averages frames to simulate motion blur.
 
 A [path-varying `ToolVelocityNorm`](guide/constraints.md#path-varying-limits) reduces the tool speed
 only inside the camera zone. Limit enforcement can apply the looser bound for up to 0.25% of the path
-inside a step edge, so the bound ramps back to full speed outside the zone instead.
+inside a step edge. To avoid this, the bound ramps back to full speed outside the zone.
 
 <div class="vviz" data-viz="example" data-example="inspection_gate"></div>
 
@@ -89,7 +89,7 @@ target tolerance.
 
 ## Stack on a tray
 
-Three loose blocks ride on a level tray along a curved path. With joint limits only, the lateral
+A stack of three loose blocks rides on a level tray along a curved path. With joint limits only, the lateral
 acceleration exceeds static friction and the blocks slide.
 
 A [custom constraint](guide/constraints.md#custom-constraints) bounds the tool acceleration to the

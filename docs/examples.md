@@ -9,10 +9,10 @@ python -m examples.one_joint
 | Example | Shows |
 |---|---|
 | [One joint](#one-joint-two-poses) | 1-DOF trapezoidal velocity profile |
-| [Waypoints](#six-joints-through-waypoints) | `TOPPRA` vs. `TOPPRA3` on a cubic spline |
+| [Waypoints](#a-6-dof-path-through-waypoints) | `TOPPRA` vs. `TOPPRA3` on a cubic spline |
 | [Controller cycle](#arrive-on-a-controller-tick) | `duration`, `cycle_time`, `sample_at_cycle`, `minimum_duration` |
 | [Corner blending](#stop-or-blend-at-a-waypoint) | `BlendedPath` vs. stopping at corners |
-| [Payload](#carry-a-heavy-payload) | `JointTorque` with MuJoCo inverse dynamics |
+| [Payload](#move-a-heavy-payload) | `JointTorque` with MuJoCo inverse dynamics |
 | [Diagnostics and logs](#inspecting-diagnostics-errors-and-logs) | `ParameterizationData`, return codes, `log_handler` |
 | [Custom constraints](#writing-custom-constraints-in-python) | `LinearConstraint` subclasses of second and third order |
 | [Waypoint planning](#free-motion-between-waypoints) | `plan_waypoints` with and without a path deviation bound |
@@ -31,7 +31,7 @@ Point-to-point motion of one joint under velocity and acceleration limits.
 :language: python
 ```
 
-## Six joints through waypoints
+## A 6-DOF path through waypoints
 
 A clamped cubic spline through four waypoints, parameterized with second-order constraints
 (`TOPPRA`) and with an added `JointJerk` constraint (`TOPPRA3`).
@@ -64,7 +64,7 @@ A pick-and-place polyline, planned segment by segment with a stop at each corner
 :language: python
 ```
 
-## Carry a heavy payload
+## Move a heavy payload
 
 A UR5e carries 5 kg with its actuator torques clamped to 45% of their rating. Without `JointTorque`,
 the shoulder torque saturates and the tool drifts off the path. MuJoCo provides the inverse
@@ -84,7 +84,7 @@ Run it with `python -m examples.mujoco_ur5e.heavy_payload`. It needs
 ## Diagnostics, errors, and logs
 
 Reads the limiting constraint of a feasible problem, then handles an infeasible one, where a 25 N m
-shoulder limit is below the static gravity torque of about 32 N m. Core logs are forwarded to Python
+limit on the shoulder is below the static gravity torque of about 32 N m. Core logs are forwarded to Python
 `logging`. See
 [Results, errors, and tuning](guide/diagnostics.md).
 
@@ -96,7 +96,7 @@ shoulder limit is below the static gravity torque of about 32 N m. Core logs are
 
 ## Custom constraints
 
-Three `LinearConstraint` subclasses:
+Defines these `LinearConstraint` subclasses:
 
 - `CoupledAcceleration` bounds $|w \cdot \ddot q|$ for a coupled wrist.
 - `KineticEnergy` bounds $\frac{1}{2} \dot q^T M(q) \dot q$ with a direct bound on $x = \dot s^2$.

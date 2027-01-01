@@ -1,4 +1,4 @@
-# vegam_ros_example
+# `vegam_ros_example`
 
 A ROS 2 node that plans a jerk-limited motion with vegam and publishes it once
 as a `trajectory_msgs/JointTrajectory` on `joint_trajectory`, with positions,

@@ -23,8 +23,8 @@ If you use vegam in your research, please cite it:
   Journal of Robotics Research, 4(3), 3–17.
   [doi:10.1177/027836498500400301](https://doi.org/10.1177/027836498500400301)
 
-  Introduced the phase-plane formulation, which reduces $n$-DOF minimum-time path tracking
-  under torque limits to a scalar velocity profile along $s$.
+  Introduced the phase-plane formulation, which reduces minimum-time path tracking
+  with $n$ DOF under torque limits to a scalar velocity profile along $s$.
 
 - **Shin, K. G., & McKay, N. D. (1985).** *Minimum-Time Control of Robotic
   Manipulators with Geometric Path Constraints.* IEEE Transactions on Automatic
@@ -157,12 +157,12 @@ If you use vegam in your research, please cite it:
   `ReturnCode`, parameterizers, and the Python API), interpolation
   discretization, and gridpoint proposal.
 - **[intrinsic-core](https://github.com/intrinsic-ai/intrinsic-core)**:
-  inspired the TOPP-RA performance techniques (precomputed constraint steps,
-  preallocated stage-wise LPs, analytic forward pass) and iterative limit
-  enforcement. No code from `intrinsic-core` is included.
+  inspired iterative limit enforcement and the TOPP-RA performance techniques,
+  which are precomputed constraint steps, preallocated stage-wise LPs, and an
+  analytic forward pass. No code from `intrinsic-core` is included.
 - **[ruckig](https://github.com/pantor/ruckig)** (MIT License, Lars Berscheid):
-  point-to-point trajectory generation code in `src/algorithm/zuegig`, through
-  the fork [`zuegig`](https://github.com/hashb/zuegig_int), which adds
+  code for point-to-point trajectory generation in `src/algorithm/zuegig`,
+  through the fork [`zuegig`](https://github.com/hashb/zuegig_int), which adds
   intermediate waypoints.
 
 See the repository [`NOTICE`](https://github.com/hashb/vegam/blob/main/NOTICE)
