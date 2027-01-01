@@ -1,6 +1,7 @@
 #include <vegam/planner.hpp>
 
 #include "algorithm/zuegig_internal.hpp"
+#include "exact_type.hpp"
 #include "log_internal.hpp"
 #include "planner_internal.hpp"
 
@@ -115,7 +116,6 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
   cause = nullptr;
   PlanResult result;
   auto fail = [&](ReturnCode status, const char* message) {
-    cause = std::current_exception();
     result.trajectory = nullptr;
     result.data = ParameterizationData();
     result.data.status = status;
@@ -243,16 +243,17 @@ PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& c
         fail(ReturnCode::ERR_INVALID_INPUT, "planWaypoints received a null constraint.");
         return result;
       }
-      if (const auto* vel = dynamic_cast<const constraint::JointVelocity*>(c.get())) {
+      // Exact types: a subclass could override its limits, which are read from the base here.
+      if (const auto* vel = detail::exactCast<constraint::JointVelocity>(*c)) {
         if (!intersect(*vel, "JointVelocity", has_v, v_min, v_max)) return result;
-      } else if (const auto* acc = dynamic_cast<const constraint::JointAcceleration*>(c.get())) {
+      } else if (const auto* acc = detail::exactCast<constraint::JointAcceleration>(*c)) {
         if (!intersect(*acc, "JointAcceleration", has_a, a_min, a_max)) return result;
-      } else if (const auto* jrk = dynamic_cast<const constraint::JointJerk*>(c.get())) {
+      } else if (const auto* jrk = detail::exactCast<constraint::JointJerk>(*c)) {
         if (!intersect(*jrk, "JointJerk", has_j, j_lo, j_hi)) return result;
       } else {
         fail(ReturnCode::ERR_INVALID_INPUT,
              "planWaypoints only supports JointVelocity, JointAcceleration, and JointJerk "
-             "constraints.");
+             "constraints, and no subclasses of them.");
         return result;
       }
     }
