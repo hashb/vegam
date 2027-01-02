@@ -561,7 +561,8 @@ int main(int argc, char** argv) {
   std::vector<FamilyDef> all_fams;
   for (const auto& f : allFamilies()) {
     if (f.runs == Runs::All || planner_name == "mixed" ||
-        (f.runs == Runs::PathOnly && planner->followsPath()))
+        (f.runs == Runs::PathOnly && planner->followsPath()) ||
+        (f.runs == Runs::ZuegigOnly && planner_name == "zuegig"))
       all_fams.push_back(f);
   }
   if (!single_case.empty()) {

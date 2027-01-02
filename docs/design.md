@@ -16,9 +16,10 @@ runtime ISA dispatch).
 
 When third-order constraints are present, `TOPPRA3` optimizes the exact
 `QuinticSpline` nodal states $(x_k, a_k) = (\dot s_k^2, \ddot s_k)$ directly
-in one nonlinear primal-dual barrier interior-point pass (no outer SLP loop,
-no second-order TOPPRA warm start, and no finite-difference proxy). The approach
-is inspired by the direct banded interior-point solver of
+in one nonlinear primal-dual barrier interior-point pass (no outer SLP loop and
+no finite-difference proxy; second-order `TOPPRA` is only used as a starting
+point for moving-end problems or as a fallback when standing still violates a
+limit). The approach is inspired by the direct banded interior-point solver of
 [Chen & Ding (2026)](references.md#jerk-constrained-topp-and-third-order-speed-planning):
 
 - **Band-3 / Band-5 $LDL^T$ (`src/solver/band3_cholesky.hpp`).**

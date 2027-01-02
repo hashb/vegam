@@ -184,6 +184,8 @@ if(VEGAM_LIBRARY_TYPE STREQUAL "SHARED_LIBRARY")
   target_compile_features(vegam_internal INTERFACE cxx_std_17)
   target_compile_options(vegam_internal INTERFACE
     $<TARGET_PROPERTY:vegam,INTERFACE_COMPILE_OPTIONS>)
+  target_link_options(vegam_internal INTERFACE
+    $<TARGET_PROPERTY:vegam,INTERFACE_LINK_OPTIONS>)
   target_link_libraries(vegam_internal INTERFACE ${VEGAM_EIGEN_TARGET})
 else()
   add_library(vegam_internal ALIAS vegam)

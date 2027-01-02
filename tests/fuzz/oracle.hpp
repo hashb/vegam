@@ -754,7 +754,8 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
     r.failed_checks.push_back("non_finite_eval");
     return r;
   }
-  if (vr > 0.995 || ar > 0.995 || (spec.check_jerk && jr > 0.995)) {
+  if (vr > 0.995 || ar > 0.995 || (spec.check_jerk && jr > 0.995) || spec.tool_chain != nullptr ||
+      spec.dynamics != nullptr) {
     double vr2 = 0, ar2 = 0, jr2 = 0;
     int wj2 = 0;
     if (!evalPass(2001, ts, q, qd, qdd, qddd, s_arr, vr2, ar2, jr2, wj2)) {
@@ -762,10 +763,12 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
       r.failed_checks.push_back("non_finite_eval");
       return r;
     }
-    vr = vr2;
-    ar = ar2;
-    jr = jr2;
-    worst_joint = wj2;
+    const double prev_max = std::max({vr, ar, spec.check_jerk ? jr : 0.0});
+    const double new_max = std::max({vr2, ar2, spec.check_jerk ? jr2 : 0.0});
+    vr = std::max(vr, vr2);
+    ar = std::max(ar, ar2);
+    jr = std::max(jr, jr2);
+    if (new_max > prev_max) worst_joint = wj2;
   }
 
   // Check 2: Boundary positions
@@ -823,32 +826,38 @@ inline CaseReport verifyPlanResult(const vegam::GeometricPathPtr& path,
         vegam::Matrix qc(spec.dof, N), qdc(spec.dof, N), qddc(spec.dof, N), qdddc(spec.dof, N);
         vegam::Vector sc(N);
         traj.evalDerivatives(tc, qc, qdc, qddc, qdddc, &sc);
-        vegam::Matrix fd_v(spec.dof, N - 1), fd_a(spec.dof, N - 1), fd_j(spec.dof, N - 1);
-        vegam::Vector smid(N - 1);
-        bool ok_dt = true;
-        for (Eigen::Index k = 0; k < N - 1; ++k) {
-          const double dt = tc[k + 1] - tc[k];
-          if (!(dt > 0.0)) {
-            ok_dt = false;
-            break;
+        if (!allFinite(qc) || !allFinite(qdc) || !allFinite(qddc) || !allFinite(sc)) {
+          r.failed_checks.push_back("non_finite_cycle_eval");
+        } else {
+          vegam::Matrix fd_v(spec.dof, N - 1), fd_a(spec.dof, N - 1), fd_j(spec.dof, N - 1);
+          vegam::Vector smid(N - 1);
+          bool ok_dt = true;
+          for (Eigen::Index k = 0; k < N - 1; ++k) {
+            const double dt = tc[k + 1] - tc[k];
+            if (!(dt > 0.0)) {
+              ok_dt = false;
+              break;
+            }
+            fd_v.col(k) = (qc.col(k + 1) - qc.col(k)) / dt;
+            fd_a.col(k) = (qdc.col(k + 1) - qdc.col(k)) / dt;
+            fd_j.col(k) = (qddc.col(k + 1) - qddc.col(k)) / dt;
+            smid[k] = 0.5 * (sc[k] + sc[k + 1]);
           }
-          fd_v.col(k) = (qc.col(k + 1) - qc.col(k)) / dt;
-          fd_a.col(k) = (qdc.col(k + 1) - qdc.col(k)) / dt;
-          fd_j.col(k) = (qddc.col(k + 1) - qddc.col(k)) / dt;
-          smid[k] = 0.5 * (sc[k] + sc[k + 1]);
-        }
-        if (ok_dt) {
-          if (spec.has_v) {
-            r.fd_v_ratio = maxBoundRatio(fd_v, spec.v_lo, spec.v_hi, &smid, &spec.v_scale).first;
-            if (r.fd_v_ratio > 1.02) r.failed_checks.push_back("fd_vel_tick");
-          }
-          if (spec.has_a) {
-            r.fd_a_ratio = maxBoundRatio(fd_a, spec.a_lo, spec.a_hi, &smid, &spec.a_scale).first;
-            if (r.fd_a_ratio > 1.02) r.failed_checks.push_back("fd_acc_tick");
-          }
-          if (spec.check_jerk && spec.has_j && N >= 3) {
-            r.fd_j_ratio = maxBoundRatio(fd_j, spec.j_lo, spec.j_hi, &smid, &spec.j_scale).first;
-            if (r.fd_j_ratio > 1.05) r.failed_checks.push_back("fd_jerk_tick");
+          if (!ok_dt) {
+            r.failed_checks.push_back("non_monotonic_cycle_times");
+          } else {
+            if (spec.has_v) {
+              r.fd_v_ratio = maxBoundRatio(fd_v, spec.v_lo, spec.v_hi, &smid, &spec.v_scale).first;
+              if (r.fd_v_ratio > 1.02) r.failed_checks.push_back("fd_vel_tick");
+            }
+            if (spec.has_a) {
+              r.fd_a_ratio = maxBoundRatio(fd_a, spec.a_lo, spec.a_hi, &smid, &spec.a_scale).first;
+              if (r.fd_a_ratio > 1.02) r.failed_checks.push_back("fd_acc_tick");
+            }
+            if (spec.check_jerk && spec.has_j && N >= 3) {
+              r.fd_j_ratio = maxBoundRatio(fd_j, spec.j_lo, spec.j_hi, &smid, &spec.j_scale).first;
+              if (r.fd_j_ratio > 1.05) r.failed_checks.push_back("fd_jerk_tick");
+            }
           }
         }
       }

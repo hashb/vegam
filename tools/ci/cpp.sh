@@ -7,7 +7,7 @@
 #                          tests, add CMAKE_ARGS, and build everything,
 #                          continuing past errors to report them all.
 #   test                   Run the C++ tests of build/, then the performance
-#                          tests on their own, then the example.
+#                          tests on their own, then the examples.
 #   clang                  Build only the library in build-clang/ with
 #                          clang++-18 and warnings as errors, and export
 #                          compile_commands.json for tools/run_clang_tidy.sh.
@@ -19,7 +19,8 @@
 #                          (FUZZ_TOTAL=6000, FUZZ_SEED=777000000, FUZZ_THREADS=4,
 #                          FUZZ_PLANNERS="mixed zuegig").
 #   asan-fuzz              Build and run vegam_fuzz_1m in build-asan-fuzz/
-#                          under ASan and UBSan (FUZZ_TOTAL=4000, FUZZ_THREADS=2).
+#                          under ASan and UBSan (FUZZ_TOTAL=4000, FUZZ_THREADS=2,
+#                          FUZZ_PLANNERS="mixed zuegig").
 #   tsan                   Build and run the concurrency tests in build-tsan/
 #                          under ThreadSanitizer.
 #   wasm                   Build the WebAssembly module in build-wasm/ and
@@ -44,6 +45,7 @@ cmd_test() {
   run ctest --test-dir "$build_dir" -LE performance --output-on-failure --parallel 4
   run ctest --test-dir "$build_dir" -L performance --no-tests=error --output-on-failure
   run "$build_dir/vegam_example"
+  run "$build_dir/vegam_zuegig_example"
 }
 
 # GCC -Werror is checked by `build` on Linux in CI; -Werror is PRIVATE to the
@@ -103,9 +105,12 @@ cmd_asan_fuzz() {
   local total=${FUZZ_TOTAL:-4000} seed=${FUZZ_SEED:-777000000}
   local threads=${FUZZ_THREADS:-2} out=${FUZZ_OUT:-build-asan-fuzz/out}
   sanitizer_build build-asan-fuzz "-fsanitize=address,undefined -fno-sanitize-recover=undefined" vegam_fuzz_1m
-  run build-asan-fuzz/tests/fuzz/vegam_fuzz_1m \
-    --total "$total" --seed "$seed" --threads "$threads" \
-    --strict --skip-narrow-drops --output-dir "$out" ${1+"$@"}
+  local planner
+  for planner in ${FUZZ_PLANNERS:-mixed zuegig}; do
+    run build-asan-fuzz/tests/fuzz/vegam_fuzz_1m --planner "$planner" \
+      --total "$total" --seed "$seed" --threads "$threads" \
+      --strict --skip-narrow-drops --output-dir "$out/$planner" ${1+"$@"}
+  done
 }
 
 cmd_libfuzzer() {

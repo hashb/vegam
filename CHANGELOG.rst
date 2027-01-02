@@ -60,6 +60,9 @@ Forthcoming
   types, reject ``TypedArray`` / ``ArrayBuffer`` state objects in WebAssembly,
   and reject non-finite boundary velocities and durations in
   ``vegam.compat.toppra``.
+* Fix CMake ``vegam_internal`` link-option forwarding for shared libFuzzer
+  builds and Windows shared-library test DLL copying, harden
+  ``tools/check_exports.sh``, and tighten fuzz oracles.
 * The fuzz tests cover motions between moving states of earlier trajectories and
   random ones.
 

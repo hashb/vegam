@@ -58,9 +58,10 @@ class Planner {
 
 /// Which planners can run a family.
 enum class Runs {
-  All,        ///< Any planner
-  PathOnly,   ///< plan() only
-  Specified,  ///< The family itself decides what it calls
+  All,         ///< Any planner
+  PathOnly,    ///< plan() only
+  ZuegigOnly,  ///< planWaypoints() only
+  Specified,   ///< The family itself decides what it calls
 };
 
 struct FamilyDef {
@@ -1045,6 +1046,10 @@ inline CaseReport genScalingAndStiff(const Planner& planner, uint64_t seed, bool
         r.outcome = Outcome::ORACLE_FAIL;
         r.message = "Scaling invariance rel_err=" + std::to_string(rel_err);
       }
+    } else {
+      r.failed_checks.push_back("baseline_failed");
+      r.outcome = Outcome::ORACLE_FAIL;
+      r.message = "Scaling baseline failed: " + rb.data.message;
     }
   }
   if (out_spec && shouldCapture(r, force)) {
@@ -1806,30 +1811,33 @@ inline CaseReport genMonotonicity(const Planner& planner, uint64_t seed, bool fo
           q_c0 = rb2.trajectory->evalSingle(0.0, 0);
           q_c1 = rb2.trajectory->evalSingle(t_ref, 0);
         } else {
-          q_c0 = res_base.trajectory->evalSingle(0.0, 0);
-          q_c1 = res_base.trajectory->evalSingle(t_base, 0);
+          r.outcome = Outcome::ORACLE_FAIL;
+          r.failed_checks.push_back("baseline_toppra_failed");
+          r.message = "Baseline TOPPRA failed: " + rb2.data.message;
         }
       } else {
         q_c0 = res_base.trajectory->evalSingle(0.0, 0);
         q_c1 = res_base.trajectory->evalSingle(t_base, 0);
       }
-      auto opts2 = makeOpts("toppra");
-      opts2.output = vegam::OutputType::QuinticSpline;
-      auto r2 = vegam::plan(path, lims2, opts2);
-      if (!r2.ok() || !r2.trajectory) {
-        r.outcome = Outcome::SOLVER_FAIL;
-        r.status = vegam::toString(r2.status());
-        r.message = "QuinticSpline failed: " + r2.data.message;
-      } else {
-        const vegam::Vector q_s0 = r2.trajectory->evalSingle(0.0, 0);
-        const vegam::Vector q_s1 = r2.trajectory->evalSingle(r2.trajectory->duration(), 0);
-        if (std::max((q_c0 - q_s0).cwiseAbs().maxCoeff(), (q_c1 - q_s1).cwiseAbs().maxCoeff()) >
-            1e-6) {
-          r.outcome = Outcome::ORACLE_FAIL;
-          r.failed_checks.push_back("output_type_endpoints");
-        } else if (std::abs(r2.trajectory->duration() - t_ref) > std::max(5e-2 * t_ref, 5e-3)) {
-          r.outcome = Outcome::ORACLE_FAIL;
-          r.failed_checks.push_back("output_type_duration");
+      if (r.outcome == Outcome::PASS) {
+        auto opts2 = makeOpts("toppra");
+        opts2.output = vegam::OutputType::QuinticSpline;
+        auto r2 = vegam::plan(path, lims2, opts2);
+        if (!r2.ok() || !r2.trajectory) {
+          r.outcome = Outcome::SOLVER_FAIL;
+          r.status = vegam::toString(r2.status());
+          r.message = "QuinticSpline failed: " + r2.data.message;
+        } else {
+          const vegam::Vector q_s0 = r2.trajectory->evalSingle(0.0, 0);
+          const vegam::Vector q_s1 = r2.trajectory->evalSingle(r2.trajectory->duration(), 0);
+          if (std::max((q_c0 - q_s0).cwiseAbs().maxCoeff(), (q_c1 - q_s1).cwiseAbs().maxCoeff()) >
+              1e-6) {
+            r.outcome = Outcome::ORACLE_FAIL;
+            r.failed_checks.push_back("output_type_endpoints");
+          } else if (std::abs(r2.trajectory->duration() - t_ref) > std::max(5e-2 * t_ref, 5e-3)) {
+            r.outcome = Outcome::ORACLE_FAIL;
+            r.failed_checks.push_back("output_type_duration");
+          }
         }
       }
     } else {
@@ -2253,8 +2261,18 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
 
   if (hasJump(traj, spec, /*check_acc=*/true)) r.failed_checks.push_back("discontinuity");
 
-  const int n_eval = std::max(501, 4 * n_wp);
-  const vegam::Vector ts = vegam::Vector::LinSpaced(n_eval, 0.0, T);
+  const int n_uniform = std::max(501, 4 * n_wp);
+  const vegam::Vector& knots = traj.times();
+  std::vector<double> extra_ts;
+  if (knots.size() >= 2) {
+    extra_ts.reserve(static_cast<std::size_t>(knots.size() - 1));
+    for (Eigen::Index i = 0; i + 1 < knots.size(); ++i) {
+      extra_ts.push_back(0.5 * (knots[i] + knots[i + 1]));
+    }
+  }
+  const vegam::Vector ts =
+      buildEvalGrid(T, knots, n_uniform, extra_ts.empty() ? nullptr : &extra_ts);
+  const Eigen::Index n_eval = ts.size();
   vegam::Matrix q(spec.dof, n_eval), qd(spec.dof, n_eval), qdd(spec.dof, n_eval),
       qddd(spec.dof, n_eval);
   traj.evalDerivatives(ts, q, qd, qdd, qddd);
@@ -2267,7 +2285,7 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
   double vr = 0.0, ar = 0.0, jr = 0.0;
   int wj = 0;
   if (seg_scales != nullptr && seg_scales->size() == static_cast<std::size_t>(n_wp - 1)) {
-    for (int i = 0; i < n_eval; ++i) {
+    for (Eigen::Index i = 0; i < n_eval; ++i) {
       const double t = ts[i];
       const auto it = std::upper_bound(wp_times.data(), wp_times.data() + n_wp - 1, t);
       const std::size_t seg = static_cast<std::size_t>(
@@ -2311,7 +2329,7 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
 
   if (opts.lower_bound.size() == spec.dof && opts.upper_bound.size() == spec.dof) {
     bool pos_fail = false;
-    for (int i = 0; i < n_eval && !pos_fail; ++i) {
+    for (Eigen::Index i = 0; i < n_eval && !pos_fail; ++i) {
       for (int d = 0; d < spec.dof; ++d) {
         if (q(d, i) < opts.lower_bound[d] - 1e-5 || q(d, i) > opts.upper_bound[d] + 1e-5) {
           pos_fail = true;
@@ -2337,8 +2355,14 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
       r.failed_checks.push_back("cycle_quantize");
     }
   }
-  if (opts.duration > 0.0 && opts.cycle_time == 0.0) {
-    if (std::abs(T - opts.duration) > std::max(1e-3 * opts.duration, 1e-4)) {
+  if (opts.duration > 0.0) {
+    const double expected_T =
+        opts.cycle_time > 0.0
+            ? std::max(1.0, std::ceil(opts.duration / opts.cycle_time -
+                                      std::max(1e-9, 1e-12 * (opts.duration / opts.cycle_time)))) *
+                  opts.cycle_time
+            : opts.duration;
+    if (std::abs(T - expected_T) > std::max(1e-3 * expected_T, 1e-4)) {
       r.failed_checks.push_back("target_duration_mismatch");
     }
   }
@@ -3544,6 +3568,7 @@ inline CaseReport genMovingPathStates(const Planner& planner, uint64_t seed, boo
            : mode == 0 ? "moving start"
            : mode == 1 ? "moving end"
                        : "moving start and end";
+    double max_ratio = 0.0;
     for (int k = 0; k < rounds; ++k) {
       const vegam::Parameterizer& last = *res.trajectory;
       const double T = last.duration();
@@ -3555,15 +3580,16 @@ inline CaseReport genMovingPathStates(const Planner& planner, uint64_t seed, boo
       replan();
       r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
       if (r.outcome != Outcome::PASS) break;
-    }
-    r.subkind = note;
-    if (r.outcome == Outcome::PASS) {
-      r.duration_ref_ratio = r.duration_s / reference;
-      if (r.duration_ref_ratio > 1.1) {
+      const double ratio = r.duration_s / reference;
+      max_ratio = std::max(max_ratio, ratio);
+      r.duration_ref_ratio = max_ratio;
+      if (ratio > 1.1) {
         r.outcome = Outcome::ORACLE_FAIL;
         r.failed_checks.push_back("slower_than_earlier_motion");
+        break;
       }
     }
+    r.subkind = note;
   }
   if (r.outcome == Outcome::PASS && seed % 16 == 0 &&
       !sameTrajectory(vegam::plan(path, lims, opts), vegam::plan(path, lims, {}, {}, opts))) {
@@ -3620,8 +3646,26 @@ inline CaseReport genMovingJointStates(const Planner& /*planner*/, uint64_t seed
   vegam::PlanResult res;
   const auto planBetween = [&](const vegam::Vectors& between) {
     points = between;
-    if (spec.start.position.size() > 0) points.insert(points.begin(), spec.start.position);
-    if (spec.end.position.size() > 0) points.push_back(spec.end.position);
+    if (spec.start.position.size() > 0 || spec.end.position.size() > 0) {
+      const auto same = [&](const vegam::Vector& q, const vegam::Vector& position) {
+        if (q.size() != position.size()) return false;
+        const double tol = std::min(opts.duplicate_tolerance, opts.max_path_deviation);
+        return ((q - position).array().abs() <= (1e-9 * position.array().abs().max(1.0)).max(tol))
+            .all();
+      };
+      if (spec.start.position.size() > 0) {
+        const bool replace = !points.empty() && same(points.front(), spec.start.position);
+        if (replace) points.front() = spec.start.position;
+        if (!replace || (points.size() == 1 && spec.end.position.size() == 0))
+          points.insert(points.begin(), spec.start.position);
+      }
+      if (spec.end.position.size() > 0) {
+        const bool replace = !points.empty() && same(points.back(), spec.end.position);
+        if (replace && (points.size() > 1 || spec.start.position.size() == 0))
+          points.back() = spec.end.position;
+        if (!replace || points.size() == 1) points.push_back(spec.end.position);
+      }
+    }
     const auto t0 = std::chrono::steady_clock::now();
     res = vegam::planWaypoints(between, lims, spec.start, spec.end, opts);
     const auto t1 = std::chrono::steady_clock::now();
@@ -3658,8 +3702,20 @@ inline CaseReport genMovingJointStates(const Planner& /*planner*/, uint64_t seed
           if (std::abs(state.velocity[d] + change) > vmax[d]) state.acceleration[d] = 0.0;
         }
       }
+      bool vel_peak_outside = false;
+      if (state.acceleration.size() > 0) {
+        for (int d = 0; d < dof; ++d) {
+          const double a = state.acceleration[d];
+          const double change = direction * a * std::abs(a) / (2.0 * jmax[d]);
+          if (std::abs(state.velocity[d] + change) > 1.01 * vmax[d]) {
+            vel_peak_outside = true;
+            break;
+          }
+        }
+      }
       inside = inside && f == 1.0;
-      outside = outside || (state.velocity.cwiseAbs().array() > 1.01 * vmax.array()).any() ||
+      outside = outside || vel_peak_outside ||
+                (state.velocity.cwiseAbs().array() > 1.01 * vmax.array()).any() ||
                 (state.acceleration.size() > 0 &&
                  (state.acceleration.cwiseAbs().array() > 1.01 * amax.array()).any());
       return state;
@@ -3693,6 +3749,7 @@ inline CaseReport genMovingJointStates(const Planner& /*planner*/, uint64_t seed
            : mode == 0 ? "moving start"
            : mode == 1 ? "moving end"
                        : "moving start and end";
+    double max_ratio = 0.0;
     for (int k = 0; k < rounds; ++k) {
       const vegam::Parameterizer& last = *res.trajectory;
       const double T = last.duration();
@@ -3712,7 +3769,8 @@ inline CaseReport genMovingJointStates(const Planner& /*planner*/, uint64_t seed
       if (bounded && res.status() == vegam::ReturnCode::ERR_FAIL_FEASIBLE)
         r = verifyRejectedState(spec, res, ms, /*outside=*/false);
       if (r.outcome != Outcome::PASS) break;
-      r.duration_ref_ratio = r.duration_s / (t1 - t0);
+      max_ratio = std::max(max_ratio, r.duration_s / (t1 - t0));
+      r.duration_ref_ratio = max_ratio;
     }
   }
   r.subkind = note;
@@ -3805,7 +3863,7 @@ inline const std::vector<FamilyDef>& allFamilies() {
       {18, "zuegig", "Zuegig",
        "Exact waypoint interpolation, dense shapes, metamorphic resampling, and TOPPRA3 "
        "differential checks via zuegig.",
-       false, 25000, genZuegig, Runs::Specified},
+       false, 25000, genZuegig, Runs::ZuegigOnly},
       {19, "cartesian_6dof_flips", "6-DOF Cartesian & flips",
        "6-DOF IK Cartesian paths with wrist/shoulder/elbow singularities, IK branch flips, tool "
        "limits, and zuegig vs TOPPRA3 checks.",
@@ -3816,7 +3874,7 @@ inline const std::vector<FamilyDef>& allFamilies() {
        false, 60000, genMovingPathStates, Runs::PathOnly},
       {21, "moving_joint_states", "Moving joint states",
        "planWaypoints() between moving joint states of earlier motions and random ones.", false,
-       60000, genMovingJointStates, Runs::Specified},
+       60000, genMovingJointStates, Runs::ZuegigOnly},
   };
   return kFams;
 }
