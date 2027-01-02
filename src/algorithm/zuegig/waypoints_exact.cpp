@@ -23,20 +23,32 @@ constexpr int kMaxRaised{3};           // number of times that the penalty is ra
 constexpr int kMaxTrials{3};           // programs per step
 constexpr double kRadius{0.3};         // first trust region
 constexpr double kMaxRadius{10.0};     // largest trust region
-constexpr double kGood{0.75};          // part of the predicted improvement that is good enough
-constexpr double kTolerance{1e-3};     // least improvement of a step, relative to the duration
+constexpr double kLastRadius{0.04};    // largest trust region for the last digits
+// From the motion through a part of the waypoints, larger steps and a third program are not worth it
+constexpr double kMaxRadiusNear{1.0};
+constexpr int kMaxTrialsNear{2};
+constexpr double kNearConstraints{
+    0.3};                      // trust region with constraints, the other ones follow as tangents
+constexpr double kGood{0.75};  // part of the predicted improvement that is good enough
+constexpr double kTolerance{1e-3};  // least improvement of a step, relative to the duration
 // The constraints are tightened by a small margin, relative to the duration of the section.
 // Otherwise, the exact duration of a section could jump to the next possible one for a violation of
 // 1e-10.
 constexpr double kTighten{1e-9};
+constexpr double kSlower{2e-4};  // part of the duration that is worth less than another step
 constexpr double kViolation{
     0.5 * kTighten};  // violation that is not worth another step, relative to the duration
 constexpr double kMaxViolation{1e-5};  // largest violation of a solution, relative to the duration
 constexpr size_t kLastSteps{10};       // additional steps to remove a violation
-constexpr double kAdd{0.1};          // part of the largest violation above which tangents are added
-constexpr double kDrop{1e-3};        // multiplier below which a tangent is dropped
-constexpr double kGap{0.5};          // accuracy of a program, relative to its improvement
-constexpr double kInside{0.03};      // distance of the start of a program from the limits
+constexpr double kAdd{0.1};        // part of the largest violation above which tangents are added
+constexpr double kDrop{1e-3};      // multiplier below which a tangent is dropped
+constexpr double kGap{0.5};        // accuracy of a program, relative to its improvement
+constexpr int kMaxIterations{40};  // of a program
+constexpr int kMaxRestarted{9};    // if it continues from the last solution
+constexpr double kInside{0.03};    // distance of the start of a program from the limits
+// A program that continues from the last solution starts with a larger violation than necessary
+constexpr double kRestartViolation{4.0};  // relative to the centered one
+constexpr double kRestartPart{0.1};       // relative to the violation of the new rows
 constexpr double kLongest{2.0 / 3};  // largest change h of a section in a program, see take_step()
 constexpr double kShortest{0.9};     // least duration, relative to the one at the largest velocity
 constexpr double kTurn{3.0};         // time in which a state loses its influence, per time to turn
@@ -99,7 +111,9 @@ double pivot(double x, double reduced) {
 }
 
 //! In-place Cholesky factorization of the lower triangle (row-major), diagonal stored inverted
-inline void cholesky(double* m, size_t n) {
+template <size_t N = 0>
+inline void cholesky(double* m, size_t runtime_n) {
+  const size_t n = N > 0 ? N : runtime_n;
   for (size_t j = 0; j < n; ++j) {
     double* col = m + j * n;  // the upper triangle stores the columns, for contiguous loops
     const double inv = pivot(std::abs(col[j]), col[j]);
@@ -113,7 +127,9 @@ inline void cholesky(double* m, size_t n) {
   }
 }
 
-inline void forward(const double* L, size_t n, double* x) {
+template <size_t N = 0>
+inline void forward(const double* L, size_t runtime_n, double* x) {
+  const size_t n = N > 0 ? N : runtime_n;
   for (size_t i = 0; i < n; ++i) {
     double t = x[i];
     for (size_t e = 0; e < i; ++e) t -= L[i * n + e] * x[e];
@@ -121,7 +137,9 @@ inline void forward(const double* L, size_t n, double* x) {
   }
 }
 
-inline void backward(const double* L, size_t n, double* x) {
+template <size_t N = 0>
+inline void backward(const double* L, size_t runtime_n, double* x) {
+  const size_t n = N > 0 ? N : runtime_n;
   for (size_t i = n; i-- > 0;) {
     const double t = x[i] * L[i * n + i];
     x[i] = t;
@@ -163,7 +181,7 @@ void WaypointsExact::set_scales() {
       // A velocity without a choice does not take part in the linear program
       const auto& b = bounds_[k * D + d];
       scale_[k * X + 2 * d] = b.v_min < b.v_max ? sv : 0.0;
-      scale_[k * X + 2 * d + 1] = sa;
+      scale_[k * X + 2 * d + 1] = b.a_min < b.a_max ? sa : 0.0;
     }
   }
 }
@@ -228,15 +246,29 @@ double WaypointsExact::evaluate_tube(size_t k, size_t half, double h, const doub
                                      const double* a, double* grad, bool distance) const {
   constexpr size_t kSamples{12};  // per half
   const double *p0 = &pos_[k * D], *p1 = p0 + D;
+  double dp_stack[16], q_stack[16], p_stack[32];
+  std::vector<double> heap;
+  double *dp = dp_stack, *q_buf = q_stack, *parts = p_stack;
+  if (D > 16) {
+    heap.resize(4 * D);
+    dp = heap.data();
+    q_buf = dp + D;
+    parts = q_buf + D;
+  }
   double length2 = 0.0;
-  for (size_t d = 0; d < D; ++d) length2 += (p1[d] - p0[d]) * (p1[d] - p0[d]);
+  for (size_t d = 0; d < D; ++d) {
+    dp[d] = p1[d] - p0[d];
+    length2 += dp[d] * dp[d];
+    parts[2 * d] = std::min(turn_[(2 * k) * D + d] / units_[k], 1.0);
+    parts[2 * d + 1] = std::min(turn_[(2 * k + 1) * D + d] / units_[k], 1.0);
+  }
+  const double inv_len2 = length2 > 0.0 ? 1.0 / length2 : 0.0;
   // Position after a part s of the section, and its derivatives by (h, v0, a0, v1, a1). Each state
   // has an influence that fades within the time to turn into the direction of the section.
-  const auto weights = [&](size_t d, double s, double* w) {
+  const auto weights = [&](size_t d, double s, double* w, bool with_dh) {
     std::fill_n(w, 5, 0.0);
     for (size_t end = 0; end < 2; ++end) {
-      const double turn = turn_[(2 * k + end) * D + d];
-      const double part = std::min(turn / units_[k], 1.0);  // of the section
+      const double part = parts[2 * d + end];  // of the section
       const double x = (end == 0 ? s : 1.0 - s) / part;
       if (x >= 1.0) continue;
       const double x3 = x * x * x, time = part * h, sign = end == 0 ? 1.0 : -1.0;
@@ -244,45 +276,50 @@ double WaypointsExact::evaluate_tube(size_t k, size_t half, double h, const doub
       const double fa = x * x * (0.5 - x * (1.5 - x * (1.5 - 0.5 * x)));
       w[1 + 2 * end] = sign * time * fv;
       w[2 + 2 * end] = time * time * fa;
-      w[0] += sign * part * fv * v[end * D + d] + 2.0 * time * part * fa * a[end * D + d];
+      if (with_dh)
+        w[0] += sign * part * fv * v[end * D + d] + 2.0 * time * part * fa * a[end * D + d];
     }
-  };
-  const auto position = [&](size_t d, double s, const double* w) {
-    return (p1[d] - p0[d]) * s * s * s * (10.0 - s * (15.0 - 6.0 * s)) + w[1] * v[d] + w[2] * a[d] +
-           w[3] * v[D + d] + w[4] * a[D + d];
   };
   double w[5];
-  const auto closest = [&](double s) {  // part of the line at the closest point
-    double dot = 0.0;
-    for (size_t d = 0; d < D; ++d) {
-      weights(d, s, w);
-      dot += position(d, s, w) * (p1[d] - p0[d]);
-    }
-    return length2 > 0.0 ? std::clamp(dot / length2, 0.0, 1.0) : 0.0;
-  };
   double worst2 = -1.0, at = 0.0;
   for (size_t i = 0; i < kSamples; ++i) {
     // More samples next to the waypoint
     const double x = (static_cast<double>(i) + 1.0) / static_cast<double>(kSamples);
     const double s = half == 0 ? 0.5 * x * x : 1.0 - 0.5 * x * x;
-    const double part = closest(s);
+    const double s_poly = s * s * s * (10.0 - s * (15.0 - 6.0 * s));
+    double dot = 0.0;
+    for (size_t d = 0; d < D; ++d) {
+      weights(d, s, w, false);
+      const double q =
+          dp[d] * s_poly + w[1] * v[d] + w[2] * a[d] + w[3] * v[D + d] + w[4] * a[D + d];
+      q_buf[d] = q;
+      dot += q * dp[d];
+    }
+    const double part = length2 > 0.0 ? std::clamp(dot * inv_len2, 0.0, 1.0) : 0.0;
     double norm2 = 0.0;
     for (size_t d = 0; d < D; ++d) {
-      weights(d, s, w);
-      const double q = position(d, s, w) - part * (p1[d] - p0[d]);
-      norm2 += q * q;
+      const double r = q_buf[d] - part * dp[d];
+      norm2 += r * r;
     }
     if (norm2 > worst2) {
       worst2 = norm2;
       at = s;
     }
   }
-  const double part = closest(at), worst = std::sqrt(worst2), inv = worst > 0.0 ? 1.0 / worst : 0.0;
+  const double at_poly = at * at * at * (10.0 - at * (15.0 - 6.0 * at));
+  double dot = 0.0;
+  for (size_t d = 0; d < D; ++d) {
+    weights(d, at, w, false);
+    q_buf[d] = dp[d] * at_poly + w[1] * v[d] + w[2] * a[d] + w[3] * v[D + d] + w[4] * a[D + d];
+    dot += q_buf[d] * dp[d];
+  }
+  const double part = length2 > 0.0 ? std::clamp(dot * inv_len2, 0.0, 1.0) : 0.0;
+  const double worst = std::sqrt(worst2), inv = worst > 0.0 ? 1.0 / worst : 0.0;
   double unit = 1e-12;
   grad[0] = 0.0;
   for (size_t d = 0; d < D; ++d) {
-    weights(d, at, w);
-    const double n = (position(d, at, w) - part * (p1[d] - p0[d])) * inv;
+    weights(d, at, w, true);
+    const double n = (q_buf[d] - part * dp[d]) * inv;
     unit += std::abs(n) * section_units(limits_[k * D + d], units_[k]).second;
     grad[0] += n * w[0];
     for (size_t i = 0; i < 2; ++i) {
@@ -364,7 +401,7 @@ void WaypointsExact::project(Point& p) const {
 }
 
 void WaypointsExact::add_row(size_t k, size_t d, const double* grad, double c, double radius,
-                             Cut* cut) {
+                             double* lambda) {
   Row r{};
   r.g[0] = grad[0];
   double reach = std::abs(r.g[0]) * cur_.h[k];
@@ -373,8 +410,10 @@ void WaypointsExact::add_row(size_t k, size_t d, const double* grad, double c, d
     reach += std::abs(r.g[1 + p]);
   }
   r.b = -c;
-  r.cut = cut;
-  if (r.b <= reach * radius) rows_.push_back(r);
+  r.l = *lambda;
+  r.lambda = lambda;
+  *lambda = 0.0;
+  if (r.b <= reach * std::min(radius, near_)) rows_.push_back(r);
 }
 
 void WaypointsExact::add_tube_row(size_t k, const double* grad, double c, double radius,
@@ -385,8 +424,8 @@ void WaypointsExact::add_tube_row(size_t k, const double* grad, double c, double
     g[1 + q] = grad[1 + q] * scale_[k * X + q];
     reach += std::abs(g[1 + q]);
   }
-  if (-c > reach * radius) return;
   TubeRow r{};
+  if (-c > reach * radius) return;
   r.section = k;
   r.g = g;
   r.b = -c;
@@ -394,9 +433,14 @@ void WaypointsExact::add_tube_row(size_t k, const double* grad, double c, double
   g += 1 + 2 * X;
 }
 
-void WaypointsExact::build_program(double radius) {
+//! Rows of the linear program. If only tangents were added since the last one, the rows of the states
+//! stay.
+void WaypointsExact::build_program(double radius, bool again) {
   rows_.clear();
-  state_rows_.clear();
+  if (!again) {
+    state_rows_.clear();
+    lambda_.assign(S * D * R, 0.0);
+  }
   first_row_.resize(S * D + 1);
   first_state_row_.resize(S * D + 1);
   sections_.resize(S);
@@ -407,11 +451,11 @@ void WaypointsExact::build_program(double radius) {
       const size_t u = k * D + d;
       first_row_[u] = rows_.size();
       for (size_t r = u * R; r < (u + 1) * R; ++r)
-        add_row(k, d, &cur_.grad[r * 5], cur_.c[r], radius, nullptr);
+        add_row(k, d, &cur_.grad[r * 5], cur_.c[r], radius, &lambda_[r]);
       for (; cut != cuts_.data() + cuts_.size() && cut->unit == u; ++cut) {
-        cut->lambda = 0.0;
-        add_row(k, d, cut->grad, cut->c, radius, cut);
+        add_row(k, d, cut->grad, cut->c, radius, &cut->lambda);
       }
+      if (again) continue;
       first_state_row_[u] = state_rows_.size();
       if (k == 0) continue;
       const auto &prev = limits_[u - D], &next = limits_[u];
@@ -430,13 +474,21 @@ void WaypointsExact::build_program(double radius) {
         add(-gv, -ga, std::min(radius, -lower));
       };
       if (sv == 0.0) {
-        const auto [a_min, a_max] = acceleration_range(prev, next, bounds, v);
         add_bounds(1.0, 0.0, -radius, radius);
-        add_bounds(0.0, 1.0, (a_min - a) / sa, (a_max - a) / sa);
+        if (sa == 0.0) {
+          add_bounds(0.0, 1.0, -radius, radius);
+        } else {
+          const auto [a_min, a_max] = acceleration_range(prev, next, bounds, v);
+          add_bounds(0.0, 1.0, (a_min - a) / sa, (a_max - a) / sa);
+        }
         continue;
       }
       add_bounds(1.0, 0.0, (bounds.v_min - v) / sv, (bounds.v_max - v) / sv);
-      add_bounds(0.0, 1.0, (bounds.a_min - a) / sa, (bounds.a_max - a) / sa);
+      if (sa == 0.0) {
+        add_bounds(0.0, 1.0, -radius, radius);
+      } else {
+        add_bounds(0.0, 1.0, (bounds.a_min - a) / sa, (bounds.a_max - a) / sa);
+      }
       // The velocity where the acceleration is zero: v + a^2 / 2j <= v_max for a > 0, ...
       const auto add_peak = [&](double side, double part, double j, double room) {
         const double ga = part / j * sa / sv, b = (room - 0.5 * part * part / j) / sv;
@@ -448,6 +500,7 @@ void WaypointsExact::build_program(double radius) {
       add_peak(1.0, down, prev.j_max, prev.v_max - v);
       add_peak(-1.0, down, next.j_max, v - next.v_min);
     }
+    if (again) continue;
     auto& b = sections_[k].b;
     b[0] = 0.0;
     b[1] = std::min(radius, kLongest) * cur_.h[k];
@@ -525,10 +578,10 @@ void WaypointsExact::start_program(double radius) {
       r.s = r.b - r.s + z.e;
       r.l = mu / r.s;
     }
-    z.s[0] = z.e;
-    z.s[1] = z.b[1] - z.h;
-    z.s[2] = z.b[2] + z.h;
-    for (int i = 0; i < 3; ++i) z.l[i] = mu / z.s[i];
+    z.rows[0].s = z.e;
+    z.rows[1].s = z.b[1] - z.h;
+    z.rows[2].s = z.b[2] + z.h;
+    for (Slack& r : z.rows) r.l = mu / r.s;
     for (size_t d = 0; d < D; ++d) {
       const double* x = &y_[k * X + 2 * d];
       for (size_t i = first_state_row_[k * D + d]; i < first_state_row_[k * D + d + 1]; ++i) {
@@ -540,16 +593,86 @@ void WaypointsExact::start_program(double radius) {
   }
 }
 
+//! Start from the solution of the last program, which did not have all rows yet. The sections with a
+//! new or tightened row that it violates get a larger violation. Returns false if any slack or
+//! multiplier is not strictly positive and finite.
+bool WaypointsExact::restart_program() {
+  double mu = 0.0;
+  size_t count = 0;
+  const auto add = [&](const Slack& r) {
+    mu += r.s * r.l;
+    ++count;
+  };
+  for (const StateRow& r : state_rows_) add(r);
+  for (const Section& z : sections_)
+    for (const Slack& r : z.rows) add(r);
+  if (count == 0 || !std::isfinite(mu)) return false;
+  mu = std::max(mu / static_cast<double>(count), 1e-15 * cur_.duration);
+  for (size_t k = 0; k < S; ++k) {
+    Section& z = sections_[k];
+    double worst_new = 0.0;
+    double worst_all = 0.0;
+    bool has_new = false;
+    for (size_t d = 0; d < D; ++d) {
+      const double* x = &y_[k * X + 2 * d];
+      for (size_t i = first_row_[k * D + d]; i < first_row_[k * D + d + 1]; ++i) {
+        Row& r = rows_[i];
+        r.s = r.g[0] * z.h + r.g[1] * x[0] + r.g[2] * x[1] + r.g[3] * x[X] + r.g[4] * x[X + 1];
+        const double viol = r.s - r.b;
+        worst_all = std::max(worst_all, viol);
+        if (r.l <= 0.0 || !std::isfinite(r.l)) {
+          has_new = true;
+          worst_new = std::max(worst_new, viol);
+        }
+      }
+    }
+    for (size_t i = first_tube_row_[k]; i < first_tube_row_[k + 1]; ++i) {
+      TubeRow& r = tube_rows_[i];
+      r.s = times_step(r, z.h, &y_[k * X]);
+      const double viol = r.s - r.b;
+      worst_all = std::max(worst_all, viol);
+      if (r.l <= 0.0 || !std::isfinite(r.l)) {
+        has_new = true;
+        worst_new = std::max(worst_new, viol);
+      }
+    }
+    if (has_new) {
+      const double least = worst_new + kRestartViolation * mu / penalty_ +
+                           kRestartPart * std::max(0.0, worst_new - z.e);
+      if (z.e < least) z.e = least;
+    }
+    if (z.e <= worst_all) z.e = worst_all + 1e-12 * cur_.h[k];
+    z.e = std::max(z.e, 1e-12 * cur_.h[k]);
+    z.rows[0].s = z.e;
+    for (size_t i = first_row_[k * D]; i < first_row_[(k + 1) * D]; ++i) {
+      Row& r = rows_[i];
+      r.s = r.b - r.s + z.e;
+      if (r.l <= 0.0 || !std::isfinite(r.l)) r.l = mu / r.s;
+    }
+    for (size_t i = first_tube_row_[k]; i < first_tube_row_[k + 1]; ++i) {
+      TubeRow& r = tube_rows_[i];
+      r.s = r.b - r.s + z.e;
+      if (r.l <= 0.0 || !std::isfinite(r.l)) r.l = mu / r.s;
+    }
+  }
+  bool valid = true;
+  for_each_slack([&](Slack& r) {
+    if (!(r.s > 0.0) || !std::isfinite(r.s) || !(r.l > 0.0) || !std::isfinite(r.l)) valid = false;
+  });
+  return valid;
+}
+
 //! Normal equations of every section, by the states at both ends and the variables (h, e)
 void WaypointsExact::assemble() {
   for (size_t k = 0; k < S; ++k) {
     Section& z = sections_[k];
-    double hh = z.l[1] / z.s[1] + z.l[2] / z.s[2], he = 0.0, ee = z.l[0] / z.s[0];
+    double hh = z.rows[1].l * z.rows[1].inv + z.rows[2].l * z.rows[2].inv, he = 0.0,
+           ee = z.rows[0].l * z.rows[0].inv;
     for (size_t u = k * D; u < (k + 1) * D; ++u) {
       double M[5][5]{}, E[5]{};
       for (size_t i = first_row_[u]; i < first_row_[u + 1]; ++i) {
         const Row& r = rows_[i];
-        const double w = r.l / r.s;
+        const double w = r.l * r.inv;
         for (size_t p = 0; p < 5; ++p) {
           const double t = w * r.g[p];
           for (size_t q = 0; q <= p; ++q) M[p][q] += t * r.g[q];
@@ -559,7 +682,7 @@ void WaypointsExact::assemble() {
       }
       for (size_t i = first_state_row_[u]; i < first_state_row_[u + 1]; ++i) {
         const StateRow& r = state_rows_[i];
-        const double w = r.l / r.s;
+        const double w = r.l * r.inv;
         M[1][1] += w * r.g[0] * r.g[0];
         M[2][1] += w * r.g[0] * r.g[1];
         M[2][2] += w * r.g[1] * r.g[1];
@@ -575,7 +698,7 @@ void WaypointsExact::assemble() {
     }
     for (size_t i = first_tube_row_[k]; i < first_tube_row_[k + 1]; ++i) {
       const TubeRow& r = tube_rows_[i];
-      const double w = r.l / r.s;
+      const double w = r.l * r.inv;
       hh += w * r.g[0] * r.g[0];
       he -= w * r.g[0];
       ee += w;
@@ -621,15 +744,16 @@ void WaypointsExact::factorize_blocks() {
     }
     for (size_t i = first_tube_row_[k]; i < first_tube_row_[k + 1]; ++i) {
       const TubeRow& row = tube_rows_[i];
-      const double w = row.l / row.s;
+      const double w = row.l * row.inv;
       const double *g0 = row.g + 1, *g1 = g0 + n;
       for (size_t r = 0; r < n; ++r) {
         const double w0 = w * g0[r], w1 = w * g1[r];
-        for (size_t c = 0; c < n; ++c) {
-          L0[r * n + c] += w0 * g0[c];
-          L1[r * n + c] += w1 * g1[c];
-          U[r * n + c] += w0 * g1[c];
-        }
+        if (k > 0)
+          for (size_t c = 0; c <= r; ++c) L0[r * n + c] += w0 * g0[c];
+        if (k + 1 < S)
+          for (size_t c = 0; c <= r; ++c) L1[r * n + c] += w1 * g1[c];
+        if (k > 0 && k + 1 < S)
+          for (size_t c = 0; c < n; ++c) U[r * n + c] += w0 * g1[c];
       }
       for (size_t r = 0; r < 2 * n; ++r) {
         Ch[r] += w * row.g[0] * g0[r];
@@ -646,17 +770,18 @@ void WaypointsExact::factorize_blocks() {
     for (size_t r = 0; r < n; ++r) {
       const double h0 = Ch[r], e0 = Ce[r], h1 = Ch[n + r], e1 = Ce[n + r];
       double *l0 = L0 + r * n, *l1 = L1 + r * n, *ur = U + r * n;
-      for (size_t c = 0; c < n; ++c) {
-        l0[c] -= h0 * Ch[c] + e0 * Ce[c];
-        l1[c] -= h1 * Ch[n + c] + e1 * Ce[n + c];
-        ur[c] -= h0 * Ch[n + c] + e0 * Ce[n + c];
-      }
+      if (k > 0)
+        for (size_t c = 0; c <= r; ++c) l0[c] -= h0 * Ch[c] + e0 * Ce[c];
+      if (k + 1 < S)
+        for (size_t c = 0; c <= r; ++c) l1[c] -= h1 * Ch[n + c] + e1 * Ce[n + c];
+      if (k > 0 && k + 1 < S)
+        for (size_t c = 0; c < n; ++c) ur[c] -= h0 * Ch[n + c] + e0 * Ce[n + c];
     }
   }
   for (size_t k = 1; k < S; ++k) {
     double* L = &diag_[k * n * n];
     for (size_t i = 0; i < n; ++i) L[i * n + i] += anchor_cost_;
-    cholesky(L, n);
+    cholesky<N>(L, n);
     if (k + 1 == S) break;
     double* U = &off_[k * n * n];
     double* Ln = L + n * n;
@@ -672,7 +797,7 @@ void WaypointsExact::factorize_blocks() {
       for (size_t r = 0; r < n; ++r) {
         const double t = ue[r];
         double* lr = Ln + r * n;
-        for (size_t c = 0; c < n; ++c) lr[c] -= t * ue[c];
+        for (size_t c = 0; c <= r; ++c) lr[c] -= t * ue[c];
       }
     }
   }
@@ -692,7 +817,7 @@ void WaypointsExact::solve_blocks() {
   }
   for (size_t k = 1; k < S; ++k) {
     double* r = &rhs_[k * n];
-    forward(&diag_[k * n * n], n, r);
+    forward<N>(&diag_[k * n * n], n, r);
     if (k + 1 == S) break;
     const double* U = &off_[k * n * n];
     for (size_t e = 0; e < n; ++e)
@@ -709,7 +834,7 @@ void WaypointsExact::solve_blocks() {
         x[e] -= t;
       }
     }
-    backward(&diag_[k * n * n], n, x);
+    backward<N>(&diag_[k * n * n], n, x);
   }
   for (size_t k = 0; k < S; ++k) {
     Section& z = sections_[k];
@@ -840,46 +965,65 @@ void WaypointsExact::solve_chains() {
   }
 }
 
-//! Newton step towards s * l = comp. Returns the largest steps that keep s and l positive.
-template <size_t N>
-std::pair<double, double> WaypointsExact::newton_step() {
+template <class F>
+void WaypointsExact::for_each_slack(const F& f) {
+  for (Row& r : rows_) f(r);
+  for (StateRow& r : state_rows_) f(r);
+  for (TubeRow& r : tube_rows_) f(r);
+  for (Section& z : sections_)
+    for (Slack& r : z.rows) f(r);
+}
+
+//! Newton step from a point with the given sum of s * l: towards zero in the predictor, and towards
+//! the target for every s * l in the corrector, with the second-order term of the predictor
+template <size_t N, bool kCorrector>
+WaypointsExact::Step WaypointsExact::newton_step(double gap, double target) {
   std::fill(rhs_.begin(), rhs_.end(), 0.0);
+  const auto center = [&](auto& r) {
+    r.comp = target - r.ds * r.dl;
+    return r.comp * r.inv;
+  };
   for (size_t k = 0; k < S; ++k) {
     Section& z = sections_[k];
-    double l[3];
-    for (int i = 0; i < 3; ++i) l[i] = z.comp[i] / z.s[i];
-    z.r[0] = -1.0 - l[1] + l[2];
-    z.r[1] = -penalty_ + l[0];
-    for (size_t d = 0; d < D; ++d) {
-      const size_t u = k * D + d;
-      double g[5]{}, e = 0.0;
-      for (size_t i = first_row_[u]; i < first_row_[u + 1]; ++i) {
-        const Row& r = rows_[i];
-        const double t = r.comp / r.s;
-        for (int p = 0; p < 5; ++p) g[p] += t * r.g[p];
-        e += t;
+    z.r[0] = -1.0;
+    z.r[1] = -penalty_;
+    if constexpr (kCorrector) {
+      z.r[1] += center(z.rows[0]);
+      z.r[0] -= center(z.rows[1]);
+      z.r[0] += center(z.rows[2]);
+      for (size_t d = 0; d < D; ++d) {
+        const size_t u = k * D + d;
+        double g[5]{}, e = 0.0;
+        for (size_t i = first_row_[u]; i < first_row_[u + 1]; ++i) {
+          Row& r = rows_[i];
+          const double t = center(r);
+          for (int p = 0; p < 5; ++p) g[p] += t * r.g[p];
+          e += t;
+        }
+        for (size_t i = first_state_row_[u]; i < first_state_row_[u + 1]; ++i) {
+          StateRow& r = state_rows_[i];
+          const double t = center(r);
+          g[1] += t * r.g[0];
+          g[2] += t * r.g[1];
+        }
+        z.r[0] -= g[0];
+        z.r[1] += e;
+        double* out = &rhs_[k * X + 2 * d];
+        out[0] -= g[1];
+        out[1] -= g[2];
+        out[X] -= g[3];
+        out[X + 1] -= g[4];
       }
-      for (size_t i = first_state_row_[u]; i < first_state_row_[u + 1]; ++i) {
-        const StateRow& r = state_rows_[i];
-        const double t = r.comp / r.s;
-        g[1] += t * r.g[0];
-        g[2] += t * r.g[1];
-      }
-      z.r[0] -= g[0];
-      z.r[1] += e;
-      double* out = &rhs_[k * X + 2 * d];
-      out[0] -= g[1];
-      out[1] -= g[2];
-      out[X] -= g[3];
-      out[X + 1] -= g[4];
     }
   }
-  for (const TubeRow& r : tube_rows_) {
-    const double t = r.comp / r.s;
-    sections_[r.section].r[0] -= t * r.g[0];
-    sections_[r.section].r[1] += t;
-    double* out = &rhs_[r.section * X];
-    for (size_t q = 0; q < 2 * X; ++q) out[q] -= t * r.g[1 + q];
+  if constexpr (kCorrector) {
+    for (TubeRow& r : tube_rows_) {
+      const double t = center(r);
+      sections_[r.section].r[0] -= t * r.g[0];
+      sections_[r.section].r[1] += t;
+      double* out = &rhs_[r.section * X];
+      for (size_t q = 0; q < 2 * X; ++q) out[q] -= t * r.g[1 + q];
+    }
   }
   for (size_t i = X; i < S * X; ++i) rhs_[i] -= anchor_cost_ * (y_[i] - anchor_[i]);
   if (use_chains()) {
@@ -888,66 +1032,71 @@ std::pair<double, double> WaypointsExact::newton_step() {
     solve_blocks<N>();
   }
   double most_s = 1.0, most_l = 1.0;  // largest relative reductions
-  const auto finish = [&](auto& r) {
-    r.dl = (r.comp - r.l * r.ds) / r.s - r.l;
-    most_s = std::max(most_s, -r.ds / r.s);
-    most_l = std::max(most_l, -r.dl / r.l);
+  double by_s = 0.0, by_l = 0.0, by_both = 0.0;
+  const auto finish = [&](auto& r, double ds) {
+    const double part = ds * r.inv;
+    r.ds = ds;
+    most_s = std::max(most_s, -part);
+    if constexpr (kCorrector) {
+      r.dl = r.comp * r.inv - r.l * (1.0 + part);
+      if (-r.dl > most_l * r.l) most_l = -r.dl / r.l;
+    } else {
+      r.dl = -r.l * (1.0 + part);
+      most_l = std::max(most_l, 1.0 + part);
+      by_s += r.l * ds;
+      by_l += r.s * r.dl;
+      by_both += ds * r.dl;
+    }
   };
   for (size_t k = 0; k < S; ++k) {
     Section& z = sections_[k];
-    z.ds[0] = z.de;
-    z.ds[1] = -z.dh;
-    z.ds[2] = z.dh;
-    for (int i = 0; i < 3; ++i) {
-      z.dl[i] = (z.comp[i] - z.l[i] * z.ds[i]) / z.s[i] - z.l[i];
-      most_s = std::max(most_s, -z.ds[i] / z.s[i]);
-      most_l = std::max(most_l, -z.dl[i] / z.l[i]);
-    }
+    finish(z.rows[0], z.de);
+    finish(z.rows[1], -z.dh);
+    finish(z.rows[2], z.dh);
     for (size_t d = 0; d < D; ++d) {
       const size_t u = k * D + d;
       const double* x = &dy_[k * X + 2 * d];
+      const double dx[5]{z.dh, x[0], x[1], x[X], x[X + 1]};
       for (size_t i = first_row_[u]; i < first_row_[u + 1]; ++i) {
         Row& r = rows_[i];
-        r.ds = z.de -
-               (r.g[0] * z.dh + r.g[1] * x[0] + r.g[2] * x[1] + r.g[3] * x[X] + r.g[4] * x[X + 1]);
-        finish(r);
+        finish(r, z.de - (r.g[0] * dx[0] + r.g[1] * dx[1] + r.g[2] * dx[2] + r.g[3] * dx[3] +
+                          r.g[4] * dx[4]));
       }
       for (size_t i = first_state_row_[u]; i < first_state_row_[u + 1]; ++i) {
         StateRow& r = state_rows_[i];
-        r.ds = -(r.g[0] * x[0] + r.g[1] * x[1]);
-        finish(r);
+        finish(r, -(r.g[0] * dx[1] + r.g[1] * dx[2]));
       }
     }
   }
   for (TubeRow& r : tube_rows_) {
     const Section& z = sections_[r.section];
-    r.ds = z.de - times_step(r, z.dh, &dy_[r.section * X]);
-    finish(r);
+    finish(r, z.de - times_step(r, z.dh, &dy_[r.section * X]));
   }
-  return {1.0 / most_s, 1.0 / most_l};
+  const double p = 1.0 / most_s, q = 1.0 / most_l;
+  return {p, q, gap + p * by_s + q * by_l + p * q * by_both};
 }
 
 //! Primal-dual interior point method with a predictor and a corrector. All iterates are feasible.
 template <size_t N>
-bool WaypointsExact::solve_program(double radius) {
-  build_program(radius);
-  start_program(radius);
+bool WaypointsExact::solve_program(double radius, bool again) {
+  build_program(radius, again);
+  if (again) {
+    if (!restart_program()) {
+      again = false;
+      start_program(radius);
+    }
+  } else {
+    start_program(radius);
+  }
   const double count =
       static_cast<double>(rows_.size() + state_rows_.size() + tube_rows_.size() + 3 * S);
-  const auto each = [&](const auto& f) {
-    for (Row& r : rows_) f(r.s, r.l, r.ds, r.dl, r.comp);
-    for (StateRow& r : state_rows_) f(r.s, r.l, r.ds, r.dl, r.comp);
-    for (TubeRow& r : tube_rows_) f(r.s, r.l, r.ds, r.dl, r.comp);
-    for (Section& z : sections_)
-      for (int i = 0; i < 3; ++i) f(z.s[i], z.l[i], z.ds[i], z.dl[i], z.comp[i]);
-  };
+  double gap = 0.0;
+  for_each_slack([&](Slack& r) {
+    r.inv = 1.0 / r.s;
+    gap += r.s * r.l;
+  });
   bool done = false;
-  for (int it = 0; it < 40; ++it) {
-    double gap = 0.0;
-    each([&](double s, double l, double, double, double& comp) {
-      gap += s * l;
-      comp = 0.0;
-    });
+  for (int it = 0; it < (again ? kMaxRestarted : kMaxIterations); ++it) {
     double gain = penalty_ * cur_.violation;
     for (const Section& z : sections_) gain -= z.h + penalty_ * z.e;
     if (it > 0 && gap < std::max(1e-9 * cur_.duration, kGap * gain)) {
@@ -960,39 +1109,37 @@ bool WaypointsExact::solve_program(double radius) {
     } else {
       factorize_blocks<N>();
     }
-    std::pair<double, double> step = newton_step<N>();
-    double next = 0.0;
-    each([&](double s, double l, double ds, double dl, double&) {
-      next += (s + step.first * ds) * (l + step.second * dl);
-    });
-    const double target = std::pow(std::clamp(next / gap, 0.0, 1.0), 3) * gap / count;
-    each([&](double, double, double ds, double dl, double& comp) { comp = target - ds * dl; });
-    step = newton_step<N>();
-    double sum = step.first + step.second;  // not finite if one of its parts is not
+    Step step = newton_step<N, false>(gap, 0.0);
+    const double target = std::pow(std::clamp(step.gap / gap, 0.0, 1.0), 3) * gap / count;
+    step = newton_step<N, true>(gap, target);
+    double sum = step.primal + step.dual;  // not finite if one of its parts is not
     for (size_t i = X; i < S * X; ++i) sum += dy_[i];
     for (const Section& z : sections_) sum += z.dh + z.de;
     if (!std::isfinite(sum)) {
       done = gap < 1e-5 * cur_.duration * std::min(1.0, radius);
       break;
     }
-    const double primal = std::min(1.0, 0.99 * step.first),
-                 dual = std::min(1.0, 0.99 * step.second);
+    const double primal = std::min(1.0, 0.99 * step.primal), dual = std::min(1.0, 0.99 * step.dual);
     for (size_t i = X; i < S * X; ++i) y_[i] += primal * dy_[i];
     for (Section& z : sections_) {
       z.h += primal * z.dh;
       z.e += primal * z.de;
     }
-    each([&](double& s, double& l, double ds, double dl, double&) {
-      s += primal * ds;
-      l += dual * dl;
+    gap = 0.0;
+    for_each_slack([&](Slack& r) {
+      r.s += primal * r.ds;
+      r.l += dual * r.dl;
+      r.inv = 1.0 / r.s;
+      gap += r.s * r.l;
     });
   }
   for (const Row& r : rows_)
-    if (r.cut) r.cut->lambda = r.l;
-  return done;
+    if (std::isfinite(r.l) && r.l >= 0.0) *r.lambda = r.l;
+  // A start that is too close to the limits of the program can need many tiny steps
+  return done || (again && solve_program<N>(radius, false));
 }
 
-bool WaypointsExact::run_program(double radius) {
+bool WaypointsExact::run_program(double radius, bool again) {
   normals_.resize(S * D);
   rhs_.resize((S + 1) * X);
   dy_.assign((S + 1) * X, 0.0);
@@ -1000,30 +1147,30 @@ bool WaypointsExact::run_program(double radius) {
     links_.resize(S * D);
     coupling_.resize(S * D * 4 * S);
     section_rhs_.resize(2 * S);
-    return solve_program<0>(radius);
+    return solve_program<0>(radius, again);
   }
   diag_.resize((S + 1) * X * X);
   off_.resize(S * X * X);
   coupling_.resize(S * 4 * X);
   switch (D) {
     case 1:
-      return solve_program<2>(radius);
+      return solve_program<2>(radius, again);
     case 2:
-      return solve_program<4>(radius);
+      return solve_program<4>(radius, again);
     case 3:
-      return solve_program<6>(radius);
+      return solve_program<6>(radius, again);
     case 4:
-      return solve_program<8>(radius);
+      return solve_program<8>(radius, again);
     case 5:
-      return solve_program<10>(radius);
+      return solve_program<10>(radius, again);
     case 6:
-      return solve_program<12>(radius);
+      return solve_program<12>(radius, again);
     case 7:
-      return solve_program<14>(radius);
+      return solve_program<14>(radius, again);
     case 8:
-      return solve_program<16>(radius);
+      return solve_program<16>(radius, again);
     default:
-      return solve_program<0>(radius);
+      return solve_program<0>(radius, again);
   }
 }
 
@@ -1087,15 +1234,20 @@ void WaypointsExact::evaluate_cut(Cut& cut) const {
 
 //! Change the states of a cut to those of the same motion in another duration
 void WaypointsExact::stretch(Cut& cut, double factor) const {
+  if (cut.row >= 6) return;
+  constexpr double s = 1.0 - kMargin;
   const size_t k = cut.unit / D;
-  if (k > 0) {
-    cut.x[0] *= factor;
-    cut.x[1] *= factor * factor;
-  }
-  if (k + 1 < S) {
-    cut.x[2] *= factor;
-    cut.x[3] *= factor * factor;
-  }
+  const size_t d = cut.unit % D;
+  const auto clamp_end = [&](size_t node, double& v, double& a) {
+    v *= factor;
+    a *= factor * factor;
+    const size_t u = node * D + d;
+    v = std::clamp(v, bounds_[u].v_min * s, bounds_[u].v_max * s);
+    const auto [a_min, a_max] = acceleration_range(limits_[u - D], limits_[u], bounds_[u], v);
+    a = std::clamp(a, a_min * s, a_max * s);
+  };
+  if (k > 0) clamp_end(k, cut.x[0], cut.x[1]);
+  if (k + 1 < S) clamp_end(k + 1, cut.x[2], cut.x[3]);
 }
 
 //! Add the tangents of the constraints that the trial point violates more than planned
@@ -1130,8 +1282,45 @@ bool WaypointsExact::add_cuts() {
   return added;
 }
 
+//! Remove a small violation by a slower motion between states at rest. Returns whether this is
+//! possible and hardly takes time.
+bool WaypointsExact::slow_down() {
+  if (tube_) return false;
+  for (size_t d = 0; d < D; ++d)
+    for (size_t u : {d, S * D + d})
+      if (cur_.v[u] != 0.0 || cur_.a[u] != 0.0) return false;
+  // Uniform time scaling preserves the geometric path, so it cannot fix position-limit violations.
+  for (size_t k = 0; k < S; ++k)
+    for (size_t d = 0; d < D; ++d)
+      for (size_t i = 6; i < R; ++i)
+        if (cur_.c[(k * D + d) * R + i] > kViolation * cur_.h[k]) return false;
+  trial_ = cur_;
+  double slower = 1.0;
+  for (int it = 0; it < 4 && trial_.violation > kViolation * trial_.duration; ++it) {
+    const double prev_violation = trial_.violation;
+    double most = 0.0;
+    for (size_t k = 0; k < S; ++k) {
+      for (size_t i = k * D * R; i < (k + 1) * D * R; ++i)
+        most = std::max(most, trial_.c[i] / trial_.h[k]);
+    }
+    slower += std::max(0.5 * most, 1e-7);
+    if (slower > 1.0 + kSlower) return false;
+    for (size_t k = 0; k < S; ++k) trial_.h[k] = slower * cur_.h[k];
+    for (size_t u = D; u < S * D; ++u) {
+      trial_.v[u] = cur_.v[u] / slower;
+      trial_.a[u] = cur_.a[u] / (slower * slower);
+    }
+    evaluate(trial_);
+    if (trial_.violation > kViolation * trial_.duration && trial_.violation >= prev_violation * 0.9)
+      return false;
+  }
+  if (trial_.violation > kViolation * trial_.duration) return false;
+  std::swap(cur_, trial_);
+  return true;
+}
+
 double WaypointsExact::solve(size_t max_steps, double stay_close, double* v, double* a, double* h,
-                             bool fine) {
+                             Start start, double rough) {
   cur_.v.assign(v, v + (S + 1) * D);
   cur_.a.assign(a, a + (S + 1) * D);
   cur_.h.assign(h, h + S);
@@ -1145,9 +1334,11 @@ double WaypointsExact::solve(size_t max_steps, double stay_close, double* v, dou
   }
 
   start_ = cur_;
-  penalty_ = fine ? kFinePenalty : kPenalty;
+  near_ = start == Start::Near ? kNearConstraints : kInf;
+  penalty_ = start == Start::Solution ? kFinePenalty : kPenalty;
   converged_ = true;
-  double radius = kRadius;
+  double radius = kRadius, largest = start == Start::Near ? kMaxRadiusNear : kMaxRadius;
+  const int max_trials = start == Start::Near ? kMaxTrialsNear : kMaxTrials;
   int raised = 0;
   for (size_t step = 0; step < max_steps + kLastSteps; ++step) {
     if (step == max_steps) {
@@ -1165,9 +1356,10 @@ double WaypointsExact::solve(size_t max_steps, double stay_close, double* v, dou
     for (size_t k = 1; k < S; ++k) {
       for (size_t d = 0; d < D; ++d) {
         const double sv = scale_[k * X + 2 * d];
+        const double sa = scale_[k * X + 2 * d + 1];
         anchor_[k * X + 2 * d] = sv > 0.0 ? (start_.v[k * D + d] - cur_.v[k * D + d]) / sv : 0.0;
         anchor_[k * X + 2 * d + 1] =
-            (start_.a[k * D + d] - cur_.a[k * D + d]) / scale_[k * X + 2 * d + 1];
+            sa > 0.0 ? (start_.a[k * D + d] - cur_.a[k * D + d]) / sa : 0.0;
       }
     }
     cuts_.erase(
@@ -1177,9 +1369,10 @@ double WaypointsExact::solve(size_t max_steps, double stay_close, double* v, dou
     tube_shift_.assign(tube_ ? S * kTubeRows : 0, 0.0);
     const double before = merit(cur_);
     double predicted = 0.0;
-    int trials = 0;
-    for (; trials < kMaxTrials; ++trials) {
-      if (!run_program(radius)) break;
+    bool solved = false;
+    for (int trials = 0; trials < max_trials; ++trials) {
+      if (!run_program(radius, trials > 0 && !tube_)) break;
+      solved = true;
       take_step();
       if (trials == 0) {
         predicted = penalty_ * cur_.violation;
@@ -1190,7 +1383,7 @@ double WaypointsExact::solve(size_t max_steps, double stay_close, double* v, dou
       if (trials == 0 || merit(trial_) < merit(best_)) std::swap(best_, trial_);
       if (!more) break;
     }
-    if (predicted == 0.0 && trials == 0) {  // no solution of the program
+    if (!solved) {  // no solution of the program
       cuts_.clear();
       radius *= 0.25;
       if (radius < 1e-9) break;
@@ -1202,25 +1395,27 @@ double WaypointsExact::solve(size_t max_steps, double stay_close, double* v, dou
       std::swap(cur_, best_);
       for (Cut& c : cuts_) stretch(c, best_.h[c.unit / D] / cur_.h[c.unit / D]);
     }
-    const double tolerance = kTolerance * cur_.duration;
+    const double tolerance = (rough > 0.0 ? rough : kTolerance) * cur_.duration;
     if (raised > 0 && cur_.violation <= kViolation * cur_.duration) break;
     if (predicted < tolerance ||
         (before - merit(cur_) < tolerance && (ratio > 0.25 || radius < 1e-4))) {
+      if (rough > 0.0 || slow_down()) break;
       if (cur_.violation <= kViolation * cur_.duration || ++raised > kMaxRaised) break;
       // Either the violation is worth its penalty, or only the last digits are missing
       penalty_ *= kMorePenalty;
-      radius = std::clamp(radius, 0.01, 0.3);
+      radius = std::clamp(radius, 0.01, kLastRadius);
       continue;
     }
-    if (ratio < 0.25)
+    if (ratio < 0.25) {
       radius *= 0.25;
-    else if (ratio > 0.75)
-      radius = std::min(2.0 * radius, kMaxRadius);
+    } else if (ratio > 0.75) {
+      radius = std::min(2.0 * radius, largest);
+    }
   }
   std::copy_n(&cur_.v[D], (S - 1) * D, v + D);
   std::copy_n(&cur_.a[D], (S - 1) * D, a + D);
   std::copy_n(cur_.h.begin(), S, h);
-  return cur_.violation < kMaxViolation * cur_.duration ? cur_.duration : kInf;
+  return cur_.violation < std::max(rough, kMaxViolation) * cur_.duration ? cur_.duration : kInf;
 }
 
 }  // namespace vegam::detail::zuegig

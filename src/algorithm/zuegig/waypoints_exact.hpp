@@ -56,15 +56,19 @@ class WaypointsExact {
   void set_tube(const double* max_distance) { tube_ = max_distance; }
   void tube_distances(const double* v, const double* a, const double* h, double* distance);
 
+  //! How to search: from any start, faster from one that is probably near the optimum, or from a
+  //! solution that only needs small changes
+  enum class Start { Any, Near, Solution };
+
   //! Improve the durations h and the states in rows 1..S-1 of v and a. Returns the total duration,
   //! or infinity if the constraints could not be satisfied.
   /*!
    * The cost of the distance from the given states, relative to the duration, keeps the DoFs that
-   * do not limit the duration from drifting away. A fine search stays closer to the limits, for a
-   * start that only needs small changes.
+   * do not limit the duration from drifting away. A rough solution has this relative tolerance, also
+   * for the constraints.
    */
   double solve(size_t max_steps, double stay_close, double* v, double* a, double* h,
-               bool fine = false);
+               Start start = Start::Any, double rough = 0.0);
   //! Whether the last solution did not need the additional steps to remove a violation
   bool converged() const { return converged_; }
 
@@ -93,31 +97,34 @@ class WaypointsExact {
     double lambda;
   };
 
-  //! Row g * x - e <= b of the linear program with slack s and multiplier l, for x = (h, v0, a0,
-  //! v1, a1)
-  struct Row {
+  //! Slack s and multiplier l of a row of the linear program, and the Newton step for them
+  struct Slack {
+    double s, l, ds, dl;
+    double inv;   // 1 / s
+    double comp;  // target for s * l
+  };
+  //! Row g * x - e <= b of the linear program for x = (h, v0, a0, v1, a1)
+  struct Row : Slack {
     double g[5], b;
-    double s, l, ds, dl, comp;
-    Cut* cut;
+    double* lambda;  // where to keep the multiplier
   };
   //! Row g * (v, a) <= b at a waypoint
-  struct StateRow {
+  struct StateRow : Slack {
     double g[2], b;
-    double s, l, ds, dl, comp;
   };
   //! Row of a tube constraint, which couples the DoFs: g * x - e <= b for x = (h, states at both
   //! ends)
-  struct TubeRow {
+  struct TubeRow : Slack {
     size_t section;
     const double* g;
     double b;
-    double s, l, ds, dl, comp;
   };
   //! Variables of a section: change h of the duration, and largest violation e, with -lower <= h <=
   //! upper and e >= 0
   struct Section {
     double h, e, dh, de;
-    double b[3], s[3], l[3], ds[3], dl[3], comp[3];
+    double b[3];
+    Slack rows[3];      // of e >= 0 and both limits of h
     double hh, he, ee;  // normal equations
     double z[3];        // their factor
     double r[2];        // right side
@@ -150,6 +157,8 @@ class WaypointsExact {
   std::vector<Cut> cuts_;
   std::vector<double> tube_shift_;  // [S * kTubeRows] second-order correction
   double penalty_{0.0};
+  double near_{0.0};            // trust region with constraints
+  std::vector<double> lambda_;  // [S * D * R] multipliers of the constraints
 
   // Linear program, in units of scale_
   std::vector<Row> rows_;
@@ -184,13 +193,15 @@ class WaypointsExact {
   void project(Point& p) const;
   void set_scales();
   void take_step();
+  bool slow_down();
 
-  void add_row(size_t k, size_t d, const double* grad, double c, double radius, Cut* cut);
-  void build_program(double radius);
+  void add_row(size_t k, size_t d, const double* grad, double c, double radius, double* lambda);
+  void build_program(double radius, bool again);
   void start_program(double radius);
+  bool restart_program();
   template <size_t N>
-  bool solve_program(double radius);
-  bool run_program(double radius);
+  bool solve_program(double radius, bool again);
+  bool run_program(double radius, bool again);
   //! Whether factorize_chains() is faster than factorize_blocks()
   bool use_chains() const { return !tube_ && S * S < (3 + D) * X * X / 4; }
   void assemble();
@@ -200,8 +211,14 @@ class WaypointsExact {
   void factorize_blocks();
   template <size_t N>
   void solve_blocks();
-  template <size_t N>
-  std::pair<double, double> newton_step();
+  //! Largest steps that keep s and l positive, and the sum of s * l after them
+  struct Step {
+    double primal, dual, gap;
+  };
+  template <size_t N, bool kCorrector>
+  Step newton_step(double gap, double target);
+  template <class F>
+  void for_each_slack(const F& f);
 };
 
 }  // namespace vegam::detail::zuegig

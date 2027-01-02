@@ -16,8 +16,9 @@ Forthcoming
 * ``planWaypoints()`` has a new optimizer, which uses the exact limits of each
   section. It replaces the interior-point method and the search over sampled
   states. Motions between states at rest are 0.1% shorter on average, and 2% with
-  ``max_path_deviation``. The median planning time is about half as long with up
-  to 8 waypoints, the same with up to 16, and about 3 times as long with more. With
+  ``max_path_deviation``. The median planning time is less than half as long
+  with up to 8 waypoints, a little shorter with up to 16, about twice as long with up
+  to 40, and 2 to 5 times as long for drawn shapes with 200, such as a spiral. With
   ``max_path_deviation``, some problems take much longer than before, and the mean
   time is 3 to 6 times as long.
 * ``planWaypoints()`` gives the same motion in any unit of length. Before, the

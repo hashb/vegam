@@ -1370,8 +1370,25 @@ struct WaypointsSolver {
         }
       }
     }
+    std::vector<uint8_t> stationary_dof(D, 0);
+    for (size_t d = 0; d < D; ++d) {
+      if (v0_[d] != 0.0 || a0_[d] != 0.0 || v1_[d] != 0.0 || a1_[d] != 0.0) continue;
+      const double p0 = pos_at(0, d);
+      bool same = true;
+      for (size_t k = 1; k <= N + 1; ++k) {
+        if (pos_at(k, d) != p0) {
+          same = false;
+          break;
+        }
+      }
+      if (same) stationary_dof[d] = 1;
+    }
     for (size_t k = 1; k <= N; ++k) {
       for (size_t d = 0; d < D; ++d) {
+        if (stationary_dof[d]) {
+          bounds_[k * D + d] = {0.0, 0.0, 0.0, 0.0};
+          continue;
+        }
         const SectionLimits &lp = lim_at(k - 1, d), &ln = lim_at(k, d),
                             &lm = merged_limits_[k * D + d];
         WaypointsStateBounds& b = bounds_[k * D + d];
@@ -1442,7 +1459,8 @@ struct WaypointsSolver {
 
   //! Starting point of the optimizer
   enum class Start {
-    Coarse,    //!< from the motion through a part of the waypoints, if they are dense
+    Coarse,      //!< from the motion through a part of the waypoints, if they are dense
+    CoarseFast,  //!< the same with a faster search, which gets stuck a little more often
     Monotone,  //!< the durations of Follow, with states that do not overshoot between the waypoints
     Follow,    //!< follow the path as fast as possible from the exact states at both ends
     FollowFast,    //!< the same, without regard for the limits
@@ -1480,7 +1498,7 @@ struct WaypointsSolver {
 
   //! Start from the motion through a part of the waypoints. It is fast to plan, and close to the
   //! result.
-  bool find_coarse_start(size_t N) {
+  bool find_coarse_start(size_t N, Start coarse_start) {
     const size_t D = num_dofs_;
     const std::vector<size_t> kept = coarse_waypoints(N + 1);
     if (kept.size() < 3) {
@@ -1519,8 +1537,10 @@ struct WaypointsSolver {
       return false;
     }
     coarse.compute_waypoint_bounds(M);
-    for (const Start start : {Start::Coarse, Start::Monotone, Start::Follow, Start::Stop}) {
-      if (coarse.find_start(M, start) && coarse.run_exact(M, kSteps)) {
+    const double tolerance = coarse_start == Start::CoarseFast ? 1e-2 : 1e-3;
+    for (const Start start : {coarse_start, Start::Monotone, Start::Follow, Start::Stop}) {
+      if (coarse.find_start(M, start) &&
+          coarse.run_exact(M, kSteps, kStayClose, search(start), tolerance)) {
         for (size_t m = 0; m <= M; ++m) {
           divide_section(coarse, m, kept[m], kept[m + 1]);
         }
@@ -1589,11 +1609,15 @@ struct WaypointsSolver {
     }
   }
 
+  static WaypointsExact::Start search(Start start) {
+    return start == Start::CoarseFast ? WaypointsExact::Start::Near : WaypointsExact::Start::Any;
+  }
+
   //! Write a starting point to opt_v_, opt_a_ and opt_h_
   bool find_start(size_t N, Start start) {
     const size_t S = N + 1, D = num_dofs_;
-    if (start == Start::Coarse) {
-      return find_coarse_start(N);
+    if (start == Start::Coarse || start == Start::CoarseFast) {
+      return find_coarse_start(N, start);
     }
     std::fill(opt_v_.begin(), opt_v_.end(), 0.0);
     std::fill(opt_a_.begin(), opt_a_.end(), 0.0);
@@ -1689,13 +1713,17 @@ struct WaypointsSolver {
 
   //! Optimize the states and durations in opt_v_, opt_a_ and opt_h_, and use the states for the
   //! incumbent. Returns whether the optimization converged, and the exact profiles exist. They can
-  //! take longer than planned.
-  bool run_exact(size_t N, size_t steps, double stay_close = kStayClose, bool fine = false) {
+  //! take longer than planned. A rough solution does not need them.
+  bool run_exact(size_t N, size_t steps, double stay_close = kStayClose,
+                 WaypointsExact::Start start = WaypointsExact::Start::Any, double rough = 0.0) {
     const size_t S = N + 1, D = num_dofs_;
     set_end_states(opt_v_, opt_a_);
     exact_.set_problem(S, D, pos_.data(), limits_.data(), bounds_.data());
     const double duration =
-        exact_.solve(steps, stay_close, opt_v_.data(), opt_a_.data(), opt_h_.data(), fine);
+        exact_.solve(steps, stay_close, opt_v_.data(), opt_a_.data(), opt_h_.data(), start, rough);
+    if (rough > 0.0) {
+      return std::isfinite(duration);
+    }
     cur_.v = opt_v_;
     cur_.a = opt_a_;
     for (size_t k = 1; k <= N; ++k) {
@@ -1774,7 +1802,8 @@ struct WaypointsSolver {
     bool within = false;
     exact_.set_tube(tube_.data());
     for (int round = 0; round < kRounds && !within; ++round) {
-      run_exact(N, round == 0 ? kSteps : kMoreSteps, kStayClose, round > 0);
+      run_exact(N, round == 0 ? kSteps : kMoreSteps, kStayClose,
+                round > 0 ? WaypointsExact::Start::Solution : WaypointsExact::Start::Any);
       if (!std::isfinite(evaluate_planned(N + 1, opt_h_))) {
         break;
       }
@@ -1867,12 +1896,15 @@ struct WaypointsSolver {
       candidates.pop_back();
       return finish(N, best);
     };
+    // The fast search gets stuck more often next to a moving start or end
+    const Start first = start_moves_ || end_moves_ ? Start::Coarse : Start::CoarseFast;
+    const Start second = first == Start::Coarse ? Start::CoarseFast : Start::Coarse;
     // Next to position limits, the more cautious way to turn around is easier to realize
     for (const Turning turning : {Turning::AtRest, Turning::Fastest}) {
-      for (const Start start : {Start::Coarse, Start::Monotone, Start::Follow, Start::FollowFast,
+      for (const Start start : {first, second, Start::Monotone, Start::Follow, Start::FollowFast,
                                 Start::Stop, Start::FollowSlower}) {
         exact_.set_turning(turning);
-        if (!find_start(N, start) || !run_exact(N, kSteps)) {
+        if (!find_start(N, start) || !run_exact(N, kSteps, kStayClose, search(start))) {
           continue;
         }
         Candidate next{turning, 0.0, cur_.v, cur_.a, cur_.t_sync};

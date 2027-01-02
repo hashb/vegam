@@ -179,9 +179,11 @@ Median times for random waypoints and 1 to 8 joints, on one core of a cloud serv
 
 | Waypoints | Between states at rest | With `max_path_deviation` |
 |---|---|---|
-| 3 to 8 | 0.6 ms | 1.3 ms |
-| 9 to 16 | 3 ms | 6 ms |
-| 17 to 40 | 14 ms | 50 ms |
+| 3 to 8 | 0.5 ms | 1.3 ms |
+| 9 to 16 | 2 ms | 6 ms |
+| 17 to 40 | 9 ms | 50 ms |
+
+Dense waypoints on drawn shapes, such as 200 on a spiral or a gear, take 10 to 30 ms.
 
 Single problems can take several times as long, in particular with moving states or a
 tight path deviation limit, where more than one start is needed. Therefore the mean is

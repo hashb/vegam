@@ -314,7 +314,8 @@ TEST(ZuegigExact, StraightLineIsASingleJoint) {
     const PlanResult moving = planWaypoints(rest, l.constraints(1 + 2e-6), start, {});
     ASSERT_TRUE(moving.ok()) << moving.data.message;
     expectValid(*moving.trajectory, rest, l);
-    EXPECT_LT(moving.trajectory->duration(), (three.trajectory->duration() - t) * 1.001);
+    // Each optimization stops when the next step improves it by less than 1e-3
+    EXPECT_LT(moving.trajectory->duration(), (three.trajectory->duration() - t) * 1.002);
   }
 }
 
