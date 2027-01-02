@@ -142,7 +142,7 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
     bool thirdOrder = false;
     for (const LinearConstraintPtr& c : constraints) {
       if (!c) continue;
-      thirdOrder = thirdOrder || (c->order() == 3);
+      thirdOrder = thirdOrder || (c->order() > 2);
     }
 
     std::unique_ptr<PathParameterizationAlgorithm> algo =

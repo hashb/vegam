@@ -68,8 +68,10 @@ std::unique_ptr<detail::AlgorithmCore> makeToppraCore(const GeometricPathPtr& pa
                                                       const PlanOptions& options) {
   // A spline between moving ends may have to be optimized itself, which only Toppra3Core can.
   // Without third-order constraints it is the same algorithm.
+  const bool moving =
+      start.velocity != 0 || start.acceleration != 0 || end.velocity != 0 || end.acceleration != 0;
   const bool spline =
-      options.output == OutputType::QuinticSpline && (start != PathState{} || end != PathState{}) &&
+      options.output == OutputType::QuinticSpline && moving &&
       std::none_of(constraints.begin(), constraints.end(),
                    [](const LinearConstraintPtr& c) { return c && c->order() > 2; });
   if (!spline) return makeCore<ToppraCore>(path, std::move(constraints), start, end, options);

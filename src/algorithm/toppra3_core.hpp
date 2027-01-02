@@ -172,7 +172,7 @@ class Toppra3Core : public ToppraCore {
   };
 
   void buildSamplePoints();
-  ReturnCode prepareModel(bool sameGrid);
+  ReturnCode prepareModel(bool sameGrid, bool clearExtraSamples = true);
   void buildFlatProblem(const Vector* refX = nullptr, const Vector* refA = nullptr,
                         bool incremental = false, const std::vector<char>* extraIvDirty = nullptr);
   ReturnCode buildInitialGuess(Vector& x, Vector& a, bool& restFeasible) const;

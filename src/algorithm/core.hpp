@@ -172,6 +172,7 @@ class AlgorithmCore {
     m_data = {};
     m_messages.clear();
     m_stagesCompiled = false;
+    m_seedExcludedStart = false;
     m_validatedTrajectory.reset();
   }
   void invalidateGrid() {
@@ -367,7 +368,7 @@ class AlgorithmCore {
   int m_requestedN = 0, m_N = 0, m_gridRefinement = 0;
   std::vector<char> m_violatedIntervals;
   Eigen::Index m_failedStage = -1;
-  bool m_startVelocityInfeasible = false, m_initialGridReady = false;
+  bool m_startVelocityInfeasible = false, m_seedExcludedStart = false, m_initialGridReady = false;
   value_type m_targetDuration = 0, m_cycleTime = 0, m_xScale = 1, m_xCap = 1e6;
   PathState m_start, m_end;
   std::array<value_type, 2> m_endAccelerationScale{infty, infty};

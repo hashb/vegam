@@ -265,8 +265,8 @@ bool detail::AlgorithmCore::tightenedTooMuch(ReturnCode rc) const {
 
 bool detail::AlgorithmCore::excludesStart(ReturnCode rc) const {
   return isMoving(m_start) && (rc == ReturnCode::OK || rc == ReturnCode::ERR_FAIL_FORWARD_PASS) &&
-         m_data.controllable_sets.rows() == m_N + 1 &&
-         startX() > m_data.controllable_sets(0, 1) * (1 + 1e-9);
+         (m_seedExcludedStart || (m_data.controllable_sets.rows() == m_N + 1 &&
+                                  startX() > m_data.controllable_sets(0, 1) * (1 + 1e-9)));
 }
 
 bool detail::AlgorithmCore::excludesEnd(ReturnCode rc) const {

@@ -422,7 +422,12 @@ def test_limit_ratios_of_each_bounded_quantity():
         lambda path: algo.TOPPRA(path, []),
         lambda path: algo.TOPPRA3(path, []),
         lambda path: algo.TOPPRA(path, [constraint.JointVelocity(np.full(3, np.inf))]),
-        lambda path: algo.TOPPRA3(path, [constraint.JointJerk(np.full(3, 50.0))]),
+        # Jerk limits alone leave the path velocity unbounded when end accelerations are free.
+        lambda path: algo.TOPPRA3(
+            path,
+            [constraint.JointJerk(np.full(3, 50.0))],
+            options=ta.PlanOptions(toppra3=ta.TOPPRA3Options(zero_end_acceleration=False)),
+        ),
     ],
 )
 def test_a_motion_that_no_constraint_bounds_is_an_error(make, expect_invalid_input):

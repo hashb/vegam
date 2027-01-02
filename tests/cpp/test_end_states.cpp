@@ -644,3 +644,100 @@ TEST(States, CompareByValue) {
   b.position = 0;
   EXPECT_NE(b, moving(0.5));
 }
+
+TEST(PathStates, MovingEndZeroVelNonzeroAccelGenericRefreshPreservesEndAccel) {
+  struct PosDepGenericSecondOrder : LinearConstraint {
+    PosDepGenericSecondOrder() : LinearConstraint(1, 1, false, false, false) {}
+    bool isPositionDependent() const override { return true; }
+    void computeParamsImpl(const GeometricPath& p, const Vector& g, Vectors& a, Vectors& b,
+                           Vectors& c, Matrices& F, Vectors& gv, Bounds&, Bounds&) const override {
+      const Eigen::Index n = g.size();
+      a = p.eval(g, 1);
+      b = p.eval(g, 2);
+      c.assign(static_cast<std::size_t>(n), Vector::Zero(1));
+      F.assign(static_cast<std::size_t>(n), Matrix::Ones(1, 1));
+      gv.resize(static_cast<std::size_t>(n));
+      for (Eigen::Index i = 0; i < n; ++i)
+        gv[static_cast<std::size_t>(i)] =
+            Vector::Constant(1, 3.0 + 2.0 * std::sin(3.14159265358979323846 * g[i]));
+    }
+  };
+
+  const auto path = line(1, 1.0);
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 3.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 6.0)),
+      std::make_shared<constraint::JointJerk>(Vector::Constant(1, 30.0)),
+      std::make_shared<PosDepGenericSecondOrder>(),
+  };
+  PlanOptions opts = strictPlanOptions();
+  opts.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  opts.fast_mode = false;
+  opts.enforcement.enabled = false;
+  opts.intervals = 20;
+
+  const PathState start = moving(0.0, 0.8);
+  const PlanResult res = plan(path, limits, start, PathState{}, opts);
+  ASSERT_TRUE(res.ok()) << res.data.message;
+  EXPECT_NEAR(res.trajectory->pathState(0.0).acceleration, 0.8, 1e-6);
+}
+
+TEST(PathStates, EndIntervalSpeedFloorCappedOnDerivativeSpike) {
+  // ||q'(0)|| = 0.2 lets start.velocity = 1.0 (joint speed 0.2 <= 2.0), while q'(s) spikes to
+  // 25 inside interval 0 (s in [0, 0.1]), forcing vMax = 2.0 / 25 = 0.08 < 0.05 * 1.0?
+  // Use ||q'(s)|| peaking at 60 inside interval 0 so vMax = 2.0 / 60 = 0.0333 < 0.05 * 1.0.
+  struct SpikePath : GeometricPath {
+    SpikePath() : GeometricPath(1) {}
+    Bound pathInterval() const override { return Bound(0.0, 1.0); }
+    Vector evalSingle(value_type s, int order = 0) const override {
+      constexpr value_type kA = 60.0, kW = 0.02, kC = 0.05;
+      // q'(s) = 0.2 + kA * exp(-((s - kC)/kW)^2)
+      const value_type z = (s - kC) / kW;
+      const value_type e = std::exp(-z * z);
+      Vector out(1);
+      if (order == 0) {
+        out[0] = 0.2 * s + 0.5 * kA * kW * std::sqrt(3.14159265358979323846) *
+                               (std::erf(z) - std::erf(-kC / kW));
+      } else if (order == 1) {
+        out[0] = 0.2 + kA * e;
+      } else if (order == 2) {
+        out[0] = kA * e * (-2.0 * z / kW);
+      } else if (order == 3) {
+        out[0] = kA * e * (4.0 * z * z - 2.0) / (kW * kW);
+      } else {
+        out[0] = 0.0;
+      }
+      return out;
+    }
+  };
+
+  const auto path = std::make_shared<SpikePath>();
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 2.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 500.0)),
+      std::make_shared<constraint::JointJerk>(Vector::Constant(1, 100000.0)),
+  };
+  PlanOptions opts = strictPlanOptions();
+  opts.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  opts.intervals = 10;
+  opts.enforcement.grid_refinements = 0;
+
+  // At s = 0, q'(0) = 0.2 + 60 * exp(-6.25) ~= 0.316; start.velocity = 1.0 gives qd(0) ~= 0.316.
+  // Inside interval 0 at s = 0.05, q'(0.05) = 60.2, so vMax ~= 2.0 / 60.2 ~= 0.0332 < 0.05 * 1.0.
+  const PlanResult res = plan(path, limits, moving(1.0, 0.0), PathState{}, opts);
+  ASSERT_TRUE(res.ok()) << res.data.message;
+  EXPECT_TRUE(res.data.limits_satisfied);
+}
+
+TEST(PathStates, MovingEndUnboundedJerkOnlyJointReturnsInvalidInput) {
+  const double inf = std::numeric_limits<double>::infinity();
+  auto path = std::make_shared<PiecewisePolyPath>(
+      Matrices{(Matrix(2, 2) << 1.0, 0.0, 0.0, 0.0).finished()}, std::vector<double>{0.0, 1.0});
+  Vector jMax(2);
+  jMax << inf, 10.0;
+  const LinearConstraintPtrs limits{std::make_shared<constraint::JointJerk>(jMax)};
+  PlanOptions opts;
+  opts.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  const PlanResult res = plan(path, limits, moving(0.5, 0.0), PathState{}, opts);
+  EXPECT_EQ(res.status(), ReturnCode::ERR_INVALID_INPUT);
+}

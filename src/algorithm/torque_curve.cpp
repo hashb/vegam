@@ -156,12 +156,18 @@ void TorqueCurve::setGrid(const Vector& grid) {
     limits.blocks = m_blocks;
     limits.each.resize(N * m_blocks);
     for (std::size_t k = 0; k < N; ++k)
-      limitsAt(*constraint,
-               0.5 * (grid[static_cast<Eigen::Index>(k)] + grid[static_cast<Eigen::Index>(k) + 1]),
-               limits.each.data() + k * m_blocks);
+      if (!limitsAt(
+              *constraint,
+              0.5 * (grid[static_cast<Eigen::Index>(k)] + grid[static_cast<Eigen::Index>(k) + 1]),
+              limits.each.data() + k * m_blocks))
+        return false;
+    return true;
   };
-  if (torqueVaries) update(m_torque, m_limits);
-  if (rateVaries) update(m_rate, m_rateLimits);
+  if ((torqueVaries && !update(m_torque, m_limits)) ||
+      (rateVaries && !update(m_rate, m_rateLimits))) {
+    m_ready = false;
+    return;
+  }
   if (!m_built) {
     m_built = build();
     if (!m_built && m_torque && m_rate) {
