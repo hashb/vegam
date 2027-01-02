@@ -60,11 +60,10 @@ using Buffer = rust::Slice<double>;
 void eval_into(const Parameterizer& traj, double time, int order, Buffer out);
 void eval_derivatives_into(const Parameterizer& traj, double time, Buffer q, Buffer qd, Buffer qdd,
                            Buffer qddd);
-bool try_eval_into(const Parameterizer& traj, double time, int order, Buffer out, bool has_hint,
+bool try_eval_into(const Parameterizer& traj, double time, int order, Buffer out,
                    std::ptrdiff_t& hint) noexcept;
 bool try_eval_derivatives_into(const Parameterizer& traj, double time, Buffer q, Buffer qd,
-                               Buffer qdd, Buffer qddd, bool has_hint,
-                               std::ptrdiff_t& hint) noexcept;
+                               Buffer qdd, Buffer qddd, std::ptrdiff_t& hint) noexcept;
 rust::Vec<Sample> eval_derivatives(const Parameterizer& traj, Values times);
 rust::Vec<Sample> sample_at_cycle(const Parameterizer& traj, double dt);
 JointState joint_state(const Parameterizer& traj, double time);

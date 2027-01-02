@@ -295,7 +295,6 @@ pub mod ffi {
             time: f64,
             order: i32,
             out: &mut [f64],
-            has_hint: bool,
             hint: &mut isize,
         ) -> bool;
         fn try_eval_derivatives_into(
@@ -305,7 +304,6 @@ pub mod ffi {
             qd: &mut [f64],
             qdd: &mut [f64],
             qddd: &mut [f64],
-            has_hint: bool,
             hint: &mut isize,
         ) -> bool;
         fn eval_derivatives(traj: &Parameterizer, times: &[f64]) -> Result<Vec<Sample>>;

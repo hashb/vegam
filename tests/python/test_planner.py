@@ -433,7 +433,7 @@ def test_silent_option_ignores_and_guards():
     with pytest.raises((ValueError, TypeError)):
         ta.PlanOptions(output="bogus")
     with pytest.raises(TypeError):
-        ta.fast_plan_options(fast_mode="false")  # ty: ignore[invalid-argument-type]
+        ta.fast_plan_options(fast_mode="false")
 
 
 def test_numeric_options_reject_text_fractions_and_overflow():

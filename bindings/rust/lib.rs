@@ -500,15 +500,15 @@ impl Trajectory {
         match interval_hint {
             Some(h) => {
                 let mut hint = (*h).min(isize::MAX as usize) as isize;
-                let ok = ffi::try_eval_into(&self.0, time, order, out, true, &mut hint);
+                let ok = ffi::try_eval_into(&self.0, time, order, out, &mut hint);
                 if ok && hint >= 0 {
                     *h = hint as usize;
                 }
                 ok
             }
             None => {
-                let mut hint = 0isize;
-                ffi::try_eval_into(&self.0, time, order, out, false, &mut hint)
+                let mut hint = -1isize;
+                ffi::try_eval_into(&self.0, time, order, out, &mut hint)
             }
         }
     }
@@ -529,17 +529,15 @@ impl Trajectory {
         match interval_hint {
             Some(h) => {
                 let mut hint = (*h).min(isize::MAX as usize) as isize;
-                let ok = ffi::try_eval_derivatives_into(
-                    &self.0, time, q, qd, qdd, qddd, true, &mut hint,
-                );
+                let ok = ffi::try_eval_derivatives_into(&self.0, time, q, qd, qdd, qddd, &mut hint);
                 if ok && hint >= 0 {
                     *h = hint as usize;
                 }
                 ok
             }
             None => {
-                let mut hint = 0isize;
-                ffi::try_eval_derivatives_into(&self.0, time, q, qd, qdd, qddd, false, &mut hint)
+                let mut hint = -1isize;
+                ffi::try_eval_derivatives_into(&self.0, time, q, qd, qdd, qddd, &mut hint)
             }
         }
     }

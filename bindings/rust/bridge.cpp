@@ -300,9 +300,10 @@ void eval_derivatives_into(const Parameterizer& traj, double time, Buffer q, Buf
   traj.evalDerivativesSingle(time, map(q), map(qd), map(qdd), map(qddd));
 }
 
-bool try_eval_into(const Parameterizer& traj, double time, int order, Buffer out, bool has_hint,
+bool try_eval_into(const Parameterizer& traj, double time, int order, Buffer out,
                    std::ptrdiff_t& hint) noexcept {
-  Eigen::Index h = static_cast<Eigen::Index>(hint);
+  const bool has_hint = hint >= 0;
+  Eigen::Index h = has_hint ? static_cast<Eigen::Index>(hint) : 0;
   Eigen::Map<Vector> map(out.data(), static_cast<Eigen::Index>(out.size()));
   const bool ok = traj.tryEvalInto(time, order, map, has_hint ? &h : nullptr);
   if (ok && has_hint) hint = static_cast<std::ptrdiff_t>(h);
@@ -310,12 +311,12 @@ bool try_eval_into(const Parameterizer& traj, double time, int order, Buffer out
 }
 
 bool try_eval_derivatives_into(const Parameterizer& traj, double time, Buffer q, Buffer qd,
-                               Buffer qdd, Buffer qddd, bool has_hint,
-                               std::ptrdiff_t& hint) noexcept {
+                               Buffer qdd, Buffer qddd, std::ptrdiff_t& hint) noexcept {
   auto map = [](Buffer buffer) noexcept {
     return Eigen::Map<Vector>(buffer.data(), static_cast<Eigen::Index>(buffer.size()));
   };
-  Eigen::Index h = static_cast<Eigen::Index>(hint);
+  const bool has_hint = hint >= 0;
+  Eigen::Index h = has_hint ? static_cast<Eigen::Index>(hint) : 0;
   const bool ok = traj.tryEvalDerivativesSingle(time, map(q), map(qd), map(qdd), map(qddd),
                                                 has_hint ? &h : nullptr);
   if (ok && has_hint) hint = static_cast<std::ptrdiff_t>(h);
