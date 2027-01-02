@@ -12,6 +12,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vegam/algorithm/toppra.hpp>
 #include <vegam/algorithm/toppra3.hpp>
 #include <vegam/constraint/joint_acceleration.hpp>
@@ -79,8 +80,8 @@ value_type minScaleOnSegment(const Vector& positions, const Vector& factors, val
   return min_val;
 }
 
-// Largest distance between a waypoint and the position of a state that count as the same, relative
-// to the position but at least to 1
+// Rounding error between a waypoint and the position of a state that count as the same, relative to
+// the position but at least to 1
 constexpr value_type kSamePositionTolerance = 1e-9;
 
 PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
@@ -185,22 +186,23 @@ PlanResult detail::planWaypointsWithCause(const Vectors& waypoints,
   // leave a very short segment, which a moving joint passes in almost no time.
   const auto same = [&](const Vector& q, const Vector& position) {
     if (q.size() != position.size()) return false;
-    const value_type tol = std::max(kSamePositionTolerance, options.duplicate_tolerance);
-    return ((q - position).array().abs() <= tol * position.array().abs().max(1)).all();
+    const value_type tol = std::min(options.duplicate_tolerance, options.max_path_deviation);
+    return ((q - position).array().abs() <=
+            (kSamePositionTolerance * position.array().abs().max(1)).max(tol))
+        .all();
   };
   Vectors all = waypoints;
   if (start.position.size() > 0) {
-    if (!all.empty() && same(all.front(), start.position))
-      all.front() = start.position;
-    else
+    const bool replace = !all.empty() && same(all.front(), start.position);
+    if (replace) all.front() = start.position;
+    // Two equal positions remain two poses
+    if (!replace || (all.size() == 1 && end.position.size() == 0))
       all.insert(all.begin(), start.position);
   }
   if (end.position.size() > 0) {
-    // The start is never replaced, so that two equal positions remain two poses
-    if (all.size() > 1 && same(all.back(), end.position))
-      all.back() = end.position;
-    else
-      all.push_back(end.position);
+    const bool replace = same(all.back(), end.position);
+    if (replace && (all.size() > 1 || start.position.size() == 0)) all.back() = end.position;
+    if (!replace || all.size() == 1) all.push_back(end.position);
   }
   return solveWaypoints(all, constraints, start, end, options, cause);
 }
@@ -230,6 +232,17 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
     fail(ReturnCode::ERR_INVALID_INPUT, "planWaypoints requires at least two nonempty poses.");
     return result;
   }
+  // Before the sizes of the constraints, which would blame those
+  for (const auto& [name, position, other] :
+       {std::tuple("start", &start.position, &waypoints.back()),
+        std::tuple("end", &end.position, &waypoints.front())})
+    if (position->size() > 0 && position->size() != other->size()) {
+      fail(ReturnCode::ERR_INVALID_INPUT, "The position of the " + std::string(name) +
+                                              " state has " + std::to_string(position->size()) +
+                                              " values, but the waypoints have " +
+                                              std::to_string(other->size()) + ".");
+      return result;
+    }
   const Eigen::Index dof = waypoints.front().size();
   const std::size_t S = waypoints.size() - 1;
 
