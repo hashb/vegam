@@ -65,8 +65,7 @@ class PositiveSet : public Set<T, N> {
 inline PositiveSet<double, 3> solve_cubic(double a, double b, double c, double d) {
   PositiveSet<double, 3> roots;
 
-  const double coeff_scale = std::max({std::abs(a), std::abs(b), std::abs(c), 1e-300});
-  if (std::abs(d) < DBL_EPSILON * coeff_scale) {
+  if (d == 0.0) {
     // First solution is x = 0
     roots.insert(0.0);
 

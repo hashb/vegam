@@ -149,18 +149,18 @@ class Block {
       return true;
 
     } else if (valid_profile_counter == 5) {
-      const size_t idx_else_1 = (idx_min + 1) % 5;
-      const size_t idx_else_2 = (idx_min + 2) % 5;
-      const size_t idx_else_3 = (idx_min + 3) % 5;
-      const size_t idx_else_4 = (idx_min + 4) % 5;
-
-      if (valid_profiles[idx_else_1].direction == valid_profiles[idx_else_2].direction) {
-        block.a = Interval(valid_profiles[idx_else_1], valid_profiles[idx_else_2]);
-        block.b = Interval(valid_profiles[idx_else_3], valid_profiles[idx_else_4]);
-      } else {
-        block.a = Interval(valid_profiles[idx_else_1], valid_profiles[idx_else_4]);
-        block.b = Interval(valid_profiles[idx_else_2], valid_profiles[idx_else_3]);
+      std::array<size_t, 4> rest{};
+      size_t count = 0;
+      for (size_t i = 0; i < 5; ++i) {
+        if (i != idx_min) {
+          rest[count++] = i;
+        }
       }
+      std::sort(rest.begin(), rest.end(), [&](size_t lhs, size_t rhs) {
+        return valid_profiles[lhs].t_sum.back() < valid_profiles[rhs].t_sum.back();
+      });
+      block.a = Interval(valid_profiles[rest[0]], valid_profiles[rest[1]]);
+      block.b = Interval(valid_profiles[rest[2]], valid_profiles[rest[3]]);
       return true;
     }
 

@@ -63,19 +63,76 @@ inline bool find_plateau(double h, double v0, double a0, double v1, double a1, d
   // The velocities at which the accelerations at the ends can be zero
   const double v_start = v0 + 0.5 * a0 * std::abs(a0) / l.j_max;
   const double v_end = v1 - 0.5 * a1 * std::abs(a1) / l.j_max;
+  const double v_lo_end = std::min(v_start, v_end);
+  const double v_hi_end = std::max(v_start, v_end);
   const double range = l.v_max - l.v_min;
   const double tolerance = 1e-13 * std::max(std::abs(dp), 1e-3 * h * range);
   double lo = l.v_min, hi = l.v_max;
   double v = std::clamp(dp / h, lo, hi), last = 0.0, last_error = 0.0;
+  // Bisect between a known-feasible anchor and a known-infeasible velocity in the interior gap
+  const auto find_edge = [&](double v_feas, double v_infeas, Plateau& edge) {
+    edge = Plateau(h, v0, a0, v1, a1, v_feas, l);
+    for (int j = 0; j < 60; ++j) {
+      if (std::abs(v_infeas - v_feas) <= 1e-15 * range) {
+        break;
+      }
+      const double mid = 0.5 * (v_feas + v_infeas);
+      const Plateau pm(h, v0, a0, v1, a1, mid, l);
+      if (pm.cruise >= 0.0) {
+        v_feas = mid;
+        edge = pm;
+      } else {
+        v_infeas = mid;
+      }
+    }
+    return v_feas;
+  };
   for (int i = 0; i < 80; ++i) {
     out = Plateau(h, v0, a0, v1, a1, v, l);
     if (out.cruise < 0.0) {
-      // Too far away from both states
-      if (v > std::max(v_start, v_end)) {
+      // Too far away from both states, or inside an interior infeasible gap between two branches
+      if (v > v_hi_end) {
         hi = v;
-      } else if (v < std::min(v_start, v_end)) {
+      } else if (v < v_lo_end) {
         lo = v;
       } else {
+        const double a_l = std::clamp(v_lo_end, lo, hi);
+        Plateau edge;
+        if (a_l < v && Plateau(h, v0, a0, v1, a1, a_l, l).cruise >= 0.0) {
+          const double r1 = find_edge(a_l, v, edge);
+          const double edge_disp = edge.displacement();
+          if (edge_disp >= dp - tolerance) {
+            if (std::abs(edge_disp - dp) <= tolerance) {
+              out = edge;
+              return true;
+            }
+            hi = r1;
+            if (hi - lo <= 1e-14 * range) {
+              return false;
+            }
+            v = 0.5 * (lo + hi);
+            last_error = 0.0;
+            continue;
+          }
+        }
+        const double a_r = std::clamp(v_hi_end, lo, hi);
+        if (a_r > v && Plateau(h, v0, a0, v1, a1, a_r, l).cruise >= 0.0) {
+          const double l2 = find_edge(a_r, v, edge);
+          const double edge_disp = edge.displacement();
+          if (edge_disp <= dp + tolerance) {
+            if (std::abs(edge_disp - dp) <= tolerance) {
+              out = edge;
+              return true;
+            }
+            lo = l2;
+            if (hi - lo <= 1e-14 * range) {
+              return false;
+            }
+            v = 0.5 * (lo + hi);
+            last_error = 0.0;
+            continue;
+          }
+        }
         return false;
       }
       if (hi - lo <= 1e-14 * range) {

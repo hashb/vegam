@@ -1085,3 +1085,100 @@ TEST(Zuegig, DurationDoesNotDependOnTheUnitOfLength) {
       }
   }
 }
+
+TEST(Zuegig, UltraShortScaledTrajectoryPreservesSwitchTimes) {
+  const Vectors poses = {
+      (Vector(2) << 0.0, 0.0).finished(),
+      (Vector(2) << 1.0, 0.5).finished(),
+      (Vector(2) << 2.0, 0.0).finished(),
+  };
+  const Vector v = Vector::Constant(2, 1.0);
+  const Vector a = Vector::Constant(2, 2.0);
+  const Vector j = Vector::Constant(2, 10.0);
+  const double k = 1e14;
+  const PlanResult result = planWaypoints(poses, makeLimits(k * v, k * k * a, k * k * k * j));
+  ASSERT_TRUE(result.ok()) << result.data.message;
+  ASSERT_TRUE(result.trajectory);
+  EXPECT_GT(result.trajectory->duration(), 0.0);
+  EXPECT_LT(result.trajectory->duration(), 1e-13);
+  EXPECT_GT(result.trajectory->times().size(), 3);
+  EXPECT_TRUE(result.trajectory->validate());
+  for (Eigen::Index i = 0; i < result.trajectory->times().size(); ++i) {
+    const double t = result.trajectory->times()[i];
+    EXPECT_TRUE(result.trajectory->evalSingle(t, 0).allFinite());
+    EXPECT_TRUE(result.trajectory->evalSingle(t, 1).allFinite());
+    EXPECT_TRUE(result.trajectory->evalSingle(t, 2).allFinite());
+    EXPECT_TRUE(result.trajectory->evalSingle(t, 3).allFinite());
+  }
+}
+
+TEST(Zuegig, NearCollinearZeroDeviationDoesNotFail) {
+  const Vectors poses = {
+      (Vector(2) << 0.0, 0.0).finished(),
+      (Vector(2) << 1.0, 0.0).finished(),
+      (Vector(2) << 2.0, 1e-6).finished(),
+  };
+  const Vector v = Vector::Constant(2, 2.0);
+  const Vector a = Vector::Constant(2, 10.0);
+  const Vector j = Vector::Constant(2, 100.0);
+  const PlanResult result =
+      planWaypoints(poses, makeLimits(v, a, j), ZuegigOptions().withMaxPathDeviation(0.0));
+  check(result, poses, v, a, j);
+}
+
+TEST(Zuegig, MovingEndWithZeroVelocityAndAsymmetricBraking) {
+  // v = 0 with large a != 0 and small jerk requires jerk-based length scaling
+  {
+    const Vectors poses = {(Vector(1) << 0.0).finished(), (Vector(1) << 1e-4).finished()};
+    const Vector v = Vector::Constant(1, 20.0);
+    const Vector a = Vector::Constant(1, 10.0);
+    const Vector j = Vector::Constant(1, 1.0);
+    JointState start;
+    start.position = poses.front();
+    start.velocity = Vector::Zero(1);
+    start.acceleration = Vector::Constant(1, 5.0);
+    const PlanResult result = planWaypoints(poses, makeLimits(v, a, j), start, {});
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    ASSERT_TRUE(result.trajectory->validate());
+    EXPECT_TRUE(result.trajectory->evalSingle(0.0, 1).allFinite());
+  }
+  // Asymmetric braking limits at start and end
+  {
+    const Vectors poses = {(Vector(1) << 0.0).finished(), (Vector(1) << 1.0).finished()};
+    const Vector v_min = Vector::Constant(1, -10.0), v_max = Vector::Constant(1, 10.0);
+    const Vector a_min = Vector::Constant(1, -1.0), a_max = Vector::Constant(1, 100.0);
+    const Vector j = Vector::Constant(1, 50.0);
+    JointState start;
+    start.position = poses.front();
+    start.velocity = Vector::Constant(1, 5.0);
+    start.acceleration = Vector::Zero(1);
+    const LinearConstraintPtrs lims{
+        std::make_shared<constraint::JointVelocity>(constraint::Limits(v_min, v_max)),
+        std::make_shared<constraint::JointAcceleration>(constraint::Limits(a_min, a_max)),
+        std::make_shared<constraint::JointJerk>(j),
+    };
+    const PlanResult result = planWaypoints(poses, lims, start, {});
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    ASSERT_TRUE(result.trajectory->validate());
+    const double T = result.trajectory->duration();
+    EXPECT_LT((result.trajectory->evalSingle(T) - poses.back()).norm(), 1e-8);
+    EXPECT_TRUE(result.trajectory->evalSingle(0.0, 2).allFinite());
+  }
+}
+
+TEST(Zuegig, ExtremeLengthAndTimeScaleProducesNoNaN) {
+  const Vectors poses = {(Vector(2) << 0.0, 0.0).finished(),
+                         (Vector(2) << 1e-20, 2e-20).finished()};
+  const Vector v = Vector::Constant(2, 1e80);
+  const Vector a = Vector::Constant(2, 1e160);
+  const Vector j = Vector::Constant(2, 1e240);
+  const PlanResult result = planWaypoints(poses, makeLimits(v, a, j));
+  ASSERT_TRUE(result.ok()) << result.data.message;
+  ASSERT_TRUE(result.trajectory);
+  for (Eigen::Index i = 0; i < result.trajectory->times().size(); ++i) {
+    const double t = result.trajectory->times()[i];
+    for (int order = 0; order <= 3; ++order)
+      EXPECT_TRUE(result.trajectory->evalSingle(t, order).allFinite())
+          << "i=" << i << " order=" << order;
+  }
+}

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -97,13 +98,32 @@ void validateInputs(const Vectors& waypoints, const Vectors& v_min, const Vector
   if (options.upper_bound.size() > 0 && options.upper_bound.size() != dof)
     throw std::invalid_argument("upper_bound must be empty or have size dof.");
   if (options.lower_bound.size() > 0 || options.upper_bound.size() > 0) {
+    value_type motion_extent = 0;
+    for (Index d = 0; d < dof; ++d) {
+      value_type lowest = waypoints[0][d], highest = waypoints[0][d];
+      for (std::size_t i = 1; i <= S; ++i) {
+        lowest = std::min(lowest, waypoints[i][d]);
+        highest = std::max(highest, waypoints[i][d]);
+      }
+      motion_extent = std::max(motion_extent, highest - lowest);
+    }
+    const value_type length_unit =
+        motion_extent > 0 && std::isfinite(motion_extent)
+            ? std::ldexp(value_type(1), std::clamp(std::ilogb(motion_extent), -100, 100))
+            : value_type(1);
     for (Index d = 0; d < dof; ++d) {
       const value_type lo = options.lower_bound.size() > 0 ? options.lower_bound[d] : -infty;
       const value_type hi = options.upper_bound.size() > 0 ? options.upper_bound[d] : infty;
       if (!(lo <= hi) || lo == infty || hi == -infty)
         throw std::invalid_argument("Position bounds must define a non-empty interval.");
-      const value_type scale = std::max({value_type(1), std::isfinite(lo) ? std::abs(lo) : 0,
-                                         std::isfinite(hi) ? std::abs(hi) : 0});
+      const value_type p0 = waypoints[0][d];
+      const value_type dlo = std::isfinite(lo) ? std::abs(lo - p0) : value_type(0);
+      const value_type dhi = std::isfinite(hi) ? std::abs(hi - p0) : value_type(0);
+      const value_type scale = std::max({
+          length_unit,
+          std::isfinite(dlo) ? dlo : value_type(0),
+          std::isfinite(dhi) ? dhi : value_type(0),
+      });
       for (std::size_t i = 0; i <= S; ++i) {
         const bool given =
             (i == 0 && start.position.size() > 0) || (i == S && end.position.size() > 0);
@@ -178,6 +198,18 @@ PlanResult makeStationaryResult(const Vectors& waypoints, const ZuegigOptions& o
 double characteristicLengthUnit(const zuegig::WaypointsProblem& problem) {
   const std::size_t D = problem.num_dofs;
   double extent = 0.0;
+  const auto moving_extent = [](double v, double a, const zuegig::WaypointsSectionLimits& l,
+                                bool at_start) {
+    double brake = at_start ? (v > 0.0 ? -l.a_min : l.a_max) : (v > 0.0 ? l.a_max : -l.a_min);
+    if (!(brake > 0.0)) brake = std::max(l.a_max, -l.a_min);
+    double dist = brake > 0.0 ? 0.5 * v * v / brake : 0.0;
+    if (l.j_max > 0.0 && std::isfinite(l.j_max)) {
+      const double abs_a = std::abs(a);
+      const double tj = abs_a / l.j_max;
+      dist = std::max({dist, abs_a * tj * tj, std::abs(v) * tj});
+    }
+    return dist;
+  };
   for (std::size_t d = 0; d < D; ++d) {
     double lowest = infty, highest = -infty;
     for (std::size_t i = d; i < problem.positions.size(); i += D) {
@@ -187,22 +219,23 @@ double characteristicLengthUnit(const zuegig::WaypointsProblem& problem) {
     extent = std::max(extent, highest - lowest);
     // A moving state needs some way to stop
     if (!problem.start.v.empty()) {
-      const auto& l = problem.limits[d];
-      const double v = problem.start.v[d];
-      extent = std::max(extent, 0.5 * v * v / std::max(l.a_max, -l.a_min));
+      const double a = problem.start.a.empty() ? 0.0 : problem.start.a[d];
+      extent = std::max(extent, moving_extent(problem.start.v[d], a, problem.limits[d], true));
     }
     if (!problem.end.v.empty()) {
-      const auto& l = problem.limits[problem.limits.size() - D + d];
-      const double v = problem.end.v[d];
-      extent = std::max(extent, 0.5 * v * v / std::max(l.a_max, -l.a_min));
+      const double a = problem.end.a.empty() ? 0.0 : problem.end.a[d];
+      extent = std::max(
+          extent,
+          moving_extent(problem.end.v[d], a, problem.limits[problem.limits.size() - D + d], false));
     }
   }
+  if (extent > 0.0 && !std::isfinite(extent)) return std::ldexp(1.0, 100);
   const int exponent = extent > 0.0 && std::isfinite(extent) ? std::ilogb(extent) : 0;
   return std::ldexp(1.0, std::clamp(exponent, -100, 100));
 }
 
 // Returns a time unit, in seconds, in which the limits are of the order of 1.
-double characteristicTimeUnit(const zuegig::WaypointsProblem& problem) {
+double characteristicTimeUnit(const zuegig::WaypointsProblem& problem, double length) {
   const std::size_t D = problem.num_dofs, S = problem.limits.size() / D;
   const bool moving_ends = !problem.start.v.empty() || !problem.end.v.empty();
   double log_sum = 0.0, weight = 0.0;
@@ -220,13 +253,49 @@ double characteristicTimeUnit(const zuegig::WaypointsProblem& problem) {
     // Time to move by 1 from rest to rest if only the tightest of the limits applied. Limits
     // that are too high to matter have no effect, and slow joints count for more.
     const double time = std::max({1.0 / v, 2.0 / std::sqrt(a), std::cbrt(32.0 / j)});
-    log_sum += time * std::log(time);
-    weight += time;
+    if (std::isfinite(time) && time > 0.0) {
+      log_sum += time * std::log(time);
+      weight += time;
+    }
   }
-  const double unit = weight > 0.0 ? std::exp(log_sum / weight) : 1.0;
+  const double kLogMin = std::log(std::numeric_limits<double>::min()) + 1.0;
+  const double kLogMax = std::log(std::numeric_limits<double>::max()) - 1.0;
+  // Keep unit^p, 1/unit^p, length/unit^p, and every scaled finite nonzero limit/state normal
+  double log_lo = kLogMin / 3.0;
+  double log_hi = kLogMax / 3.0;
+  const auto constrain = [&](double x, double power) {
+    const double ax = std::abs(x);
+    if (ax > 0.0 && std::isfinite(ax)) {
+      const double lx = std::log(ax);
+      log_lo = std::max(log_lo, (kLogMin - lx) / power);
+      log_hi = std::min(log_hi, (kLogMax - lx) / power);
+    }
+  };
+  if (length > 0.0 && std::isfinite(length)) {
+    const double ll = std::log(length);
+    for (double power : {1.0, 2.0, 3.0}) {
+      log_lo = std::max(log_lo, (ll - kLogMax) / power);
+      log_hi = std::min(log_hi, (ll - kLogMin) / power);
+    }
+  }
+  for (const auto& lim : problem.limits) {
+    constrain(lim.v_min, 1.0);
+    constrain(lim.v_max, 1.0);
+    constrain(lim.a_min, 2.0);
+    constrain(lim.a_max, 2.0);
+    constrain(lim.j_max, 3.0);
+  }
+  for (const auto* state : {&problem.start, &problem.end}) {
+    for (double v : state->v) constrain(v, 1.0);
+    for (double a : state->a) constrain(a, 2.0);
+  }
+  double log_u = weight > 0.0 ? log_sum / weight : 0.0;
+  log_u = log_lo <= log_hi ? std::clamp(log_u, log_lo, log_hi) : 0.0;
+  const double unit = std::exp(log_u);
   // The jerk limits are scaled by its cube
   const double cube = unit * unit * unit;
-  return std::isnormal(cube) && std::isnormal(1.0 / cube) ? unit : 1.0;
+  const double inv_cube = length / cube;
+  return std::isnormal(cube) && std::isnormal(1.0 / cube) && std::isnormal(inv_cube) ? unit : 1.0;
 }
 
 // Expresses the problem in the given length unit, with the first waypoint as the origin. Far from the
@@ -270,6 +339,9 @@ void scaleProblem(zuegig::WaypointsProblem& problem, double unit) {
 void unscaleSolution(zuegig::WaypointsSolution& solution, const Vector& origin, double length,
                      double unit) {
   const std::size_t D = static_cast<std::size_t>(origin.size());
+  const double v_scale = length / unit;
+  const double a_scale = v_scale / unit;
+  const double j_scale = a_scale / unit;
   for (double& t : solution.cumulative_times) t *= unit;
   for (std::size_t i = 0; i < solution.profiles.size(); ++i) {
     auto& prof = solution.profiles[i];
@@ -277,12 +349,15 @@ void unscaleSolution(zuegig::WaypointsSolution& solution, const Vector& origin, 
     for (double& t : prof.t) t *= unit;
     for (double& t : prof.t_sum) t *= unit;
     for (double& p : prof.p) p = p0 + p * length;
-    for (double& v : prof.v) v *= length / unit;
-    for (double& a : prof.a) a *= length / (unit * unit);
-    for (double& j : prof.j) j *= length / (unit * unit * unit);
+    for (double& v : prof.v)
+      if (v != 0.0) v *= v_scale;
+    for (double& a : prof.a)
+      if (a != 0.0) a *= a_scale;
+    for (double& j : prof.j)
+      if (j != 0.0) j *= j_scale;
     prof.pf = p0 + prof.pf * length;
-    prof.vf *= length / unit;
-    prof.af *= length / (unit * unit);
+    if (prof.vf != 0.0) prof.vf *= v_scale;
+    if (prof.af != 0.0) prof.af *= a_scale;
   }
 }
 
@@ -339,7 +414,7 @@ PlanResult convertTrajectory(const zuegig::WaypointsSolution& solution, const Ve
     }
     std::sort(local_switches.begin(), local_switches.end());
 
-    const double merge_tol = 1e-13 * std::max(1.0, t_end);
+    const double merge_tol = 1e-13 * t_end;
     local_clean.clear();
     local_clean.push_back(0.0);
     for (double ts : local_switches) {
@@ -453,7 +528,7 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
 
   const double length = characteristicLengthUnit(problem);
   scaleLengths(problem, length);
-  const double unit = characteristicTimeUnit(problem);
+  const double unit = characteristicTimeUnit(problem, length);
   scaleProblem(problem, unit);
   zuegig::WaypointsSolution solution = zuegig::solve_waypoints(problem);
   if (solution.violation) throw std::invalid_argument(describe(*solution.violation, length, unit));

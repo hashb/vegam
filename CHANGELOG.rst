@@ -50,6 +50,10 @@ Forthcoming
   velocity/acceleration bound tightening, ``TorqueCurve::setGrid()`` error
   handling, warm-retry cold-start fallback, and moving-end seeding on
   unbounded jerk-only problems.
+* Fix ``planWaypoints()`` (``zuegig``) third-order Step 2 kinematics, length
+  and time normalization for ultra-short or large-offset motions, plateau
+  search over concave infeasible gaps, tube realization, and ``CubicSpline``
+  null-path and rate-underflow checks.
 * The fuzz tests cover motions between moving states of earlier trajectories and
   random ones.
 
