@@ -66,7 +66,7 @@ uv pip install pyvegam
 
 PYPI package name of this project is `pyvegam`. There is another package called `vegam` which is not related to this project.
 
-For other languages, see the documentation:
+For all other languages:
 
 - **C++**: [Getting started](https://docs.vegam.fyi/getting-started.html#c) and
   [C++, Pinocchio, and ROS 2](https://docs.vegam.fyi/cpp-examples.html)
@@ -92,9 +92,8 @@ For other languages, see the documentation:
 
 ## Development
 
-See [CONTRIBUTING.md](https://github.com/hashb/vegam/blob/main/CONTRIBUTING.md) for how to run the C++, Python, and
-Rust tests and build the documentation.
-
+See [CONTRIBUTING.md](https://github.com/hashb/vegam/blob/main/CONTRIBUTING.md) on how to run the C++, Python, and
+Rust examples and tests.
 
 ## Citing vegam
 
@@ -112,7 +111,7 @@ If you use vegam in your research, please cite it as:
 
 ## License
 
-vegam is licensed under either of [Apache License, Version 2.0](https://github.com/hashb/vegam/blob/main/LICENSE-APACHE) or [MIT License](https://github.com/hashb/vegam/blob/main/LICENSE-MIT) at your option.  
-See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for additional attributions and the papers vegam builds on.
+vegam is licensed under either of [Apache License, Version 2.0](https://github.com/hashb/vegam/blob/main/LICENSE-APACHE) or [MIT License](https://github.com/hashb/vegam/blob/main/LICENSE-MIT) at your option. The [SPDX](https://spdx.dev/) license identifier for this project is `MIT OR Apache-2.0`.
+See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for more information.
 
 If you use vegam, please let me know. I would love to hear your feedback!. Give the repo a star while you are at it :)
