@@ -156,6 +156,13 @@ std::array<double, 2> interval(const GeometricPath& path) {
   return {range[0], range[1]};
 }
 
+PathBounds path_bounds(const GeometricPath& path) {
+  const auto* poly = dynamic_cast<const PiecewisePolyPath*>(&path);
+  if (!poly) throw std::invalid_argument("Path::bounds requires a piecewise polynomial path.");
+  const auto [lo, hi] = poly->bounds();
+  return {convert(lo), convert(hi)};
+}
+
 rust::Vec<double> waypoint_positions(const GeometricPath& path) {
   const auto* poly = dynamic_cast<const PiecewisePolyPath*>(&path);
   return poly ? convert(poly->waypointPositions()) : rust::Vec<double>();

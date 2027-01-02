@@ -35,6 +35,14 @@ const ones = (v) => new Array(dof).fill(v);
   assert.ok(max(s.qd) <= 2 * 1.001, `velocity ${max(s.qd)}`);
   assert.ok(max(s.qdd) <= 5 * 1.001, `acceleration ${max(s.qdd)}`);
   assert.ok(max(s.qddd) <= 30 * 1.01, `jerk ${max(s.qddd)}`);
+  const pb = path.bounds();
+  const tb = r.trajectory.bounds();
+  assert.equal(tb.lower.length, dof);
+  assert.equal(tb.upper.length, dof);
+  for (let j = 0; j < dof; ++j) {
+    assert.ok(Math.abs(tb.lower[j] - pb.lower[j]) < 1e-12);
+    assert.ok(Math.abs(tb.upper[j] - pb.upper[j]) < 1e-12);
+  }
   console.log(`joint limits: ${r.duration.toFixed(3)} s, ${n} samples, ${(r.computeTime * 1e3).toFixed(1)} ms`);
   const rc = vegam.plan(path, c, { strict: true });
   assert.ok(rc.ok, `${rc.status}: ${rc.message}`);
@@ -257,5 +265,28 @@ assert.equal(chain.dof(), 6);
   const r = vegam.plan(path, bad);
   assert.equal(r.ok, false);
   console.log(`invalid input: ${r.status} (${r.message.split('\n')[0]})`);
+}
+
+// Exact per-joint bounds() on a spline that overshoots between waypoints.
+{
+  const wp = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 0.0];
+  const sp = vegam.Path.cubicSpline(wp, 2);
+  const { lower, upper } = sp.bounds();
+  assert.ok(lower instanceof Float64Array && upper instanceof Float64Array);
+  assert.equal(lower.length, 2);
+  assert.equal(upper.length, 2);
+  assert.ok(upper[1] > 1.03, `expected overshoot on joint 1, got ${upper[1]}`);
+  const s = Array.from({ length: 2001 }, (_, i) => i / 2000);
+  const q = sp.eval(s, 0);
+  for (let j = 0; j < 2; ++j) {
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i <= 2000; ++i) {
+      mn = Math.min(mn, q[2 * i + j]);
+      mx = Math.max(mx, q[2 * i + j]);
+    }
+    assert.ok(Math.abs(lower[j] - mn) < 1e-4, `lower[${j}]: ${lower[j]} vs ${mn}`);
+    assert.ok(Math.abs(upper[j] - mx) < 1e-4, `upper[${j}]: ${upper[j]} vs ${mx}`);
+  }
+  sp.delete();
 }
 console.log('ok');

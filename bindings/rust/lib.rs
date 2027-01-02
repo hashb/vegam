@@ -386,6 +386,13 @@ impl Path {
         ffi::interval(&self.0)
     }
 
+    /// Exact attained per-joint `(lower, upper)` position range over
+    /// [`Self::interval`], computed analytically per segment (not sampled).
+    pub fn bounds(&self) -> (Vec<f64>, Vec<f64>) {
+        let b = ffi::path_bounds(&self.0).expect("Rust Path is always a PiecewisePolyPath");
+        (b.lower, b.upper)
+    }
+
     /// Original waypoint positions, possibly coincident. Empty if unavailable.
     pub fn waypoint_positions(&self) -> Vec<f64> {
         ffi::waypoint_positions(&self.0)

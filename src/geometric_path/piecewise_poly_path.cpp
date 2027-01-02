@@ -1,6 +1,7 @@
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 
 #include "path_columns.hpp"
+#include "poly_extrema.hpp"
 #include "poly_shift.hpp"
 
 #include <algorithm>
@@ -249,6 +250,21 @@ PiecewisePolyPathPtr PiecewisePolyPath::segment(value_type s0, value_type s1) co
   breakpoints.back() = s1;
   return std::make_shared<PiecewisePolyPath>(std::move(coeffsFlat), m_degree, m_dof,
                                              std::move(breakpoints));
+}
+
+std::pair<Vector, Vector> PiecewisePolyPath::bounds() const {
+  Vector lower = Vector::Constant(m_dof, infty);
+  Vector upper = Vector::Constant(m_dof, -infty);
+  for (std::size_t k = 0; k < m_numSegments; ++k) {
+    const auto coefficients = segmentCoefficients(k);
+    const value_type h = m_breakpoints[k + 1] - m_breakpoints[k];
+    for (Eigen::Index j = 0; j < m_dof; ++j) {
+      const auto [segLo, segHi] = detail::polyExtrema(coefficients.col(j), h);
+      lower[j] = std::min(lower[j], segLo);
+      upper[j] = std::max(upper[j], segHi);
+    }
+  }
+  return {lower, upper};
 }
 
 Vector PiecewisePolyPath::evalSingle(value_type pos, int order) const {

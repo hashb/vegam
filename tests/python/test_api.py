@@ -579,6 +579,49 @@ def test_blended_path_arguments():
         ta.BlendedPath(square, 0.05, lower_bound=[1.0, 0.0], upper_bound=[0.0, 1.0])
 
 
+def test_piecewise_poly_path_bounds():
+    # Waypoints inside [0, 1] whose cubic spline overshoots joint 1 between knots.
+    waypoints = [[0.0, 0.0], [0.5, 1.0], [1.0, 1.0], [1.5, 0.0]]
+    spline = ta.SplineInterpolator(waypoints)
+    lo, hi = spline.bounds()
+    samples = spline(np.linspace(0.0, 1.0, 20001))
+    np.testing.assert_allclose(lo, samples.min(axis=0), atol=1e-6)
+    np.testing.assert_allclose(hi, samples.max(axis=0), atol=1e-6)
+    assert hi[1] > 1.03
+
+    q_min, q_max = np.array([0.0, 0.0]), np.array([1.5, 1.02])
+    if np.any(lo < q_min) or np.any(hi > q_max):
+        blended = ta.BlendedPath(waypoints, 0.05, lower_bound=q_min, upper_bound=q_max)
+        b_lo, b_hi = blended.bounds()
+        assert np.all(b_lo >= -1e-12) and np.all(b_hi <= np.array([1.5, 1.0]) + 1e-12)
+
+    hermite = ta.PiecewisePolyPath.cubic_hermite_spline([[0.0, 0.0], [1.0, 0.0]], [[1.0, 4.0], [1.0, -4.0]], [0.0, 1.0])
+    h_lo, h_hi = hermite.bounds()
+    h_samples = hermite(np.linspace(0.0, 1.0, 20001))
+    np.testing.assert_allclose(h_lo, h_samples.min(axis=0), atol=1e-6)
+    np.testing.assert_allclose(h_hi, h_samples.max(axis=0), atol=1e-6)
+    assert h_hi[1] > 0.9
+
+    sub = spline.segment(0.2, 0.8)
+    s_lo, s_hi = sub.bounds()
+    s_samples = sub(np.linspace(0.2, 0.8, 20001))
+    np.testing.assert_allclose(s_lo, s_samples.min(axis=0), atol=1e-6)
+    np.testing.assert_allclose(s_hi, s_samples.max(axis=0), atol=1e-6)
+
+    smoothed = ta.smooth_path(spline, 0.05)
+    assert isinstance(smoothed, ta.PiecewisePolyPath)
+    sm_lo, sm_hi = smoothed.bounds()
+    sm_samples = smoothed(np.linspace(0.0, 1.0, 20001))
+    np.testing.assert_allclose(sm_lo, sm_samples.min(axis=0), atol=1e-6)
+    np.testing.assert_allclose(sm_hi, sm_samples.max(axis=0), atol=1e-6)
+
+    path_1d = ta.SplineInterpolator([0.0, 1.0])
+    lo_1d, hi_1d = path_1d.bounds()
+    assert lo_1d.shape == (1,) and hi_1d.shape == (1,)
+    np.testing.assert_allclose(lo_1d, [0.0], atol=1e-12)
+    np.testing.assert_allclose(hi_1d, [1.0], atol=1e-12)
+
+
 def test_spline_interpolator_rejects_non_finite():
     with pytest.raises(ValueError):
         ta.SplineInterpolator([[0.0], [0.5], [1.0]], [0.0, np.nan, 1.0])
