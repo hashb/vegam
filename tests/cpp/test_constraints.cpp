@@ -171,6 +171,7 @@ TEST(Constraints, SharesPathDerivativesAndInvalidatesCache) {
   once.max_iterations = 0;
   PlanOptions options = withIntervals(100);
   options.enforcement = once;
+  options.fast_mode = false;
   algorithm::TOPPRA cached(path, constraints, options), reference(source, constraints, options);
   EXPECT_EQ(cached.computePathParameterization(), ReturnCode::OK);
   EXPECT_EQ(reference.computePathParameterization(), ReturnCode::OK);
@@ -1205,7 +1206,7 @@ TEST(Constraints, ToolJerkNormHandlesStraightAndCurved3DPaths) {
          std::make_shared<constraint::ToolAccelerationNorm>(identityAcceleration, 6.0),
          std::make_shared<constraint::ToolJerkNorm>(idJerk3, 12.0, constraint::ToolJerkNorm::Axes(),
                                                     dirs)},
-        withIntervals(120));
+        strictPlanOptions().withIntervals(120));
     EXPECT_EQ(algo.computePathParameterization(), ReturnCode::OK);
     EXPECT_TRUE(algo.parameterizationData().limits_satisfied);
     const ParameterizerPtr traj = algo.makeParameterizer();

@@ -347,27 +347,25 @@ TEST(Robustness, RefinesCoarseGridOrSlowsTrajectory) {
   const double Tfine = fine.makeParameterizer()->duration();
 
   // Neither remedy: the failure is reported, with the best attempt.
-  LimitEnforcementOptions e;
-  e.max_iterations = 2;
-  e.grid_refinements = 0;
-  e.uniform_slowdown = false;
-  PlanOptions strictOptions;
-  strictOptions.intervals = 39;
-  strictOptions.enforcement = e;
+  PlanOptions strictOptions = strictPlanOptions().withIntervals(39);
+  strictOptions.enforcement.max_iterations = 2;
+  strictOptions.enforcement.grid_refinements = 0;
+  strictOptions.enforcement.uniform_slowdown = false;
   algorithm::TOPPRA3 strict(path, limits(v, a, j), strictOptions);
   EXPECT_EQ(strict.computePathParameterization(), ReturnCode::ERR_LIMITS_NOT_SATISFIED);
   const ParameterizationData before = strict.parameterizationData();
   EXPECT_FALSE(before.limits_satisfied);
   EXPECT_TRUE(before.max_limit_ratio.has_value() && *before.max_limit_ratio > 1.02);
   EXPECT_EQ(before.status, ReturnCode::ERR_LIMITS_NOT_SATISFIED);
-  const double Tviolating = strict.makeParameterizer()->duration();
-  EXPECT_GT(worstRatio(*strict.makeParameterizer(), v, a, j), 1.02);
+  EXPECT_EQ(strict.makeParameterizer(), nullptr);
+  const ParameterizerPtr best = strict.makeBestAttempt();
+  ASSERT_NE(best, nullptr);
+  const double Tviolating = best->duration();
+  EXPECT_GT(worstRatio(*best, v, a, j), 1.02);
 
   // Uniform slow-down only: within the limits, at the cost of duration.
-  e.uniform_slowdown = true;
-  PlanOptions slowedOptions;
-  slowedOptions.intervals = 39;
-  slowedOptions.enforcement = e;
+  PlanOptions slowedOptions = strictOptions;
+  slowedOptions.enforcement.uniform_slowdown = true;
   algorithm::TOPPRA3 slowed(path, limits(v, a, j), slowedOptions);
   EXPECT_EQ(slowed.computePathParameterization(), ReturnCode::OK);
   const ParameterizationData& ds = slowed.parameterizationData();
@@ -387,11 +385,8 @@ TEST(Robustness, RefinesCoarseGridOrSlowsTrajectory) {
 
   // Default remedies: the grid is refined instead, which costs little
   // duration.
-  e = LimitEnforcementOptions();
-  e.max_iterations = 2;
-  PlanOptions refinedOptions;
-  refinedOptions.intervals = 39;
-  refinedOptions.enforcement = e;
+  PlanOptions refinedOptions = strictPlanOptions().withIntervals(39);
+  refinedOptions.enforcement.max_iterations = 2;
   algorithm::TOPPRA3 refined(path, limits(v, a, j), refinedOptions);
   EXPECT_EQ(refined.computePathParameterization(), ReturnCode::OK);
   const ParameterizationData& dr = refined.parameterizationData();
@@ -692,8 +687,8 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
         for (value_type& si : sScaled) si *= 2000.0;
         scale2000 = buildSpline(w, sScaled);
       }
-      algorithm::TOPPRA3 def(path, limits(v, a, j));
-      algorithm::TOPPRA3 dense(path, limits(v, a, j), withIntervals(400));
+      algorithm::TOPPRA3 def(path, limits(v, a, j), strictPlanOptions());
+      algorithm::TOPPRA3 dense(path, limits(v, a, j), strictPlanOptions().withIntervals(400));
       EXPECT_EQ(def.computePathParameterization(), ReturnCode::OK);
       EXPECT_EQ(dense.computePathParameterization(), ReturnCode::OK);
       EXPECT_TRUE(def.parameterizationData().limits_satisfied);
@@ -764,7 +759,7 @@ TEST(Robustness, Toppra3ProposesGridpointsFromPathSegments) {
   const Vector v = Vector::Constant(6, 1.0), a = Vector::Constant(6, 5.0),
                j = Vector::Constant(6, 100.0);
   const Vector defaultProposal = TOPPRA3::proposeGridpoints(*path);
-  algorithm::TOPPRA3 third(path, limits(v, a, j));
+  algorithm::TOPPRA3 third(path, limits(v, a, j), strictPlanOptions());
   EXPECT_EQ(third.computePathParameterization(), ReturnCode::OK);
   EXPECT_EQ(third.parameterizationData().gridpoints.size() - 1,
             intervals(defaultProposal) + 2 * algorithm::Toppra3Core::kEndpointRefinement);
@@ -888,7 +883,7 @@ TEST(Robustness, DefaultGridPreservesDurationAndFinerGridsNeverLoseTime) {
     // moves, because the model was linearized at a floor of the path
     // velocity instead of the velocities of the refined end intervals.
     for (int N : {0, 200, 400, 800, 1600}) {
-      algorithm::TOPPRA3 algo(c.path, limits(c.v, c.a, c.j), withIntervals(N));
+      algorithm::TOPPRA3 algo(c.path, limits(c.v, c.a, c.j), strictPlanOptions().withIntervals(N));
       EXPECT_EQ(algo.computePathParameterization(), ReturnCode::OK);
       EXPECT_TRUE(algo.parameterizationData().limits_satisfied);
       durations.push_back(algo.makeParameterizer()->duration());
@@ -953,7 +948,7 @@ TEST(Robustness, RespectsLimitsBetweenEnforcementSamples) {
     const GeometricPathPtr path = splinePath(portableWaypoints(1, 40, seed));
     const Vector v = Vector::Constant(1, 0.8), a = Vector::Constant(1, 4.0),
                  j = Vector::Constant(1, 150.0);
-    algorithm::TOPPRA3 algo(path, limits(v, a, j), withIntervals(117));
+    algorithm::TOPPRA3 algo(path, limits(v, a, j), strictPlanOptions().withIntervals(117));
     EXPECT_EQ(algo.computePathParameterization(), ReturnCode::OK);
     EXPECT_TRUE(algo.parameterizationData().limits_satisfied);
     const double ratio = worstRatio(*algo.makeParameterizer(), v, a, j, 200001);
@@ -1006,9 +1001,11 @@ TEST(Robustness, TightensTorqueInRemainingGravityHeadroom) {
           const int N = fine ? 400 : 50;
           std::unique_ptr<PathParameterizationAlgorithm> algo;
           if (third)
-            algo = std::make_unique<algorithm::TOPPRA3>(path, constraints, withIntervals(N));
+            algo = std::make_unique<algorithm::TOPPRA3>(path, constraints,
+                                                        strictPlanOptions().withIntervals(N));
           else
-            algo = std::make_unique<algorithm::TOPPRA>(path, constraints, withIntervals(N));
+            algo = std::make_unique<algorithm::TOPPRA>(path, constraints,
+                                                       strictPlanOptions().withIntervals(N));
           EXPECT_EQ(algo->computePathParameterization(), ReturnCode::OK);
           const ParameterizationData& d = algo->parameterizationData();
           EXPECT_TRUE(d.limits_satisfied);
@@ -1328,7 +1325,7 @@ TEST(Robustness, BisectsCoarseGridVelocityStops) {
       coarse.parameterizationData().message.find("The path velocity drops to zero at 1 gridpoint"),
       std::string::npos);
 
-  algorithm::TOPPRA refined(path, limits(v, a), withIntervals(100));
+  algorithm::TOPPRA refined(path, limits(v, a), strictPlanOptions().withIntervals(100));
   EXPECT_EQ(refined.computePathParameterization(), ReturnCode::OK);
   const auto& data = refined.parameterizationData();
   const double duration = refined.makeParameterizer()->duration();
@@ -1418,7 +1415,7 @@ TEST(Robustness, Toppra3KeepsBestAttemptAcrossForwardGridRetry) {
     waypoints.push_back(Vector::Constant(1, q));
   const auto path = splinePath(waypoints);
   const Vector v = Vector::Constant(1, 2), a = Vector::Constant(1, 5), j = Vector::Constant(1, 40);
-  PlanOptions options = withIntervals(4);
+  PlanOptions options = strictPlanOptions().withIntervals(4);
   const auto best = plan(path, limits(v, a, j), options);
   ASSERT_TRUE(best.ok()) << best.data.message;
   ASSERT_LT(best.trajectory->duration(), 5.55);

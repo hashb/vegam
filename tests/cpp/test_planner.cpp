@@ -416,7 +416,7 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.duration = 2.0; });
     checkField([](auto& o) { o.cycle_time = 0.004; });
     checkField([](auto& o) { o.output = OutputType::QuinticSpline; });
-    checkField([](auto& o) { o.fast_mode = true; });
+    checkField([](auto& o) { o.fast_mode = false; });
   }
   {
     auto checkField = checkFields(BlendedWaypointsOptions{});
