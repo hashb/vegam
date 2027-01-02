@@ -2,6 +2,7 @@
 
 import enum
 import logging
+import math
 from collections.abc import Sequence
 from typing import Any, Literal, overload
 
@@ -120,8 +121,8 @@ class ParameterizationData:
 
 
 def _check_boundary_velocities(sd_start: float, sd_end: float) -> None:
-    if sd_start < 0 or sd_end < 0:
-        raise ValueError(f"Negative path velocities: path velocities must be positive: ({sd_start}, {sd_end})")
+    if not (math.isfinite(sd_start) and math.isfinite(sd_end)) or sd_start < 0 or sd_end < 0:
+        raise ValueError(f"Path velocities must be finite and nonnegative: ({sd_start}, {sd_end})")
 
 
 class ParameterizationAlgorithm:
@@ -305,8 +306,8 @@ class TOPPRAsd(TOPPRA):
 
     def set_desired_duration(self, desired_duration: float) -> None:
         """Set the duration of the parameterization, at least the time-optimal one."""
-        if not desired_duration > 0:
-            raise ValueError("Desired duration must be positive.")
+        if not (math.isfinite(desired_duration) and desired_duration > 0):
+            raise ValueError("Desired duration must be finite and positive.")
         self._duration = float(desired_duration)
         options = self._vegam.options
         options.duration = self._duration

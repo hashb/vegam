@@ -184,6 +184,26 @@ def test_constant_custom_path_explains_how_to_request_a_hold(jerk):
     np.testing.assert_array_equal(held.trajectory([0, 0.5]), [[0.25], [0.25]])
 
 
+def test_constructor_records_throwing_path_interval_as_unknown():
+    class BadPyPath(ta.GeometricPath):
+        def __init__(self):
+            super().__init__(1)
+
+        def __call__(self, path_positions, order=0):
+            return np.zeros(np.shape(path_positions) + (1,))
+
+        @property
+        def path_interval(self):
+            raise NotImplementedError("bad interval")
+
+    bad = BadPyPath()
+    for solver_cls in (algo.TOPPRA, algo.TOPPRA3):
+        solver = solver_cls(bad, joint_limits(1, jerk=False), start=ta.PathState(position=0.0))
+        data = solver.compute_parameterization()
+        assert data.status == ta.ReturnCode.ERR_UNKNOWN
+        assert "bad interval" in data.message
+
+
 def test_motion_between_gridpoints_is_not_a_stationary_hold():
     class Bump(ta.GeometricPath):
         path_interval = (0.0, 1.0)

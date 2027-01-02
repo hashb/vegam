@@ -16,15 +16,20 @@ ToppraCore::ToppraCore(const GeometricPathPtr& path, LinearConstraintPtrs constr
 ToppraCore::ToppraCore(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
                        bool allowThirdOrder)
     : AlgorithmCore(path, std::move(constraints)) {
-  if (!allowThirdOrder && m_inputError.empty())
-    for (const LinearConstraintPtr& c : m_constraints)
-      if (c->order() != 2) {
-        m_inputError = c->order() > 2
-                           ? "TOPPRA only handles second-order constraints. Use TOPPRA3 for "
-                             "jerk constraints."
-                           : "TOPPRA only handles second-order constraints.";
-        return;
-      }
+  if (!allowThirdOrder && m_inputError.empty() && m_unknownError.empty()) {
+    try {
+      for (const LinearConstraintPtr& c : m_constraints)
+        if (c->order() != 2) {
+          m_inputError = c->order() > 2
+                             ? "TOPPRA only handles second-order constraints. Use TOPPRA3 for "
+                               "jerk constraints."
+                             : "TOPPRA only handles second-order constraints.";
+          return;
+        }
+    } catch (...) {
+      recordInitException(std::current_exception());
+    }
+  }
 }
 
 ReturnCode ToppraCore::computeForwardPass() {

@@ -70,10 +70,22 @@ std::unique_ptr<detail::AlgorithmCore> makeToppraCore(const GeometricPathPtr& pa
   // Without third-order constraints it is the same algorithm.
   const bool moving =
       start.velocity != 0 || start.acceleration != 0 || end.velocity != 0 || end.acceleration != 0;
-  const bool spline =
-      options.output == OutputType::QuinticSpline && moving &&
-      std::none_of(constraints.begin(), constraints.end(),
-                   [](const LinearConstraintPtr& c) { return c && c->order() > 2; });
+  std::exception_ptr orderError;
+  const bool spline = options.output == OutputType::QuinticSpline && moving && [&] {
+    try {
+      return std::none_of(constraints.begin(), constraints.end(),
+                          [](const LinearConstraintPtr& c) { return c && c->order() != 2; });
+    } catch (...) {
+      orderError = std::current_exception();
+      return false;
+    }
+  }();
+  if (orderError) {
+    auto core = std::make_unique<ToppraCore>(path, std::move(constraints), true);
+    core->recordInitException(orderError);
+    core->configureOrRecordError(start, end, options);
+    return core;
+  }
   if (!spline) return makeCore<ToppraCore>(path, std::move(constraints), start, end, options);
   auto core = std::make_unique<Toppra3Core>(path, std::move(constraints), true);
   core->configureOrRecordError(start, end, options);

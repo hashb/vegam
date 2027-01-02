@@ -273,6 +273,11 @@ def test_boundary_velocities(parametrizer):
     assert again is not None and again.duration == pytest.approx(rest.duration, rel=1e-12)
     with pytest.raises(ValueError):
         instance.compute_parameterization(-1, 0)
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            instance.compute_parameterization(bad, 0)
+        with pytest.raises(ValueError):
+            instance.compute_parameterization(0, bad)
 
 
 def test_desired_duration_needs_ends_at_rest():
@@ -332,6 +337,9 @@ def test_desired_duration():
         instance.compute_parameterization(0, 0)
     with pytest.raises(ValueError):
         instance.compute_trajectory(0, 0)
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            instance.set_desired_duration(bad)
     assert optimal is not None
     instance.set_desired_duration(1.5 * optimal.duration)
     _, sd, _ = instance.compute_parameterization(0, 0)

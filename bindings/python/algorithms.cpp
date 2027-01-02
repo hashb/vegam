@@ -474,8 +474,8 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
                 "Controller period [s] to quantize duration up to (0 = none).")
         .def_rw("smoothing_steps", &ZuegigOptions::smoothing_steps,
                 "Zero-duration-cost slack-axis smoothing passes (>= 0).")
-        .def("__eq__", [](const ZuegigOptions& a, const ZuegigOptions& b) { return a == b; })
-        .def("__ne__", [](const ZuegigOptions& a, const ZuegigOptions& b) { return a != b; })
+        .def(nb::self == nb::self)
+        .def(nb::self != nb::self)
         .def("__repr__", [](const ZuegigOptions& o) {
           std::ostringstream os;
           os << "ZuegigOptions(max_path_deviation=" << o.max_path_deviation

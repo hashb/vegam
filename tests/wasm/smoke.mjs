@@ -160,15 +160,18 @@ const ones = (v) => new Array(dof).fill(v);
     vegam.plan(path, c, { start: { velocity: 100 } }),
     vegam.plan(path, c, { start: whole.pathState(now), duration: 20 }),
     vegam.planWaypoints(waypoints, dof, c, { end: { velocity: [1] } }),
+    vegam.planWaypoints([], dof, c, { end: { position: ones(0) } }),
   ]) {
     assert.equal(r.status, 'ERR_INVALID_INPUT');
     assert.equal(r.trajectory, null);
   }
   assert.throws(() => first.jointState(-1), Error);
-  for (const start of [42, 'bad', [0.5]]) {
+  for (const start of [42, 'bad', [0.5], new Float64Array([0.5])]) {
     assert.throws(() => vegam.plan(path, c, { start }), /start must be an object/);
     assert.throws(() => vegam.planWaypoints(waypoints, dof, c, { start }), /start must be an object/);
   }
+  assert.throws(() => vegam.plan(path, c, { end: new Float64Array([0.5]) }), /end must be an object/);
+  assert.throws(() => vegam.planWaypoints(waypoints, dof, c, { end: new Float64Array([0.5]) }), /end must be an object/);
   for (const object of [first, next, whole, rest, path, c]) object.delete();
 }
 
