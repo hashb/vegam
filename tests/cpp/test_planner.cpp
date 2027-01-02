@@ -611,12 +611,16 @@ TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
     EXPECT_LT(rFast.data.gridpoints.size(), rStrict.data.gridpoints.size());
 
     // Explicit toppra3.max_iterations and tolerance are passed verbatim (no silent override).
-    const PlanOptions lowIt = fastPlanOptions()
-                                  .withAlgorithm(PlanOptions::Algorithm::TOPPRA3)
-                                  .withToppra3({.max_iterations = 1, .tolerance = 1e-12});
-    const PlanOptions highIt = fastPlanOptions()
-                                   .withAlgorithm(PlanOptions::Algorithm::TOPPRA3)
-                                   .withToppra3({.max_iterations = 30, .tolerance = 1e-4});
+    algorithm::TOPPRA3Options lowT3;
+    lowT3.max_iterations = 1;
+    lowT3.tolerance = 1e-12;
+    algorithm::TOPPRA3Options highT3;
+    highT3.max_iterations = 30;
+    highT3.tolerance = 1e-4;
+    const PlanOptions lowIt =
+        fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3).withToppra3(lowT3);
+    const PlanOptions highIt =
+        fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3).withToppra3(highT3);
     const PlanResult rLow = plan(modePath, jointLimits(4, true), lowIt);
     const PlanResult rHigh = plan(modePath, jointLimits(4, true), highIt);
     EXPECT_TRUE(rHigh.ok()) << rHigh.data.message;

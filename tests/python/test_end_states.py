@@ -35,6 +35,7 @@ def test_plan_waypoints_continues_a_running_motion():
     now = 0.3 * first.duration
     state = first.joint_state(now)
     assert_state(first, now, state)
+    assert state.velocity is not None
     assert np.max(np.abs(state.velocity)) > 0.1
 
     target = [[0.5, -0.5, 0.2, 0.0]]

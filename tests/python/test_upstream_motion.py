@@ -484,6 +484,7 @@ def test_intrinsic_position_limits(upper):
         result = vg.plan(checked, [JointVelocity(UR_V), JointAcceleration([2] * 6)])
         assert result.ok, result.data.message
         q = result.trajectory(np.linspace(0, result.trajectory.duration, 10001))
+        assert opts.lower_bound is not None
         assert np.all(q >= opts.lower_bound) and np.all(q <= upper)
     else:
         with pytest.raises(ValueError):
