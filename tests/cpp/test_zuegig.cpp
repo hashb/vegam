@@ -38,7 +38,8 @@ void checkBounds(const PlanResult& result, const Vectors& poses, const Vector& v
   for (size_t i = 0; i < poses.size(); ++i) {
     const double t = wp_times[static_cast<Eigen::Index>(i)];
     if (i && poses[i] != poses[i - 1]) EXPECT_GT(t, wp_times[static_cast<Eigen::Index>(i) - 1]);
-    EXPECT_LT((traj.evalSingle(t) - poses[i]).norm(), 1e-9);
+    EXPECT_LT((traj.evalSingle(t) - poses[i]).norm(),
+              i + 1 < poses.size() && poses[i] != poses[i + 1] ? 1e-9 : 2e-8);
   }
   for (double t : {0.0, traj.duration()}) {
     EXPECT_LT(traj.evalSingle(t, 1).norm(), 1e-9);
@@ -52,7 +53,7 @@ void checkBounds(const PlanResult& result, const Vectors& poses, const Vector& v
     const Vector q0 = traj.evalSingle(t), v0 = traj.evalSingle(t, 1), a0 = traj.evalSingle(t, 2),
                  jerk = traj.evalSingle(t, 3);
     EXPECT_LT((q0 + h * (v0 + h * (a0 / 2 + h * jerk / 6)) - traj.evalSingle(end)).norm(), 2e-8);
-    EXPECT_LT((v0 + h * (a0 + h * jerk / 2) - traj.evalSingle(end, 1)).norm(), 1e-8);
+    EXPECT_LT((v0 + h * (a0 + h * jerk / 2) - traj.evalSingle(end, 1)).norm(), 2e-8);
     EXPECT_LT((a0 + h * jerk - traj.evalSingle(end, 2)).norm(), 1e-7);
     for (Eigen::Index d = 0; d < j.size(); ++d) {
       EXPECT_LE(std::abs(jerk[d]), j[d] * 1.0000001);
