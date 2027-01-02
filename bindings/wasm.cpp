@@ -540,10 +540,18 @@ bool hasOption(const em::val& options, const char* k) {
 
 // Options start and end of plan() and planWaypoints(): { position, velocity, acceleration }, each
 // optional.
+em::val stateObject(const em::val& options, const char* k) {
+  const em::val object = options[k];
+  if (object.typeOf().as<std::string>() != "object" || object.isArray())
+    throw std::invalid_argument(std::string(k) +
+                                " must be an object with position, velocity, or acceleration");
+  return object;
+}
+
 PathState readPathState(const em::val& options, const char* k) {
   PathState state;
   if (!hasOption(options, k)) return state;
-  const em::val object = options[k];
+  const em::val object = stateObject(options, k);
   if (hasOption(object, "position")) state.position = object["position"].as<double>();
   if (hasOption(object, "velocity")) state.velocity = object["velocity"].as<double>();
   if (hasOption(object, "acceleration")) state.acceleration = object["acceleration"].as<double>();
@@ -553,7 +561,7 @@ PathState readPathState(const em::val& options, const char* k) {
 JointState readJointState(const em::val& options, const char* k) {
   JointState state;
   if (!hasOption(options, k)) return state;
-  const em::val object = options[k];
+  const em::val object = stateObject(options, k);
   if (hasOption(object, "position")) state.position = toVector(object["position"]);
   if (hasOption(object, "velocity")) state.velocity = toVector(object["velocity"]);
   if (hasOption(object, "acceleration")) state.acceleration = toVector(object["acceleration"]);

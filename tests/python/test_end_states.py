@@ -48,6 +48,22 @@ def test_plan_waypoints_continues_a_running_motion():
     assert len(result.trajectory.waypoint_times) == 2
 
 
+def test_position_errors_name_the_state_or_waypoint():
+    options = vegam.ZuegigOptions(lower_bound=np.full(4, -2.0), upper_bound=np.full(4, 2.0))
+    outside = np.array([0.0, 0.0, 3.0, 0.0])
+    result = vegam.plan_waypoints(WAYPOINTS, LIMITS, start=JointState(outside), options=options)
+    assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT
+    assert "The start state lies outside position bounds: joint 2 is at 3" in result.data.message
+    points = np.array([WAYPOINTS[0], outside, WAYPOINTS[1]])
+    result = vegam.plan_waypoints(points, LIMITS, options=options)
+    assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT
+    assert "Waypoint 1 lies outside position bounds: joint 2 is at 3" in result.data.message
+
+    result = vegam.plan_waypoints(WAYPOINTS, LIMITS, end=JointState(np.zeros(3)))
+    assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT
+    assert "end state has 3 values, but the waypoints have 4" in result.data.message
+
+
 def test_plan_waypoints_ends_moving():
     velocity = np.array([0.5, -0.3, 0.0, 0.2])
     result = vegam.plan_waypoints(WAYPOINTS, LIMITS, end=JointState(velocity=velocity))

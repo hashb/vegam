@@ -112,8 +112,10 @@ void bindParameterizers(nb::module_& m) {
       .def("validate", &Parameterizer::validate,
            "Whether the trajectory is well formed (finite times, increasing).")
       .def_prop_ro("times", &Parameterizer::times, "Times of the gridpoints.")
-      .def_prop_ro("waypoint_times", &Parameterizer::waypointTimes,
-                   "Arrival times [s] at the path's input waypoints (empty if unavailable).")
+      .def_prop_ro(
+          "waypoint_times", &Parameterizer::waypointTimes,
+          "Arrival times [s] at the path's input waypoints. Empty if the path has none, or if "
+          "the motion covers only a part of it: use ``time_at_path_position()`` then.")
       .def_prop_ro("duration", &Parameterizer::duration, "Total duration of the trajectory [s].")
       .def_prop_ro(
           "time_interval",

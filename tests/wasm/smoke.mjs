@@ -165,6 +165,10 @@ const ones = (v) => new Array(dof).fill(v);
     assert.equal(r.trajectory, null);
   }
   assert.throws(() => first.jointState(-1), Error);
+  for (const start of [42, 'bad', [0.5]]) {
+    assert.throws(() => vegam.plan(path, c, { start }), /start must be an object/);
+    assert.throws(() => vegam.planWaypoints(waypoints, dof, c, { start }), /start must be an object/);
+  }
   for (const object of [first, next, whole, rest, path, c]) object.delete();
 }
 

@@ -4,9 +4,8 @@ On these paths toppra's C++ TOPPRA failed although they are feasible: nearly
 parallel constraint rows made its Seidel solver fail at a stage, and its
 forward pass found no control at the upper bound of a controllable set (a
 vertex of two constraints, or one rounding below it). The spans come with
-recorded start and end velocities, and vegam computes only rest-to-rest
-motions, so they are timed here from rest to rest, on the same gridpoints
-(32 per span). The corner blend (case_00_franka) is rest-to-rest in toppra too.
+recorded start and end velocities, but are timed here from rest to rest, on
+the same gridpoints (32 per span). The corner blend (case_00_franka) is rest-to-rest in toppra too.
 """
 
 from typing import Any

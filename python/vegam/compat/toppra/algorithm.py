@@ -313,9 +313,10 @@ class TOPPRAsd(TOPPRA):
         self._rebuild(options, (0.0, 0.0))
 
     def _set_boundary_velocities(self, sd_start: float, sd_end: float) -> None:
-        super()._set_boundary_velocities(sd_start, sd_end)
+        _check_boundary_velocities(sd_start, sd_end)
         if sd_start != 0 or sd_end != 0:
             raise NotImplementedError("vegam stretches motions to a duration only between ends at rest.")
+        super()._set_boundary_velocities(sd_start, sd_end)
 
     @overload
     def compute_parameterization(

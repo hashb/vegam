@@ -279,8 +279,10 @@ def test_desired_duration_needs_ends_at_rest():
     ss, way, vlim, _ = problem(2)
     instance = algo.TOPPRAsd([constraint.JointVelocityConstraint(vlim)], ta.SplineInterpolator(ss, way))
     instance.set_desired_duration(100.0)
+    solver, ends = instance._vegam, instance._ends
     with pytest.raises(NotImplementedError):
         instance.compute_trajectory(0.1, 0)
+    assert instance._vegam is solver and instance._ends == ends
     trajectory = instance.compute_trajectory()
     assert trajectory is not None and trajectory.duration == pytest.approx(100.0)
 

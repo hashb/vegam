@@ -1,4 +1,4 @@
-//! Rest-to-rest timing of robot paths using vegam's C++ planner.
+//! Timing of robot paths, from rest to rest or between moving states, using vegam's C++ planner.
 //!
 //! ```
 //! use vegam::{plan, Constraint, Path};
@@ -162,7 +162,7 @@ impl From<ffi::ReturnCode> for ReturnCode {
     }
 }
 
-/// Rest-to-rest planning settings. [`plan`] uses [`PlanOptions::fast`]; pass
+/// Planning settings. [`plan`] uses [`PlanOptions::fast`]; pass
 /// custom options with [`plan_with`]. `PlanOptions::default()` reads the unchanged
 /// C++ struct defaults.
 #[derive(Clone, Debug, PartialEq)]
@@ -731,10 +731,10 @@ pub fn plan_with(
 
 /// Like [`plan_with`], but the motion starts and ends with the given states along the path.
 ///
-/// States outside the limits, or within them but certain to cross one, return
-/// [`ReturnCode::InvalidInput`]. So does a target `duration` or `cycle_time` with a start or end
-/// that moves. TOPPRA with its default [`OutputType::ConstAccel`] ignores the acceleration of the
-/// states.
+/// States outside the limits return [`ReturnCode::InvalidInput`]. So does a target `duration` or
+/// `cycle_time` with a start or end that moves. When no motion between the states stays within the
+/// limits, the code is that of the failed solve. TOPPRA with its default
+/// [`OutputType::ConstAccel`] ignores the acceleration of the states.
 ///
 /// ```
 /// use vegam::{plan, plan_between, Constraint, Path, PathState, PlanOptions};

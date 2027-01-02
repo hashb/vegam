@@ -100,7 +100,8 @@ class VEGAM_EXPORT Parameterizer {
 
   /// Arrival times [s] at each gridpoint in gridpoints().
   const Vector& times() const { return m_ts; }
-  /// Arrival times [s] at the path's input waypoints (empty if unavailable).
+  /// Arrival times [s] at the path's input waypoints. Empty if the path has none, or if the motion
+  /// covers only a part of it: use timeAtPathPosition() then.
   Vector waypointTimes() const;
   /// Total duration [s].
   value_type duration() const { return m_ts[m_ts.size() - 1]; }
