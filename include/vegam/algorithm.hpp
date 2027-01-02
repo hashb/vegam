@@ -45,10 +45,11 @@ enum class ReturnCode {
   ERR_FAIL_FEASIBLE = 5,      ///< No feasible sets, or planWaypoints() found no motion.
   /// The jerk refinement found no profile within the third-order limits.
   ERR_FAIL_JERK_REFINEMENT = 6,
-  /// Output still exceeds limits after enforcement. The trajectory is the best attempt.
+  /// Output still exceeds limits after enforcement; best attempt is in best_attempt /
+  /// makeBestAttempt().
   ERR_LIMITS_NOT_SATISFIED = 7,
-  /// Requested duration is shorter than minimum_duration on the gridpoints used. The
-  /// trajectory is the best attempt.
+  /// Requested duration is shorter than minimum_duration on the gridpoints used; best attempt is
+  /// in best_attempt / makeBestAttempt().
   ERR_TARGET_DURATION = 8,
   /// Invalid input: a null or mismatched path or constraint, or invalid options.
   ERR_INVALID_INPUT = 9,
@@ -69,7 +70,6 @@ struct ParameterizationData {
   std::optional<value_type>
       max_limit_ratio;            ///< Peak limit ratio; unset if unchecked or no checkable limits.
   bool limits_satisfied = false;  ///< True when verification ran and all checked limits held.
-                                  ///< planWaypoints() sets it without verifying the trajectory.
   value_type time_scaling = 1;    ///< Uniform slowdown factor applied by enforcement (>= 1).
   /// Minimum duration [s] on the active grid, before applying target duration or cycle quantization.
   std::optional<value_type> minimum_duration;
@@ -102,11 +102,11 @@ enum class OutputType {
 /// may use the looser limit for up to delta inside the edge.
 struct LimitEnforcementOptions {
   bool enabled = true;  ///< False disables output checking and enforcement.
-  /// Maximum solves per grid: 0 disables checks; 1 checks once without tightening retries
+  /// Maximum solves per grid: 0 disables checks; 1 checks each grid once without tightening retries
   /// (grid_refinements and uniform_slowdown still apply).
-  int max_iterations = 10;
-  value_type tolerance = 1e-4;   ///< Ratios <= 1 + tolerance are accepted.
-  int grid_refinements = 3;      ///< Maximum adaptive local bisection passes on coarse grids.
+  int max_iterations = 5;
+  value_type tolerance = 5e-4;   ///< Ratios <= 1 + tolerance are accepted.
+  int grid_refinements = 2;      ///< Maximum adaptive local bisection passes on coarse grids.
   bool uniform_slowdown = true;  ///< Allow uniform time scaling as a fallback.
   /// Base verification samples per grid interval (>= 1). QuinticSpline output uses >= 10 for
   /// limits that are constant within grid intervals on cubic paths, and >= 16 for other limits,
@@ -127,11 +127,11 @@ namespace algorithm {
 
 /// Options for third-order direct QuinticSpline IPM optimization in TOPPRA3 (see docs/design.md).
 struct TOPPRA3Options {
-  /// Maximum number of interior-point iterations. Values >= 30 are raised to at least 50 (80 on
-  /// grids with 800 or more intervals). 0 skips the jerk refinement: the limit enforcement then
-  /// slows the motion down, and without it the solve fails.
+  /// Maximum number of interior-point iterations (passed verbatim to the solver). 0 skips the
+  /// jerk refinement: the limit enforcement then slows the motion down, and without it the solve
+  /// fails.
   int max_iterations = 50;
-  value_type tolerance = 1e-4;  ///< Relative complementarity / objective convergence tolerance.
+  value_type tolerance = 1e-3;  ///< Relative complementarity / objective convergence tolerance.
   /// Fix path acceleration a = 0 at rest endpoints (left free where ||q'|| ~ 0,
   /// since joint acceleration q' a + q'' x vanishes at rest regardless).
   bool zero_end_acceleration = true;
@@ -169,8 +169,8 @@ struct PlanOptions {
   value_type cycle_time = 0;  ///< Controller period [s] to quantize duration up to (0 = none).
   OutputType output = OutputType::Default;  ///< Output parameterizer type.
   /// Enable fast-mode solver heuristics and torque/tool curve interpolation
-  /// (true in fastPlanOptions(), false in PlanOptions() struct defaults and strictPlanOptions()).
-  bool fast_mode = false;
+  /// (true by default and in fastPlanOptions(), false in strictPlanOptions()).
+  bool fast_mode = true;
 
   [[nodiscard]] PlanOptions withAlgorithm(Algorithm value) const& {
     PlanOptions copy(*this);
@@ -290,10 +290,11 @@ class VEGAM_EXPORT PathParameterizationAlgorithm {
   /// Compute the feasible sets of squared path velocities (ParameterizationData::feasible_sets).
   ReturnCode computeFeasibleSets();
 
-  /// The trajectory of the last computation: the result after OK, and the best attempt
-  /// after ERR_LIMITS_NOT_SATISFIED or ERR_TARGET_DURATION (which can violate limits or miss
-  /// the target duration). Null after any other status.
+  /// The trajectory of the last computation when status is OK; null after any other status.
   ParameterizerPtr makeParameterizer() const;
+  /// Best-attempt trajectory after ERR_LIMITS_NOT_SATISFIED or ERR_TARGET_DURATION (which can
+  /// violate limits or miss the target duration); null after OK or any other status.
+  ParameterizerPtr makeBestAttempt() const;
 
   const LinearConstraintPtrs& constraints() const;  ///< Constraints of the problem.
   const GeometricPathPtr& path() const;             ///< Path passed to the constructor.

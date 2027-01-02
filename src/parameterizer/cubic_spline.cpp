@@ -55,11 +55,16 @@ CubicSpline::CubicSpline(const PiecewisePolyPathPtr& path, value_type duration)
 
 void CubicSpline::evalInInterval(Eigen::Index k, value_type t, value_type& s, value_type& sd,
                                  value_type& sdd, value_type& sddd) const {
-  if (t < 0 || t > m_duration) {
+  const value_type tol = detail::endpointTimeTolerance(m_duration);
+  if (t < -tol || t > m_duration + tol) {
     s = (t < 0) ? m_s0 : m_s1;
     sd = sdd = sddd = 0;
     return;
   }
+  if (t < 0)
+    t = 0;
+  else if (t > m_duration)
+    t = m_duration;
   if (t == m_ts[k + 1]) {
     s = m_gridpoints[k + 1];
     sd = m_rate;

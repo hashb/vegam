@@ -163,10 +163,10 @@ class ParameterizationAlgorithm:
         self._toppra_spline = parametrizer in (None, "ParametrizeSpline")
         options = PlanOptions(output=_PARAMETERIZERS[parametrizer], enforcement=enforcement)
         if gridpoints is not None:
-            options.gridpoints = np.asarray(gridpoints, dtype=float)
+            grid = np.asarray(gridpoints, dtype=float)
+            options.gridpoints = grid
             # toppra validates the gridpoints at construction (vegam reports it as a status).
             lo, hi = path.path_interval
-            grid = options.gridpoints
             if grid.ndim != 1 or grid.size < 2 or grid[0] != lo or grid[-1] != hi:
                 raise ValueError("Invalid manually supplied gridpoints.")
             if np.any(np.diff(grid) <= 0):

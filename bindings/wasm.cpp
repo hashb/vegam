@@ -16,9 +16,10 @@
 #include <Eigen/Geometry>
 
 #include <algorithm>
-#include <cstdlib>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <initializer_list>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -366,9 +367,45 @@ class PathJS {
   GeometricPathPtr path;
 };
 
+bool isPlainObject(const em::val& object) {
+  if (object.isUndefined() || object.isNull()) return false;
+  const em::val arrayBuffer = em::val::global("ArrayBuffer");
+  // clang-format off
+  const bool isArrayBuffer = object.instanceof(arrayBuffer);
+  // clang-format on
+  return object.typeOf().as<std::string>() == "object" && !object.isArray() &&
+         !arrayBuffer.call<bool>("isView", object) && !isArrayBuffer;
+}
+
+void validateKeys(const em::val& object, std::initializer_list<const char*> allowed,
+                  const char* context) {
+  if (object.isUndefined() || object.isNull()) return;
+  if (!isPlainObject(object))
+    throw std::invalid_argument(std::string(context) + " must be a plain object");
+  const em::val keys = em::val::global("Object").call<em::val>("keys", object);
+  const unsigned len = keys["length"].as<unsigned>();
+  for (unsigned i = 0; i < len; ++i) {
+    const std::string key = keys[i].as<std::string>();
+    const bool ok = std::find_if(allowed.begin(), allowed.end(),
+                                 [&](const char* a) { return key == a; }) != allowed.end();
+    if (!ok) {
+      std::string msg = std::string("Unknown key \"") + key + "\" in " + context + " (valid: ";
+      bool first = true;
+      for (const char* a : allowed) {
+        if (!first) msg += ", ";
+        msg += a;
+        first = false;
+      }
+      msg += ")";
+      throw std::invalid_argument(msg);
+    }
+  }
+}
+
 // Parse optional piecewise-linear scale knots `{s: [...], v: [...]}`.
 bool parseScaleKnots(const em::val& scale, Vector& sOut, Vector& vOut) {
   if (scale.isUndefined() || scale.isNull()) return false;
+  validateKeys(scale, {"s", "v"}, "scale");
   const std::vector<double> s = toDoubles(scale["s"]), v = toDoubles(scale["v"]);
   if (s.empty() && v.empty()) return false;
   sOut = Eigen::Map<const Vector>(s.data(), static_cast<Eigen::Index>(s.size()));
@@ -405,16 +442,19 @@ class ConstraintsJS {
   }
 
   // Euclidean norm of the tool point's linear velocity, acceleration or jerk.
+  // Snapshots `chain` so subsequent mutations to the SerialChain do not alter registered limits.
   void toolVelocityNorm(const SerialChainPtr& chain, double limit, const em::val& scale) {
-    auto k = [chain](const Vector& q, const Vector& qd) { return chain->toolVelocity(q, qd); };
+    auto snap = snapshotChain(chain);
+    auto k = [snap](const Vector& q, const Vector& qd) { return snap->toolVelocity(q, qd); };
     auto fn = piecewiseLinear(scale);
     items.push_back(
         fn ? std::make_shared<constraint::ToolVelocityNorm>(k, constraint::scaledLimit(limit, fn))
            : std::make_shared<constraint::ToolVelocityNorm>(k, limit));
   }
   void toolAccelerationNorm(const SerialChainPtr& chain, double limit, const em::val& scale) {
-    auto k = [chain](const Vector& q, const Vector& qd, const Vector& qdd) {
-      return chain->toolAcceleration(q, qd, qdd);
+    auto snap = snapshotChain(chain);
+    auto k = [snap](const Vector& q, const Vector& qd, const Vector& qdd) {
+      return snap->toolAcceleration(q, qd, qdd);
     };
     auto fn = piecewiseLinear(scale);
     items.push_back(fn ? std::make_shared<constraint::ToolAccelerationNorm>(
@@ -422,8 +462,9 @@ class ConstraintsJS {
                        : std::make_shared<constraint::ToolAccelerationNorm>(k, limit));
   }
   void toolJerkNorm(const SerialChainPtr& chain, double limit, const em::val& scale) {
-    auto k = [chain](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
-      return chain->toolJerk(q, qd, qdd, qddd);
+    auto snap = snapshotChain(chain);
+    auto k = [snap](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
+      return snap->toolJerk(q, qd, qdd, qddd);
     };
     auto fn = piecewiseLinear(scale);
     items.push_back(
@@ -433,18 +474,21 @@ class ConstraintsJS {
 
   // Per-axis (x, y, z) limits of the tool point (symmetric, 3 values).
   void toolVelocity(const SerialChainPtr& chain, const em::val& limit, const em::val& scale) {
-    auto k = [chain](const Vector& q, const Vector& qd) { return chain->toolVelocity(q, qd); };
+    auto snap = snapshotChain(chain);
+    auto k = [snap](const Vector& q, const Vector& qd) { return snap->toolVelocity(q, qd); };
     items.push_back(std::make_shared<constraint::ToolVelocity>(k, limitsOf(limit, scale)));
   }
   void toolAcceleration(const SerialChainPtr& chain, const em::val& limit, const em::val& scale) {
-    auto k = [chain](const Vector& q, const Vector& qd, const Vector& qdd) {
-      return chain->toolAcceleration(q, qd, qdd);
+    auto snap = snapshotChain(chain);
+    auto k = [snap](const Vector& q, const Vector& qd, const Vector& qdd) {
+      return snap->toolAcceleration(q, qd, qdd);
     };
     items.push_back(std::make_shared<constraint::ToolAcceleration>(k, limitsOf(limit, scale)));
   }
   void toolJerk(const SerialChainPtr& chain, const em::val& limit, const em::val& scale) {
-    auto k = [chain](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
-      return chain->toolJerk(q, qd, qdd, qddd);
+    auto snap = snapshotChain(chain);
+    auto k = [snap](const Vector& q, const Vector& qd, const Vector& qdd, const Vector& qddd) {
+      return snap->toolJerk(q, qd, qdd, qddd);
     };
     items.push_back(std::make_shared<constraint::ToolJerk>(k, limitsOf(limit, scale)));
   }
@@ -453,6 +497,12 @@ class ConstraintsJS {
   void clear() { items.clear(); }
 
   LinearConstraintPtrs items;
+
+ private:
+  static SerialChainPtr snapshotChain(const SerialChainPtr& chain) {
+    if (!chain) throw std::invalid_argument("chain must not be null");
+    return std::make_shared<SerialChain>(*chain);
+  }
 };
 
 // ---------------------------------------------------------------------------
@@ -544,13 +594,20 @@ em::val toResult(const PlanResult& r) {
   out.set("warnings", warnings);
   out.set("computeTime", r.data.compute_time);
   out.set("timeScaling", r.data.time_scaling);
+  out.set("limitsSatisfied", r.data.limits_satisfied);
+  out.set("minimumDuration",
+          r.data.minimum_duration ? em::val(*r.data.minimum_duration) : em::val::null());
   out.set("maxLimitRatio",
           r.data.max_limit_ratio ? em::val(*r.data.max_limit_ratio) : em::val::null());
   out.set("limitingConstraint",
           r.data.limiting_constraint ? em::val(*r.data.limiting_constraint) : em::val::null());
+  out.set("limitingPosition",
+          r.data.limiting_position ? em::val(*r.data.limiting_position) : em::val::null());
   out.set("duration", r.trajectory ? r.trajectory->duration() : 0.0);
   out.set("trajectory",
           r.trajectory ? em::val(std::make_shared<TrajectoryJS>(r.trajectory)) : em::val::null());
+  out.set("bestAttempt", r.best_attempt ? em::val(std::make_shared<TrajectoryJS>(r.best_attempt))
+                                        : em::val::null());
   return out;
 }
 
@@ -559,18 +616,33 @@ bool hasOption(const em::val& options, const char* k) {
          !options[k].isNull();
 }
 
+bool readBool(const em::val& options, const char* k) {
+  const em::val value = options[k];
+  if (value.typeOf().as<std::string>() != "boolean")
+    throw std::invalid_argument(std::string(k) + " must be a boolean");
+  return value.as<bool>();
+}
+
+double readNumber(const em::val& options, const char* k) {
+  const em::val value = options[k];
+  if (!value.isNumber()) throw std::invalid_argument(std::string(k) + " must be a number");
+  return value.as<double>();
+}
+
+std::string readString(const em::val& options, const char* k) {
+  const em::val value = options[k];
+  if (!value.isString()) throw std::invalid_argument(std::string(k) + " must be a string");
+  return value.as<std::string>();
+}
+
 // Options start and end of plan() and planWaypoints(): { position, velocity, acceleration }, each
 // optional.
 em::val stateObject(const em::val& options, const char* k) {
   const em::val object = options[k];
-  const em::val arrayBuffer = em::val::global("ArrayBuffer");
-  // clang-format off
-  const bool isArrayBuffer = object.instanceof(arrayBuffer);
-  // clang-format on
-  if (object.typeOf().as<std::string>() != "object" || object.isArray() ||
-      arrayBuffer.call<bool>("isView", object) || isArrayBuffer)
+  if (!isPlainObject(object))
     throw std::invalid_argument(std::string(k) +
                                 " must be an object with position, velocity, or acceleration");
+  validateKeys(object, {"position", "velocity", "acceleration"}, k);
   return object;
 }
 
@@ -578,9 +650,9 @@ PathState readPathState(const em::val& options, const char* k) {
   PathState state;
   if (!hasOption(options, k)) return state;
   const em::val object = stateObject(options, k);
-  if (hasOption(object, "position")) state.position = object["position"].as<double>();
-  if (hasOption(object, "velocity")) state.velocity = object["velocity"].as<double>();
-  if (hasOption(object, "acceleration")) state.acceleration = object["acceleration"].as<double>();
+  if (hasOption(object, "position")) state.position = readNumber(object, "position");
+  if (hasOption(object, "velocity")) state.velocity = readNumber(object, "velocity");
+  if (hasOption(object, "acceleration")) state.acceleration = readNumber(object, "acceleration");
   return state;
 }
 
@@ -604,26 +676,36 @@ int readInt(const em::val& options, const char* k) {
 }
 
 // plan(path, constraints, options): planning failures are reported in the returned
-// status rather than thrown (wrong JS option types still throw). `options` (all optional):
+// status rather than thrown (wrong JS option types or unknown option keys throw Error).
+// `options` (all optional):
 //   start, end: states along the path { position, velocity, acceleration } (default: at rest at
 //     the start and the end of the path)
 //   algorithm: "auto" | "toppra" | "toppra3"
+//   output: "default" | "constAccel" | "quinticSpline"
 //   intervals: number of uniform grid intervals (0 = auto)
 //   gridpoints: explicit gridpoints
 //   duration: target duration (0 = time-optimal)
 //   cycleTime: controller period to round the duration up to
-//   enforcement: false disables the limit checks of the output
-//   strict: true starts from strictPlanOptions() instead of fastPlanOptions()
+//   enforcement: boolean or { enabled, maxIterations, tolerance, gridRefinements,
+//     uniformSlowdown, samplesPerSegment }
+//   toppra3: { maxIterations, tolerance, zeroEndAcceleration, stopAtFirstValid }
+//   strict: true starts from strictPlanOptions() instead of default fast PlanOptions
 //   fastMode: override PlanOptions::fast_mode explicitly
-// Returns { ok, status, message, warnings, duration, computeTime, trajectory | null,
-//           limitingConstraint, maxLimitRatio, timeScaling }. The trajectory is the best
-// attempt on ERR_LIMITS_NOT_SATISFIED and ERR_TARGET_DURATION: check ok first.
+// Returns { ok, status, message, warnings, duration, computeTime, limitsSatisfied,
+//           minimumDuration, trajectory | null, bestAttempt | null, limitingConstraint,
+//           limitingPosition, maxLimitRatio, timeScaling }.
+// `trajectory` is non-null only when `ok` is true; `bestAttempt` is populated on
+// ERR_LIMITS_NOT_SATISFIED and ERR_TARGET_DURATION.
 em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::val& options) {
+  validateKeys(options,
+               {"algorithm", "output", "intervals", "gridpoints", "duration", "cycleTime",
+                "enforcement", "toppra3", "strict", "fastMode", "start", "end"},
+               "options");
   auto has = [&](const char* k) { return hasOption(options, k); };
   PlanOptions opt =
-      (has("strict") && options["strict"].as<bool>()) ? strictPlanOptions() : fastPlanOptions();
+      (has("strict") && readBool(options, "strict")) ? strictPlanOptions() : fastPlanOptions();
   if (has("algorithm")) {
-    const std::string a = options["algorithm"].as<std::string>();
+    const std::string a = readString(options, "algorithm");
     if (a == "toppra")
       opt.algorithm = PlanOptions::Algorithm::TOPPRA;
     else if (a == "toppra3")
@@ -638,27 +720,81 @@ em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::v
       return toResult(unknown);
     }
   }
+  if (has("output")) {
+    const std::string o = readString(options, "output");
+    if (o == "default")
+      opt.output = OutputType::Default;
+    else if (o == "constAccel")
+      opt.output = OutputType::ConstAccel;
+    else if (o == "quinticSpline")
+      opt.output = OutputType::QuinticSpline;
+    else {
+      PlanResult unknown;
+      unknown.data.status = ReturnCode::ERR_INVALID_INPUT;
+      unknown.data.message =
+          "output must be \"default\", \"constAccel\", or \"quinticSpline\", got \"" + o + "\".";
+      return toResult(unknown);
+    }
+  }
   if (has("intervals")) opt.intervals = readInt(options, "intervals");
   if (has("gridpoints")) opt.gridpoints = toVector(options["gridpoints"]);
-  if (has("duration")) opt.duration = options["duration"].as<double>();
-  if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
-  if (has("enforcement")) opt.enforcement.enabled = options["enforcement"].as<bool>();
-  if (has("fastMode")) opt.fast_mode = options["fastMode"].as<bool>();
+  if (has("duration")) opt.duration = readNumber(options, "duration");
+  if (has("cycleTime")) opt.cycle_time = readNumber(options, "cycleTime");
+  if (has("enforcement")) {
+    const em::val enf = options["enforcement"];
+    if (enf.typeOf().as<std::string>() == "boolean") {
+      opt.enforcement.enabled = enf.as<bool>();
+    } else if (isPlainObject(enf)) {
+      validateKeys(enf,
+                   {"enabled", "maxIterations", "tolerance", "gridRefinements", "uniformSlowdown",
+                    "samplesPerSegment"},
+                   "enforcement");
+      if (hasOption(enf, "enabled")) opt.enforcement.enabled = readBool(enf, "enabled");
+      if (hasOption(enf, "maxIterations"))
+        opt.enforcement.max_iterations = readInt(enf, "maxIterations");
+      if (hasOption(enf, "tolerance")) opt.enforcement.tolerance = readNumber(enf, "tolerance");
+      if (hasOption(enf, "gridRefinements"))
+        opt.enforcement.grid_refinements = readInt(enf, "gridRefinements");
+      if (hasOption(enf, "uniformSlowdown"))
+        opt.enforcement.uniform_slowdown = readBool(enf, "uniformSlowdown");
+      if (hasOption(enf, "samplesPerSegment"))
+        opt.enforcement.samples_per_segment = readInt(enf, "samplesPerSegment");
+    } else {
+      throw std::invalid_argument("enforcement must be a boolean or an options object");
+    }
+  }
+  if (has("toppra3")) {
+    const em::val t3 = options["toppra3"];
+    if (!isPlainObject(t3)) throw std::invalid_argument("toppra3 must be an options object");
+    validateKeys(t3, {"maxIterations", "tolerance", "zeroEndAcceleration", "stopAtFirstValid"},
+                 "toppra3");
+    if (hasOption(t3, "maxIterations")) opt.toppra3.max_iterations = readInt(t3, "maxIterations");
+    if (hasOption(t3, "tolerance")) opt.toppra3.tolerance = readNumber(t3, "tolerance");
+    if (hasOption(t3, "zeroEndAcceleration"))
+      opt.toppra3.zero_end_acceleration = readBool(t3, "zeroEndAcceleration");
+    if (hasOption(t3, "stopAtFirstValid"))
+      opt.toppra3.stop_at_first_valid = readBool(t3, "stopAtFirstValid");
+  }
+  if (has("fastMode")) opt.fast_mode = readBool(options, "fastMode");
 
   return toResult(plan(path.path, constraints.items, readPathState(options, "start"),
                        readPathState(options, "end"), opt));
 }
 
 ZuegigOptions parseZuegigOptions(const em::val& options) {
+  validateKeys(options,
+               {"maxPathDeviation", "duplicateTolerance", "lowerBound", "upperBound", "duration",
+                "cycleTime", "smoothingSteps", "start", "end"},
+               "options");
   ZuegigOptions opt;
   auto has = [&](const char* k) { return hasOption(options, k); };
-  if (has("maxPathDeviation")) opt.max_path_deviation = options["maxPathDeviation"].as<double>();
+  if (has("maxPathDeviation")) opt.max_path_deviation = readNumber(options, "maxPathDeviation");
   if (has("duplicateTolerance"))
-    opt.duplicate_tolerance = options["duplicateTolerance"].as<double>();
+    opt.duplicate_tolerance = readNumber(options, "duplicateTolerance");
   if (has("lowerBound")) opt.lower_bound = toVector(options["lowerBound"]);
   if (has("upperBound")) opt.upper_bound = toVector(options["upperBound"]);
-  if (has("duration")) opt.duration = options["duration"].as<double>();
-  if (has("cycleTime")) opt.cycle_time = options["cycleTime"].as<double>();
+  if (has("duration")) opt.duration = readNumber(options, "duration");
+  if (has("cycleTime")) opt.cycle_time = readNumber(options, "cycleTime");
   if (has("smoothingSteps")) opt.smoothing_steps = readInt(options, "smoothingSteps");
   return opt;
 }

@@ -211,7 +211,8 @@ TEST(Planner, DiagnosticsListRemediesAndPlannerKeepsBestAttempt) {
   options.enforcement.uniform_slowdown = false;
   const PlanResult exceeded = plan(path, jointLimits(6, true), options);
   EXPECT_EQ(exceeded.status(), ReturnCode::ERR_LIMITS_NOT_SATISFIED);
-  ASSERT_NE(exceeded.trajectory, nullptr);
+  EXPECT_EQ(exceeded.trajectory, nullptr);
+  ASSERT_NE(exceeded.best_attempt, nullptr);
   ASSERT_TRUE(exceeded.data.max_limit_ratio.has_value() && *exceeded.data.max_limit_ratio > 1);
   ASSERT_TRUE(exceeded.data.limiting_constraint.has_value() &&
               *exceeded.data.limiting_constraint >= 0);
@@ -220,7 +221,7 @@ TEST(Planner, DiagnosticsListRemediesAndPlannerKeepsBestAttempt) {
   // The limiting constraint at that position is indeed above its limit,
   // close to the reported ratio: find the time of that position.
   {
-    const Parameterizer& traj = *exceeded.trajectory;
+    const Parameterizer& traj = *exceeded.best_attempt;
     const Vector ts = Vector::LinSpaced(200001, 0, traj.duration());
     Vector s, sd, sdd, sddd;
     traj.evalPathPosition(ts, s, sd, sdd, sddd);
@@ -253,7 +254,8 @@ TEST(Planner, DiagnosticsListRemediesAndPlannerKeepsBestAttempt) {
   tooFast.duration = 0.01;
   const PlanResult fast = plan(path, jointLimits(6, true), tooFast);
   EXPECT_EQ(fast.status(), ReturnCode::ERR_TARGET_DURATION);
-  EXPECT_NE(fast.trajectory, nullptr);
+  EXPECT_EQ(fast.trajectory, nullptr);
+  EXPECT_NE(fast.best_attempt, nullptr);
   EXPECT_TRUE(fast.data.minimum_duration.has_value() && *fast.data.minimum_duration > 0.01);
 }
 
@@ -426,25 +428,20 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
 }
 
 TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
-  // Struct defaults remain untouched for direct TOPPRA / TOPPRA3 users.
+  // Struct defaults match fastPlanOptions() so PlanOptions{} and plan() behave identically.
   const PlanOptions raw;
-  EXPECT_FALSE(raw.fast_mode);
-  EXPECT_EQ(raw.enforcement.max_iterations, 10);
-  EXPECT_DOUBLE_EQ(raw.enforcement.tolerance, 1e-4);
-  EXPECT_EQ(raw.enforcement.grid_refinements, 3);
+  EXPECT_TRUE(raw.fast_mode);
+  EXPECT_EQ(raw.enforcement.max_iterations, 5);
+  EXPECT_DOUBLE_EQ(raw.enforcement.tolerance, 5e-4);
+  EXPECT_EQ(raw.enforcement.grid_refinements, 2);
   EXPECT_TRUE(raw.enforcement.uniform_slowdown);
   EXPECT_EQ(raw.toppra3.max_iterations, 50);
-  EXPECT_DOUBLE_EQ(raw.toppra3.tolerance, 1e-4);
+  EXPECT_DOUBLE_EQ(raw.toppra3.tolerance, 1e-3);
   EXPECT_TRUE(raw.toppra3.zero_end_acceleration);
 
-  // plan()-specific factory returns the fast-balanced preset.
+  // fastPlanOptions() returns the exact same default configuration.
   const PlanOptions def = fastPlanOptions();
-  EXPECT_TRUE(def.fast_mode);
-  EXPECT_EQ(def.enforcement.max_iterations, 5);
-  EXPECT_DOUBLE_EQ(def.enforcement.tolerance, 5e-4);
-  EXPECT_EQ(def.enforcement.grid_refinements, 2);
-  EXPECT_EQ(def.toppra3.max_iterations, 30);
-  EXPECT_DOUBLE_EQ(def.toppra3.tolerance, 5e-4);
+  EXPECT_EQ(def, raw);
 
   // Fluent with* builders chain on rvalues and do not mutate lvalues.
   const PlanOptions chained = fastPlanOptions()
@@ -461,7 +458,7 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   EXPECT_EQ(chained.output, OutputType::QuinticSpline);
   EXPECT_FALSE(chained.fast_mode);
   EXPECT_EQ(chained.enforcement.max_iterations, 5);
-  EXPECT_EQ(chained.toppra3.max_iterations, 30);
+  EXPECT_EQ(chained.toppra3.max_iterations, 50);
   const PlanOptions copy = def.withCycleTime(0.004)
                                .withGridpoints(Vector::LinSpaced(5, 0.0, 1.0))
                                .withEnforcement(LimitEnforcementOptions{})
@@ -572,11 +569,11 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
 }
 
 TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
-  // Struct defaults and fastPlanOptions() remain untouched.
+  // Struct defaults and fastPlanOptions() match identically.
   const PlanOptions raw;
   EXPECT_EQ(raw.enforcement.samples_per_segment, 4);
   const PlanOptions def = fastPlanOptions();
-  EXPECT_EQ(def.enforcement.samples_per_segment, 4);
+  EXPECT_EQ(def, raw);
 
   // strictPlanOptions() returns the higher-budget, denser-verification preset.
   const PlanOptions cons = strictPlanOptions();
@@ -612,6 +609,19 @@ TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
     ASSERT_TRUE(rFast.ok()) << rFast.data.message;
     ASSERT_TRUE(rStrict.ok()) << rStrict.data.message;
     EXPECT_LT(rFast.data.gridpoints.size(), rStrict.data.gridpoints.size());
+
+    // Explicit toppra3.max_iterations and tolerance are passed verbatim (no silent override).
+    const PlanOptions lowIt = fastPlanOptions()
+                                  .withAlgorithm(PlanOptions::Algorithm::TOPPRA3)
+                                  .withToppra3({.max_iterations = 1, .tolerance = 1e-12});
+    const PlanOptions highIt = fastPlanOptions()
+                                   .withAlgorithm(PlanOptions::Algorithm::TOPPRA3)
+                                   .withToppra3({.max_iterations = 30, .tolerance = 1e-4});
+    const PlanResult rLow = plan(modePath, jointLimits(4, true), lowIt);
+    const PlanResult rHigh = plan(modePath, jointLimits(4, true), highIt);
+    EXPECT_TRUE(rHigh.ok()) << rHigh.data.message;
+    EXPECT_TRUE(!rLow.ok() || rLow.data.time_scaling >= rHigh.data.time_scaling ||
+                rLow.trajectory->duration() >= rHigh.trajectory->duration());
   }
 
   // Sharp path-varying slowdown ramp: strictPlanOptions() catches the cusp

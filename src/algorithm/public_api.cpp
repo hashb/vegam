@@ -34,9 +34,12 @@ ReturnCode PathParameterizationAlgorithm::computeFeasibleSets() {
   return m_core->computeFeasibleSets();
 }
 ParameterizerPtr PathParameterizationAlgorithm::makeParameterizer() const {
+  if (m_core->parameterizationData().status != ReturnCode::OK) return nullptr;
+  return m_core->makeParameterizer();
+}
+ParameterizerPtr PathParameterizationAlgorithm::makeBestAttempt() const {
   const ReturnCode status = m_core->parameterizationData().status;
-  if (status != ReturnCode::OK && status != ReturnCode::ERR_LIMITS_NOT_SATISFIED &&
-      status != ReturnCode::ERR_TARGET_DURATION)
+  if (status != ReturnCode::ERR_LIMITS_NOT_SATISFIED && status != ReturnCode::ERR_TARGET_DURATION)
     return nullptr;
   return m_core->makeParameterizer();
 }

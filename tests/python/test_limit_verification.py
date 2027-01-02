@@ -120,7 +120,8 @@ def test_exact_terminal_time_keeps_the_last_interval_derivative(output, order):
     previous = np.nextafter(t.duration, 0.0)
     assert abs(t(t.duration, order)[0]) > 1
     assert t(t.duration, order)[0] == pytest.approx(t(previous, order)[0], abs=1e-9)
-    assert t(np.nextafter(t.duration, np.inf), order)[0] == 0
+    assert t(np.nextafter(t.duration, np.inf), order)[0] == pytest.approx(t(t.duration, order)[0], abs=1e-9)
+    assert t(t.duration + 1e-8 * max(t.duration, 1.0), order)[0] == 0
 
 
 @pytest.mark.parametrize("method", ["scale", "callable"])

@@ -337,10 +337,14 @@ TEST(Zuegig, DurationAndCycleTimeAndTargetError) {
       planWaypoints(poses, limits, ZuegigOptions().withDuration(min_dur * 0.5));
   EXPECT_FALSE(too_short.ok());
   EXPECT_EQ(too_short.status(), ReturnCode::ERR_TARGET_DURATION);
-  ASSERT_TRUE(too_short.trajectory);
-  EXPECT_TRUE(std::dynamic_pointer_cast<parameterizer::CubicSpline>(too_short.trajectory));
-  EXPECT_NEAR(too_short.trajectory->duration(), min_dur, 1e-12);
+  EXPECT_EQ(too_short.trajectory, nullptr);
+  ASSERT_TRUE(too_short.best_attempt);
+  EXPECT_TRUE(std::dynamic_pointer_cast<parameterizer::CubicSpline>(too_short.best_attempt));
+  EXPECT_NEAR(too_short.best_attempt->duration(), min_dur, 1e-12);
   EXPECT_NEAR(*too_short.data.minimum_duration, min_dur, 1e-12);
+  EXPECT_TRUE(too_short.data.limits_satisfied);
+  ASSERT_TRUE(too_short.data.max_limit_ratio.has_value());
+  EXPECT_LE(*too_short.data.max_limit_ratio, 1.0005);
   EXPECT_FALSE(too_short.data.message.empty());
 }
 
@@ -463,6 +467,49 @@ TEST(Zuegig, SteppedLimitsKeepSectionTimesConsistent) {
                             std::make_shared<constraint::JointAcceleration>(limits(19.0)),
                             std::make_shared<constraint::JointJerk>(limits(340.0))});
   check(result, poses, value(2.0), value(19.0), value(340.0));
+}
+
+TEST(Zuegig, VerifiesOutputAndDetectsMissedNarrowDip) {
+  // Normal rest-to-rest solve populates verification diagnostics honestly.
+  const Vectors poses{Vector::Zero(2), (Vector(2) << 1.0, 0.4).finished(),
+                      (Vector(2) << 0.5, 1.2).finished()};
+  const Vector v = Vector::Constant(2, 2.0), a = Vector::Constant(2, 5.0),
+               j = Vector::Constant(2, 40.0);
+  const PlanResult okRes = planWaypoints(poses, makeLimits(v, a, j));
+  ASSERT_TRUE(okRes.ok()) << okRes.data.message;
+  EXPECT_TRUE(okRes.data.limits_satisfied);
+  ASSERT_TRUE(okRes.data.max_limit_ratio.has_value());
+  EXPECT_LE(*okRes.data.max_limit_ratio, 1.0005);
+  ASSERT_TRUE(okRes.data.limiting_constraint.has_value());
+  EXPECT_GE(*okRes.data.limiting_constraint, 0);
+  ASSERT_TRUE(okRes.data.limiting_position.has_value());
+  EXPECT_GE(*okRes.data.limiting_position, 0.0);
+  EXPECT_LE(*okRes.data.limiting_position, 1.0);
+
+  // Stationary solve also runs verification.
+  const PlanResult stat = planWaypoints({Vector::Ones(2), Vector::Ones(2)}, makeLimits(v, a, j));
+  ASSERT_TRUE(stat.ok());
+  EXPECT_TRUE(stat.data.limits_satisfied);
+  ASSERT_TRUE(stat.data.max_limit_ratio.has_value());
+  EXPECT_DOUBLE_EQ(*stat.data.max_limit_ratio, 0.0);
+
+  // A narrow dip strictly between zuegig's 9 sample fractions (0.375 and 0.5) is caught
+  // by the post-solve verification pass and reported in limits_satisfied / warnings.
+  auto narrowDip = [](value_type s) { return (s >= 0.45 && s <= 0.48) ? 0.1 : 1.0; };
+  const LinearConstraintPtrs dipLimits{
+      std::make_shared<constraint::JointVelocity>(constraint::Limits(v).scaled(narrowDip)),
+      std::make_shared<constraint::JointAcceleration>(a),
+      std::make_shared<constraint::JointJerk>(j),
+  };
+  const PlanResult dip = planWaypoints({Vector::Zero(2), Vector::Constant(2, 2.0)}, dipLimits);
+  ASSERT_TRUE(dip.ok());
+  EXPECT_FALSE(dip.data.limits_satisfied);
+  ASSERT_TRUE(dip.data.max_limit_ratio.has_value());
+  EXPECT_GT(*dip.data.max_limit_ratio, 1.5);
+  ASSERT_TRUE(dip.data.limiting_position.has_value());
+  EXPECT_GE(*dip.data.limiting_position, 0.45);
+  EXPECT_LE(*dip.data.limiting_position, 0.48);
+  EXPECT_FALSE(dip.data.warnings.empty());
 }
 
 TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {

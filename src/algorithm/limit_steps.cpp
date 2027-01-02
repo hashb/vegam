@@ -68,10 +68,11 @@ void compareBoxStep(const A& before, const B& after, bool& tighterBefore, bool& 
 
 const constraint::ComponentwiseConstraint* asComponentwise(const LinearConstraint& c) {
   using namespace constraint;
-  return isAnyExactType<JointVelocity, JointAcceleration, JointJerk, JointTorque, JointTorqueRate,
-                        ToolVelocity, ToolAcceleration, ToolJerk>(c)
-             ? static_cast<const ComponentwiseConstraint*>(&c)
-             : nullptr;
+  if (isAnyExactType<JointVelocity, JointAcceleration, JointJerk, ToolVelocity, ToolAcceleration,
+                     ToolJerk>(c))
+    return static_cast<const ComponentwiseConstraint*>(&c);
+  if (const auto* t = dynamic_cast<const JointTorque*>(&c)) return t;
+  return dynamic_cast<const JointTorqueRate*>(&c);
 }
 }  // namespace
 

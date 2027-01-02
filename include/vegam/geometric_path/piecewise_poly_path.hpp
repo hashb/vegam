@@ -107,6 +107,8 @@ class VEGAM_EXPORT PiecewisePolyPath : public GeometricPath {
   PiecewisePolyPath(std::vector<value_type> flatCoefficients, int degree, int dof,
                     std::vector<value_type> breakpoints);
 
+  /// Derivative of order `order` at `pos`. Positions outside `pathInterval()` clamp to the
+  /// nearest endpoint for order 0 and return zero for orders >= 1.
   Vector evalSingle(value_type pos, int order = 0) const override;
   Vectors eval(const Vector &positions, int order = 0) const override;
   void evalInto(value_type pos, int order, Eigen::Ref<Vector> out) const override;

@@ -12,6 +12,7 @@
 
 #include "algorithm/limit_steps.hpp"
 #include "algorithm/torque_curve.hpp"
+#include "constraint/raw_params.hpp"
 #include "is_near.hpp"
 #include "limit_ratio_helpers.hpp"
 
@@ -74,12 +75,61 @@ struct Arm {
   }
 };
 
-// Curves only cover the exact constraint type, so this always calls its function.
-struct DirectTorque : JointTorque {
-  using JointTorque::JointTorque;
+// Non-JointTorque / non-JointTorqueRate wrappers bypass TorqueCurve to provide an exact direct
+// callback oracle (subclasses of JointTorque / JointTorqueRate now keep curve interpolation).
+struct DirectTorque : constraint::ComponentwiseConstraint {
+  DirectTorque(JointTorque::InverseDynamics fn, const Limits& limits)
+      : ComponentwiseConstraint(limits, "torque", limits.size() * 2, limits.size(),
+                                !limits.varies(), false, false),
+        inner(std::move(fn), limits) {}
+
+  unsigned requiredDerivatives() const override { return kNeedQ | kNeedQd | kNeedQdd; }
+
+ protected:
+  void computeParamsImpl(const GeometricPath& path, const Vector& gridpoints, Vectors& a,
+                         Vectors& b, Vectors& c, Matrices& F, Vectors& g, Bounds& ubound,
+                         Bounds& xbound) const override {
+    detail::ConstraintAccess::computeRawParams(inner, path, gridpoints, a, b, c, F, g, ubound,
+                                               xbound);
+  }
+  Vector boundedValue(const Vector& q, const Vector& qd, const Vector& qdd,
+                      const Vector&) const override {
+    if (qd.size() != m_count || qdd.size() != m_count)
+      throw std::invalid_argument("JointTorque: expected velocity and acceleration of size " +
+                                  std::to_string(m_count) + ", got " + std::to_string(qd.size()) +
+                                  " and " + std::to_string(qdd.size()) + ".");
+    Vector tau;
+    inner.computeInverseDynamics(q, qd, qdd, tau);
+    if (tau.size() != m_count)
+      throw std::invalid_argument("JointTorque: the inverse dynamics returned " +
+                                  std::to_string(tau.size()) + " torques for " +
+                                  std::to_string(m_count) + " torque limits.");
+    if (!tau.allFinite())
+      throw std::invalid_argument(
+          "JointTorque: the inverse dynamics returned torques that are not finite.");
+    return tau;
+  }
+
+  JointTorque inner;
 };
-struct DirectTorqueRate : JointTorqueRate {
-  using JointTorqueRate::JointTorqueRate;
+
+struct DirectTorqueRate : constraint::ThirdOrderComponentwiseConstraint {
+  DirectTorqueRate(JointTorqueRate::InverseDynamicsDot fn, const Limits& limits)
+      : ThirdOrderComponentwiseConstraint(limits, "torque rate", 0, 0, true, false, false),
+        inner(std::move(fn), limits) {}
+  DirectTorqueRate(JointTorqueRate::InverseDynamics fn, const Limits& limits)
+      : ThirdOrderComponentwiseConstraint(limits, "torque rate", 0, 0, true, false, false),
+        inner(std::move(fn), limits) {}
+
+ protected:
+  void computeParamsImpl(const GeometricPath&, const Vector&, Vectors&, Vectors&, Vectors&,
+                         Matrices&, Vectors&, Bounds&, Bounds&) const override {}
+  Vector boundedValue(const Vector& q, const Vector& qd, const Vector& qdd,
+                      const Vector& qddd) const override {
+    return inner.torqueRate(q, qd, qdd, qddd);
+  }
+
+  JointTorqueRate inner;
 };
 
 Vector vec(double a, double b) { return (Vector(2) << a, b).finished(); }
@@ -556,6 +606,69 @@ TEST(TorqueCurve, RepeatedSolvesAgree) {
   const double duration = solver.makeParameterizer()->duration();
   ASSERT_EQ(solver.computePathParameterization(), ReturnCode::OK);
   EXPECT_NEAR(solver.makeParameterizer()->duration(), duration, 1e-3 * duration);
+}
+
+TEST(TorqueCurve, SubclassOverridingOnlyDynamicsKeepsFastPath) {
+  struct CustomTorque : JointTorque {
+    CustomTorque(Arm arm, const Limits& limits) : JointTorque(limits), arm(std::move(arm)) {}
+    void computeInverseDynamics(const Vector& q, const Vector& qd, const Vector& qdd,
+                                Vector& tau) const override {
+      ++*arm.calls;
+      tau = arm.torque(q, qd, qdd);
+    }
+    Arm arm;
+  };
+  struct CustomTorqueRate : JointTorqueRate {
+    CustomTorqueRate(Arm arm, const Limits& limits)
+        : JointTorqueRate(limits), arm(std::move(arm)) {}
+    void computeInverseDynamicsDot(const Vector& q, const Vector& qd, const Vector& qdd,
+                                   const Vector& qddd, Vector& tauDot) const override {
+      ++*arm.calls;
+      tauDot = arm.torqueRate(q, qd, qdd, qddd);
+    }
+    Arm arm;
+  };
+
+  const auto path = spline(3);
+  const Arm subArm, subRateArm, directArm, directRateArm;
+  const auto subTorque = std::make_shared<CustomTorque>(subArm, kTorque);
+  const auto subRate = std::make_shared<CustomTorqueRate>(subRateArm, kTorqueRate);
+  EXPECT_EQ(subTorque->requiredDerivatives(),
+            LinearConstraint::kNeedQ | LinearConstraint::kNeedQd | LinearConstraint::kNeedQdd);
+
+  const LinearConstraintPtrs subLimits = jointLimits(true) + subTorque + subRate;
+  const auto curve = TorqueCurve::create(subLimits, *path);
+  ASSERT_TRUE(curve);
+  EXPECT_TRUE(curve->hasTorque());
+  EXPECT_TRUE(curve->hasRate());
+
+  const LinearConstraintPtrs directLimits = jointLimits(true) +
+                                            torqueLimit<DirectTorque>(directArm) +
+                                            exactRateLimit<DirectTorqueRate>(directRateArm);
+  const PlanResult a = plan(path, subLimits, fastPlanOptions());
+  const PlanResult b = plan(path, directLimits, fastPlanOptions());
+  ASSERT_TRUE(a.ok() && b.ok()) << a.data.message << b.data.message;
+  EXPECT_LT(2 * (*subArm.calls + *subRateArm.calls), *directArm.calls + *directRateArm.calls);
+  EXPECT_NEAR(a.trajectory->duration(), b.trajectory->duration(), 0.03 * b.trajectory->duration());
+
+  // Friction in a subclass is still safely rejected by TorqueCurve::matches() and falls back.
+  Arm sticky;
+  sticky.friction = 5;
+  const auto stickySub = std::make_shared<CustomTorque>(sticky, kTorque);
+  const auto stickyLimits = jointLimits(true) + stickySub;
+  const auto stickyCurve = TorqueCurve::create(stickyLimits, *path);
+  ASSERT_TRUE(stickyCurve);
+  stickyCurve->setGrid(uniformGrid(*path, 60));
+  EXPECT_FALSE(stickyCurve->ready());
+  expectValid(plan(path, stickyLimits, fastPlanOptions()), stickyLimits);
+
+  // Stepped limits on a JointTorque subclass are still detected by LimitSteps.
+  const Vector sPos = (Vector(4) << 0.0, 0.5, 0.5, 1.0).finished();
+  const Vector sFac = (Vector(4) << 0.6, 0.6, 1.0, 1.0).finished();
+  const auto steppedSub =
+      std::make_shared<CustomTorque>(subArm, Limits(kTorque).scaled(sPos, sFac));
+  const detail::LimitSteps steps(jointLimits(true) + steppedSub, *path);
+  EXPECT_TRUE(steps.onlySteps(3));
 }
 
 TEST(TorqueCurve, MatchesTorqueRate) {

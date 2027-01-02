@@ -486,24 +486,17 @@ fn enforcement_remedies_refine_and_slow_down() {
 }
 
 #[test]
-fn plan_options_fast_differs_from_struct_defaults() {
+fn plan_options_default_matches_fast() {
     let raw = PlanOptions::default();
-    assert!(!raw.fast_mode);
-    assert_eq!(raw.enforcement.max_iterations, 10);
-    close(raw.enforcement.tolerance, 1e-4);
-    assert_eq!(raw.enforcement.grid_refinements, 3);
+    let preset = PlanOptions::fast();
+    assert_eq!(raw, preset);
+    assert!(raw.fast_mode);
+    assert_eq!(raw.enforcement.max_iterations, 5);
+    close(raw.enforcement.tolerance, 5e-4);
+    assert_eq!(raw.enforcement.grid_refinements, 2);
     assert_eq!(raw.enforcement.samples_per_segment, 4);
     assert_eq!(raw.toppra3.max_iterations, 50);
-    close(raw.toppra3.tolerance, 1e-4);
-
-    let preset = PlanOptions::fast();
-    assert!(preset.fast_mode);
-    assert_eq!(preset.enforcement.max_iterations, 5);
-    close(preset.enforcement.tolerance, 5e-4);
-    assert_eq!(preset.enforcement.grid_refinements, 2);
-    assert_eq!(preset.enforcement.samples_per_segment, 4);
-    assert_eq!(preset.toppra3.max_iterations, 30);
-    close(preset.toppra3.tolerance, 5e-4);
+    close(raw.toppra3.tolerance, 1e-3);
 
     let strict = PlanOptions::strict();
     assert!(!strict.fast_mode);
@@ -542,7 +535,7 @@ fn plan_options_fast_differs_from_struct_defaults() {
     assert_eq!(chained.output, OutputType::QuinticSpline);
     assert!(!chained.fast_mode);
     assert_eq!(chained.enforcement.max_iterations, 5);
-    assert_eq!(chained.toppra3.max_iterations, 30);
+    assert_eq!(chained.toppra3.max_iterations, 50);
 
     let strict_chained = PlanOptions::strict()
         .with_cycle_time(0.004)
@@ -656,6 +649,22 @@ fn plan_waypoints_supports_options_duration_and_invalid_inputs() {
     ];
     let res_varying = vegam::plan_waypoints(&corner, &varying).unwrap();
     assert!(res_varying.trajectory.duration() > 0.0);
+    assert!(res_varying.data.limits_satisfied);
+    assert!(res_varying.data.max_limit_ratio.unwrap() <= 1.0005);
+
+    let dip = [
+        Constraint::joint_velocity_varying(2, |s| {
+            Ok(vec![if (0.45..=0.48).contains(&s) { 0.2 } else { 2.0 }; 2])
+        })
+        .unwrap(),
+        Constraint::joint_acceleration(&[5.0; 2]).unwrap(),
+        Constraint::joint_jerk(&[40.0; 2]).unwrap(),
+    ];
+    let res_dip = vegam::plan_waypoints(&[[0.0, 0.0], [2.0, 2.0]], &dip).unwrap();
+    assert!(!res_dip.data.limits_satisfied);
+    assert!(res_dip.data.max_limit_ratio.unwrap() > 1.5);
+    assert!((0.45..=0.48).contains(&res_dip.data.limiting_position.unwrap()));
+    assert!(!res_dip.data.warnings.is_empty());
 
     let zero_varying = [
         Constraint::joint_velocity_varying(2, |_| Ok(vec![0.0; 2])).unwrap(),

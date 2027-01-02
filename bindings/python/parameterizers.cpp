@@ -53,11 +53,11 @@ void bindStates(nb::module_& m) {
                ", acceleration=" + optVectorRepr(s.acceleration) + ")";
       });
   bindOptionalVectorProp(jointState, "position", &JointState::position,
-                         "Joint position, or empty for the first or last waypoint.");
+                         "Joint position, or None for the first or last waypoint.");
   bindOptionalVectorProp(jointState, "velocity", &JointState::velocity,
-                         "Joint velocity, or empty for zero.");
+                         "Joint velocity, or None for zero.");
   bindOptionalVectorProp(jointState, "acceleration", &JointState::acceleration,
-                         "Joint acceleration, or empty for zero.");
+                         "Joint acceleration, or None for zero.");
 
   nb::class_<PathState>(
       m, "PathState",
@@ -101,7 +101,10 @@ void bindParameterizers(nb::module_& m) {
   auto param = nb::class_<Parameterizer>(
       m, "Parameterizer",
       "A time-parameterized trajectory mapping time t in [0, duration] to joint positions "
-      "(eval), velocities (evald), accelerations (evaldd), and jerks (evalddd).");
+      "(eval), velocities (evald), accelerations (evaldd), and jerks (evalddd). Times within "
+      "``tol = 1e-9 * max(duration, 1)`` of the endpoints clamp to ``[0, duration]`` (preserving "
+      "moving-end derivatives); times strictly outside hold the endpoint position with zero "
+      "derivatives.");
   bindEvalMethods<Parameterizer>(
       param, "times", "Evaluate the trajectory at `times`: scalar -> (dof,), 1D array -> (n, dof).",
       "Joint positions at `times`: scalar -> (dof,), 1D -> (n, dof).",

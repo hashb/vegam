@@ -322,7 +322,7 @@ void Parameterizer::evalInto(value_type t, int order, Eigen::Ref<Vector> out) co
 
 namespace {
 value_type timeOnTrajectory(const Parameterizer& trajectory, value_type t, const char* name) {
-  const value_type T = trajectory.duration(), tol = 1e-9 * std::max(T, value_type(1));
+  const value_type T = trajectory.duration(), tol = detail::endpointTimeTolerance(T);
   if (!(t >= -tol && t <= T + tol))
     throw std::invalid_argument(std::string(name) + ": the time must be in [0, duration()].");
   return std::clamp(t, value_type(0), T);

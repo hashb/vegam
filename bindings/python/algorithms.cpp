@@ -56,9 +56,11 @@ void bindDiagnostics(nb::module_& m) {
           .value("ERR_FAIL_JERK_REFINEMENT", ReturnCode::ERR_FAIL_JERK_REFINEMENT,
                  "The jerk refinement found no profile within the third-order limits.")
           .value("ERR_LIMITS_NOT_SATISFIED", ReturnCode::ERR_LIMITS_NOT_SATISFIED,
-                 "The output still exceeds a limit after enforcement; the best attempt is kept.")
+                 "The output still exceeds a limit after enforcement; best attempt is in "
+                 "best_attempt / make_best_attempt().")
           .value("ERR_TARGET_DURATION", ReturnCode::ERR_TARGET_DURATION,
-                 "The requested duration is shorter than the minimum duration.")
+                 "The requested duration is shorter than the minimum duration; best attempt is "
+                 "in best_attempt / make_best_attempt().")
           .value("ERR_INVALID_INPUT", ReturnCode::ERR_INVALID_INPUT,
                  "Invalid input: a null or mismatched path or constraint, or invalid options."));
 
@@ -214,8 +216,7 @@ void bindOptions(nb::module_& m) {
             nb::arg("stop_at_first_valid") = d.stop_at_first_valid)
         .def(nb::init<const algorithm::TOPPRA3Options&>(), nb::arg("other"))
         .def_rw("max_iterations", &algorithm::TOPPRA3Options::max_iterations,
-                "Maximum number of interior-point iterations. Values >= 30 are raised to at least "
-                "50 (80 on grids with 800 or more intervals).")
+                "Maximum number of interior-point iterations (passed verbatim to the solver).")
         .def_rw("tolerance", &algorithm::TOPPRA3Options::tolerance,
                 "Relative convergence tolerance on complementarity and objective.")
         .def_rw("zero_end_acceleration", &algorithm::TOPPRA3Options::zero_end_acceleration,
@@ -279,11 +280,9 @@ void bindOptions(nb::module_& m) {
         .def_rw("algorithm", &PlanOptions::algorithm,
                 "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
                 "else TOPPRA), TOPPRA, or TOPPRA3.")
-        .def_rw("gridpoints", &PlanOptions::gridpoints, nb::for_getter(nb::rv_policy::copy),
-                "Explicit gridpoints; empty uses `intervals` or auto-proposed gridpoints.")
         .def_rw(
             "intervals", &PlanOptions::intervals,
-            "Uniform interval count when `gridpoints` is empty (0 = auto-proposed from the path).")
+            "Uniform interval count when `gridpoints` is None (0 = auto-proposed from the path).")
         .def_rw("enforcement", &PlanOptions::enforcement,
                 "Limit enforcement options (LimitEnforcementOptions).")
         .def_rw("toppra3", &PlanOptions::toppra3,
@@ -295,7 +294,7 @@ void bindOptions(nb::module_& m) {
         .def_rw("output", &PlanOptions::output, "Output trajectory type (OutputType).")
         .def_rw("fast_mode", &PlanOptions::fast_mode,
                 "Enable fast-mode solver heuristics and torque/tool curve interpolation "
-                "(True in fast_plan_options(), False in PlanOptions() and strict_plan_options()).")
+                "(True by default and in fast_plan_options(), False in strict_plan_options()).")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const PlanOptions& o) {
@@ -311,6 +310,9 @@ void bindOptions(nb::module_& m) {
           os << ")";
           return os.str();
         });
+    bindOptionalVectorProp(
+        planOptions, "gridpoints", &PlanOptions::gridpoints,
+        "Explicit gridpoints, or None to use `intervals` or auto-proposed gridpoints.");
   }
 }
 
@@ -362,8 +364,11 @@ void bindSolversAndPlanner(nb::module_& m) {
       .def_prop_ro("parameterization_data", &PathParameterizationAlgorithm::parameterizationData,
                    nb::rv_policy::copy)
       .def("make_parameterizer", &PathParameterizationAlgorithm::makeParameterizer,
-           "The trajectory of the last computation (the best attempt after "
-           "ERR_LIMITS_NOT_SATISFIED or ERR_TARGET_DURATION); None after other failures.");
+           "The trajectory of the last computation when status is OK; None after any other "
+           "status.")
+      .def("make_best_attempt", &PathParameterizationAlgorithm::makeBestAttempt,
+           "Best-attempt trajectory after ERR_LIMITS_NOT_SATISFIED or ERR_TARGET_DURATION; None "
+           "after OK or any other status.");
 
   nb::class_<algorithm::TOPPRA, PathParameterizationAlgorithm> toppra(m, "TOPPRA");
   bindSolverInit(toppra);
@@ -401,9 +406,11 @@ void bindSolversAndPlanner(nb::module_& m) {
       .def("__bool__", &PlanResult::ok)
       .def_prop_ro("ok", &PlanResult::ok, "Whether status is OK.")
       .def_ro("trajectory", &PlanResult::trajectory,
-              "The trajectory: the result when ok, and the best attempt on "
-              "ERR_LIMITS_NOT_SATISFIED (exceeds a limit) or ERR_TARGET_DURATION (misses the "
-              "target duration); None otherwise. Check ok before executing it.")
+              "Planned trajectory when ok; None on any non-OK status.")
+      .def_ro("best_attempt", &PlanResult::best_attempt,
+              "Best-attempt trajectory on ERR_LIMITS_NOT_SATISFIED (exceeds a limit) or "
+              "ERR_TARGET_DURATION (misses the target duration); None on OK and all other "
+              "statuses.")
       .def_ro("data", &PlanResult::data, "Status, message and diagnostics (ParameterizationData).")
       .def("__repr__", [](const PlanResult& r) {
         std::ostringstream os;
@@ -414,7 +421,7 @@ void bindSolversAndPlanner(nb::module_& m) {
       });
 
   m.def("fast_plan_options", &fastPlanOptions,
-        "Return a fresh PlanOptions populated with vegam.plan()'s fast settings.");
+        "Return a fresh PlanOptions with the default fast-balanced settings.");
   m.def("strict_plan_options", &strictPlanOptions,
         "Return a fresh PlanOptions populated with strict verification and solver settings.");
   m.def("_plan_with_cause",
@@ -488,9 +495,9 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
     nb::class_<ZuegigOptions> optsCls =
         nb::borrow<nb::class_<ZuegigOptions>>(m.attr("ZuegigOptions"));
     bindOptionalVectorProp(optsCls, "lower_bound", &ZuegigOptions::lower_bound,
-                           "Optional per-joint lower position bounds (empty or size dof).");
+                           "Optional per-joint lower position bounds (None or size dof).");
     bindOptionalVectorProp(optsCls, "upper_bound", &ZuegigOptions::upper_bound,
-                           "Optional per-joint upper position bounds (empty or size dof).");
+                           "Optional per-joint upper position bounds (None or size dof).");
   }
 
   m.def(

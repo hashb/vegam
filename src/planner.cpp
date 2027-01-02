@@ -88,18 +88,148 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
                           const JointState& start, const JointState& end,
                           const ZuegigOptions& options, std::exception_ptr& cause);
 
+void verifyWaypointsTrajectory(const Parameterizer& traj, const LinearConstraintPtrs& constraints,
+                               std::size_t numSegments, bool movingEnds,
+                               ParameterizationData& data) {
+  const Eigen::Index dof = traj.dof();
+  const value_type T = traj.duration();
+  const bool anyPosDep =
+      std::any_of(constraints.begin(), constraints.end(),
+                  [](const LinearConstraintPtr& c) { return c && c->isPositionDependent(); });
+  std::vector<value_type> sampleT, sampleS;
+  if (data.stationary || !(T > 0)) {
+    sampleT.push_back(0);
+    sampleS.push_back(0);
+    if (anyPosDep) {
+      for (std::size_t k = 0; k < numSegments; ++k) {
+        sampleT.push_back(0);
+        sampleS.push_back((static_cast<value_type>(k) + value_type(0.5)) /
+                          static_cast<value_type>(numSegments));
+      }
+    }
+  } else {
+    const Vector wpT = traj.waypointTimes();
+    const Vector knots = traj.times();
+    const value_type knotTol = value_type(1e-12) * std::max(value_type(1), T);
+    const bool useWp = static_cast<std::size_t>(wpT.size()) == numSegments + 1;
+    const value_type targetSegSamples =
+        anyPosDep ? std::max<value_type>(16, value_type(400) / static_cast<value_type>(numSegments))
+                  : value_type(0);
+    auto appendSubInterval = [&](value_type a, value_type b, std::size_t k, value_type segStart,
+                                 value_type segDt) {
+      const value_type dt = b - a;
+      if (!(dt > knotTol)) return;
+      int steps = 4;
+      if (anyPosDep) {
+        const value_type needed = std::ceil(targetSegSamples * (dt / segDt));
+        steps = std::clamp(static_cast<int>(needed), 4, 64);
+      }
+      const value_type eps = value_type(1e-9) * dt;
+      const value_type t0 = (a <= knotTol) ? value_type(0) : (a + eps);
+      const value_type t1 = (b >= T - knotTol) ? T : (b - eps);
+      if (!(t1 >= t0)) return;
+      for (int i = 0; i <= steps; ++i) {
+        const value_type frac = static_cast<value_type>(i) / static_cast<value_type>(steps);
+        const value_type t = t0 + frac * (t1 - t0);
+        const value_type u =
+            std::clamp((t - segStart) / segDt, value_type(1e-9), value_type(1) - value_type(1e-9));
+        const value_type s =
+            (static_cast<value_type>(k) + u) / static_cast<value_type>(numSegments);
+        sampleT.push_back(t);
+        sampleS.push_back(s);
+      }
+    };
+    if (useWp) {
+      Eigen::Index ki = 0;
+      for (std::size_t k = 0; k < numSegments; ++k) {
+        const value_type segStart = wpT[static_cast<Eigen::Index>(k)];
+        const value_type segEnd = wpT[static_cast<Eigen::Index>(k + 1)];
+        const value_type segDt = segEnd - segStart;
+        if (!(segDt > knotTol)) continue;
+        while (ki < knots.size() && knots[ki] <= segStart + knotTol) ++ki;
+        value_type cur = segStart;
+        while (ki < knots.size() && knots[ki] < segEnd - knotTol) {
+          appendSubInterval(cur, knots[ki], k, segStart, segDt);
+          cur = knots[ki];
+          ++ki;
+        }
+        appendSubInterval(cur, segEnd, k, segStart, segDt);
+      }
+    } else {
+      for (Eigen::Index k = 0; k + 1 < knots.size(); ++k)
+        appendSubInterval(knots[k], knots[k + 1], 0, 0, T);
+    }
+    if (sampleT.empty()) {
+      sampleT.push_back(0);
+      sampleS.push_back(0);
+    }
+  }
+
+  const Eigen::Index M = static_cast<Eigen::Index>(sampleT.size());
+  const Vector tVec = Eigen::Map<const Vector>(sampleT.data(), M);
+  const Vector sVec = Eigen::Map<const Vector>(sampleS.data(), M);
+  Matrix Q(dof, M), Qd(dof, M), Qdd(dof, M), Qddd(dof, M);
+  traj.evalDerivatives(tVec, Q, Qd, Qdd, Qddd);
+
+  Matrix ratios;
+  bool anyRatio = false, sawNaN = false;
+  value_type maxRatio = 0, startMax = 0, endMax = 0;
+  int limitingConstraint = -1;
+  value_type limitingPosition = 0;
+  for (std::size_t i = 0; i < constraints.size(); ++i) {
+    constraints[i]->limitRatios(sVec, Q, Qd, Qdd, Qddd, ratios);
+    if (ratios.cols() != M || ratios.rows() == 0) continue;
+    for (Eigen::Index c = 0; c < M; ++c) {
+      for (Eigen::Index r = 0; r < ratios.rows(); ++r) {
+        const value_type val = ratios(r, c);
+        if (std::isnan(val)) {
+          sawNaN = true;
+          maxRatio = val;
+          limitingConstraint = static_cast<int>(i);
+          limitingPosition = sVec[c];
+          anyRatio = true;
+          break;
+        }
+        if (val < 0) continue;
+        anyRatio = true;
+        if (c == 0 && val > startMax) startMax = val;
+        if (c == M - 1 && val > endMax) endMax = val;
+        if (limitingConstraint < 0 || val > maxRatio) {
+          maxRatio = val;
+          limitingConstraint = static_cast<int>(i);
+          limitingPosition = sVec[c];
+        }
+      }
+      if (sawNaN) break;
+    }
+    if (sawNaN) break;
+  }
+
+  if (!anyRatio) {
+    data.limits_satisfied = true;
+    return;
+  }
+  data.max_limit_ratio = maxRatio;
+  data.limiting_constraint = limitingConstraint;
+  data.limiting_position = limitingPosition;
+  value_type endExcess = 0;
+  if (movingEnds && std::isfinite(startMax) && std::isfinite(endMax)) {
+    endExcess =
+        std::clamp(std::max(startMax, endMax) - value_type(1), value_type(0), value_type(1e-3));
+  }
+  const value_type verifyTol = value_type(5e-4) + endExcess;
+  data.limits_satisfied =
+      !sawNaN && std::isfinite(maxRatio) && maxRatio <= value_type(1) + verifyTol;
+  if (!data.limits_satisfied) {
+    data.warnings.push_back(
+        "planWaypoints: verified trajectory exceeds constraint limits (max_limit_ratio=" +
+        std::to_string(maxRatio) + ").");
+  }
+}
+
 }  // namespace
 
-PlanOptions fastPlanOptions() {
-  PlanOptions options;
-  options.fast_mode = true;
-  options.enforcement.max_iterations = 5;
-  options.enforcement.tolerance = 5e-4;
-  options.enforcement.grid_refinements = 2;
-  options.toppra3.max_iterations = 30;
-  options.toppra3.tolerance = 5e-4;
-  return options;
-}
+PlanOptions fastPlanOptions() { return PlanOptions{}; }
 
 PlanOptions strictPlanOptions() {
   PlanOptions options;
@@ -133,6 +263,7 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
   auto fail = [&](ReturnCode status, const char* message) {
     cause = std::current_exception();
     result.trajectory = nullptr;
+    result.best_attempt = nullptr;
     result.data = ParameterizationData();
     result.data.status = status;
     result.data.message = message;
@@ -155,6 +286,7 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
     cause = detail::lastException(*algo);
     result.data = algo->parameterizationData();
     result.trajectory = algo->makeParameterizer();
+    result.best_attempt = algo->makeBestAttempt();
   } catch (const std::exception& e) {
     // Not expected: the solvers report errors as status codes.
     fail(ReturnCode::ERR_UNKNOWN, e.what());
@@ -221,6 +353,7 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
   PlanResult result;
   auto fail = [&](ReturnCode status, const std::string& message) {
     result.trajectory = nullptr;
+    result.best_attempt = nullptr;
     result.data = ParameterizationData();
     result.data.status = status;
     result.data.message = message;
@@ -391,6 +524,13 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
 
   try {
     result = detail::solveZuegig(waypoints, v_min, v_max, a_min, a_max, j_hi, start, end, options);
+    const ParameterizerPtr& verifyTraj =
+        result.trajectory ? result.trajectory : result.best_attempt;
+    if (verifyTraj) {
+      const bool movingEnds = start.velocity.size() > 0 || start.acceleration.size() > 0 ||
+                              end.velocity.size() > 0 || end.acceleration.size() > 0;
+      verifyWaypointsTrajectory(*verifyTraj, constraints, S, movingEnds, result.data);
+    }
     result.data.compute_time = elapsed();
     if (!result.ok())
       VEGAM_LOG_WARN("planWaypoints: " << toString(result.status()) << ": " << result.data.message);

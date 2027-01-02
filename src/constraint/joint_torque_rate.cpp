@@ -91,6 +91,7 @@ Vector JointTorqueRate::torqueRate(const Vector& q, const Vector& qd, const Vect
   checkDof(m_count, qddd.size(), "JointTorqueRate");
   Vector out;
   computeInverseDynamicsDot(q, qd, qdd, qddd, out);
+  checkTorqueRates(out);
   return out;
 }
 

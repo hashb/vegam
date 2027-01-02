@@ -100,7 +100,8 @@ def test_failures_carry_the_diagnostics_and_the_best_attempt():
     enforcement.uniform_slowdown = False
     result = ta.plan(path, joint_limits(6), options=ta.fast_plan_options(intervals=6, enforcement=enforcement))
     assert result.status == ta.ReturnCode.ERR_LIMITS_NOT_SATISFIED
-    assert result.trajectory is not None and not result.ok  # the best attempt
+    assert result.trajectory is None and not result.ok
+    assert result.best_attempt is not None
     assert result.data.max_limit_ratio is not None
     assert result.data.max_limit_ratio > 1
     assert result.data.limiting_constraint is not None
@@ -118,7 +119,8 @@ def test_failures_carry_the_diagnostics_and_the_best_attempt():
     )
     assert instance.compute_trajectory() is None
     assert instance.problem_data.status == ta.ReturnCode.ERR_LIMITS_NOT_SATISFIED
-    assert instance.core.make_parameterizer() is not None  # the best attempt
+    assert instance.core.make_parameterizer() is None
+    assert instance.core.make_best_attempt() is not None
 
     fast = algo.TOPPRA3(path, joint_limits(6), ta.PlanOptions(duration=1e-3))
     assert fast.compute_trajectory() is None
@@ -412,7 +414,8 @@ def test_silent_option_ignores_and_guards():
     # A failing target duration keeps the best attempt.
     too_fast = algo.TOPPRA(path, second, ta.PlanOptions(duration=1e-4, cycle_time=0.01))
     assert too_fast.compute_trajectory() is None
-    assert too_fast.core.make_parameterizer() is not None
+    assert too_fast.core.make_parameterizer() is None
+    assert too_fast.core.make_best_attempt() is not None
     assert too_fast.problem_data.status == ta.ReturnCode.ERR_TARGET_DURATION
 
 
@@ -491,14 +494,15 @@ def test_paths_and_trajectories_round_trip(method):
 
 
 def test_fast_plan_options_and_recovery():
-    # Struct defaults remain unchanged.
+    # Struct defaults match fast_plan_options().
     raw = ta.PlanOptions()
-    assert raw.fast_mode is False
-    assert raw.enforcement.max_iterations == 10
-    assert raw.enforcement.tolerance == pytest.approx(1e-4)
-    assert raw.enforcement.grid_refinements == 3
+    assert raw == ta.fast_plan_options()
+    assert raw.fast_mode is True
+    assert raw.enforcement.max_iterations == 5
+    assert raw.enforcement.tolerance == pytest.approx(5e-4)
+    assert raw.enforcement.grid_refinements == 2
     assert raw.toppra3.max_iterations == 50
-    assert raw.toppra3.tolerance == pytest.approx(1e-4)
+    assert raw.toppra3.tolerance == pytest.approx(1e-3)
 
     # fast_plan_options() returns a fresh fast-balanced copy each call.
     p = ta.fast_plan_options()
@@ -506,8 +510,8 @@ def test_fast_plan_options_and_recovery():
     assert p.enforcement.max_iterations == 5
     assert p.enforcement.tolerance == pytest.approx(5e-4)
     assert p.enforcement.grid_refinements == 2
-    assert p.toppra3.max_iterations == 30
-    assert p.toppra3.tolerance == pytest.approx(5e-4)
+    assert p.toppra3.max_iterations == 50
+    assert p.toppra3.tolerance == pytest.approx(1e-3)
     p.enforcement.max_iterations = 99
     assert ta.fast_plan_options().enforcement.max_iterations == 5
 
@@ -527,7 +531,8 @@ def test_fast_plan_options_and_recovery():
     assert custom.duration == pytest.approx(2.0)
     assert custom.fast_mode is False
     assert custom.enforcement.max_iterations == 5
-    assert custom.toppra3.max_iterations == 30
+    assert custom.toppra3.max_iterations == 50
+    assert ta.fast_plan_options(gridpoints=[]).gridpoints is None
     with pytest.raises(ValueError, match="gridpoints or intervals"):
         ta.fast_plan_options(gridpoints=[0.0, 1.0], intervals=10)
 
@@ -581,9 +586,12 @@ def test_fast_plan_options_and_recovery():
 
 
 def test_strict_plan_options():
-    # Struct defaults and fast_plan_options() keep samples_per_segment=4.
+    # Struct defaults match fast_plan_options() identically.
+    assert ta.PlanOptions() == ta.fast_plan_options()
+    assert ta.PlanOptions().fast_mode is True
     assert ta.PlanOptions().enforcement.samples_per_segment == 4
-    assert ta.fast_plan_options().enforcement.samples_per_segment == 4
+    assert ta.PlanOptions().toppra3.max_iterations == 50
+    assert ta.PlanOptions().toppra3.tolerance == pytest.approx(1e-3)
 
     # strict_plan_options() returns a fresh copy with higher budgets and denser verification.
     c = ta.strict_plan_options()
@@ -642,6 +650,18 @@ def test_strict_plan_options():
     assert res.data.limits_satisfied
     assert res.data.max_limit_ratio is not None
     assert res.data.max_limit_ratio <= 1.0 + ta.strict_plan_options().enforcement.tolerance
+
+    # Optional vector properties/params default to None and accept None uniformly.
+    assert ta.PlanOptions().gridpoints is None
+    opts_g = ta.PlanOptions(gridpoints=np.linspace(0, 1, 5))
+    assert opts_g.gridpoints is not None and len(opts_g.gridpoints) == 5
+    opts_g.gridpoints = None
+    assert opts_g.gridpoints is None
+    assert ta.ZuegigOptions().lower_bound is None and ta.ZuegigOptions().upper_bound is None
+    assert ta.PathSmoothingOptions().lower_bound is None and ta.PathSmoothingOptions().upper_bound is None
+    assert ta.BlendedWaypointsOptions().lower_bound is None and ta.BlendedWaypointsOptions().upper_bound is None
+    assert len(path.propose_gridpoints(initial_gridpoints=None)) >= 100
+    assert ta.smooth_path(path, 0.05, samples=None).dof == 3
 
 
 def _scurve_min_duration(distance: float, vmax: float, amax: float, jmax: float) -> float:

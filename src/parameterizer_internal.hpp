@@ -1,6 +1,7 @@
 #ifndef VEGAM_SRC_PARAMETERIZER_INTERNAL_HPP
 #define VEGAM_SRC_PARAMETERIZER_INTERNAL_HPP
 
+#include <algorithm>
 #include <vegam/constraint.hpp>
 #include <vegam/parameterizer.hpp>
 
@@ -12,6 +13,11 @@ class QuinticSpline;
 }  // namespace parameterizer
 
 namespace detail {
+
+// Tolerance for floating-point tick rounding near t = 0 and t = duration().
+inline value_type endpointTimeTolerance(value_type duration) {
+  return value_type(1e-9) * std::max(duration, value_type(1));
+}
 
 // Reusable scratch buffers for path-position evaluation inside chunked sampling.
 struct PathPositionScratch {

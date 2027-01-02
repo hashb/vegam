@@ -260,7 +260,8 @@ RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> cons
                 const RawPathState& start, const RawPathState& end, const RawPlanOptions& options) {
   const auto result = plan(path, nativeConstraints(constraints), nativeState(start),
                            nativeState(end), optionsFrom<vegam::PlanOptions>(options));
-  return toRawResult(result.status(), result.data, result.trajectory);
+  return toRawResult(result.status(), result.data,
+                     result.ok() ? result.trajectory : result.best_attempt);
 }
 
 RawResult plan_waypoints(rust::Slice<const Row> points, rust::Slice<const Constraint> constraints,
@@ -269,7 +270,8 @@ RawResult plan_waypoints(rust::Slice<const Row> points, rust::Slice<const Constr
   const auto result =
       planWaypoints(waypoints(points), nativeConstraints(constraints), nativeState(start),
                     nativeState(end), zuegigOptionsFrom<vegam::ZuegigOptions>(options));
-  return toRawResult(result.status(), result.data, result.trajectory);
+  return toRawResult(result.status(), result.data,
+                     result.ok() ? result.trajectory : result.best_attempt);
 }
 
 std::size_t traj_dof(const Parameterizer& traj) { return static_cast<std::size_t>(traj.dof()); }

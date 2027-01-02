@@ -1432,7 +1432,8 @@ TEST(Robustness, Toppra3KeepsBestAttemptAcrossForwardGridRetry) {
     ASSERT_TRUE(data.minimum_duration.has_value());
     EXPECT_LE(*data.minimum_duration, best.trajectory->duration() + 1e-9);
     EXPECT_TRUE(data.limits_satisfied);
-    const auto trajectory = solver.makeParameterizer();
+    EXPECT_EQ(solver.makeParameterizer(), nullptr);
+    const auto trajectory = solver.makeBestAttempt();
     ASSERT_TRUE(trajectory);
     EXPECT_NEAR(trajectory->duration(), *data.minimum_duration, 1e-9);
     EXPECT_LE(worstRatio(*trajectory, v, a, j), 1.001);
@@ -1446,10 +1447,11 @@ TEST(Robustness, Toppra3KeepsBestAttemptAcrossForwardGridRetry) {
   options.enforcement.uniform_slowdown = false;
   const auto attempt = plan(path, limits(v, a, j), options);
   ASSERT_EQ(attempt.status(), ReturnCode::ERR_LIMITS_NOT_SATISFIED);
-  ASSERT_TRUE(attempt.trajectory);
+  EXPECT_EQ(attempt.trajectory, nullptr);
+  ASSERT_TRUE(attempt.best_attempt);
   ASSERT_TRUE(attempt.data.max_limit_ratio.has_value());
   EXPECT_LT(*attempt.data.max_limit_ratio, 1.03);
-  EXPECT_LT(worstRatio(*attempt.trajectory, v, a, j), 1.03);
+  EXPECT_LT(worstRatio(*attempt.best_attempt, v, a, j), 1.03);
 }
 
 TEST(Robustness, Toppra3SharesGridBudgetAcrossForwardGridRetry) {
@@ -1538,9 +1540,10 @@ TEST(Robustness, Toppra3RetryDoesNotDropPositionDependentCap) {
   const auto result = plan(path, cs, options);
   EXPECT_NE(result.status(), ReturnCode::OK);
   EXPECT_EQ(result.status(), ReturnCode::ERR_TARGET_DURATION);
-  ASSERT_TRUE(result.trajectory);
-  const Vector times = result.trajectory->timesAtPathPositions(Vector::Constant(1, 0.3125));
-  EXPECT_LE(result.trajectory->evalSingle(times[0], 1).cwiseAbs().maxCoeff(), 0.021);
+  EXPECT_EQ(result.trajectory, nullptr);
+  ASSERT_TRUE(result.best_attempt);
+  const Vector times = result.best_attempt->timesAtPathPositions(Vector::Constant(1, 0.3125));
+  EXPECT_LE(result.best_attempt->evalSingle(times[0], 1).cwiseAbs().maxCoeff(), 0.021);
 }
 
 TEST(Robustness, Toppra3RetryDoesNotSuppressNonfiniteConstraintError) {
@@ -1586,9 +1589,10 @@ TEST(Robustness, Toppra3KeepsShorterTrajectoryWhenBothGridsMissTarget) {
   EXPECT_EQ(result.status(), ReturnCode::ERR_TARGET_DURATION);
   ASSERT_TRUE(result.data.minimum_duration.has_value());
   EXPECT_LT(*result.data.minimum_duration, 3.5);
-  ASSERT_TRUE(result.trajectory);
-  EXPECT_NEAR(result.trajectory->duration(), *result.data.minimum_duration, 1e-9);
-  EXPECT_LE(worstRatio(*result.trajectory, v, a, j), 1.001);
+  EXPECT_EQ(result.trajectory, nullptr);
+  ASSERT_TRUE(result.best_attempt);
+  EXPECT_NEAR(result.best_attempt->duration(), *result.data.minimum_duration, 1e-9);
+  EXPECT_LE(worstRatio(*result.best_attempt, v, a, j), 1.001);
 }
 
 TEST(Robustness, Toppra3IpmCountersTrackSolvesAndIterations) {

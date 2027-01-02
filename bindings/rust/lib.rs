@@ -162,9 +162,8 @@ impl From<ffi::ReturnCode> for ReturnCode {
     }
 }
 
-/// Planning settings. [`plan`] uses [`PlanOptions::fast`]; pass
-/// custom options with [`plan_with`]. `PlanOptions::default()` reads the unchanged
-/// C++ struct defaults.
+/// Planning settings. [`plan`] uses [`PlanOptions::default`] (same as [`PlanOptions::fast`]);
+/// pass custom options with [`plan_with`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanOptions {
     /// Auto selects TOPPRA3 when any constraint is third order.
@@ -181,13 +180,12 @@ pub struct PlanOptions {
     pub cycle_time: f64,
     pub output: OutputType,
     /// Enable fast-mode solver heuristics and torque/tool curve interpolation
-    /// (`true` in [`PlanOptions::fast`], `false` in [`PlanOptions::default`] and [`PlanOptions::strict`]).
+    /// (`true` in [`PlanOptions::default`] and [`PlanOptions::fast`], `false` in [`PlanOptions::strict`]).
     pub fast_mode: bool,
 }
 
 impl PlanOptions {
-    /// Return the `plan()`-specific fast options (balanced leaning toward performance).
-    /// Struct defaults from `PlanOptions::default()` remain unchanged.
+    /// Return default fast-balanced planning options (equivalent to [`PlanOptions::default`]).
     #[must_use]
     pub fn fast() -> Self {
         ffi::fast_plan_options().into()
@@ -413,6 +411,10 @@ impl Path {
 
 /// An owned time-parameterized path. Cloning shares the native trajectory
 /// and can be shared across threads.
+///
+/// Evaluation uses endpoint tolerance `tol = 1e-9 * max(duration, 1)`: times in
+/// `[-tol, duration + tol]` clamp to `[0, duration]` (preserving moving-end derivatives),
+/// while times strictly outside hold the endpoint position with zero derivatives.
 #[derive(Clone)]
 pub struct Trajectory(SharedPtr<ffi::Parameterizer>);
 
@@ -490,13 +492,15 @@ impl Trajectory {
     }
 
     /// Joint state at one time in seconds, to continue this trajectory with
-    /// [`plan_waypoints_between`]. Times outside the trajectory are an error.
+    /// [`plan_waypoints_between`]. Times within `1e-9 * max(duration, 1)` of `[0, duration]`
+    /// clamp to the interval; times further outside are an error.
     pub fn joint_state(&self, time: f64) -> Result<JointState, Error> {
         ffi::joint_state(&self.0, time)
     }
 
     /// State along the path at one time in seconds, to continue this trajectory on the same path
-    /// with [`plan_between`]. Times outside the trajectory are an error.
+    /// with [`plan_between`]. Times within `1e-9 * max(duration, 1)` of `[0, duration]` clamp to
+    /// the interval; times further outside are an error.
     pub fn path_state(&self, time: f64) -> Result<PathState, Error> {
         let raw = ffi::path_state(&self.0, time)?;
         Ok(PathState {
@@ -593,8 +597,7 @@ pub struct Diagnostics {
     pub path_velocities_squared: Vec<f64>,
     pub path_accelerations: Vec<f64>,
     pub max_limit_ratio: Option<f64>,
-    /// True when verification ran and all checked limits held. [`plan_waypoints`] sets
-    /// it without verifying the trajectory.
+    /// True when verification ran and all checked limits held.
     pub limits_satisfied: bool,
     pub time_scaling: f64,
     /// Minimum duration in seconds before target duration and controller cycle adjustments.

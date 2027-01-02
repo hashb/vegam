@@ -3105,16 +3105,8 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
                    warmRetry, dirtyMask);
 
   solver::QuinticIPM::Options ipmOpts;
-  ipmOpts.max_iterations = m_options.max_iterations >= 30
-                               ? std::max(m_options.max_iterations, N >= 800 ? 80 : 50)
-                               : m_options.max_iterations;
-  // In fast mode, a gap of 1e-3 is enough. A first solve whose output is verified may stop at
-  // 2e-3, since it is solved again if it exceeds a limit.
-  const bool fastDefaultTol = fastMode() && m_options.tolerance >= 1e-4;
-  ipmOpts.tolerance = fastDefaultTol
-                          ? std::max<value_type>(m_options.tolerance,
-                                                 (limitsEnforced() && !warmRetry) ? 2.0e-3 : 1.0e-3)
-                          : m_options.tolerance;
+  ipmOpts.max_iterations = m_options.max_iterations;
+  ipmOpts.tolerance = m_options.tolerance;
   ipmOpts.warm_start = warmRetry;
   ipmOpts.stop_at_first_valid = m_options.stop_at_first_valid;
 

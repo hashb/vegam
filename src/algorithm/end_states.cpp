@@ -62,7 +62,7 @@ std::string limitName(const LinearConstraint& constraint, std::size_t index, Eig
     quantity = v->dof() == rows ? "velocity" : nullptr;
   else if (const auto* a = detail::exactCast<constraint::JointAcceleration>(constraint))
     quantity = a->dof() == rows ? "acceleration" : nullptr;
-  else if (const auto* t = detail::exactCast<constraint::JointTorque>(constraint))
+  else if (const auto* t = dynamic_cast<const constraint::JointTorque*>(&constraint))
     quantity = t->dof() == rows ? "torque" : nullptr;
   if (quantity) return std::string("the ") + quantity + " limit of joint " + std::to_string(row);
   return "the limit of constraint " + std::to_string(index);
