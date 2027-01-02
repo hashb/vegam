@@ -109,7 +109,7 @@ void verifyWaypointsTrajectory(const Parameterizer& traj, const LinearConstraint
     }
   } else {
     const Vector wpT = traj.waypointTimes();
-    const Vector knots = traj.times();
+    const Vector& knots = traj.times();
     const value_type knotTol = value_type(1e-12) * std::max(value_type(1), T);
     const bool useWp = static_cast<std::size_t>(wpT.size()) == numSegments + 1;
     const value_type targetSegSamples =

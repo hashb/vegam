@@ -197,14 +197,31 @@ TEST(ConstraintCache, PreservesBuiltinSubclassOverrides) {
   auto acceleration = [](const Vector&, const Vector&, const Vector& qdd) -> Vector { return qdd; };
   LegacyBuiltin<constraint::JointVelocity> jointVelocity(limit);
   LegacyBuiltin<constraint::JointAcceleration> jointAcceleration(limit);
-  LegacyBuiltin<constraint::JointTorque> torque(acceleration, limit);
   LegacyBuiltin<constraint::ToolVelocity> toolVelocity(velocity, limit);
   LegacyBuiltin<constraint::ToolAcceleration> toolAcceleration(acceleration, limit);
   checkLegacy(jointVelocity, path, grid, cache);
   checkLegacy(jointAcceleration, path, grid, cache);
-  checkLegacy(torque, path, grid, cache);
   checkLegacy(toolVelocity, path, grid, cache);
   checkLegacy(toolAcceleration, path, grid, cache);
+
+  // JointTorque seals computeParamsImpl as final so subclasses overriding only
+  // computeInverseDynamics keep curve and caching fast paths automatically.
+  struct CustomTorque : constraint::JointTorque {
+    explicit CustomTorque(const Vector& lim) : JointTorque(lim) {}
+    void computeInverseDynamics(const Vector&, const Vector&, const Vector& qdd,
+                                Vector& tau) const override {
+      tau = qdd;
+    }
+  } torque(limit);
+  const Parameters expected = parameters(torque, path, grid, nullptr);
+  const Parameters actual = parameters(torque, path, grid, &cache);
+  checkEqual(actual.a, expected.a);
+  checkEqual(actual.b, expected.b);
+  checkEqual(actual.c, expected.c);
+  checkEqual(actual.F, expected.F);
+  checkEqual(actual.g, expected.g);
+  checkEqual(actual.u, expected.u);
+  checkEqual(actual.x, expected.x);
 }
 
 TEST(ConstraintCache, PreservesCustomLinearConstraints) {

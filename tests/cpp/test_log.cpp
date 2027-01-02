@@ -75,7 +75,8 @@ TEST(Log, DeliversMessagesAtHandlerLevel) {
   setLogHandler(handler, LogLevel::Warning);
   const int before = captured.count(LogLevel::Warning);
   std::vector<std::thread> pool;
-  for (int t = 0; t < 4; ++t) pool.emplace_back([&] { plan(line(), infeasible); });
+  for (int t = 0; t < 4; ++t)
+    pool.emplace_back([&] { static_cast<void>(plan(line(), infeasible)); });
   for (std::thread& t : pool) t.join();
   EXPECT_EQ(captured.count(LogLevel::Warning), before + 4);
 
@@ -105,7 +106,7 @@ TEST(Log, DeliversMessagesAtHandlerLevel) {
   setLogHandler(LogHandler());
   EXPECT_FALSE(detail::logEnabled(LogLevel::Warning));
   const std::size_t total = captured.messages.size();
-  plan(line(), infeasible);
+  EXPECT_FALSE(plan(line(), infeasible).ok());
   EXPECT_EQ(captured.messages.size(), total);
 }
 
