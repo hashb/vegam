@@ -953,4 +953,16 @@ GeometricPathPtr smoothPath(const GeometricPathPtr& path, value_type tolerance,
   return smoothPath(path, Vector::Constant(1, tolerance), samples, options);
 }
 
+PiecewisePolyPathPtr smoothPath(const PiecewisePolyPathPtr& path, const Vector& tolerance,
+                                const Vector& samples, const PathSmoothingOptions& options) {
+  return std::static_pointer_cast<PiecewisePolyPath>(
+      smoothPath(std::static_pointer_cast<GeometricPath>(path), tolerance, samples, options));
+}
+
+PiecewisePolyPathPtr smoothPath(const PiecewisePolyPathPtr& path, value_type tolerance,
+                                const Vector& samples, const PathSmoothingOptions& options) {
+  return std::static_pointer_cast<PiecewisePolyPath>(
+      smoothPath(std::static_pointer_cast<GeometricPath>(path), tolerance, samples, options));
+}
+
 }  // namespace vegam

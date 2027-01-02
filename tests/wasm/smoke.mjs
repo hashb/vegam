@@ -35,6 +35,14 @@ const ones = (v) => new Array(dof).fill(v);
   assert.ok(max(s.qd) <= 2 * 1.001, `velocity ${max(s.qd)}`);
   assert.ok(max(s.qdd) <= 5 * 1.001, `acceleration ${max(s.qdd)}`);
   assert.ok(max(s.qddd) <= 30 * 1.01, `jerk ${max(s.qddd)}`);
+  const pb = path.bounds();
+  const tb = r.trajectory.bounds();
+  assert.equal(tb.lower.length, dof);
+  assert.equal(tb.upper.length, dof);
+  for (let j = 0; j < dof; ++j) {
+    assert.ok(Math.abs(tb.lower[j] - pb.lower[j]) < 1e-12);
+    assert.ok(Math.abs(tb.upper[j] - pb.upper[j]) < 1e-12);
+  }
   console.log(`joint limits: ${r.duration.toFixed(3)} s, ${n} samples, ${(r.computeTime * 1e3).toFixed(1)} ms`);
   const rc = vegam.plan(path, c, { strict: true });
   assert.ok(rc.ok, `${rc.status}: ${rc.message}`);

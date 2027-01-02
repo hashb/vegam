@@ -158,7 +158,7 @@ std::array<double, 2> interval(const GeometricPath& path) {
 
 PathBounds path_bounds(const GeometricPath& path) {
   const auto* poly = dynamic_cast<const PiecewisePolyPath*>(&path);
-  if (!poly) return {};
+  if (!poly) throw std::invalid_argument("Path::bounds requires a piecewise polynomial path.");
   const auto [lo, hi] = poly->bounds();
   return {convert(lo), convert(hi)};
 }

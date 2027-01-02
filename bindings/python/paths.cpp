@@ -455,9 +455,9 @@ void bindPaths(nb::module_& m) {
           nb::arg("order"),
           "Largest jump of the derivative of the given order at the breakpoints, "
           "relative to the magnitude of that derivative (0 when continuous).")
-      .def("bounds", &PiecewisePolyPath::bounds,
-           "Exact per-joint minimum and maximum positions over `path_interval`, "
-           "returned as `(lower, upper)`.")
+      .def("bounds", &PiecewisePolyPath::bounds, nb::call_guard<nb::gil_scoped_release>(),
+           "Return the exact attained per-joint `(lower, upper)` position range over "
+           "`path_interval` (computed analytically per segment, not sampled).")
       .def("__repr__", [](nb::handle self) {
         const auto& p = nb::cast<const PiecewisePolyPath&>(self);
         const Bound b = p.pathInterval();

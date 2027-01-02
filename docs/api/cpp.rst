@@ -110,6 +110,10 @@ Paths
 
 .. doxygenfunction:: vegam::smoothPath(const GeometricPathPtr&, value_type, const Vector&, const PathSmoothingOptions&)
 
+.. doxygenfunction:: vegam::smoothPath(const PiecewisePolyPathPtr&, const Vector&, const Vector&, const PathSmoothingOptions&)
+
+.. doxygenfunction:: vegam::smoothPath(const PiecewisePolyPathPtr&, value_type, const Vector&, const PathSmoothingOptions&)
+
 .. doxygenstruct:: vegam::PathSmoothingOptions
    :members:
    :undoc-members:

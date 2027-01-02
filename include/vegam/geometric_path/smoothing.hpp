@@ -2,6 +2,7 @@
 #define VEGAM_GEOMETRIC_PATH_SMOOTHING_HPP
 
 #include <vegam/geometric_path.hpp>
+#include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/vegam.hpp>
 
 namespace vegam {
@@ -35,6 +36,15 @@ VEGAM_EXPORT GeometricPathPtr smoothPath(const GeometricPathPtr& path, const Vec
 VEGAM_EXPORT GeometricPathPtr smoothPath(const GeometricPathPtr& path, value_type tolerance,
                                          const Vector& samples = Vector(),
                                          const PathSmoothingOptions& options = {});
+/// Overload preserving the PiecewisePolyPath return type (e.g., to call bounds()).
+VEGAM_EXPORT PiecewisePolyPathPtr smoothPath(const PiecewisePolyPathPtr& path,
+                                             const Vector& tolerance,
+                                             const Vector& samples = Vector(),
+                                             const PathSmoothingOptions& options = {});
+/// Same tube `tolerance` for every joint, preserving PiecewisePolyPathPtr.
+VEGAM_EXPORT PiecewisePolyPathPtr smoothPath(const PiecewisePolyPathPtr& path, value_type tolerance,
+                                             const Vector& samples = Vector(),
+                                             const PathSmoothingOptions& options = {});
 
 }  // namespace vegam
 

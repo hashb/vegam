@@ -917,11 +917,33 @@ TEST(Path, BoundsMatchesDenseSamplesAcrossPolynomialTypes) {
   EXPECT_TRUE((blended->bounds().first.array() >= -1e-12).all());
   EXPECT_TRUE((blended->bounds().second.array() <= 1.0 + 1e-12).all());
 
-  // Smoothed polynomial path.
-  const auto smoothed = std::dynamic_pointer_cast<PiecewisePolyPath>(
-      smoothPath(PiecewisePolyPath::cubicSpline(square), 0.05));
+  // Smoothed polynomial path preserves PiecewisePolyPathPtr for both scalar and vector overloads.
+  const PiecewisePolyPathPtr sqSpline = PiecewisePolyPath::cubicSpline(square);
+  const PiecewisePolyPathPtr smoothed = smoothPath(sqSpline, 0.05);
   ASSERT_TRUE(smoothed != nullptr);
   checkMatchesSamples(*smoothed);
+  const PiecewisePolyPathPtr smoothedVec = smoothPath(sqSpline, Vector::Constant(2, 0.05));
+  ASSERT_TRUE(smoothedVec != nullptr);
+  checkMatchesSamples(*smoothedVec);
+  const PiecewisePolyPathPtr smoothedZero = smoothPath(sqSpline, 0.0);
+  EXPECT_EQ(smoothedZero.get(), sqSpline.get());
+
+  // Leading-zero high-degree polynomial on a huge interval must not produce 0 * inf = NaN.
+  {
+    Matrix coeffs = Matrix::Zero(9, 2);
+    // Joint 0: quadratic u * (h - u) padded with 6 leading zeros on [0, h] with h = 1e60.
+    // Joint 1: constant 7.5 padded with 8 leading zeros.
+    const double h = 1e60;
+    coeffs(6, 0) = -1.0;
+    coeffs(7, 0) = h;
+    coeffs(8, 1) = 7.5;
+    const PiecewisePolyPath padded({coeffs}, {0.0, h});
+    const auto [lo, hi] = padded.bounds();
+    EXPECT_DOUBLE_EQ(lo[0], 0.0);
+    EXPECT_NEAR(hi[0], 0.25 * h * h, 1e-12 * 0.25 * h * h);
+    EXPECT_DOUBLE_EQ(lo[1], 7.5);
+    EXPECT_DOUBLE_EQ(hi[1], 7.5);
+  }
 
   // Constant path and 2-waypoint straight line.
   const auto constant = PiecewisePolyPath::cubicSpline({v2(0.3, -0.7), v2(0.3, -0.7)});

@@ -342,7 +342,7 @@ class PathJS {
     const Bound b = path->pathInterval();
     return toFloat64Array(std::vector<double>{b[0], b[1]});
   }
-  // Exact per-joint minimum and maximum positions over interval(): {lower, upper}.
+  // Exact attained per-joint `(lower, upper)` position range over interval(): {lower, upper}.
   em::val bounds() const {
     const auto pp = std::dynamic_pointer_cast<PiecewisePolyPath>(path);
     if (!pp) throw std::invalid_argument("Path.bounds() requires a piecewise polynomial path.");
@@ -484,6 +484,17 @@ class TrajectoryJS {
   double timeAtPathPosition(double s) const { return traj->timeAtPathPosition(s); }
   // Arrival times [s] at the path's input waypoints (empty if unavailable).
   em::val waypointTimes() const { return toFloat64Array(traj->waypointTimes()); }
+  // Exact attained per-joint position range over the trajectory: {lower, upper}.
+  em::val bounds() const {
+    const auto pp = std::dynamic_pointer_cast<PiecewisePolyPath>(traj->geometricPath());
+    if (!pp)
+      throw std::invalid_argument("Trajectory.bounds() requires a piecewise polynomial path.");
+    const auto [lo, hi] = pp->bounds();
+    em::val out = em::val::object();
+    out.set("lower", toFloat64Array(lo));
+    out.set("upper", toFloat64Array(hi));
+    return out;
+  }
   // States at time t, to continue the trajectory: the `start` option of planWaypoints() and plan().
   em::val jointState(double t) const {
     const JointState state = traj->jointState(t);
@@ -783,6 +794,7 @@ EMSCRIPTEN_BINDINGS(vegam) {
       .function("evalAt", &G<&TrajectoryJS::evalAt>::call)
       .function("timeAtPathPosition", &G<&TrajectoryJS::timeAtPathPosition>::call)
       .function("waypointTimes", &G<&TrajectoryJS::waypointTimes>::call)
+      .function("bounds", &G<&TrajectoryJS::bounds>::call)
       .function("jointState", &G<&TrajectoryJS::jointState>::call)
       .function("pathState", &G<&TrajectoryJS::pathState>::call);
 

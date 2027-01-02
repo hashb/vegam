@@ -386,10 +386,10 @@ impl Path {
         ffi::interval(&self.0)
     }
 
-    /// Exact per-joint minimum and maximum positions over [`Self::interval`],
-    /// returned as `(lower, upper)`.
+    /// Exact attained per-joint `(lower, upper)` position range over
+    /// [`Self::interval`], computed analytically per segment (not sampled).
     pub fn bounds(&self) -> (Vec<f64>, Vec<f64>) {
-        let b = ffi::path_bounds(&self.0);
+        let b = ffi::path_bounds(&self.0).expect("Rust Path is always a PiecewisePolyPath");
         (b.lower, b.upper)
     }
 

@@ -2,6 +2,7 @@
 #define VEGAM_DETAIL_POLY_EXTREMA_HPP
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -9,11 +10,15 @@
 
 namespace vegam::detail {
 
-// Horner evaluation of polynomial coefficients `a` (highest power first) at `t`.
-inline value_type evaluatePolynomial(const std::vector<value_type>& a, value_type t) {
-  value_type v = a.front();
-  for (std::size_t i = 1; i < a.size(); ++i) v = v * t + a[i];
+// Horner evaluation of polynomial coefficients `a` (length `n`, highest power first) at `t`.
+inline value_type evaluatePolynomial(const value_type* a, std::size_t n, value_type t) {
+  value_type v = a[0];
+  for (std::size_t i = 1; i < n; ++i) v = v * t + a[i];
   return v;
+}
+
+inline value_type evaluatePolynomial(const std::vector<value_type>& a, value_type t) {
+  return evaluatePolynomial(a.data(), a.size(), t);
 }
 
 // The positive scale factor keeps successive derivatives from growing factorially.
@@ -64,50 +69,92 @@ inline std::vector<value_type> crossingRoots(const std::vector<value_type>& a) {
   return roots;
 }
 
+// Scale stripped coefficients [first..deg] from [0, h] to [0, 1] without computing 0 * inf.
+inline bool scaleToUnit(const Eigen::Ref<const Vector>& col, Eigen::Index first, Eigen::Index deg,
+                        value_type h, value_type* out) {
+  const Eigen::Index effDeg = deg - first;
+  value_type hpow = 1;
+  bool allFinite = true;
+  for (Eigen::Index j = 0; j <= effDeg; ++j) {
+    const value_type c = col[deg - j];
+    const value_type scaled = (c == 0) ? value_type(0) : c * hpow;
+    out[static_cast<std::size_t>(effDeg - j)] = scaled;
+    if (!std::isfinite(scaled)) allFinite = false;
+    if (j < effDeg) hpow *= h;
+  }
+  return allFinite;
+}
+
 // Range of a polynomial column (highest power first) over [0, h].
 inline std::pair<value_type, value_type> polyExtrema(const Eigen::Ref<const Vector>& col,
                                                      value_type h) {
-  const Eigen::Index rows = col.size();
-  const Eigen::Index deg = rows - 1;
+  const Eigen::Index deg = col.size() - 1;
+  Eigen::Index first = 0;
+  while (first < deg && col[first] == 0) ++first;
+  const Eigen::Index effDeg = deg - first;
+  if (effDeg == 0) return {col[deg], col[deg]};
+
   // Normalize to t in [0, 1] to avoid roots in very different scales when the
   // sampling grid is nonuniform.
-  std::vector<value_type> a(static_cast<std::size_t>(rows));
-  value_type hpow = 1;
-  for (Eigen::Index k = deg; k >= 0; --k) {
-    a[static_cast<std::size_t>(k)] = col[k] * hpow;
-    hpow *= h;
-  }
-  value_type mn = a.back(), mx = mn;
-  auto check = [&](value_type t) {
-    if (t >= 0 && t <= 1) {
-      const value_type v = evaluatePolynomial(a, t);
-      mn = std::min(mn, v);
-      mx = std::max(mx, v);
-    }
-  };
-  check(1);
-  if (deg <= 1) return {mn, mx};
-  if (deg <= 3) {
-    const value_type c3 = deg == 3 ? a[0] : 0;
-    const value_type c2 = deg == 3 ? a[1] : a[0];
-    const value_type c1 = deg == 3 ? a[2] : a[1];
-    const value_type scale = std::max({std::abs(3 * c3), std::abs(2 * c2), std::abs(c1)});
-    if (scale == 0) return {mn, mx};
-    const value_type A = 3 * c3 / scale, B = 2 * c2 / scale, C = c1 / scale;
-    if (A == 0) {
-      if (B != 0) check(-C / B);
-    } else {
-      const value_type disc = B * B - 4 * A * C;
-      if (disc >= 0) {
-        const value_type q = -0.5 * (B + std::copysign(std::sqrt(disc), B));
-        check(q / A);
-        if (q != 0) check(C / q);
+  auto checkRange = [&](const value_type* a, std::size_t n, auto&& addInterior) {
+    value_type mn = a[n - 1], mx = mn;
+    auto check = [&](value_type t) {
+      if (t >= 0 && t <= 1) {
+        const value_type v = evaluatePolynomial(a, n, t);
+        if (std::isnan(v)) {
+          mn = mx = v;
+        } else {
+          mn = std::min(mn, v);
+          mx = std::max(mx, v);
+        }
       }
+    };
+    check(1);
+    addInterior(check);
+    return std::pair<value_type, value_type>{mn, mx};
+  };
+
+  auto fallbackEndpoints = [&]() -> std::pair<value_type, value_type> {
+    value_type v0 = col[deg];
+    value_type v1 = col[first];
+    for (Eigen::Index k = first + 1; k <= deg; ++k) v1 = v1 * h + col[k];
+    if (std::isnan(v0) || std::isnan(v1)) {
+      const value_type nan = std::isnan(v0) ? v0 : v1;
+      return {nan, nan};
     }
-    return {mn, mx};
+    return {std::min(v0, v1), std::max(v0, v1)};
+  };
+
+  if (effDeg <= 3) {
+    std::array<value_type, 4> buf{};
+    const std::size_t n = static_cast<std::size_t>(effDeg) + 1;
+    if (!scaleToUnit(col, first, deg, h, buf.data())) return fallbackEndpoints();
+    return checkRange(buf.data(), n, [&](auto&& check) {
+      if (effDeg <= 1) return;
+      const value_type c3 = effDeg == 3 ? buf[0] : 0;
+      const value_type c2 = effDeg == 3 ? buf[1] : buf[0];
+      const value_type c1 = effDeg == 3 ? buf[2] : buf[1];
+      const value_type scale = std::max({std::abs(3 * c3), std::abs(2 * c2), std::abs(c1)});
+      if (scale == 0) return;
+      const value_type A = 3 * c3 / scale, B = 2 * c2 / scale, C = c1 / scale;
+      if (A == 0) {
+        if (B != 0) check(-C / B);
+      } else {
+        const value_type disc = B * B - 4 * A * C;
+        if (disc >= 0) {
+          const value_type q = -0.5 * (B + std::copysign(std::sqrt(disc), B));
+          check(q / A);
+          if (q != 0) check(C / q);
+        }
+      }
+    });
   }
-  for (value_type t : crossingRoots(scaledDerivative(a))) check(t);
-  return {mn, mx};
+
+  std::vector<value_type> a(static_cast<std::size_t>(effDeg) + 1);
+  if (!scaleToUnit(col, first, deg, h, a.data())) return fallbackEndpoints();
+  return checkRange(a.data(), a.size(), [&](auto&& check) {
+    for (value_type t : crossingRoots(scaledDerivative(a))) check(t);
+  });
 }
 
 }  // namespace vegam::detail

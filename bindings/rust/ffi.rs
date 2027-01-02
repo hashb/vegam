@@ -230,7 +230,7 @@ pub mod ffi {
             -> Result<SharedPtr<GeometricPath>>;
         fn path_dof(path: &GeometricPath) -> usize;
         fn interval(path: &GeometricPath) -> [f64; 2];
-        fn path_bounds(path: &GeometricPath) -> PathBounds;
+        fn path_bounds(path: &GeometricPath) -> Result<PathBounds>;
         fn waypoint_positions(path: &GeometricPath) -> Vec<f64>;
         fn path_eval(path: &GeometricPath, s: f64, order: i32) -> Result<Vec<f64>>;
         fn smooth_path(
