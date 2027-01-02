@@ -66,7 +66,7 @@ const ones = (v) => new Array(dof).fill(v);
   const planWp = (...options) => vegam.planWaypoints(waypoints, dof, c, ...options);
   for (const r of [
     planWp(),
-    planWp({ globalSteps: 48, localSteps: 8, smoothingSteps: 4 }),
+    planWp({ smoothingSteps: 4 }),
     planWp({ maxPathDeviation: 0.1, cycleTime: 0.004 }),
   ]) {
     assert.ok(r.ok, `${r.status}: ${r.message}`);
@@ -95,8 +95,8 @@ const ones = (v) => new Array(dof).fill(v);
   assert.ok(shortRes.trajectory !== null);
   shortRes.trajectory.delete();
   d.trajectory.delete(); n.trajectory.delete();
-  assert.throws(() => planWp({ globalSteps: 8.5 }), Error);
-  assert.throws(() => planWp({ globalSteps: 2 ** 32 + 8 }), Error);
+  assert.throws(() => planWp({ smoothingSteps: 8.5 }), Error);
+  assert.throws(() => planWp({ smoothingSteps: 2 ** 32 + 8 }), Error);
   const badOpt = planWp({ smoothingSteps: -1 });
   assert.equal(badOpt.ok, false);
   assert.equal(badOpt.status, 'ERR_INVALID_INPUT');

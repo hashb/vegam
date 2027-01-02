@@ -51,8 +51,6 @@ struct WaypointsProblem {
   bool has_pos_limits{false};
   double max_path_deviation{std::numeric_limits<double>::infinity()};
   double duplicate_tolerance{1e-8};
-  size_t global_steps{96};
-  size_t local_steps{16};
   size_t smoothing_steps{0};
 };
 

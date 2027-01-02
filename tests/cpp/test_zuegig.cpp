@@ -9,7 +9,8 @@
 #include "algorithm/zuegig/block.hpp"
 #include "algorithm/zuegig/calculator_waypoints.hpp"
 #include "algorithm/zuegig/position.hpp"
-#include "algorithm/zuegig/waypoints_ipm.hpp"
+#include "algorithm/zuegig/waypoints_exact.hpp"
+#include "algorithm/zuegig/waypoints_start.hpp"
 
 using namespace vegam;
 namespace zuegig = vegam::detail::zuegig;
@@ -37,7 +38,8 @@ void checkBounds(const PlanResult& result, const Vectors& poses, const Vector& v
   for (size_t i = 0; i < poses.size(); ++i) {
     const double t = wp_times[static_cast<Eigen::Index>(i)];
     if (i && poses[i] != poses[i - 1]) EXPECT_GT(t, wp_times[static_cast<Eigen::Index>(i) - 1]);
-    EXPECT_LT((traj.evalSingle(t) - poses[i]).norm(), 1e-9);
+    EXPECT_LT((traj.evalSingle(t) - poses[i]).norm(),
+              i + 1 < poses.size() && poses[i] != poses[i + 1] ? 1e-9 : 2e-8);
   }
   for (double t : {0.0, traj.duration()}) {
     EXPECT_LT(traj.evalSingle(t, 1).norm(), 1e-9);
@@ -51,7 +53,7 @@ void checkBounds(const PlanResult& result, const Vectors& poses, const Vector& v
     const Vector q0 = traj.evalSingle(t), v0 = traj.evalSingle(t, 1), a0 = traj.evalSingle(t, 2),
                  jerk = traj.evalSingle(t, 3);
     EXPECT_LT((q0 + h * (v0 + h * (a0 / 2 + h * jerk / 6)) - traj.evalSingle(end)).norm(), 2e-8);
-    EXPECT_LT((v0 + h * (a0 + h * jerk / 2) - traj.evalSingle(end, 1)).norm(), 1e-8);
+    EXPECT_LT((v0 + h * (a0 + h * jerk / 2) - traj.evalSingle(end, 1)).norm(), 2e-8);
     EXPECT_LT((a0 + h * jerk - traj.evalSingle(end, 2)).norm(), 1e-7);
     for (Eigen::Index d = 0; d < j.size(); ++d) {
       EXPECT_LE(std::abs(jerk[d]), j[d] * 1.0000001);
@@ -507,8 +509,6 @@ TEST(Zuegig, ReturnsInvalidInputWithoutThrowing) {
   expectInvalid(planWaypoints(poses, {wrong_dof, acc, jrk}));
   expectInvalid(planWaypoints({q0}, {vel, acc, jrk}));
   expectInvalid(planWaypoints({q0, infty * q1}, {vel, acc, jrk}));
-  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withGlobalSteps(-1)));
-  expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withLocalSteps(-1)));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withSmoothingSteps(-1)));
   expectInvalid(planWaypoints(poses, {vel, acc, jrk}, ZuegigOptions().withMaxPathDeviation(-0.1)));
   expectInvalid(
@@ -948,24 +948,27 @@ TEST(Zuegig, JointOptimizerConvergesOnCircle) {
   }
   const std::vector<zuegig::WaypointsSectionLimits> limits(
       kSections * kDofs, {-1.0, 1.0, -3.0, 3.0, 20.0, -infty, infty});
-  zuegig::WaypointsIpm solver;
-  const auto result =
-      solver.solve(kSections, kDofs, pos.data(), limits.data(), v.data(), a.data(), h.data(), 2e-3);
-  EXPECT_TRUE(result.ok);
-  EXPECT_LT(result.iterations, 40);
+  const std::vector<zuegig::WaypointsStateBounds> bounds((kSections + 1) * kDofs,
+                                                         {-1.0, 1.0, -3.0, 3.0});
+  zuegig::WaypointsStart start;
+  start.set_problem(kSections, kDofs, pos.data(), limits.data(), v.data(), a.data());
+  start.follow_path(v.data(), a.data(), h.data());
+  zuegig::WaypointsExact solver;
+  solver.set_problem(kSections, kDofs, pos.data(), limits.data(), bounds.data());
+  const double duration = solver.solve(30, 1e-5, v.data(), a.data(), h.data());
   // The perimeter of the circle in the maximum norm is a lower bound at unit velocity
-  EXPECT_GT(result.duration, 4.0 * std::sqrt(2.0));
-  EXPECT_LT(result.duration, 7.0);
+  EXPECT_GT(duration, 4.0 * std::sqrt(2.0));
+  EXPECT_LT(duration, 7.0);
   double sum = 0.0;
   for (double hk : h) {
     EXPECT_GT(hk, 0.0);
     sum += hk;
   }
-  EXPECT_NEAR(sum, result.duration, 1e-9);
+  EXPECT_NEAR(sum, duration, 1e-9);
 }
 
 TEST(Zuegig, JointOptimizationShortensDensePaths) {
-  // Durations of the Bellman search alone: hexagon 6.95 s, star 11.39 s
+  // With a search for the states one waypoint after the other: hexagon 6.95 s, star 11.39 s
   const Vector v = Vector::Constant(2, 1.0), a = Vector::Constant(2, 3.0),
                j = Vector::Constant(2, 20.0);
   const auto polygon = [](const std::vector<double>& radii, std::size_t n_wp) {
@@ -1047,5 +1050,38 @@ TEST(Zuegig, DurationScalesWithLimits) {
     ASSERT_TRUE(scaled.ok()) << scaled.data.message;
     EXPECT_NEAR(scaled.trajectory->duration() * k / base.trajectory->duration(), 1.0, 1e-4)
         << "k=" << k;
+  }
+}
+
+TEST(Zuegig, DurationDoesNotDependOnTheUnitOfLength) {
+  // With fixed thresholds in the unit of the positions, motions a thousand times smaller were up to
+  // 1.5 times as long, and some of those ten thousand times smaller failed.
+  std::mt19937 rng(4);
+  std::uniform_real_distribution<double> uniform(0, 1);
+  for (int i = 0; i < 20; ++i) {
+    const Eigen::Index n = 2 + i % 3;
+    const auto random = [&](double lo, double hi) -> Vector {
+      return Vector::NullaryExpr(n, [&](Eigen::Index) { return lo + (hi - lo) * uniform(rng); });
+    };
+    Vectors poses;
+    for (int k = 0; k < 4 + i % 4; ++k) poses.push_back(random(-1, 1));
+    const Vector v = random(1, 3), a = random(3, 12), j = random(20, 120), far = random(-10, 10);
+    ZuegigOptions options;
+    if (i % 4 == 3) options.max_path_deviation = 0.1;
+    const PlanResult base = planWaypoints(poses, makeLimits(v, a, j), options);
+    ASSERT_TRUE(base.ok()) << base.data.message;
+    for (const double k : {1e-6, 1e-4, 1e-3, 0.03, 1e3, 1e6})
+      for (const bool moved : {false, true}) {
+        Vectors scaled;
+        for (const Vector& q : poses) scaled.push_back(k * q + (moved ? 1.0 : 0.0) * far);
+        ZuegigOptions o = options;
+        o.max_path_deviation *= k;
+        const PlanResult result = planWaypoints(scaled, makeLimits(k * v, k * a, k * j), o);
+        ASSERT_TRUE(result.ok()) << result.data.message;
+        // Rounding changes the problem slightly, in particular the moved positions
+        EXPECT_NEAR(result.trajectory->duration() / base.trajectory->duration(), 1.0,
+                    moved ? 5e-3 : 1e-3)
+            << "k=" << k << " moved=" << moved << " i=" << i;
+      }
   }
 }

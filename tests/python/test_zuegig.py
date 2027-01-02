@@ -211,7 +211,7 @@ def test_plan_waypoints_returns_invalid_input_without_raising():
         plan_waypoints(poses, [vel, acc, asym_jrk]),
         plan_waypoints([[0.0, 0.0]], [vel, acc, jrk]),
         plan_waypoints([[0.0, 0.0], [1.0]], [vel, acc, jrk]),
-        plan_waypoints(poses, [vel, acc, jrk], options=ZuegigOptions(global_steps=-1)),
+        plan_waypoints(poses, [vel, acc, jrk], options=ZuegigOptions(smoothing_steps=-1)),
         plan_waypoints(poses, [vel, acc, jrk], options=ZuegigOptions(duration=-0.1)),
         plan_waypoints(poses, [vel, acc, jrk], options=ZuegigOptions(cycle_time=-0.01)),
         plan_waypoints(poses, [vel, acc, jrk], options="invalid"),  # ty: ignore[invalid-argument-type]
@@ -250,8 +250,7 @@ def test_other_errors_in_limit_functions_are_reported():
     assert "no limit here" in result.data.message
 
 
-@pytest.mark.parametrize("name", ["global_steps", "local_steps", "smoothing_steps"])
-def test_step_counts_must_be_integers(name):
+def test_step_counts_must_be_integers():
     poses = [[0.0, 0.0], [1.0, 0.5]]
     limits = [
         constraint.JointVelocity([2.0, 2.0]),
@@ -260,11 +259,18 @@ def test_step_counts_must_be_integers(name):
     ]
     integers: list[Any] = [8, np.int64(8)]
     for good in integers:
-        assert plan_waypoints(poses, limits, options=ZuegigOptions(**{name: good})).ok
+        assert plan_waypoints(poses, limits, options=ZuegigOptions(smoothing_steps=good)).ok
     invalid: list[Any] = [2.9, "5", float("inf"), float("nan"), 10**12, 10**400]
     for bad in invalid:
         with pytest.raises((TypeError, OverflowError)):
-            ZuegigOptions(**{name: bad})
+            ZuegigOptions(smoothing_steps=bad)
+
+
+@pytest.mark.parametrize("name", ["global_steps", "local_steps", "exact_steps"])
+def test_removed_options_are_rejected(name):
+    options: dict[str, Any] = {name: 8}
+    with pytest.raises(TypeError):
+        ZuegigOptions(**options)
 
 
 @pytest.mark.parametrize("name", ["duration", "cycle_time", "max_path_deviation", "duplicate_tolerance"])

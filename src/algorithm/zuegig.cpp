@@ -41,8 +41,8 @@ value_type quantizedDuration(value_type base, value_type cycle_time) {
 }
 
 void validateOptions(const ZuegigOptions& options) {
-  if (options.global_steps < 0 || options.local_steps < 0 || options.smoothing_steps < 0)
-    throw std::invalid_argument("Invalid zuegig options: step counts must be >= 0.");
+  if (options.smoothing_steps < 0)
+    throw std::invalid_argument("Invalid zuegig options: smoothing_steps must be >= 0.");
   if (std::isnan(options.max_path_deviation) || options.max_path_deviation < 0)
     throw std::invalid_argument("Invalid zuegig options: max_path_deviation must be non-negative.");
   if (!std::isfinite(options.duplicate_tolerance) || options.duplicate_tolerance < 0)
@@ -138,10 +138,10 @@ zuegig::WaypointsState solverState(const JointState& state, const Vector& v_min,
   return result;
 }
 
-std::string describe(const zuegig::EndStateViolation& violation, double unit) {
+std::string describe(const zuegig::EndStateViolation& violation, double length, double unit) {
   using Kind = zuegig::EndStateViolation::Kind;
   const bool is_acceleration = violation.kind == Kind::Acceleration;
-  const double scale = is_acceleration ? 1.0 / (unit * unit) : 1.0 / unit;
+  const double scale = length / (is_acceleration ? unit * unit : unit);
   std::ostringstream msg;
   msg << "The " << (violation.at_end ? "end" : "start") << " state is outside the limits: ";
   if (violation.kind == Kind::VelocityPeak) {
@@ -172,9 +172,36 @@ PlanResult makeStationaryResult(const Vectors& waypoints, const ZuegigOptions& o
   return result;
 }
 
-// The solver compares times, velocities and accelerations with fixed thresholds.
-// Returns a time unit, in seconds, in which the limits are of the order of 1, so that
-// the solution does not depend on their scale.
+// The solver compares positions, times, velocities and accelerations with fixed thresholds.
+// Returns a length unit in which the motion has a length of the order of 1, so that the solution does
+// not depend on the unit of the positions. It is a power of 2, which adds no rounding errors.
+double characteristicLengthUnit(const zuegig::WaypointsProblem& problem) {
+  const std::size_t D = problem.num_dofs;
+  double extent = 0.0;
+  for (std::size_t d = 0; d < D; ++d) {
+    double lowest = infty, highest = -infty;
+    for (std::size_t i = d; i < problem.positions.size(); i += D) {
+      lowest = std::min(lowest, problem.positions[i]);
+      highest = std::max(highest, problem.positions[i]);
+    }
+    extent = std::max(extent, highest - lowest);
+    // A moving state needs some way to stop
+    if (!problem.start.v.empty()) {
+      const auto& l = problem.limits[d];
+      const double v = problem.start.v[d];
+      extent = std::max(extent, 0.5 * v * v / std::max(l.a_max, -l.a_min));
+    }
+    if (!problem.end.v.empty()) {
+      const auto& l = problem.limits[problem.limits.size() - D + d];
+      const double v = problem.end.v[d];
+      extent = std::max(extent, 0.5 * v * v / std::max(l.a_max, -l.a_min));
+    }
+  }
+  const int exponent = extent > 0.0 && std::isfinite(extent) ? std::ilogb(extent) : 0;
+  return std::ldexp(1.0, std::clamp(exponent, -100, 100));
+}
+
+// Returns a time unit, in seconds, in which the limits are of the order of 1.
 double characteristicTimeUnit(const zuegig::WaypointsProblem& problem) {
   const std::size_t D = problem.num_dofs, S = problem.limits.size() / D;
   const bool moving_ends = !problem.start.v.empty() || !problem.end.v.empty();
@@ -202,6 +229,28 @@ double characteristicTimeUnit(const zuegig::WaypointsProblem& problem) {
   return std::isnormal(cube) && std::isnormal(1.0 / cube) ? unit : 1.0;
 }
 
+// Expresses the problem in the given length unit, with the first waypoint as the origin. Far from the
+// origin, rounding errors would be large compared to a short motion.
+void scaleLengths(zuegig::WaypointsProblem& problem, double unit) {
+  const std::size_t D = problem.num_dofs;
+  const std::vector<double> origin(problem.positions.begin(),
+                                   problem.positions.begin() + static_cast<std::ptrdiff_t>(D));
+  for (std::size_t i = 0; i < problem.positions.size(); ++i)
+    problem.positions[i] = (problem.positions[i] - origin[i % D]) / unit;
+  for (auto* state : {&problem.start, &problem.end}) {
+    for (double& v : state->v) v /= unit;
+    for (double& a : state->a) a /= unit;
+  }
+  for (std::size_t i = 0; i < problem.limits.size(); ++i) {
+    auto& lim = problem.limits[i];
+    for (double* value : {&lim.v_min, &lim.v_max, &lim.a_min, &lim.a_max, &lim.j_max})
+      *value /= unit;
+    for (double* value : {&lim.p_min, &lim.p_max}) *value = (*value - origin[i % D]) / unit;
+  }
+  problem.max_path_deviation /= unit;
+  problem.duplicate_tolerance /= unit;
+}
+
 // Expresses the limits and the states at the ends in a time unit of `unit` seconds
 void scaleProblem(zuegig::WaypointsProblem& problem, double unit) {
   for (auto* state : {&problem.start, &problem.end}) {
@@ -217,17 +266,23 @@ void scaleProblem(zuegig::WaypointsProblem& problem, double unit) {
   }
 }
 
-// Converts a solution in a time unit of `unit` seconds back to seconds
-void unscaleSolution(zuegig::WaypointsSolution& solution, double unit) {
+// Converts a solution of scaleLengths() and scaleProblem() back
+void unscaleSolution(zuegig::WaypointsSolution& solution, const Vector& origin, double length,
+                     double unit) {
+  const std::size_t D = static_cast<std::size_t>(origin.size());
   for (double& t : solution.cumulative_times) t *= unit;
-  for (auto& prof : solution.profiles) {
+  for (std::size_t i = 0; i < solution.profiles.size(); ++i) {
+    auto& prof = solution.profiles[i];
+    const double p0 = origin[static_cast<Index>(i % D)];
     for (double& t : prof.t) t *= unit;
     for (double& t : prof.t_sum) t *= unit;
-    for (double& v : prof.v) v /= unit;
-    for (double& a : prof.a) a /= unit * unit;
-    for (double& j : prof.j) j /= unit * unit * unit;
-    prof.vf /= unit;
-    prof.af /= unit * unit;
+    for (double& p : prof.p) p = p0 + p * length;
+    for (double& v : prof.v) v *= length / unit;
+    for (double& a : prof.a) a *= length / (unit * unit);
+    for (double& j : prof.j) j *= length / (unit * unit * unit);
+    prof.pf = p0 + prof.pf * length;
+    prof.vf *= length / unit;
+    prof.af *= length / (unit * unit);
   }
 }
 
@@ -377,8 +432,6 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
   problem.has_pos_limits = has_lower || has_upper;
   problem.max_path_deviation = options.max_path_deviation;
   problem.duplicate_tolerance = options.duplicate_tolerance;
-  problem.global_steps = static_cast<std::size_t>(options.global_steps);
-  problem.local_steps = static_cast<std::size_t>(options.local_steps);
   problem.smoothing_steps = static_cast<std::size_t>(options.smoothing_steps);
   problem.positions.reserve(waypoints.size() * D);
   for (const Vector& q : waypoints)
@@ -398,10 +451,12 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
     throw std::invalid_argument(
         "duration and cycle_time require a motion that starts and ends at rest.");
 
+  const double length = characteristicLengthUnit(problem);
+  scaleLengths(problem, length);
   const double unit = characteristicTimeUnit(problem);
   scaleProblem(problem, unit);
   zuegig::WaypointsSolution solution = zuegig::solve_waypoints(problem);
-  if (solution.violation) throw std::invalid_argument(describe(*solution.violation, unit));
+  if (solution.violation) throw std::invalid_argument(describe(*solution.violation, length, unit));
   if (moving_ends && solution.status == zuegig::Result::Working && solution.sections.empty())
     throw std::invalid_argument(
         "The start and end states are the same and moving, so there is no motion to plan.");
@@ -412,7 +467,7 @@ PlanResult solveZuegig(const Vectors& waypoints, const Vectors& v_min, const Vec
     throw std::runtime_error("Zuegig solver failed with status " +
                              std::to_string(static_cast<int>(solution.status)) + ".");
   }
-  unscaleSolution(solution, unit);
+  unscaleSolution(solution, waypoints.front(), length, unit);
   return convertTrajectory(solution, waypoints, dof, options);
 }
 

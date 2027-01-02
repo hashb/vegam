@@ -93,8 +93,6 @@ pub mod ffi {
         upper_bound: Vec<f64>,
         duration: f64,
         cycle_time: f64,
-        global_steps: i32,
-        local_steps: i32,
         smoothing_steps: i32,
     }
 

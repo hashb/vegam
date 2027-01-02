@@ -12,7 +12,23 @@ Forthcoming
   ``pathState(t)`` (Python and Rust: ``joint_state(t)`` and ``path_state(t)``)
   return the state of a trajectory, to continue it with a new one. Rust has
   ``plan_between()`` and ``plan_waypoints_between()``, and WebAssembly takes
-  ``start`` and ``end`` in the options. Motions from rest to rest do not change.
+  ``start`` and ``end`` in the options.
+* ``planWaypoints()`` has a new optimizer, which uses the exact limits of each
+  section. It replaces the interior-point method and the search over sampled
+  states. Motions between states at rest are 0.1% shorter on average, and 2% with
+  ``max_path_deviation``. The median planning time is less than half as long
+  with up to 8 waypoints, a little shorter with up to 16, about twice as long with up
+  to 40, and 2 to 5 times as long for drawn shapes with 200, such as a spiral. With
+  ``max_path_deviation``, some problems take much longer than before, and the mean
+  time is 3 to 6 times as long.
+* ``planWaypoints()`` gives the same motion in any unit of length. Before, the
+  motions between waypoints less than about 0.01 apart in all joints could be much
+  longer than necessary, or fail.
+* **Breaking:** The options ``global_steps`` and ``local_steps`` of
+  ``planWaypoints()`` / ``plan_waypoints()`` are removed: also the C++ setters
+  ``withGlobalSteps()`` and ``withLocalSteps()``, ``with_global_steps()`` and
+  ``with_local_steps()`` in Rust, and ``globalSteps`` and ``localSteps`` in
+  WebAssembly. The new optimizer has no options for its effort.
 * **Breaking:** In Python, ``plan()`` and ``plan_waypoints()`` take settings only
   as ``options=``, not as separate keywords: instead of ``plan(path, limits,
   duration=2.0)``, write ``plan(path, limits,
