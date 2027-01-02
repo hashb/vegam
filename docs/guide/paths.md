@@ -46,6 +46,22 @@ path = vegam.SplineInterpolator(waypoints, bc_type="clamped")
 waypoint_s = path.waypoint_positions  # path positions s of each input waypoint
 ```
 
+A cubic spline can overshoot its waypoints, so a path through valid waypoints
+(such as an OMPL path) can still leave the joint limits. Call `path.bounds()`
+(C++: `PiecewisePolyPath::bounds()`) to get the exact per-joint `(lower, upper)`
+range over any `PiecewisePolyPath`, and fall back to `BlendedPath` when needed:
+
+```python
+path = vegam.SplineInterpolator(waypoints)
+lo, hi = path.bounds()
+if np.any(lo < q_min) or np.any(hi > q_max):
+    path = vegam.BlendedPath(waypoints, tolerance=0.05, lower_bound=q_min, upper_bound=q_max)
+```
+
+`bounds()` evaluates the exact polynomial extrema of every segment (no sampling)
+and never modifies the path. It does not check collisions: a planner that checked
+the straight segments between waypoints has not checked the spline.
+
 For explicit tangents at every waypoint, use `PiecewisePolyPath.cubic_hermite_spline`
 (C++: `PiecewisePolyPath::cubicHermiteSpline`).
 

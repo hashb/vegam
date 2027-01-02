@@ -46,6 +46,43 @@ fn paths_accept_arrays_and_dynamic_rows() {
 }
 
 #[test]
+fn path_bounds_detects_spline_overshoot_and_matches_blends() {
+    let waypoints = [[0.0, 0.0], [0.5, 1.0], [1.0, 1.0], [1.5, 0.0]];
+    let spline = Path::cubic_spline(&waypoints).unwrap();
+    let (lo, hi) = spline.bounds();
+    assert_eq!(lo.len(), 2);
+    assert_eq!(hi.len(), 2);
+    assert!(hi[1] > 1.03, "expected overshoot on joint 1, got {}", hi[1]);
+    let mut s_lo = [f64::INFINITY; 2];
+    let mut s_hi = [f64::NEG_INFINITY; 2];
+    for i in 0..=2000 {
+        let q = spline.eval(i as f64 / 2000.0, 0).unwrap();
+        for j in 0..2 {
+            s_lo[j] = s_lo[j].min(q[j]);
+            s_hi[j] = s_hi[j].max(q[j]);
+        }
+    }
+    for j in 0..2 {
+        assert!(
+            (lo[j] - s_lo[j]).abs() < 1e-4,
+            "joint {j}: {} vs {}",
+            lo[j],
+            s_lo[j]
+        );
+        assert!(
+            (hi[j] - s_hi[j]).abs() < 1e-4,
+            "joint {j}: {} vs {}",
+            hi[j],
+            s_hi[j]
+        );
+    }
+    let blend = Path::blended_waypoints(&waypoints, &[0.05]).unwrap();
+    let (b_lo, b_hi) = blend.bounds();
+    assert!(b_lo[0] >= -1e-12 && b_lo[1] >= -1e-12);
+    assert!(b_hi[0] <= 1.5 + 1e-12 && b_hi[1] <= 1.0 + 1e-12);
+}
+
+#[test]
 fn second_order_solution_matches_a_triangular_velocity_profile() {
     let opts = PlanOptions {
         intervals: 100,

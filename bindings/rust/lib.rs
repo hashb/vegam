@@ -386,6 +386,13 @@ impl Path {
         ffi::interval(&self.0)
     }
 
+    /// Exact per-joint minimum and maximum positions over [`Self::interval`],
+    /// returned as `(lower, upper)`.
+    pub fn bounds(&self) -> (Vec<f64>, Vec<f64>) {
+        let b = ffi::path_bounds(&self.0);
+        (b.lower, b.upper)
+    }
+
     /// Original waypoint positions, possibly coincident. Empty if unavailable.
     pub fn waypoint_positions(&self) -> Vec<f64> {
         ffi::waypoint_positions(&self.0)

@@ -10,6 +10,7 @@ using Values = rust::Slice<const double>;
 using ConstraintPtr = std::shared_ptr<LinearConstraint>;
 
 struct Row;
+struct PathBounds;
 struct Constraint;
 struct Callback;
 struct LimitFn;
@@ -27,6 +28,7 @@ GeometricPathPtr cubic_hermite(rust::Slice<const Row> points, rust::Slice<const 
 GeometricPathPtr blended_waypoints(rust::Slice<const Row> points, Values tolerance);
 std::size_t path_dof(const GeometricPath& path);
 std::array<double, 2> interval(const GeometricPath& path);
+PathBounds path_bounds(const GeometricPath& path);
 rust::Vec<double> waypoint_positions(const GeometricPath& path);
 rust::Vec<double> path_eval(const GeometricPath& path, double s, int order);
 struct PathSmoothingOptions;

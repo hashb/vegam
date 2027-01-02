@@ -858,6 +858,81 @@ TEST(Path, CubicSplineValidatesFiniteInputsAndSolvesAllBoundaryConditions) {
   }
 }
 
+TEST(Path, BoundsMatchesDenseSamplesAcrossPolynomialTypes) {
+  auto checkMatchesSamples = [](const PiecewisePolyPath& path, value_type tol = 1e-4) {
+    const auto [lo, hi] = path.bounds();
+    ASSERT_EQ(lo.size(), path.dof());
+    ASSERT_EQ(hi.size(), path.dof());
+    const Bound I = path.pathInterval();
+    const Vectors samples = path.eval(Vector::LinSpaced(20001, I[0], I[1]));
+    Vector sLo = samples[0], sHi = samples[0];
+    for (const Vector& q : samples) {
+      sLo = sLo.cwiseMin(q);
+      sHi = sHi.cwiseMax(q);
+    }
+    for (Eigen::Index j = 0; j < path.dof(); ++j) {
+      EXPECT_LE(lo[j], sLo[j] + 1e-12) << "j=" << j;
+      EXPECT_GE(hi[j], sHi[j] - 1e-12) << "j=" << j;
+      EXPECT_NEAR(lo[j], sLo[j], tol) << "j=" << j;
+      EXPECT_NEAR(hi[j], sHi[j], tol) << "j=" << j;
+    }
+  };
+
+  // Random cubic splines (including overshoot past waypoints).
+  bool sawOvershoot = false;
+  for (unsigned seed = 0; seed < 20; ++seed) {
+    const Vectors w = randomWaypoints(6, 3, 100 + seed);
+    const auto path = PiecewisePolyPath::cubicSpline(w);
+    checkMatchesSamples(*path);
+    const auto [lo, hi] = path->bounds();
+    Vector wpLo = w[0], wpHi = w[0];
+    for (const Vector& q : w) {
+      wpLo = wpLo.cwiseMin(q);
+      wpHi = wpHi.cwiseMax(q);
+    }
+    if ((lo - wpLo).minCoeff() < -1e-3 || (hi - wpHi).maxCoeff() > 1e-3) sawOvershoot = true;
+
+    // Sub-path bounds stay within full-path bounds and match samples on [0.2, 0.7].
+    const auto sub = path->segment(0.2, 0.7);
+    checkMatchesSamples(*sub);
+    const auto [subLo, subHi] = sub->bounds();
+    EXPECT_TRUE((subLo.array() >= lo.array() - 1e-12).all());
+    EXPECT_TRUE((subHi.array() <= hi.array() + 1e-12).all());
+  }
+  EXPECT_TRUE(sawOvershoot);
+
+  // Cubic Hermite spline with overshoot tangents.
+  const auto v2 = [](double x, double y) { return (Vector(2) << x, y).finished(); };
+  const auto hermite = PiecewisePolyPath::cubicHermiteSpline({v2(0.0, 0.0), v2(1.0, 0.0)},
+                                                             {v2(1.0, 4.0), v2(1.0, -4.0)},
+                                                             (Vector(2) << 0.0, 1.0).finished());
+  checkMatchesSamples(*hermite);
+  EXPECT_GT(hermite->bounds().second[1], 0.9);
+
+  // Degree-5 blended waypoints (exercises crossingRoots in polyExtrema) stay within waypoints.
+  const Vectors square{v2(0.0, 0.0), v2(1.0, 0.0), v2(1.0, 1.0), v2(0.0, 1.0)};
+  const auto blended = PiecewisePolyPath::blendedWaypoints(square, 0.15);
+  EXPECT_GT(blended->degree(), 3);
+  checkMatchesSamples(*blended);
+  EXPECT_TRUE((blended->bounds().first.array() >= -1e-12).all());
+  EXPECT_TRUE((blended->bounds().second.array() <= 1.0 + 1e-12).all());
+
+  // Smoothed polynomial path.
+  const auto smoothed = std::dynamic_pointer_cast<PiecewisePolyPath>(
+      smoothPath(PiecewisePolyPath::cubicSpline(square), 0.05));
+  ASSERT_TRUE(smoothed != nullptr);
+  checkMatchesSamples(*smoothed);
+
+  // Constant path and 2-waypoint straight line.
+  const auto constant = PiecewisePolyPath::cubicSpline({v2(0.3, -0.7), v2(0.3, -0.7)});
+  EXPECT_EQ(constant->bounds().first, v2(0.3, -0.7));
+  EXPECT_EQ(constant->bounds().second, v2(0.3, -0.7));
+
+  const auto line = PiecewisePolyPath::cubicSpline({v2(-0.5, 2.0), v2(1.5, -1.0)});
+  EXPECT_TRUE(line->bounds().first.isApprox(v2(-0.5, -1.0), 1e-12));
+  EXPECT_TRUE(line->bounds().second.isApprox(v2(1.5, 2.0), 1e-12));
+}
+
 TEST(Path, BlendedWaypointsRemoveNearDuplicatesAndEnforceJointBounds) {
   auto point = [](double x, double y) {
     Vector q(2);

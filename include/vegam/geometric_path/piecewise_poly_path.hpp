@@ -11,6 +11,7 @@
 #include <istream>
 #include <ostream>
 #include <string>
+#include <utility>
 #include <vegam/geometric_path.hpp>
 #include <vegam/vegam.hpp>
 
@@ -120,6 +121,10 @@ class VEGAM_EXPORT PiecewisePolyPath : public GeometricPath {
 
   /// Largest relative jump of derivative `order` across breakpoints (0 when continuous).
   value_type derivativeJump(int order, value_type *where = nullptr) const;
+
+  /// Exact per-joint minimum and maximum positions over pathInterval(), returned as
+  /// `{lower, upper}` (each of size dof).
+  std::pair<Vector, Vector> bounds() const;
 
   /// Sub-path over [s0, s1] keeping the same parameterization and interior breakpoints.
   PiecewisePolyPathPtr segment(value_type s0, value_type s1) const;

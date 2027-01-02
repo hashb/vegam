@@ -342,6 +342,16 @@ class PathJS {
     const Bound b = path->pathInterval();
     return toFloat64Array(std::vector<double>{b[0], b[1]});
   }
+  // Exact per-joint minimum and maximum positions over interval(): {lower, upper}.
+  em::val bounds() const {
+    const auto pp = std::dynamic_pointer_cast<PiecewisePolyPath>(path);
+    if (!pp) throw std::invalid_argument("Path.bounds() requires a piecewise polynomial path.");
+    const auto [lo, hi] = pp->bounds();
+    em::val out = em::val::object();
+    out.set("lower", toFloat64Array(lo));
+    out.set("upper", toFloat64Array(hi));
+    return out;
+  }
   // Derivative of the given order with respect to s at each of `positions` (flat).
   em::val eval(const em::val& positions, int order) const {
     return flatten(path->eval(toVector(positions), order));
@@ -732,6 +742,7 @@ EMSCRIPTEN_BINDINGS(vegam) {
       .function("smooth", &G<&PathJS::smooth>::call)
       .function("dof", &G<&PathJS::dof>::call)
       .function("interval", &G<&PathJS::interval>::call)
+      .function("bounds", &G<&PathJS::bounds>::call)
       .function("eval", &G<&PathJS::eval>::call)
       .function("waypointPositions", &G<&PathJS::waypointPositions>::call);
 

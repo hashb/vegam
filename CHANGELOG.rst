@@ -5,6 +5,11 @@ Changelog for package vegam
 Forthcoming
 -----------
 
+* Add ``PiecewisePolyPath::bounds()`` (Python, Rust, and WebAssembly:
+  ``path.bounds()``) to compute the exact per-joint minimum and maximum
+  positions of any piecewise polynomial path (splines, blended paths,
+  smoothed paths, and segments), making it easy to check for spline overshoot
+  against joint limits without sampling.
 * Plan motions that start or end while the robot moves. ``plan()`` and
   ``planWaypoints()`` / ``plan_waypoints()`` take a start and an end state:
   ``JointState`` for waypoints and ``PathState`` for paths, with a position, a
