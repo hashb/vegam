@@ -2,8 +2,8 @@
 Changelog for package vegam
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.0.10 (2027-01-02)
+-------------------
 
 * **Breaking:** Unify ``PlanOptions``, ``LimitEnforcementOptions``, and
   ``TOPPRA3Options`` defaults to fast mode (``fast_mode = true``,
@@ -46,6 +46,20 @@ Forthcoming
   ``output``, ``toppra3``, object ``enforcement``, and full diagnostic fields
   on ``PlanResult``, and ship TypeScript definitions
   (``bindings/wasm/vegam.d.ts``).
+* **Breaking:** The options ``global_steps`` and ``local_steps`` of
+  ``planWaypoints()`` / ``plan_waypoints()`` are removed: also the C++ setters
+  ``withGlobalSteps()`` and ``withLocalSteps()``, ``with_global_steps()`` and
+  ``with_local_steps()`` in Rust, and ``globalSteps`` and ``localSteps`` in
+  WebAssembly. The new optimizer has no options for its effort.
+* **Breaking:** In Python, ``plan()`` and ``plan_waypoints()`` take settings only
+  as ``options=``, not as separate keywords: instead of ``plan(path, limits,
+  duration=2.0)``, write ``plan(path, limits,
+  options=vegam.fast_plan_options(duration=2.0))``, and instead of
+  ``plan_waypoints(points, limits, cycle_time=0.004)``, write
+  ``plan_waypoints(points, limits, options=vegam.ZuegigOptions(cycle_time=0.004))``.
+  The keyword ``parameterizer=`` is ``output=`` there. Settings of a wrong type
+  now raise ``TypeError`` or ``ValueError`` when the options are created. Values out
+  of range, such as a negative ``duration``, still return ``ERR_INVALID_INPUT``.
 * ``planWaypoints()`` / ``plan_waypoints()`` now verifies the output
   trajectory against all constraints and populates ``limits_satisfied``,
   ``max_limit_ratio``, ``limiting_constraint``, and ``limiting_position``
@@ -74,20 +88,6 @@ Forthcoming
 * ``planWaypoints()`` gives the same motion in any unit of length. Before, the
   motions between waypoints less than about 0.01 apart in all joints could be much
   longer than necessary, or fail.
-* **Breaking:** The options ``global_steps`` and ``local_steps`` of
-  ``planWaypoints()`` / ``plan_waypoints()`` are removed: also the C++ setters
-  ``withGlobalSteps()`` and ``withLocalSteps()``, ``with_global_steps()`` and
-  ``with_local_steps()`` in Rust, and ``globalSteps`` and ``localSteps`` in
-  WebAssembly. The new optimizer has no options for its effort.
-* **Breaking:** In Python, ``plan()`` and ``plan_waypoints()`` take settings only
-  as ``options=``, not as separate keywords: instead of ``plan(path, limits,
-  duration=2.0)``, write ``plan(path, limits,
-  options=vegam.fast_plan_options(duration=2.0))``, and instead of
-  ``plan_waypoints(points, limits, cycle_time=0.004)``, write
-  ``plan_waypoints(points, limits, options=vegam.ZuegigOptions(cycle_time=0.004))``.
-  The keyword ``parameterizer=`` is ``output=`` there. Settings of a wrong type
-  now raise ``TypeError`` or ``ValueError`` when the options are created. Values out
-  of range, such as a negative ``duration``, still return ``ERR_INVALID_INPUT``.
 * ``vegam.compat.toppra`` supports ``sd_start`` and ``sd_end`` other than zero,
   except in ``TOPPRAsd``.
 * Messages about states or waypoints outside the position bounds name the state
@@ -113,6 +113,9 @@ Forthcoming
 * Fix CMake ``vegam_internal`` link-option forwarding for shared libFuzzer
   builds and Windows shared-library test DLL copying, harden
   ``tools/check_exports.sh``, and tighten fuzz oracles.
+* Refresh the documentation for clarity and add "Which tool should I use?",
+  ``llms.txt``, and a Docker docs preview runner (``tools/docker.sh
+  serve_docs``).
 * The fuzz tests cover motions between moving states of earlier trajectories and
   random ones.
 
