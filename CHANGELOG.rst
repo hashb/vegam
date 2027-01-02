@@ -46,6 +46,10 @@ Forthcoming
   moving-end boundary monotonicity, handle non-monotone cubic box scaling,
   reject non-finite/negative Newton decrements, and exit stalled line searches
   with ``MaxIterations`` instead of returning a false ``OK``.
+* Fix ``TOPPRA`` / ``TOPPRA3`` constraint ``order()`` validation, consistent
+  velocity/acceleration bound tightening, ``TorqueCurve::setGrid()`` error
+  handling, warm-retry cold-start fallback, and moving-end seeding on
+  unbounded jerk-only problems.
 * The fuzz tests cover motions between moving states of earlier trajectories and
   random ones.
 

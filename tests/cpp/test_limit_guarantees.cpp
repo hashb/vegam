@@ -666,3 +666,37 @@ TEST(LimitGuarantees, ExactRatioUpdateInvalidatesIncrementalIntervalCache) {
   EXPECT_NEAR(samples.cachedMaxRatio(1, 5), limit - 1e-5, 1e-12);
   EXPECT_NEAR(samples.cachedWorstPos(1, 5), pos5, 1e-12);
 }
+
+TEST(LimitGuarantees, PositiveLowerVelocityBoundTightenedCorrectly) {
+  const auto path = PiecewisePolyPath::cubicSpline({Vector::Zero(1), Vector::Ones(1)},
+                                                   (Vector(2) << 0.0, 1.0).finished());
+  const auto vel = std::make_shared<constraint::JointVelocity>(
+      constraint::Limits(Vector::Constant(1, 1.0), Vector::Constant(1, 5.0)));
+  const auto acc = std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 10.0));
+  const auto jrk = std::make_shared<constraint::JointJerk>(Vector::Constant(1, 100.0));
+  PathState start, end;
+  start.velocity = 1.0;
+  end.velocity = 1.0;
+
+  for (const PlanOptions::Algorithm algo :
+       {PlanOptions::Algorithm::TOPPRA, PlanOptions::Algorithm::TOPPRA3}) {
+    for (const bool fast : {false, true}) {
+      SCOPED_TRACE(static_cast<int>(algo) * 10 + (fast ? 1 : 0));
+      PlanOptions opt = fast ? fastPlanOptions() : strictPlanOptions();
+      opt.algorithm = algo;
+      const LinearConstraintPtrs cs = (algo == PlanOptions::Algorithm::TOPPRA3)
+                                          ? LinearConstraintPtrs{vel, acc, jrk}
+                                          : LinearConstraintPtrs{vel, acc};
+      const PlanResult res = plan(path, cs, start, end, opt);
+      ASSERT_TRUE(res.ok()) << res.data.message;
+      EXPECT_TRUE(res.data.limits_satisfied);
+      const Parameterizer& traj = *res.trajectory;
+      const Vector ts = Vector::LinSpaced(501, 0.0, traj.duration());
+      for (Eigen::Index i = 0; i < ts.size(); ++i) {
+        const value_type v = traj.evalSingle(ts[i], 1)[0];
+        EXPECT_GE(v, 1.0 - 2e-3) << "t=" << ts[i];
+        EXPECT_LE(v, 5.0 + 2e-3) << "t=" << ts[i];
+      }
+    }
+  }
+}

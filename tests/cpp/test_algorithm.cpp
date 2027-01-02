@@ -1477,3 +1477,160 @@ TEST(Algorithm, ToppraForwardPassHandlesNearlyHorizontalRows) {
   const double dFast = fastRes.trajectory->duration();
   EXPECT_NEAR(dFast, dStrict, 0.01 * dStrict);
 }
+
+TEST(Algorithm, JerkOnlyRestToRestAndMovingEnd) {
+  const auto path = straightLine(Vector::Zero(1), Vector::Ones(1));
+  const LinearConstraintPtrs jerkOnly{
+      std::make_shared<constraint::JointJerk>(Vector::Constant(1, 10.0)),
+  };
+
+  {
+    PlanOptions opts = strictPlanOptions();
+    opts.algorithm = PlanOptions::Algorithm::TOPPRA3;
+    opts.toppra3.zero_end_acceleration = true;
+    const PlanResult res = plan(path, jerkOnly, opts);
+    ASSERT_TRUE(res.ok()) << res.data.message;
+    EXPECT_TRUE(res.data.limits_satisfied);
+    EXPECT_LE(jerkOnly[0]->maxLimitRatio(*res.trajectory, 64), 1.0 + 1e-3);
+  }
+  {
+    PlanOptions opts = strictPlanOptions();
+    opts.algorithm = PlanOptions::Algorithm::TOPPRA3;
+    opts.toppra3.zero_end_acceleration = false;
+    const PlanResult res = plan(path, jerkOnly, opts);
+    EXPECT_EQ(res.status(), ReturnCode::ERR_INVALID_INPUT);
+    EXPECT_NE(res.data.message.find("No constraint bounds the path velocity"), std::string::npos)
+        << res.data.message;
+  }
+
+  for (const double vEnd : {0.5, 0.0}) {
+    SCOPED_TRACE(vEnd);
+    PathState start, end;
+    start.velocity = 0.5;
+    end.velocity = vEnd;
+    PlanOptions opts = strictPlanOptions();
+    opts.algorithm = PlanOptions::Algorithm::TOPPRA3;
+    const PlanResult res = plan(path, jerkOnly, start, end, opts);
+    ASSERT_TRUE(res.ok()) << res.data.message;
+    EXPECT_TRUE(res.data.limits_satisfied);
+    EXPECT_LE(jerkOnly[0]->maxLimitRatio(*res.trajectory, 64), 1.0 + 1e-3);
+  }
+}
+
+TEST(Algorithm, CustomConstraintNegativeInfinityUpperBoundRejected) {
+  const auto path = straightLine(Vector::Zero(1), Vector::Ones(1));
+  auto vel = std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 2.0));
+  auto acc = std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0));
+  auto jrk = std::make_shared<constraint::JointJerk>(Vector::Constant(1, 20.0));
+
+  struct NegInfSecondOrder : LinearConstraint {
+    NegInfSecondOrder() : LinearConstraint(1, 1, false, false, false) {}
+    void computeParamsImpl(const GeometricPath& p, const Vector& g, Vectors& a, Vectors& b,
+                           Vectors& c, Matrices& F, Vectors& gv, Bounds&, Bounds&) const override {
+      const Eigen::Index n = g.size();
+      a = p.eval(g, 1);
+      b = p.eval(g, 2);
+      c.assign(static_cast<std::size_t>(n), Vector::Zero(1));
+      F.assign(static_cast<std::size_t>(n), Matrix::Ones(1, 1));
+      gv.assign(static_cast<std::size_t>(n),
+                Vector::Constant(1, -std::numeric_limits<value_type>::infinity()));
+    }
+  };
+
+  struct NegInfThirdOrderInteriorOnly : LinearConstraint {
+    explicit NegInfThirdOrderInteriorOnly(bool interiorOnly)
+        : LinearConstraint(0, 0, false, false, false), m_interiorOnly(interiorOnly) {}
+    bool m_interiorOnly;
+    int order() const override { return 3; }
+    Eigen::Index nbThirdOrderRows() const override { return 1; }
+    void computeParamsImpl(const GeometricPath&, const Vector&, Vectors&, Vectors&, Vectors&,
+                           Matrices&, Vectors&, Bounds&, Bounds&) const override {}
+    void computeThirdOrderParams(value_type s, const Vector&, const Vector& dq, const Vector& ddq,
+                                 const Vector& dddq, Vector& Fa, Vector& Fb, Vector& Fc, Vector& Fe,
+                                 Vector& Fd, Vector& G) const override {
+      Fa = dq.head(1);
+      Fb = 3.0 * ddq.head(1);
+      Fc = dddq.head(1);
+      Fe = Vector::Zero(1);
+      Fd = Vector::Zero(1);
+      const bool bad = !m_interiorOnly || (s > 0.41 && s < 0.49);
+      G = Vector::Constant(1, bad ? -std::numeric_limits<value_type>::infinity() : 100.0);
+    }
+  };
+
+  for (const bool enforce : {false, true}) {
+    SCOPED_TRACE(enforce);
+    PlanOptions opts = strictPlanOptions();
+    opts.algorithm = PlanOptions::Algorithm::TOPPRA3;
+    opts.intervals = 10;
+    opts.enforcement.enabled = enforce;
+
+    const PlanResult res2 =
+        plan(path, {vel, acc, jrk, std::make_shared<NegInfSecondOrder>()}, opts);
+    EXPECT_FALSE(res2.ok()) << "2nd-order -infty should be rejected (enforce=" << enforce << ")";
+
+    const PlanResult res3 =
+        plan(path, {vel, acc, jrk, std::make_shared<NegInfThirdOrderInteriorOnly>(false)}, opts);
+    EXPECT_FALSE(res3.ok()) << "3rd-order -infty should be rejected (enforce=" << enforce << ")";
+
+    // Knots at 0.0, 0.1, ..., 1.0 are finite (+100); interior sample inside (0.41, 0.49) is -infty.
+    const PlanResult res3Int =
+        plan(path, {vel, acc, jrk, std::make_shared<NegInfThirdOrderInteriorOnly>(true)}, opts);
+    EXPECT_FALSE(res3Int.ok()) << "3rd-order interior -infty should be rejected (enforce="
+                               << enforce << ")";
+  }
+}
+
+TEST(Algorithm, CustomConstraintOrderOneRejected) {
+  struct OrderOneConstraint : LinearConstraint {
+    OrderOneConstraint() : LinearConstraint(0, 0, true, false, false) {}
+    int order() const override { return 1; }
+    void computeParamsImpl(const GeometricPath&, const Vector&, Vectors&, Vectors&, Vectors&,
+                           Matrices&, Vectors&, Bounds&, Bounds&) const override {}
+  };
+
+  const auto path = straightLine(Vector::Zero(1), Vector::Ones(1));
+  const LinearConstraintPtrs cs{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 2.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0)),
+      std::make_shared<OrderOneConstraint>(),
+  };
+
+  PlanOptions toppraOpts = strictPlanOptions();
+  toppraOpts.algorithm = PlanOptions::Algorithm::TOPPRA;
+  EXPECT_EQ(plan(path, cs, toppraOpts).status(), ReturnCode::ERR_INVALID_INPUT);
+
+  PlanOptions toppra3Opts = strictPlanOptions();
+  toppra3Opts.algorithm = PlanOptions::Algorithm::TOPPRA3;
+  EXPECT_EQ(plan(path, cs, toppra3Opts).status(), ReturnCode::ERR_INVALID_INPUT);
+
+  PlanOptions autoOpts = strictPlanOptions();
+  autoOpts.algorithm = PlanOptions::Algorithm::Auto;
+  EXPECT_EQ(plan(path, cs, autoOpts).status(), ReturnCode::ERR_INVALID_INPUT);
+}
+
+TEST(Algorithm, ToppraQuinticSplineIgnoresToppra3Options) {
+  const auto path = straightLine(Vector::Zero(1), Vector::Ones(1));
+  const LinearConstraintPtrs cs{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 2.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0)),
+  };
+
+  PlanOptions opts = strictPlanOptions();
+  opts.algorithm = PlanOptions::Algorithm::TOPPRA;
+  opts.output = OutputType::QuinticSpline;
+  opts.toppra3.max_iterations = -1;
+
+  // Non-default rest sub-segment (position set, velocity and acceleration zero).
+  PathState startRest, endRest;
+  startRest.position = 0.1;
+  endRest.position = 0.9;
+  const PlanResult restSub = plan(path, cs, startRest, endRest, opts);
+  ASSERT_EQ(restSub.status(), ReturnCode::OK) << restSub.data.message;
+
+  // Moving start routed through Toppra3Core(..., asToppra=true).
+  PathState startMoving;
+  startMoving.velocity = 0.5;
+  const PlanResult moving = plan(path, cs, startMoving, PathState{}, opts);
+  ASSERT_EQ(moving.status(), ReturnCode::OK) << moving.data.message;
+}

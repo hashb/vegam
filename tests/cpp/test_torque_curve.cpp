@@ -10,6 +10,7 @@
 #include <string>
 #include <vegam/all.hpp>
 
+#include "algorithm/limit_steps.hpp"
 #include "algorithm/torque_curve.hpp"
 #include "is_near.hpp"
 #include "limit_ratio_helpers.hpp"
@@ -1195,4 +1196,24 @@ TEST(TorqueCurve, SupportsMoreThanEightDof) {
     EXPECT_NEAR(fastRes.trajectory->duration(), strictRes.trajectory->duration(),
                 0.03 * strictRes.trajectory->duration());
   }
+}
+
+TEST(TorqueCurve, SetGridRejectsInvalidLimitRegion) {
+  const Arm arm;
+  const auto path = spline(4);
+  const double s0 = path->pathInterval()[0], s1 = path->pathInterval()[1];
+  const double mid = 0.5 * (s0 + s1);
+  auto failFlag = std::make_shared<bool>(false);
+  const Limits lim = Limits(kTorque).scaled([failFlag, mid](double s) -> double {
+    return (*failFlag && std::abs(s - mid) < 0.05) ? 0.0 : 1.0;
+  });
+  const LinearConstraintPtrs limits = jointLimits(true) + torqueLimit(arm, lim);
+  detail::LimitSteps steps(limits, *path);
+  const auto curve = TorqueCurve::create(limits, *path, &steps);
+  ASSERT_TRUE(curve);
+  const Vector grid = steps.addTo(uniformGrid(*path, 11));
+  steps.setGrid(grid);
+  *failFlag = true;
+  curve->setGrid(grid);
+  EXPECT_FALSE(curve->ready());
 }

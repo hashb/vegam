@@ -1206,8 +1206,26 @@ TEST(Robustness, RejectsUnboundedMotion) {
   EXPECT_TRUE(unbounded(algorithm::TOPPRA3(path, {})));
   EXPECT_TRUE(unbounded(algorithm::TOPPRA(path, {velocity(unlimited)})));
   EXPECT_TRUE(unbounded(algorithm::TOPPRA(path, {velocity(unlimited), acceleration(unlimited)})));
-  // Jerk limits alone leave the path velocity unbounded.
-  EXPECT_TRUE(unbounded(algorithm::TOPPRA3(path, {jerk(j)})));
+  // Jerk limits alone leave the path velocity unbounded when end accelerations are free
+  // (including clamped splines, whose zero end derivatives free both end accelerations).
+  {
+    PlanOptions freeEndOpts;
+    freeEndOpts.toppra3.zero_end_acceleration = false;
+    EXPECT_TRUE(unbounded(algorithm::TOPPRA3(path, {jerk(j)}, freeEndOpts)));
+    const auto freePath = PiecewisePolyPath::cubicSpline(
+        w, Vector::LinSpaced(static_cast<Eigen::Index>(w.size()), 0, 1));
+    EXPECT_TRUE(unbounded(algorithm::TOPPRA3(freePath, {jerk(j)}, freeEndOpts)));
+    // With fixed zero end accelerations on a non-clamped path, jerk limits alone bound rest-to-rest
+    // motion.
+    const auto jerkOnly = jerk(j);
+    algorithm::TOPPRA3 bounded(freePath, {jerkOnly});
+    ASSERT_EQ(bounded.computePathParameterization(), ReturnCode::OK)
+        << bounded.parameterizationData().message;
+    EXPECT_TRUE(bounded.parameterizationData().limits_satisfied);
+    const auto traj = bounded.makeParameterizer();
+    ASSERT_TRUE(traj);
+    EXPECT_LE(jerkOnly->maxLimitRatio(*traj, 64), 1.0 + 1e-3);
+  }
   // A limit on a joint that does not move bounds nothing.
   {
     Vectors still = w;

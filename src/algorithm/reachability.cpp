@@ -141,12 +141,17 @@ void detail::AlgorithmCore::compileStages() {
         if (i + 1 < N1) writeRows(i + 1, m_limitScale[p.cid][i + 1], 2 * m_deltas[i]);
       }
       if (p.hasXbounds) {
-        xb[0] = std::max(xb[0], kappa * kappa * p.xbound[ui][0]);
-        xb[1] = std::min(xb[1], kappa * kappa * p.xbound[ui][1]);
-        atGridpoint = std::min(atGridpoint, kappa * kappa * p.xbound[ui][1]);
+        const value_type k2 = kappa * kappa;
+        const value_type loRaw = p.xbound[ui][0];
+        const value_type loScaled = !std::isfinite(loRaw) ? loRaw
+                                    : kappa > 0           ? (loRaw > 0 ? loRaw / k2 : loRaw * k2)
+                                                          : (loRaw > 0 ? infty : value_type(0));
+        xb[0] = std::max(xb[0], loScaled);
+        xb[1] = std::min(xb[1], k2 * p.xbound[ui][1]);
+        atGridpoint = std::min(atGridpoint, k2 * p.xbound[ui][1]);
         if (between) {
           // Tangent cap keeping piecewise-linear x <= 1/w(s)^2 between gridpoints (see docs/design.md).
-          const value_type bi = kappa * kappa * p.xbound[ui][1];
+          const value_type bi = k2 * p.xbound[ui][1];
           for (Eigen::Index n : {i - 1, i + 1}) {
             if (n < 0 || n >= N1) continue;
             const value_type kn = m_limitScale[p.cid][n];
@@ -158,13 +163,25 @@ void detail::AlgorithmCore::compileStages() {
         }
       }
       if (p.hasUbounds) {
-        ub[0] = std::max(ub[0], kappa * p.ubound[ui][0]);
-        ub[1] = std::min(ub[1], kappa * p.ubound[ui][1]);
+        auto tightenLower = [](value_type val, value_type sc) {
+          if (!std::isfinite(val)) return val;
+          if (sc <= 0) return val > 0 ? infty : value_type(0);
+          return val > 0 ? val / sc : val * sc;
+        };
+        auto tightenUpper = [](value_type val, value_type sc) {
+          if (!std::isfinite(val)) return val;
+          if (sc <= 0) return val < 0 ? -infty : value_type(0);
+          return val < 0 ? val / sc : val * sc;
+        };
+        ub[0] = std::max(ub[0], tightenLower(p.ubound[ui][0], kappa));
+        ub[1] = std::min(ub[1], tightenUpper(p.ubound[ui][1], kappa));
         // The final interval supplies the acceleration at the terminal gridpoint.
         if (i == m_N - 1 && constantAccelerationOutput()) {
           const value_type endScale = m_limitScale[p.cid][m_N];
-          ub[0] = std::max(ub[0], endScale * p.ubound[static_cast<std::size_t>(m_N)][0]);
-          ub[1] = std::min(ub[1], endScale * p.ubound[static_cast<std::size_t>(m_N)][1]);
+          ub[0] =
+              std::max(ub[0], tightenLower(p.ubound[static_cast<std::size_t>(m_N)][0], endScale));
+          ub[1] =
+              std::min(ub[1], tightenUpper(p.ubound[static_cast<std::size_t>(m_N)][1], endScale));
         }
       }
     }
@@ -182,7 +199,13 @@ void detail::AlgorithmCore::compileStages() {
     m_stageRestFeasible[ui] = restOk ? 1 : 0;
   }
 
-  if (hasMovingEnd()) boundEndAccelerations();
+  if (hasMovingEnd()) {
+    boundEndAccelerations();
+    for (const Eigen::Index idx : {Eigen::Index(0), Eigen::Index(m_N - 1)}) {
+      const std::size_t ui = static_cast<std::size_t>(idx);
+      if (m_uBounds[ui][0] > 0 || m_uBounds[ui][1] < 0) m_stageRestFeasible[ui] = 0;
+    }
+  }
   m_stagesCompiled = true;
   m_compiledBetween = between;
   m_anyStageExcludesRest = false;
