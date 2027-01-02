@@ -133,7 +133,7 @@ sphinx-build -b html docs docs/_build/html
 
 ## API stability
 
-From 1.0, the public C++ and Python APIs (planner, options, results,
+From 0.1.0, the public C++ and Python APIs (planner, options, results,
 constraints, paths, parameterizers) follow semantic versioning. Solvers in `src/`
 are internal, public algorithm classes cannot be subclassed, and the C++ ABI may
 change in minor releases.
