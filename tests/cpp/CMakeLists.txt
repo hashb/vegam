@@ -31,6 +31,19 @@ if("cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
   if(MSVC)
     target_compile_options(vegam_cxx20_tests PRIVATE /utf-8 /bigobj)
   endif()
+  if(WIN32 AND VEGAM_LIBRARY_TYPE STREQUAL "SHARED_LIBRARY")
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.21)
+      add_custom_command(TARGET vegam_cxx20_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          $<TARGET_FILE:vegam> $<TARGET_RUNTIME_DLLS:vegam_cxx20_tests>
+          $<TARGET_FILE_DIR:vegam_cxx20_tests>
+        COMMAND_EXPAND_LISTS)
+    else()
+      add_custom_command(TARGET vegam_cxx20_tests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          $<TARGET_FILE:vegam> $<TARGET_FILE_DIR:vegam_cxx20_tests>)
+    endif()
+  endif()
 endif()
 
 # Narrow target for the ThreadSanitizer job: compiles only the multithreaded

@@ -28,8 +28,11 @@ send() {
     --data "disable_web_page_preview=true" \
     <<<"url = \"https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage\"") ||
     fail "Could not reach Telegram."
-  [ "$(jq -r .ok <<<"$response")" = true ] ||
-    fail "Telegram refused the message: $(jq -r .description <<<"$response")"
+  if ! jq -e '.ok == true' >/dev/null 2>&1 <<<"$response"; then
+    local desc
+    desc=$(jq -r '.description // empty' 2>/dev/null <<<"$response") || desc=""
+    fail "Telegram refused the message: ${desc:-$response}"
+  fi
   echo "Sent to Telegram"
 }
 
@@ -48,8 +51,12 @@ cmd_failure() {
   if [ "$count" -gt 20 ]; then
     jobs="$(head -n 20 <<<"$jobs")"$'\n'"and $((count - 20)) more"
   fi
-  send "❌ <b>$GITHUB_REPOSITORY: $GITHUB_WORKFLOW failed</b>
-$GITHUB_REF_NAME at <code>${GITHUB_SHA:0:7}</code>
+  local repo workflow ref
+  repo=$(jq -Rr @html <<<"$GITHUB_REPOSITORY")
+  workflow=$(jq -Rr @html <<<"$GITHUB_WORKFLOW")
+  ref=$(jq -Rr @html <<<"$GITHUB_REF_NAME")
+  send "❌ <b>$repo: $workflow failed</b>
+$ref at <code>${GITHUB_SHA:0:7}</code>
 
 $jobs
 
@@ -57,7 +64,9 @@ $jobs
 }
 
 cmd_test() {
-  send "✅ Test message from ${GITHUB_REPOSITORY:-$(basename "$root")}. Alerts are set up."
+  local name
+  name=$(jq -Rr @html <<<"${GITHUB_REPOSITORY:-$(basename "$root")}")
+  send "✅ Test message from $name. Alerts are set up."
 }
 
 dispatch ${1+"$@"}
