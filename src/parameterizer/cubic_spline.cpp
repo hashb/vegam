@@ -25,15 +25,23 @@ value_type resolveRate(const PiecewisePolyPathPtr& path, value_type duration) {
     throw std::invalid_argument("CubicSpline: duration must be finite and not negative.");
   const value_type length = path->length();
   if (!(length > 0)) throw std::invalid_argument("CubicSpline: path must have positive length.");
-  return duration > 0 ? (length / duration) : value_type(1);
+  const value_type rate = duration > 0 ? (length / duration) : value_type(1);
+  if (!(rate > 0) || !std::isfinite(rate))
+    throw std::invalid_argument(
+        "CubicSpline: path length and duration ratio must be finite and positive.");
+  return rate;
+}
+
+Vector constantRateGrid(const PiecewisePolyPathPtr& path, value_type duration) {
+  if (!path) throw std::invalid_argument("CubicSpline: null path.");
+  return Vector::Constant(static_cast<Eigen::Index>(path->breakpoints().size()),
+                          resolveRate(path, duration));
 }
 
 }  // namespace
 
 CubicSpline::CubicSpline(const PiecewisePolyPathPtr& path, value_type duration)
-    : Parameterizer(path, breakpointGrid(path),
-                    Vector::Constant(static_cast<Eigen::Index>(path->breakpoints().size()),
-                                     resolveRate(path, duration))),
+    : Parameterizer(path, breakpointGrid(path), constantRateGrid(path, duration)),
       m_s0(m_gridpoints[0]),
       m_s1(m_gridpoints[m_gridpoints.size() - 1]),
       m_duration(duration > 0 ? duration : (m_s1 - m_s0)),

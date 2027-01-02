@@ -5,9 +5,12 @@
 
 #include "algorithm/zuegig/block.hpp"
 #include "algorithm/zuegig/calculator_waypoints.hpp"
+#include "algorithm/zuegig/plateau.hpp"
 #include "algorithm/zuegig/position.hpp"
 #include "algorithm/zuegig/reach.hpp"
+#include "algorithm/zuegig/roots.hpp"
 #include "algorithm/zuegig/utils.hpp"
+#include "algorithm/zuegig/waypoints_exact.hpp"
 #include "limit_ratio_helpers.hpp"
 #include "test_random.hpp"
 
@@ -15,6 +18,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <tuple>
 #include <vector>
@@ -491,6 +495,152 @@ TEST(ZuegigExact, LimitsThatDependOnTheSection) {
     const double t = times[2] + (times[3] - times[2]) * i / 200;
     EXPECT_LT((on.trajectory->evalSingle(t, 1).cwiseAbs().array() / l.v.array()).maxCoeff(),
               0.4 + 1e-5);
+  }
+}
+
+TEST(ZuegigReach, FindPlateauHandlesInteriorConcaveGap) {
+  const zuegig::WaypointsSectionLimits lim{-10.0, 10.0, -10.0, 10.0, 1.0, -1e9, 1e9};
+  zuegig::Plateau out;
+  ASSERT_TRUE(zuegig::find_plateau(4.5, 0.0, 0.0, 4.0, 0.0, 8.05, lim, out));
+  EXPECT_GE(out.cruise, 0.0);
+  EXPECT_NEAR(out.velocity, 0.03811164, 1e-5);
+  EXPECT_NEAR(out.displacement(), 8.05, 1e-10);
+
+  // Symmetric right branch
+  ASSERT_TRUE(zuegig::find_plateau(4.5, 0.0, 0.0, 4.0, 0.0, 9.95, lim, out));
+  EXPECT_GE(out.cruise, 0.0);
+  EXPECT_NEAR(out.velocity, 3.96188836, 1e-5);
+  EXPECT_NEAR(out.displacement(), 9.95, 1e-10);
+
+  // Unreachable displacement inside the gap
+  EXPECT_FALSE(zuegig::find_plateau(4.5, 0.0, 0.0, 4.0, 0.0, 9.0, lim, out));
+}
+
+TEST(ZuegigReach, Step2Acc0Acc1AndAcc1BranchesWorkInBothDirections) {
+  const auto integrate_profile = [](double v0, double a0, const std::array<double, 7>& t,
+                                    const std::array<double, 7>& j) {
+    double p = 0.0, v = v0, a = a0;
+    for (size_t i = 0; i < 7; ++i) std::tie(p, v, a) = zuegig::integrate(t[i], p, v, a, j[i]);
+    return std::tuple{p, v, a};
+  };
+  const auto check_case = [&](double tf, double v0, double a0, double pf, double vf, double af,
+                              double v_max, double v_min, double a_max, double a_min,
+                              double j_max) {
+    zuegig::Profile p;
+    p.set_boundary(0.0, v0, a0, pf, vf, af);
+    zuegig::PositionThirdOrderStep2 step2{tf, 0.0,   v0,    a0,    pf,    vf,
+                                          af, v_max, v_min, a_max, a_min, j_max};
+    ASSERT_TRUE(step2.get_profile(p));
+    ASSERT_NEAR(p.t_sum.back(), tf, 1e-9);
+    EXPECT_NEAR(p.p.back(), pf, 1e-6);
+    EXPECT_NEAR(p.v.back(), vf, 1e-6);
+    EXPECT_NEAR(p.a.back(), af, 1e-6);
+    for (size_t i = 0; i < 7; ++i) {
+      EXPECT_GE(p.t[i], -1e-12);
+      EXPECT_LE(std::abs(p.j[i]), j_max * (1.0 + 1e-9));
+      EXPECT_GE(p.v[i], v_min - 1e-6);
+      EXPECT_LE(p.v[i], v_max + 1e-6);
+      EXPECT_GE(p.a[i], a_min - 1e-6);
+      EXPECT_LE(p.a[i], a_max + 1e-6);
+    }
+  };
+  // ACC0_ACC1 with a0 = af = 0 (UP)
+  {
+    const double a_max = 2.0, a_min = -2.0, j_max = 2.0, jf = 1.0;
+    const std::array<double, 7> t{a_max / jf, 0.5, a_max / jf, 0.0, -a_min / jf, 0.7, -a_min / jf};
+    const std::array<double, 7> j{jf, 0.0, -jf, 0.0, -jf, 0.0, jf};
+    const auto [pf, vf, af] = integrate_profile(0.2, 0.0, t, j);
+    check_case(std::accumulate(t.begin(), t.end(), 0.0), 0.2, 0.0, pf, vf, af, 20.0, -20.0, a_max,
+               a_min, j_max);
+  }
+  // ACC0_ACC1 general (DOWN)
+  {
+    const double a_max = 2.0, a_min = -2.0, j_max = 2.0, jf = -1.0, a0 = 0.5, af = -0.3;
+    const std::array<double, 7> t{(a_min - a0) / jf, 0.5, a_min / jf,       0.0,
+                                  -a_max / jf,       0.7, (af - a_max) / jf};
+    const std::array<double, 7> j{jf, 0.0, -jf, 0.0, -jf, 0.0, jf};
+    const auto [pf, vf, af_chk] = integrate_profile(0.3, a0, t, j);
+    check_case(std::accumulate(t.begin(), t.end(), 0.0), 0.3, a0, pf, vf, af_chk, 20.0, -20.0,
+               a_max, a_min, j_max);
+  }
+  // ACC1 UDDU (UP)
+  {
+    const double a_max = 3.0, a_min = -3.0, j_max = 2.0, a0 = -0.5, af = 0.4;
+    const double t0 = 0.6, t6 = 0.5, t2 = t0 + t6 - (af - a0) / j_max;
+    const std::array<double, 7> t{t0, 0.0, t2, 0.0, 0.0, 0.8, t6};
+    const std::array<double, 7> j{j_max, 0.0, -j_max, 0.0, -j_max, 0.0, j_max};
+    const auto [pf, vf, af_chk] = integrate_profile(0.1, a0, t, j);
+    check_case(std::accumulate(t.begin(), t.end(), 0.0), 0.1, a0, pf, vf, af_chk, 20.0, -20.0,
+               a_max, a_min, j_max);
+  }
+  // ACC1 UDUD Solution 1 (UP and DOWN)
+  for (double sgn : {1.0, -1.0}) {
+    const double a_max = 2.0, a_min = -2.0, j_max = 2.0, j = sgn * j_max;
+    const double a_lim = sgn > 0 ? a_max : a_min;
+    const double a0 = 0.3 * sgn, af = -0.2 * sgn, t2 = 0.4, t3 = 0.5, t5 = 0.6;
+    const std::array<double, 7> t{0.0, 0.0, t2, t3, (a_lim - a0) / j + t2, t5, (a_lim - af) / j};
+    const std::array<double, 7> js{j, 0.0, -j, 0.0, j, 0.0, -j};
+    const auto [pf, vf, af_chk] = integrate_profile(0.2, a0, t, js);
+    check_case(std::accumulate(t.begin(), t.end(), 0.0), 0.2, a0, pf, vf, af_chk, 20.0, -20.0,
+               a_max, a_min, j_max);
+  }
+}
+
+TEST(ZuegigReach, BlockPairsFiveUnsortedProfilesByDuration) {
+  std::array<zuegig::Profile, 6> profiles{};
+  const std::array<double, 5> times{5.0, 1.0, 4.0, 2.0, 3.0};
+  const std::array<zuegig::Profile::Direction, 5> dirs{
+      zuegig::Profile::Direction::UP, zuegig::Profile::Direction::DOWN,
+      zuegig::Profile::Direction::UP, zuegig::Profile::Direction::DOWN,
+      zuegig::Profile::Direction::UP,
+  };
+  for (size_t i = 0; i < 5; ++i) {
+    profiles[i].t_sum.back() = times[i];
+    profiles[i].direction = dirs[i];
+  }
+  zuegig::Block block;
+  ASSERT_TRUE(zuegig::Block::calculate_block(block, profiles, 5));
+  EXPECT_DOUBLE_EQ(block.t_min, 1.0);
+  ASSERT_TRUE(block.a.has_value());
+  ASSERT_TRUE(block.b.has_value());
+  EXPECT_DOUBLE_EQ(block.a->left, 2.0);
+  EXPECT_DOUBLE_EQ(block.a->right, 3.0);
+  EXPECT_DOUBLE_EQ(block.b->left, 4.0);
+  EXPECT_DOUBLE_EQ(block.b->right, 5.0);
+}
+
+TEST(ZuegigReach, SolveCubicKeepsTinyConstantTermRoot) {
+  const double tf = 1e9, pd = 1e-7, j_max = 1.0;
+  const double a = 1.0, b = 3.0 * tf, c = 3.0 * tf * tf, d = -6.0 * pd / j_max;
+  auto roots = zuegig::roots::solve_cubic(a, b, c, d);
+  ASSERT_NE(roots.begin(), roots.end());
+  const double r = *roots.begin();
+  EXPECT_GT(r, 0.0);
+  EXPECT_NEAR(r, -d / c, 1e-6 * std::abs(d / c));
+}
+
+TEST(ZuegigReach, WaypointsExactStaysValidWithAggressiveDurationShrinkage) {
+  const std::vector<double> pos{0.0, 1.0, 1.02, 2.0};
+  const zuegig::WaypointsSectionLimits lim{-1.0, 1.0, -2.0, 2.0, 10.0, 0.0, 2.0};
+  const std::vector<zuegig::WaypointsSectionLimits> limits{lim, lim, lim};
+  const std::vector<zuegig::WaypointsStateBounds> bounds{
+      {0.0, 0.0, 0.0, 0.0},
+      {-1.0, 1.0, -2.0, 2.0},
+      {-1.0, 1.0, -2.0, 2.0},
+      {0.0, 0.0, 0.0, 0.0},
+  };
+  std::vector<double> v{0.0, 0.99, 0.99, 0.0};
+  std::vector<double> a{0.0, 0.5, -0.5, 0.0};
+  std::vector<double> h{2.0, 0.5, 2.0};
+  zuegig::WaypointsExact exact;
+  exact.set_problem(3, 1, pos.data(), limits.data(), bounds.data());
+  const double dur = exact.solve(40, 0.0, v.data(), a.data(), h.data());
+  EXPECT_TRUE(std::isfinite(dur));
+  for (size_t i = 1; i < 3; ++i) {
+    EXPECT_GE(v[i], -1.0 - 1e-6);
+    EXPECT_LE(v[i], 1.0 + 1e-6);
+    EXPECT_GE(a[i], -2.0 - 1e-6);
+    EXPECT_LE(a[i], 2.0 + 1e-6);
   }
 }
 

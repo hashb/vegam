@@ -656,20 +656,23 @@ bool PositionThirdOrderStep2::time_acc0_acc1(Profile& profile, double vMax, doub
 
     const double jf = h2 / h1;
     profile.t[0] = aMax / jf;
-    profile.t[1] = (-2 * aMax * h1 + aMin * aMin * g2) / h2;
+    profile.t[1] = -(aMax * aMax - 2 * aMax * aMin + aMin * aMin + aMin * jf * tf - jf * vd) /
+                   ((aMax - aMin) * jf);
     profile.t[2] = profile.t[0];
     profile.t[3] = 0;
     profile.t[4] = -aMin / jf;
     profile.t[5] = tf - (2 * profile.t[0] + profile.t[1] + 2 * profile.t[4]);
     profile.t[6] = profile.t[4];
 
-    return profile.check_with_timing<ControlSigns::UDDU, ReachedLimits::ACC0_ACC1>(
-        tf, jf, vMax, vMin, aMax, aMin, jMax);
+    if (profile.check_with_timing<ControlSigns::UDDU, ReachedLimits::ACC0_ACC1>(tf, jf, vMax, vMin,
+                                                                                aMax, aMin, jMax)) {
+      return true;
+    }
   }
 
   // UDDU
   {
-    const double h1 =
+    const double h1 = std::copysign(
         std::sqrt(144 * pow2((aMax - aMin) * (-aMin * vd + aMax * (aMin * tf - vd)) -
                              af_af * (aMax * tf - vd) + 2 * af * aMin * (aMax * tf - vd) +
                              a0_a0 * (aMin * tf + v0 - vf) - 2 * a0 * aMax * (aMin * tf - vd)) +
@@ -680,7 +683,8 @@ bool PositionThirdOrderStep2::time_acc0_acc1(Profile& profile, double vMax, doub
                              6 * (aMax * aMax + 2 * aMax * aMin - aMin * aMin)) +
                        6 * af * (aMax * aMax - 2 * aMax * aMin - aMin * aMin) +
                        a0_a0 * (3 * af - 4 * (2 * aMax + aMin))) *
-                      (2 * aMin * g1 + vd * vd + aMax * (2 * pd + aMin * tf * tf - 2 * tf * vf)));
+                      (2 * aMin * g1 + vd * vd + aMax * (2 * pd + aMin * tf * tf - 2 * tf * vf))),
+        jMax);
 
     const double jf =
         -(3 * af_af * aMax * tf - 3 * a0_a0 * aMin * tf - 6 * ad * aMax * aMin * tf +
@@ -712,14 +716,14 @@ bool PositionThirdOrderStep2::time_acc1(Profile& profile, double vMax, double vM
   // Case UDDU
   {
     const double h0 =
-        std::sqrt(jMax_jMax *
-                  (a0_p4 + af_p4 - 4 * af_p3 * jMax * tf + 6 * af_af * jMax_jMax * tf_tf -
-                   4 * a0_p3 * (af - jMax * tf) + 6 * a0_a0 * (af - jMax * tf) * (af - jMax * tf) +
-                   24 * af * jMax_jMax * g1 -
-                   4 * a0 * (af_p3 - 3 * af_af * jMax * tf + 6 * jMax_jMax * (-pd + tf * vf)) -
-                   12 * jMax_jMax * (-vd_vd + jMax * tf * g2)) /
-                  3) /
-        jMax;
+        -std::sqrt(jMax_jMax *
+                   (a0_p4 + af_p4 - 4 * af_p3 * jMax * tf + 6 * af_af * jMax_jMax * tf_tf -
+                    4 * a0_p3 * (af - jMax * tf) + 6 * a0_a0 * (af - jMax * tf) * (af - jMax * tf) +
+                    24 * af * jMax_jMax * g1 -
+                    4 * a0 * (af_p3 - 3 * af_af * jMax * tf + 6 * jMax_jMax * (-pd + tf * vf)) -
+                    12 * jMax_jMax * (-vd_vd + jMax * tf * g2)) /
+                   3) /
+        std::abs(jMax);
     const double h1 =
         std::sqrt((a0_a0 + af_af - 2 * a0 * af - 2 * ad * jMax * tf + 2 * h0) / jMax_jMax + tf_tf);
 
@@ -741,7 +745,7 @@ bool PositionThirdOrderStep2::time_acc1(Profile& profile, double vMax, double vM
   // Case UDUD
   {
     const double h0 =
-        std::sqrt(
+        -std::sqrt(
             jMax_jMax *
             (a0_p4 + af_p4 + 4 * (af_p3 - a0_p3) * jMax * tf + 6 * af_af * jMax_jMax * tf_tf +
              6 * a0_a0 * (af + jMax * tf) * (af + jMax * tf) + 24 * af * jMax_jMax * g1 -
@@ -749,7 +753,7 @@ bool PositionThirdOrderStep2::time_acc1(Profile& profile, double vMax, double vM
                  (a0_a0 * af + af_p3 + 3 * af_af * jMax * tf + 6 * jMax_jMax * (-pd + tf * vf)) +
              12 * jMax_jMax * (vd_vd + jMax * tf * g2)) /
             3) /
-        jMax;
+        std::abs(jMax);
     const double h1 =
         std::sqrt((a0_a0 + af_af - 2 * a0 * af + 2 * ad * jMax * tf + 2 * h0) / jMax_jMax + tf_tf);
 
@@ -804,33 +808,33 @@ bool PositionThirdOrderStep2::time_acc1(Profile& profile, double vMax, double vM
 
   // Case UDUD, Solution 1
   {
-    const double h0a =
-        -a0_p3 + af_p3 + 3 * (a0_a0 - af_af) * aMax - 3 * ad * aMax * aMax -
-        6 * af * aMax * jMax * tf + 3 * af_af * jMax * tf +
-        3 * jMax * (aMax * aMax * tf + jMax * (-2 * pd - aMax * tf_tf + 2 * tf * vf));
-    const double h0b = a0_a0 - af_af + 2 * ad * aMax + 2 * jMax * (aMax * tf - vd);
-    const double h0c =
-        a0_p4 + 3 * af_p4 - 4 * (a0_p3 + 2 * af_p3) * aMax + 6 * a0_a0 * aMax * aMax -
-        24 * af * aMax * jMax * vd +
-        12 * jMax * (2 * aMax * jMax * g1 + jMax * vd_vd + aMax * aMax * vd) +
-        6 * af_af * (aMax * aMax + 2 * jMax * vd) -
-        4 * a0 *
-            (af_p3 + 3 * af * aMax * (aMax - 2 * jMax * tf) - 3 * af_af * (aMax - jMax * tf) +
-             3 * jMax * (aMax * aMax * tf + jMax * (-2 * pd - aMax * tf_tf + 2 * tf * vf)));
-    const double h1 = std::abs(jMax) / jMax * std::sqrt(4 * h0a * h0a - 6 * h0b * h0c);
-    const double h2 = 6 * jMax * h0b;
+    const double d0 = aMax - a0;
+    const double df = aMax - af;
+    const double h0b = d0 * d0 - df * df + 2 * jMax * (aMax * tf - vd);
+    const double b0 = aMax * tf - vd - df * df / (2 * jMax);
+    const double a0_int = v0 * tf + 0.5 * aMax * tf_tf - pd - df * df * df / (6 * jMax_jMax);
+    const double m1 = tf * b0 - a0_int;
+    const double a_q = 3 * h0b;
+    const double b_h = d0 * d0 * d0 - 3 * d0 * h0b - 6 * jMax_jMax * m1;
+    const double c_q = 1.5 * h0b * h0b;
+    const double disc = b_h * b_h - a_q * c_q;
+    if (h0b > 0.0 && disc >= 0.0) {
+      const double denom = -b_h + std::copysign(std::sqrt(disc), jMax);
+      if (denom != 0.0) {
+        const double w = c_q / denom;
+        profile.t[0] = 0;
+        profile.t[1] = 0;
+        profile.t[2] = (w - d0) / jMax;
+        profile.t[3] = h0b / (2 * jMax * w) - w / jMax;
+        profile.t[4] = w / jMax;
+        profile.t[6] = df / jMax;
+        profile.t[5] = tf - (profile.t[2] + profile.t[3] + profile.t[4] + profile.t[6]);
 
-    profile.t[0] = 0;
-    profile.t[1] = 0;
-    profile.t[2] = -(2 * h0a + h1) / h2;
-    profile.t[3] = 2 * h1 / h2;
-    profile.t[4] = (aMax - a0) / jMax + profile.t[2];
-    profile.t[5] = tf - (profile.t[2] + profile.t[3] + profile.t[4] + (-af + aMax) / jMax);
-    profile.t[6] = (-af + aMax) / jMax;
-
-    if (profile.check_with_timing<ControlSigns::UDUD, ReachedLimits::ACC1>(tf, jMax, vMax, vMin,
-                                                                           aMax, aMin)) {
-      return true;
+        if (profile.check_with_timing<ControlSigns::UDUD, ReachedLimits::ACC1>(tf, jMax, vMax, vMin,
+                                                                               aMax, aMin)) {
+          return true;
+        }
+      }
     }
   }
   return false;

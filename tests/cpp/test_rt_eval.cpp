@@ -609,3 +609,16 @@ TEST(RealtimeEval, ThrowingEvalRejectsNonFiniteAndSizeMismatch) {
   EXPECT_THROW(traj.evalInto(0.1, -1, q), std::invalid_argument);
   EXPECT_THROW(traj.evalInto(0.1, 4, q), std::invalid_argument);
 }
+
+TEST(RealtimeEval, CubicSplineRejectsNullPathAndUnrepresentableRate) {
+  EXPECT_THROW(parameterizer::CubicSpline(nullptr), std::invalid_argument);
+  EXPECT_THROW(parameterizer::CubicSpline(nullptr, 1.0), std::invalid_argument);
+
+  const PiecewisePolyPathPtr tinyPath = std::make_shared<PiecewisePolyPath>(
+      Matrices{Matrix::Zero(4, 2)}, std::vector<value_type>{0.0, 1e-300});
+  EXPECT_THROW(parameterizer::CubicSpline(tinyPath, 1e30), std::invalid_argument);
+
+  const PiecewisePolyPathPtr hugePath = std::make_shared<PiecewisePolyPath>(
+      Matrices{Matrix::Zero(4, 2)}, std::vector<value_type>{0.0, 1e200});
+  EXPECT_THROW(parameterizer::CubicSpline(hugePath, 1e-200), std::invalid_argument);
+}

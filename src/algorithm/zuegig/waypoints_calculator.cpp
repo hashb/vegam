@@ -901,9 +901,10 @@ struct WaypointsSolver {
         }
         all_ok = false;
         const double t_next = t_try + kEps * std::max(1.0, t_try);
-        if (blk.a && blk.a->right > t_next) {
+        if (blk.a && blk.a->left <= t_next && blk.a->right > t_next) {
           t_bump = std::min(t_bump, blk.a->right);
-        } else if (blk.b && blk.b->right > t_next) {
+        }
+        if (blk.b && blk.b->left <= t_next && blk.b->right > t_next) {
           t_bump = std::min(t_bump, blk.b->right);
         }
       }
@@ -1536,6 +1537,7 @@ struct WaypointsSolver {
     if (excludes(0, v0_, a0_) || excludes(M, v1_, a1_)) {
       return false;
     }
+    coarse.has_pos_limits_ = has_pos_limits_;
     coarse.compute_waypoint_bounds(M);
     const double tolerance = coarse_start == Start::CoarseFast ? 1e-2 : 1e-3;
     for (const Start start : {coarse_start, Start::Monotone, Start::Follow, Start::Stop}) {
@@ -1740,7 +1742,8 @@ struct WaypointsSolver {
 
   //! Realize the incumbent with all limits, and keep it if it is the shortest. Returns whether this
   //! did not take longer than planned.
-  bool realize_states(size_t N) {
+  bool realize_states(size_t N, bool* realized = nullptr) {
+    if (realized) *realized = false;
     const size_t S = N + 1;
     double planned = 0.0;
     for (size_t k = 0; k < S; ++k) {
@@ -1759,6 +1762,7 @@ struct WaypointsSolver {
         return false;
       }
     }
+    if (realized) *realized = true;
     if (duration < best_dur_) {
       keep_result(duration);
     }
@@ -1769,6 +1773,7 @@ struct WaypointsSolver {
   //! of the incumbent would be at the limit of the path deviation. Returns whether they are within
   //! it. Repeated calls always tighten the limits of the sections that exceed it.
   bool adapt_tube(size_t S, bool repeated = false) {
+    std::fill(straight_.begin(), straight_.end(), static_cast<uint8_t>(0));
     constexpr double kMargin = 0.98;
     bool ok = true;
     exact_.tube_distances(cur_.v.data(), cur_.a.data(), cur_.t_sync.data(), tube_distances_.data());
@@ -1808,7 +1813,11 @@ struct WaypointsSolver {
         break;
       }
       within = adapt_tube(N + 1, true);
-      realize_states(N);
+      bool realized = false;
+      realize_states(N, &realized);
+      if (within && !realized) {
+        within = false;
+      }
     }
     exact_.set_tube(nullptr);
     return within;
@@ -2073,18 +2082,38 @@ struct WaypointsSolver {
 };
 
 //! Whether the direction of the path changes at waypoint b, between a and c
-bool is_corner(const WaypointsProblem& problem, size_t a, size_t b, size_t c) {
+bool is_corner(const WaypointsProblem& problem, size_t a, size_t b, size_t c, bool exact) {
+  const size_t D = problem.num_dofs;
   double l2_l = 0.0, l2_r = 0.0, dot_lr = 0.0;
-  for (size_t d = 0; d < problem.num_dofs; ++d) {
-    const double p = problem.positions[b * problem.num_dofs + d];
-    const double dl = p - problem.positions[a * problem.num_dofs + d];
-    const double dr = problem.positions[c * problem.num_dofs + d] - p;
+  for (size_t d = 0; d < D; ++d) {
+    const double p = problem.positions[b * D + d];
+    const double dl = p - problem.positions[a * D + d];
+    const double dr = problem.positions[c * D + d] - p;
     l2_l += dl * dl;
     l2_r += dr * dr;
     dot_lr += dl * dr;
   }
-  // Turns of less than 1.4e-5 rad are rounding errors
-  return dot_lr < (1.0 - 1e-10) * std::sqrt(l2_l) * std::sqrt(l2_r);
+  if (!exact) {
+    // Turns of less than 1.4e-5 rad are rounding errors
+    return dot_lr < (1.0 - 1e-10) * std::sqrt(l2_l) * std::sqrt(l2_r);
+  }
+  if (!(l2_l > 0.0 && l2_r > 0.0)) {
+    return false;
+  }
+  if (dot_lr <= 0.0) {
+    return true;
+  }
+  // Match project_on_line's 1e-11 sine tolerance (1 - 1e-22 vanishes in double)
+  const double proj = dot_lr / l2_l;
+  double perp2 = 0.0;
+  for (size_t d = 0; d < D; ++d) {
+    const double p = problem.positions[b * D + d];
+    const double dl = p - problem.positions[a * D + d];
+    const double dr = problem.positions[c * D + d] - p;
+    const double e = dr - proj * dl;
+    perp2 += e * e;
+  }
+  return perp2 > 1e-22 * l2_r;
 }
 
 }  // namespace
@@ -2106,11 +2135,18 @@ WaypointsSolution solve_waypoints(const WaypointsProblem& problem) {
        first = last) {
     last = split ? first + 1 : kept.size() - 1;
     while (last + 1 < kept.size() &&
-           !is_corner(problem, kept[last - 1], kept[last], kept[last + 1])) {
+           !is_corner(problem, kept[last - 1], kept[last], kept[last + 1], split)) {
       ++last;
     }
     solution.status = WaypointsSolver{}.solve(problem, &kept[first], &solution.sections[first],
                                               last - first, solution);
+    if (split && solution.status == Result::ErrorPositionalLimits && last - first > 1) {
+      solution.status = Result::Working;
+      for (size_t i = first; i < last && solution.status == Result::Working; ++i) {
+        solution.status =
+            WaypointsSolver{}.solve(problem, &kept[i], &solution.sections[i], 1, solution);
+      }
+    }
   }
   return solution;
 }
