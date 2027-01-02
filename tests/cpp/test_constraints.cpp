@@ -10,6 +10,7 @@
 #include "test_options.hpp"
 #include "test_random.hpp"
 
+#include "constraint/batch_scale.hpp"
 #include "constraint/raw_params.hpp"
 
 using namespace vegam;
@@ -946,6 +947,29 @@ TEST(Constraints, ThirdOrderConstraintsValidateArgumentsAndReportRatios) {
   EXPECT_ANY_THROW(constraint::JointTorqueRate(idJerk, withNan));
   EXPECT_ANY_THROW(constraint::JointTorqueRate(idJerk, Vector()));
 
+  // Static factories resolve generic-lambda ambiguity and make finite-differencing explicit.
+  auto genericDot = [](const auto&, const auto&, const auto&, const auto& qddd) { return qddd; };
+  auto genericDyn = [](const auto&, const auto&, const auto& qdd) { return qdd; };
+  const Vector three = Vector::Constant(3, 2.0);
+  const auto rateDot = constraint::JointTorqueRate::fromInverseDynamicsDot(genericDot, three);
+  const auto rateFd = constraint::JointTorqueRate::fromInverseDynamics(genericDyn, three);
+  EXPECT_TRUE(rateDot.inverseDynamics() == nullptr);
+  EXPECT_TRUE(rateFd.inverseDynamics() != nullptr);
+  EXPECT_NEAR(
+      rateDot.torqueRate(Vector::Zero(3), Vector::Zero(3), Vector::Zero(3), Vector::Ones(3))[0],
+      1.0, 1e-12);
+  EXPECT_NEAR(
+      rateFd.torqueRate(Vector::Zero(3), Vector::Zero(3), Vector::Zero(3), Vector::Ones(3))[0], 1.0,
+      1e-12);
+
+  // LinearConstraint copy constructor is protected to prevent slicing.
+  static_assert(!std::is_copy_constructible_v<LinearConstraint>);
+
+  // Limits(lower, upper) validates eagerly (non-empty, finite/non-NaN, ordered).
+  EXPECT_THROW(constraint::Limits(Vector(), Vector()), std::invalid_argument);
+  EXPECT_THROW(constraint::Limits(withNan, two), std::invalid_argument);
+  EXPECT_THROW(constraint::Limits(one, -one), std::invalid_argument);
+
   // limitRatio & limitRatios consistency
   const Vector zero = Vector::Zero(3), w = (Vector(3) << 3, -4, 12).finished();
   const constraint::ToolJerk tj(idJerk, (Vector(2) << 2, 8).finished(),
@@ -1705,11 +1729,11 @@ TEST(Constraints, DirectScaledLimitsMatchCallbackOnEdgeCases) {
   };
   const constraint::Limits direct = constraint::Limits(lo, hi).scaled(scaleFn);
   EXPECT_TRUE(direct.varies());
-  EXPECT_TRUE(direct.isScaled());
+  EXPECT_TRUE(detail::LimitsAccess::isScaled(direct));
   EXPECT_EQ(direct.lower().size(), 0);
   EXPECT_EQ(direct.upper().size(), 0);
-  EXPECT_EQ(direct.baseLower(), lo);
-  EXPECT_EQ(direct.baseUpper(), hi);
+  EXPECT_EQ(detail::LimitsAccess::baseLower(direct), lo);
+  EXPECT_EQ(detail::LimitsAccess::baseUpper(direct), hi);
 
   // Compare direct scaled path against a general BoundsLimitFn callback.
   const constraint::Limits general(4, constraint::scaledLimits(lo, hi, scaleFn));
@@ -1785,8 +1809,8 @@ TEST(Constraints, PiecewiseLinearScalePointsAndSteps) {
   const Vector vlim = Vector::Constant(2, 4.0);
   const constraint::Limits lim = constraint::Limits(vlim).scaled(pos, fac);
   EXPECT_TRUE(lim.varies());
-  EXPECT_TRUE(lim.isScaled());
-  EXPECT_TRUE(lim.hasScalePoints());
+  EXPECT_TRUE(detail::LimitsAccess::isScaled(lim));
+  EXPECT_TRUE(detail::LimitsAccess::hasScalePoints(lim));
   const constraint::JointVelocity vel(lim);
 
   // Clamped outside range, linear inside ramp, right-hand side at step knot.
@@ -1858,14 +1882,18 @@ TEST(Constraints, PiecewiseLinearScalePointsAndSteps) {
   // Precondition checks on evalScales / writeScaledBounds.
   const constraint::JointVelocity unscaled(vlim);
   Vector scalesOut;
-  EXPECT_THROW(unscaled.evalScales(s, scalesOut), std::logic_error);
+  EXPECT_THROW(detail::ConstraintAccess::evalScales(unscaled, s, scalesOut), std::logic_error);
   Vector lo2(2), hi2(2), badLo(1);
-  EXPECT_THROW(vel.writeScaledBounds(-0.5, lo2, hi2), std::invalid_argument);
-  EXPECT_THROW(vel.writeScaledBounds(nan, lo2, hi2), std::invalid_argument);
-  EXPECT_THROW(vel.writeScaledBounds(1.0, badLo, hi2), std::invalid_argument);
+  EXPECT_THROW(detail::ConstraintAccess::writeScaledBounds(vel, -0.5, lo2, hi2),
+               std::invalid_argument);
+  EXPECT_THROW(detail::ConstraintAccess::writeScaledBounds(vel, nan, lo2, hi2),
+               std::invalid_argument);
+  EXPECT_THROW(detail::ConstraintAccess::writeScaledBounds(vel, 1.0, badLo, hi2),
+               std::invalid_argument);
   const constraint::JointVelocity generalVarying(
       constraint::Limits(2, [&](value_type) { return std::make_pair(Vector(-vlim), vlim); }));
-  EXPECT_THROW(generalVarying.writeScaledBounds(1.0, lo2, hi2), std::logic_error);
+  EXPECT_THROW(detail::ConstraintAccess::writeScaledBounds(generalVarying, 1.0, lo2, hi2),
+               std::logic_error);
 }
 
 TEST(Constraints, RequiredDerivativesSkipsUnusedOrders) {

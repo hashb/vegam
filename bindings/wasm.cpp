@@ -312,10 +312,15 @@ class PathJS {
  public:
   explicit PathJS(GeometricPathPtr p) : path(std::move(p)) {}
 
-  static PathJS cubicSpline(const em::val& waypoints, int dof, const std::string& bc,
+  static PathJS cubicSpline(const em::val& waypoints, int dof, const em::val& bc,
                             const em::val& positions) {
     const Vectors wp = toRows(waypoints, dof);
-    const BoundaryCond cond(bc.empty() ? "not-a-knot" : bc.c_str());
+    std::string bcStr;
+    if (!bc.isUndefined() && !bc.isNull()) {
+      if (!bc.isString()) throw std::invalid_argument("bc must be a string");
+      bcStr = bc.as<std::string>();
+    }
+    const BoundaryCond cond(bcStr.empty() ? "not-a-knot" : bcStr.c_str());
     const Vector s = positions.isUndefined() || positions.isNull() ? Vector() : toVector(positions);
     return PathJS(PiecewisePolyPath::cubicSpline(wp, s, {cond, cond}));
   }
@@ -594,6 +599,7 @@ em::val toResult(const PlanResult& r) {
   out.set("warnings", warnings);
   out.set("computeTime", r.data.compute_time);
   out.set("timeScaling", r.data.time_scaling);
+  out.set("stationary", r.data.stationary);
   out.set("limitsSatisfied", r.data.limits_satisfied);
   out.set("minimumDuration",
           r.data.minimum_duration ? em::val(*r.data.minimum_duration) : em::val::null());
@@ -603,6 +609,8 @@ em::val toResult(const PlanResult& r) {
           r.data.limiting_constraint ? em::val(*r.data.limiting_constraint) : em::val::null());
   out.set("limitingPosition",
           r.data.limiting_position ? em::val(*r.data.limiting_position) : em::val::null());
+  out.set("failurePosition",
+          r.data.failure_position ? em::val(*r.data.failure_position) : em::val::null());
   out.set("duration", r.trajectory ? r.trajectory->duration() : 0.0);
   out.set("trajectory",
           r.trajectory ? em::val(std::make_shared<TrajectoryJS>(r.trajectory)) : em::val::null());
@@ -877,10 +885,11 @@ EMSCRIPTEN_BINDINGS(vegam) {
 
   em::class_<PathJS>("Path")
       .class_function("cubicSpline", em::optional_override([](const em::val& w, int dof) {
-                        return G<&PathJS::cubicSpline>::call(w, dof, "", em::val::undefined());
+                        return G<&PathJS::cubicSpline>::call(w, dof, em::val::undefined(),
+                                                             em::val::undefined());
                       }))
       .class_function("cubicSpline",
-                      em::optional_override([](const em::val& w, int dof, const std::string& bc) {
+                      em::optional_override([](const em::val& w, int dof, const em::val& bc) {
                         return G<&PathJS::cubicSpline>::call(w, dof, bc, em::val::undefined());
                       }))
       .class_function("cubicSpline", &G<&PathJS::cubicSpline>::call)

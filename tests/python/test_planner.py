@@ -409,14 +409,31 @@ def test_silent_option_ignores_and_guards():
     assert other.compute_trajectory() is not None
     instance = algo.TOPPRA(path, second, ta.PlanOptions(cycle_time=0.004))
     assert instance.core.make_parameterizer() is None
+    assert instance.make_parameterizer() is None
+    assert instance.make_best_attempt() is None
     traj = instance.compute_trajectory()
     assert traj is not None and instance.problem_data.status == ta.ReturnCode.OK
+    assert instance.make_parameterizer() is not None
+    assert instance.make_best_attempt() is None
     # A failing target duration keeps the best attempt.
     too_fast = algo.TOPPRA(path, second, ta.PlanOptions(duration=1e-4, cycle_time=0.01))
     assert too_fast.compute_trajectory() is None
+    assert too_fast.make_parameterizer() is None
+    assert too_fast.make_best_attempt() is not None
     assert too_fast.core.make_parameterizer() is None
     assert too_fast.core.make_best_attempt() is not None
     assert too_fast.problem_data.status == ta.ReturnCode.ERR_TARGET_DURATION
+
+    # PlanOptions accepts string aliases matching fast_plan_options() / strict_plan_options().
+    aliased = ta.PlanOptions(algorithm="toppra3", output="const_accel")
+    assert aliased.algorithm == ta.PlanOptions.Algorithm.TOPPRA3
+    assert aliased.output == ta.OutputType.ConstAccel
+    with pytest.raises((ValueError, TypeError)):
+        ta.PlanOptions(algorithm="bogus")
+    with pytest.raises((ValueError, TypeError)):
+        ta.PlanOptions(output="bogus")
+    with pytest.raises(TypeError):
+        ta.fast_plan_options(fast_mode="false")  # ty: ignore[invalid-argument-type]
 
 
 def test_numeric_options_reject_text_fractions_and_overflow():

@@ -32,6 +32,7 @@
 #include <vegam/constraint/tool_velocity_norm.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 
+#include "constraint/raw_params.hpp"
 #include "exact_type.hpp"
 #include "tolerances.hpp"
 
@@ -109,15 +110,16 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
   };
   if (const auto* box = asComponentwise(constraint)) {
     const Eigen::Index n = box->count();
-    if (box->hasScalePoints()) {
-      const Vector &at = box->scalePositions(), &factor = box->scaleFactors();
+    if (ConstraintAccess::hasScalePoints(*box)) {
+      const Vector& at = ConstraintAccess::scalePositions(*box);
+      const Vector& factor = ConstraintAccess::scaleFactors(*box);
       Vector before(2 * n), after(2 * n);
       for (Eigen::Index i = 0; i < at.size();) {
         Eigen::Index last = i;
         while (last + 1 < at.size() && at[last + 1] == at[i]) ++last;
         if (factor[last] != factor[i] && at[i] > m_start && at[i] < m_end) {
-          box->writeScaledBounds(factor[i], before.head(n), before.tail(n));
-          box->writeScaledBounds(factor[last], after.head(n), after.tail(n));
+          ConstraintAccess::writeScaledBounds(*box, factor[i], before.head(n), before.tail(n));
+          ConstraintAccess::writeScaledBounds(*box, factor[last], after.head(n), after.tail(n));
           bool tighterBefore = false, bothSides = false;
           compareBoxStep(before, after, tighterBefore, bothSides);
           out.steps.push_back({at[i], tighterBefore, bothSides});
@@ -130,17 +132,17 @@ LimitSteps::Limits LimitSteps::find(const LinearConstraint& constraint) const {
     }
     const Vector s = Vector::LinSpaced(kSamples, m_start, m_end);
     bool searchScales = false;
-    if (box->isScaled()) {
+    if (ConstraintAccess::isScaled(*box)) {
       Vector lo(n), hi(n);
-      box->writeScaledBounds(1, lo, hi);
+      ConstraintAccess::writeScaledBounds(*box, 1, lo, hi);
       searchScales = !(lo.array() > 0).any() && !(hi.array() < 0).any();
     }
     if (searchScales) {
       Vector scales, pos(1), scale(1);
-      box->evalScales(s, scales);
+      ConstraintAccess::evalScales(*box, s, scales);
       out = search(s, scales.transpose(), [&](value_type at) -> const Vector& {
         pos[0] = at;
-        box->evalScales(pos, scale);
+        ConstraintAccess::evalScales(*box, pos, scale);
         return scale;
       });
     } else {

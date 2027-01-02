@@ -136,7 +136,7 @@ pub enum ReturnCode {
     FailFeasible,
     /// Jerk refinement found no profile satisfying third-order limits.
     FailJerkRefinement,
-    /// Output still exceeds limits after enforcement; inspect `PlanError::trajectory`.
+    /// Output still exceeds limits after enforcement; inspect `PlanError::best_attempt`.
     LimitsNotSatisfied,
     /// Requested duration is shorter than `minimum_duration`.
     TargetDuration,
@@ -468,8 +468,14 @@ impl Trajectory {
         ffi::eval(&self.0, time, order)
     }
 
+    /// Write a single position, velocity, acceleration, or jerk (orders 0 to 3) into `out`
+    /// (length [`Self::dof`]).
+    pub fn eval_into(&self, time: f64, order: i32, out: &mut [f64]) -> Result<(), Error> {
+        ffi::eval_into(&self.0, time, order, out)
+    }
+
     /// Write a single joint state to reusable buffers, each of length [`Self::dof`].
-    pub fn eval_into(
+    pub fn eval_derivatives_into(
         &self,
         time: f64,
         q: &mut [f64],
@@ -477,7 +483,65 @@ impl Trajectory {
         qdd: &mut [f64],
         qddd: &mut [f64],
     ) -> Result<(), Error> {
-        ffi::eval_into(&self.0, time, q, qd, qdd, qddd)
+        ffi::eval_derivatives_into(&self.0, time, q, qd, qdd, qddd)
+    }
+
+    /// Non-throwing real-time variant of [`Self::eval_into`]. Returns `false` without modifying
+    /// `out` if `time` is non-finite, `order` is outside `0..=3`, `out` has the wrong length, or
+    /// evaluation fails. Optional `interval_hint` accelerates sequential ticks to O(1) and is
+    /// updated on success.
+    pub fn try_eval_into(
+        &self,
+        time: f64,
+        order: i32,
+        out: &mut [f64],
+        interval_hint: Option<&mut usize>,
+    ) -> bool {
+        match interval_hint {
+            Some(h) => {
+                let mut hint = (*h).min(isize::MAX as usize) as isize;
+                let ok = ffi::try_eval_into(&self.0, time, order, out, true, &mut hint);
+                if ok && hint >= 0 {
+                    *h = hint as usize;
+                }
+                ok
+            }
+            None => {
+                let mut hint = 0isize;
+                ffi::try_eval_into(&self.0, time, order, out, false, &mut hint)
+            }
+        }
+    }
+
+    /// Non-throwing real-time variant of [`Self::eval_derivatives_into`]. Returns `false` without
+    /// modifying outputs if `time` is non-finite, any buffer has the wrong length, or evaluation
+    /// fails. Optional `interval_hint` accelerates sequential ticks to O(1) and is updated on
+    /// success.
+    pub fn try_eval_derivatives_into(
+        &self,
+        time: f64,
+        q: &mut [f64],
+        qd: &mut [f64],
+        qdd: &mut [f64],
+        qddd: &mut [f64],
+        interval_hint: Option<&mut usize>,
+    ) -> bool {
+        match interval_hint {
+            Some(h) => {
+                let mut hint = (*h).min(isize::MAX as usize) as isize;
+                let ok = ffi::try_eval_derivatives_into(
+                    &self.0, time, q, qd, qdd, qddd, true, &mut hint,
+                );
+                if ok && hint >= 0 {
+                    *h = hint as usize;
+                }
+                ok
+            }
+            None => {
+                let mut hint = 0isize;
+                ffi::try_eval_derivatives_into(&self.0, time, q, qd, qdd, qddd, false, &mut hint)
+            }
+        }
     }
 
     /// Evaluate position through jerk at each supplied time in seconds.
@@ -591,7 +655,7 @@ impl Default for ZuegigOptions {
 }
 
 /// Native solver diagnostics. Optional values are absent when unavailable.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Diagnostics {
     pub gridpoints: Vec<f64>,
     pub path_velocities_squared: Vec<f64>,
@@ -613,6 +677,27 @@ pub struct Diagnostics {
     pub message: String,
 }
 
+impl Default for Diagnostics {
+    fn default() -> Self {
+        Self {
+            gridpoints: Vec::new(),
+            path_velocities_squared: Vec::new(),
+            path_accelerations: Vec::new(),
+            max_limit_ratio: None,
+            limits_satisfied: false,
+            time_scaling: 1.0,
+            minimum_duration: None,
+            stationary: false,
+            limiting_constraint: None,
+            limiting_position: None,
+            failure_position: None,
+            compute_time: 0.0,
+            warnings: Vec::new(),
+            message: String::new(),
+        }
+    }
+}
+
 impl From<ffi::OptionalValue> for Option<f64> {
     fn from(v: ffi::OptionalValue) -> Self {
         v.present.then_some(v.value)
@@ -628,8 +713,8 @@ pub struct Plan {
     pub data: Diagnostics,
 }
 
-/// A failed solve. Its trajectory, if any, is the best attempt, which can exceed
-/// limits or miss a requested duration and is provided for inspection only.
+/// A failed solve. Its `best_attempt`, if any, can exceed limits or miss a
+/// requested duration and is provided for inspection only.
 #[derive(Debug)]
 pub struct PlanError {
     /// Native failure status code.
@@ -637,7 +722,7 @@ pub struct PlanError {
     /// Solver diagnostics gathered before failure, including the message.
     pub data: Box<Diagnostics>,
     /// Best attempt on [`ReturnCode::LimitsNotSatisfied`] or [`ReturnCode::TargetDuration`].
-    pub trajectory: Option<Trajectory>,
+    pub best_attempt: Option<Trajectory>,
 }
 
 impl fmt::Display for PlanError {
@@ -675,7 +760,7 @@ fn plan_from_raw(r: ffi::RawResult) -> Result<Plan, PlanError> {
         return Err(PlanError {
             status,
             data: Box::new(data),
-            trajectory: (!r.trajectory.is_null()).then(|| Trajectory::from_raw(r.trajectory)),
+            best_attempt: (!r.trajectory.is_null()).then(|| Trajectory::from_raw(r.trajectory)),
         });
     }
     if r.trajectory.is_null() {
@@ -685,7 +770,7 @@ fn plan_from_raw(r: ffi::RawResult) -> Result<Plan, PlanError> {
                 message: "Native planner returned Ok without a trajectory.".into(),
                 ..data
             }),
-            trajectory: None,
+            best_attempt: None,
         });
     }
     Ok(Plan {
@@ -701,7 +786,7 @@ fn bridge_error(err: Error) -> PlanError {
             message: err.to_string(),
             ..Diagnostics::default()
         }),
-        trajectory: None,
+        best_attempt: None,
     }
 }
 

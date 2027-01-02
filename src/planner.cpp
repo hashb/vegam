@@ -1,6 +1,7 @@
 #include <vegam/planner.hpp>
 
 #include "algorithm/zuegig_internal.hpp"
+#include "constraint/raw_params.hpp"
 #include "exact_type.hpp"
 #include "log_internal.hpp"
 #include "planner_internal.hpp"
@@ -134,7 +135,7 @@ void verifyWaypointsTrajectory(const Parameterizer& traj, const LinearConstraint
         const value_type u =
             std::clamp((t - segStart) / segDt, value_type(1e-9), value_type(1) - value_type(1e-9));
         const value_type s =
-            (static_cast<value_type>(k) + u) / static_cast<value_type>(numSegments);
+            useWp ? (static_cast<value_type>(k) + u) / static_cast<value_type>(numSegments) : u;
         sampleT.push_back(t);
         sampleS.push_back(s);
       }
@@ -416,13 +417,14 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
         return false;
       }
       for (std::size_t k = 0; k < S; ++k) merge(seen, lo, hi, k, *c_lo, *c_hi);
-    } else if (cc.hasScalePoints()) {
+    } else if (detail::ConstraintAccess::hasScalePoints(cc)) {
       for (std::size_t k = 0; k < S; ++k) {
         const value_type s_lo = static_cast<value_type>(k) / static_cast<value_type>(S);
         const value_type s_hi = static_cast<value_type>(k + 1) / static_cast<value_type>(S);
         const value_type scale =
-            minScaleOnSegment(cc.scalePositions(), cc.scaleFactors(), s_lo, s_hi);
-        cc.writeScaledBounds(scale, seg_lo, seg_hi);
+            minScaleOnSegment(detail::ConstraintAccess::scalePositions(cc),
+                              detail::ConstraintAccess::scaleFactors(cc), s_lo, s_hi);
+        detail::ConstraintAccess::writeScaledBounds(cc, scale, seg_lo, seg_hi);
         merge(seen, lo, hi, k, seg_lo, seg_hi);
       }
     } else {
@@ -527,8 +529,9 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
     const ParameterizerPtr& verifyTraj =
         result.trajectory ? result.trajectory : result.best_attempt;
     if (verifyTraj) {
-      const bool movingEnds = start.velocity.size() > 0 || start.acceleration.size() > 0 ||
-                              end.velocity.size() > 0 || end.acceleration.size() > 0;
+      auto hasNonZero = [](const Vector& v) { return v.size() > 0 && (v.array() != 0).any(); };
+      const bool movingEnds = hasNonZero(start.velocity) || hasNonZero(start.acceleration) ||
+                              hasNonZero(end.velocity) || hasNonZero(end.acceleration);
       verifyWaypointsTrajectory(*verifyTraj, constraints, S, movingEnds, result.data);
     }
     result.data.compute_time = elapsed();

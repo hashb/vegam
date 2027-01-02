@@ -30,6 +30,24 @@ struct ConstraintAccess {
                        Matrix& ratios) {
     box.ratiosOf(s, values, ratios);
   }
+  static bool isScaled(const constraint::ComponentwiseConstraint& box) { return box.isScaled(); }
+  static bool hasScalePoints(const constraint::ComponentwiseConstraint& box) {
+    return box.hasScalePoints();
+  }
+  static const Vector& scalePositions(const constraint::ComponentwiseConstraint& box) {
+    return box.scalePositions();
+  }
+  static const Vector& scaleFactors(const constraint::ComponentwiseConstraint& box) {
+    return box.scaleFactors();
+  }
+  static void evalScales(const constraint::ComponentwiseConstraint& box,
+                         const Eigen::Ref<const Vector>& s, Vector& scales) {
+    box.evalScales(s, scales);
+  }
+  static void writeScaledBounds(const constraint::ComponentwiseConstraint& box, value_type scale,
+                                Eigen::Ref<Vector> lower, Eigen::Ref<Vector> upper) {
+    box.writeScaledBounds(scale, lower, upper);
+  }
 };
 
 inline void computeRawParams(const LinearConstraint& constraint, const GeometricPath& path,

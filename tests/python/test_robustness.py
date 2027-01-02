@@ -297,6 +297,9 @@ def test_toppra3_default_gridpoints_follow_the_segments_of_the_path():
         used = len(instance.problem_data.gridpoints) - 1
         assert used == len(grid) - 1 + 16
         fast_instance = algo.TOPPRA3(path, limits(*lims))
+        fast_grid = default_gridpoints(path, True, True)
+        np.testing.assert_allclose(fast_instance.gridpoints, fast_grid, rtol=1e-12)
+        assert len(fast_grid) <= len(grid)
         assert fast_instance.compute_trajectory() is not None
         assert len(fast_instance.problem_data.gridpoints) - 1 <= len(grid) - 1 + 12
     assert counts[0] == counts[1]

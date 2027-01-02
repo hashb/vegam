@@ -83,6 +83,10 @@ PiecewisePolyPath::PiecewisePolyPath(const Matrices &coefficients,
     std::copy_n(c.data(), m_segStride, m_coeffsFlat.data() + i * m_segStride);
   }
   initialize();
+  setWaypointPositions(std::move(waypointPositions));
+}
+
+void PiecewisePolyPath::setWaypointPositions(Vector waypointPositions) {
   for (Eigen::Index i = 0; i < waypointPositions.size(); ++i) {
     const value_type s = waypointPositions[i];
     if (!std::isfinite(s) || s < m_breakpoints.front() || s > m_breakpoints.back() ||
@@ -408,11 +412,23 @@ class ClassicLocaleGuard {
   std::ios_base &m_stream;
   std::locale m_previous;
 };
+class StreamPrecisionGuard {
+ public:
+  StreamPrecisionGuard(std::ios_base &stream, std::streamsize precision)
+      : m_stream(stream), m_previous(stream.precision(precision)) {}
+  ~StreamPrecisionGuard() { m_stream.precision(m_previous); }
+  StreamPrecisionGuard(const StreamPrecisionGuard &) = delete;
+  StreamPrecisionGuard &operator=(const StreamPrecisionGuard &) = delete;
+
+ private:
+  std::ios_base &m_stream;
+  std::streamsize m_previous;
+};
 }  // namespace
 
 void PiecewisePolyPath::serialize(std::ostream &os) const {
   const ClassicLocaleGuard localeGuard(os);
-  os.precision(17);
+  const StreamPrecisionGuard precisionGuard(os, 17);
   os << m_numSegments << ' ' << m_degree << ' ' << m_dof << '\n';
   for (value_type b : m_breakpoints) os << b << ' ';
   os << '\n';
@@ -421,6 +437,12 @@ void PiecewisePolyPath::serialize(std::ostream &os) const {
     const value_type *seg = segmentCoefficients(i).data();
     for (Eigen::Index r = 0; r < rows; ++r)
       for (Eigen::Index k = 0; k < m_dof; ++k) os << seg[k * rows + r] << ' ';
+    os << '\n';
+  }
+  if (m_waypointPositions.size() > 0) {
+    os << "waypoints " << m_waypointPositions.size() << '\n';
+    for (Eigen::Index i = 0; i < m_waypointPositions.size(); ++i)
+      os << m_waypointPositions[i] << ' ';
     os << '\n';
   }
 }
@@ -468,8 +490,31 @@ PiecewisePolyPathPtr PiecewisePolyPath::deserialize(std::istream &is) {
     for (std::size_t r = 0; r < rows; ++r)
       for (std::size_t k = 0; k < cols; ++k) coeffsFlat[base + k * rows + r] = rawSeg[r * cols + k];
   }
-  return std::make_shared<PiecewisePolyPath>(std::move(coeffsFlat), degree, dof,
-                                             std::move(breakpoints));
+  auto path = std::make_shared<PiecewisePolyPath>(std::move(coeffsFlat), degree, dof,
+                                                  std::move(breakpoints));
+  // Optional trailing waypoint positions (leave any following serialized path untouched).
+  is >> std::ws;
+  if (is.peek() == 'w') {
+    std::string tag;
+    if (!(is >> tag) || tag != "waypoints")
+      throw std::runtime_error("PiecewisePolyPath: invalid trailing section.");
+    long long wpCountIn = -1;
+    if (!(is >> wpCountIn) || wpCountIn < 0 ||
+        static_cast<unsigned long long>(wpCountIn) >= maxElems)
+      throw std::runtime_error("PiecewisePolyPath: invalid waypoint count.");
+    std::vector<value_type> wpVec;
+    // Do not pre-reserve wpCountIn so malformed counts fail on EOF without OOM.
+    for (long long i = 0; i < wpCountIn; ++i) {
+      value_type s = 0;
+      if (!(is >> s)) throw std::runtime_error("PiecewisePolyPath: truncated waypoint positions.");
+      wpVec.push_back(s);
+    }
+    if (!wpVec.empty()) {
+      Vector wp = Eigen::Map<const Vector>(wpVec.data(), static_cast<Eigen::Index>(wpVec.size()));
+      path->setWaypointPositions(std::move(wp));
+    }
+  }
+  return path;
 }
 
 namespace {

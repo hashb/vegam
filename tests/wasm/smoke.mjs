@@ -100,6 +100,8 @@ const ones = (v) => new Array(dof).fill(v);
   // The result has the same fields as the one of plan().
   const w = planWp();
   assert.deepEqual(w.warnings, []);
+  assert.equal(w.stationary, false);
+  assert.equal(w.failurePosition, null);
   assert.equal(w.limitsSatisfied, true);
   assert.ok(w.timeScaling >= 1 && 'maxLimitRatio' in w && 'limitingConstraint' in w && 'limitingPosition' in w);
   w.trajectory.delete();
@@ -282,6 +284,9 @@ assert.equal(chain.dof(), 6);
 {
   const wp = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 0.0];
   const sp = vegam.Path.cubicSpline(wp, 2);
+  const spUndefBc = vegam.Path.cubicSpline(wp, 2, undefined, [0.0, 0.4, 0.8, 1.0]);
+  assert.deepEqual(Array.from(spUndefBc.waypointPositions()), [0.0, 0.4, 0.8, 1.0]);
+  spUndefBc.delete();
   const { lower, upper } = sp.bounds();
   assert.ok(lower instanceof Float64Array && upper instanceof Float64Array);
   assert.equal(lower.length, 2);

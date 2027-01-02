@@ -114,6 +114,61 @@ struct LimitEnforcementOptions {
   /// <= 2*delta.
   int samples_per_segment = 4;
 
+  [[nodiscard]] LimitEnforcementOptions withEnabled(bool value) const& {
+    LimitEnforcementOptions copy(*this);
+    copy.enabled = value;
+    return copy;
+  }
+  [[nodiscard]] LimitEnforcementOptions withEnabled(bool value) && {
+    enabled = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] LimitEnforcementOptions withMaxIterations(int value) const& {
+    LimitEnforcementOptions copy(*this);
+    copy.max_iterations = value;
+    return copy;
+  }
+  [[nodiscard]] LimitEnforcementOptions withMaxIterations(int value) && {
+    max_iterations = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] LimitEnforcementOptions withTolerance(value_type value) const& {
+    LimitEnforcementOptions copy(*this);
+    copy.tolerance = value;
+    return copy;
+  }
+  [[nodiscard]] LimitEnforcementOptions withTolerance(value_type value) && {
+    tolerance = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] LimitEnforcementOptions withGridRefinements(int value) const& {
+    LimitEnforcementOptions copy(*this);
+    copy.grid_refinements = value;
+    return copy;
+  }
+  [[nodiscard]] LimitEnforcementOptions withGridRefinements(int value) && {
+    grid_refinements = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] LimitEnforcementOptions withUniformSlowdown(bool value) const& {
+    LimitEnforcementOptions copy(*this);
+    copy.uniform_slowdown = value;
+    return copy;
+  }
+  [[nodiscard]] LimitEnforcementOptions withUniformSlowdown(bool value) && {
+    uniform_slowdown = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] LimitEnforcementOptions withSamplesPerSegment(int value) const& {
+    LimitEnforcementOptions copy(*this);
+    copy.samples_per_segment = value;
+    return copy;
+  }
+  [[nodiscard]] LimitEnforcementOptions withSamplesPerSegment(int value) && {
+    samples_per_segment = value;
+    return std::move(*this);
+  }
+
   bool operator==(const LimitEnforcementOptions& other) const {
     return enabled == other.enabled && max_iterations == other.max_iterations &&
            tolerance == other.tolerance && grid_refinements == other.grid_refinements &&
@@ -138,6 +193,43 @@ struct TOPPRA3Options {
   /// Stop at a relative gap of 3e-2 instead of `tolerance`. Faster to compute, but the motion can
   /// take a few percent longer.
   bool stop_at_first_valid = false;
+
+  [[nodiscard]] TOPPRA3Options withMaxIterations(int value) const& {
+    TOPPRA3Options copy(*this);
+    copy.max_iterations = value;
+    return copy;
+  }
+  [[nodiscard]] TOPPRA3Options withMaxIterations(int value) && {
+    max_iterations = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] TOPPRA3Options withTolerance(value_type value) const& {
+    TOPPRA3Options copy(*this);
+    copy.tolerance = value;
+    return copy;
+  }
+  [[nodiscard]] TOPPRA3Options withTolerance(value_type value) && {
+    tolerance = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] TOPPRA3Options withZeroEndAcceleration(bool value) const& {
+    TOPPRA3Options copy(*this);
+    copy.zero_end_acceleration = value;
+    return copy;
+  }
+  [[nodiscard]] TOPPRA3Options withZeroEndAcceleration(bool value) && {
+    zero_end_acceleration = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] TOPPRA3Options withStopAtFirstValid(bool value) const& {
+    TOPPRA3Options copy(*this);
+    copy.stop_at_first_valid = value;
+    return copy;
+  }
+  [[nodiscard]] TOPPRA3Options withStopAtFirstValid(bool value) && {
+    stop_at_first_valid = value;
+    return std::move(*this);
+  }
 
   bool operator==(const TOPPRA3Options& other) const {
     return max_iterations == other.max_iterations && tolerance == other.tolerance &&
@@ -285,7 +377,8 @@ class VEGAM_EXPORT PathParameterizationAlgorithm {
   /// Results and diagnostics of the last computation.
   const ParameterizationData& parameterizationData() const;
 
-  /// Compute a rest-to-rest time parameterization.
+  /// Compute the time parameterization (rest-to-rest or between the configured start and end
+  /// states).
   ReturnCode computePathParameterization();
   /// Compute the feasible sets of squared path velocities (ParameterizationData::feasible_sets).
   ReturnCode computeFeasibleSets();

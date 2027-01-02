@@ -217,6 +217,49 @@ TEST(Path, SerializationIsLocaleIndependent) {
   EXPECT_EQ(std::use_facet<std::numpunct<char>>(bad.getloc()).decimal_point(), ',');
 }
 
+TEST(Path, SerializeRestoresPrecisionAndRoundTripsWaypointsAndLegacy) {
+  const Vectors w = {Vector::Constant(2, 0.0), (Vector(2) << 1.0, 0.5).finished(),
+                     (Vector(2) << 2.0, -0.5).finished()};
+  const Vector t = (Vector(3) << 0.0, 0.4, 1.0).finished();
+  const PiecewisePolyPathPtr p = PiecewisePolyPath::cubicSpline(w, t);
+  ASSERT_EQ(p->waypointPositions().size(), 3);
+
+  std::stringstream ss;
+  ss.precision(3);
+  p->serialize(ss);
+  EXPECT_EQ(ss.precision(), 3);
+
+  const PiecewisePolyPathPtr q = PiecewisePolyPath::deserialize(ss);
+  ASSERT_EQ(q->waypointPositions().size(), 3);
+  EXPECT_LT((q->waypointPositions() - p->waypointPositions()).cwiseAbs().maxCoeff(), 1e-12);
+
+  // Two serialized paths back-to-back in one stream round-trip cleanly.
+  const PiecewisePolyPathPtr p2 = PiecewisePolyPath::cubicSpline(w, Vector::LinSpaced(3, 0, 2));
+  std::stringstream both;
+  p->serialize(both);
+  p2->serialize(both);
+  const PiecewisePolyPathPtr r1 = PiecewisePolyPath::deserialize(both);
+  const PiecewisePolyPathPtr r2 = PiecewisePolyPath::deserialize(both);
+  EXPECT_LT((r1->waypointPositions() - t).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_LT((r2->waypointPositions() - Vector::LinSpaced(3, 0, 2)).cwiseAbs().maxCoeff(), 1e-12);
+
+  // Legacy format without trailing waypoints still deserializes with empty waypointPositions.
+  std::stringstream legacy;
+  p->serialize(legacy);
+  std::string text = legacy.str();
+  const auto wpPos = text.find("waypoints");
+  ASSERT_NE(wpPos, std::string::npos);
+  text.erase(wpPos);
+  std::istringstream legacyIn(text);
+  const PiecewisePolyPathPtr old = PiecewisePolyPath::deserialize(legacyIn);
+  EXPECT_EQ(old->waypointPositions().size(), 0);
+  EXPECT_LT((old->evalSingle(0.4, 0) - p->evalSingle(0.4, 0)).cwiseAbs().maxCoeff(), 1e-12);
+
+  // Malformed huge waypoint count fails cleanly without OOM.
+  std::istringstream huge(text + "waypoints 999999999999\n");
+  EXPECT_THROW(PiecewisePolyPath::deserialize(huge), std::runtime_error);
+}
+
 TEST(Path, GridProposalChecksEachIntervalOnce) {
   struct Path : GeometricPath {
     Path() : GeometricPath(1) {}

@@ -31,19 +31,6 @@ class VEGAM_EXPORT ComponentwiseConstraint : public LinearConstraint {
   /// Write (lower, upper) bounds at path position s into pre-sized buffers (avoids allocation
   /// for constant and scalar-scaled limits).
   void limitsInto(value_type s, Eigen::Ref<Vector> lower, Eigen::Ref<Vector> upper) const;
-  /// Whether limits are constant bounds multiplied by a scalar scale along s.
-  bool isScaled() const { return static_cast<bool>(m_scaleFn); }
-  /// Whether scaled limits are backed by piecewise-linear C++ knot arrays.
-  bool hasScalePoints() const { return m_scalePositions.size() > 0; }
-  /// Positions and factors of these knots (empty without them). A repeated position is a step.
-  const Vector& scalePositions() const { return m_scalePositions; }
-  const Vector& scaleFactors() const { return m_scaleFactors; }
-  /// Evaluate scalar scale factors for a batch of path positions (requires isScaled()).
-  void evalScales(const Eigen::Ref<const Vector>& s, Vector& scales) const;
-  /// Write `[scale * lower, scale * upper]` into pre-sized buffers (requires !hasVaryingLimits() or
-  /// isScaled()).
-  void writeScaledBounds(value_type scale, Eigen::Ref<Vector> lower,
-                         Eigen::Ref<Vector> upper) const;
 
   using LinearConstraint::limitRatios;
   void limitRatios(const Eigen::Ref<const Vector>& s, const Eigen::Ref<const Matrix>& q,
@@ -58,6 +45,19 @@ class VEGAM_EXPORT ComponentwiseConstraint : public LinearConstraint {
   bool hasVaryingLimits() const {
     return static_cast<bool>(m_limitFn) || static_cast<bool>(m_scaleFn);
   }
+  /// Whether limits are constant bounds multiplied by a scalar scale along s.
+  bool isScaled() const { return static_cast<bool>(m_scaleFn); }
+  /// Whether scaled limits are backed by piecewise-linear C++ knot arrays.
+  bool hasScalePoints() const { return m_scalePositions.size() > 0; }
+  /// Positions and factors of these knots (empty without them). A repeated position is a step.
+  const Vector& scalePositions() const { return m_scalePositions; }
+  const Vector& scaleFactors() const { return m_scaleFactors; }
+  /// Evaluate scalar scale factors for a batch of path positions (requires isScaled()).
+  void evalScales(const Eigen::Ref<const Vector>& s, Vector& scales) const;
+  /// Write `[scale * lower, scale * upper]` into pre-sized buffers (requires !hasVaryingLimits() or
+  /// isScaled()).
+  void writeScaledBounds(value_type scale, Eigen::Ref<Vector> lower,
+                         Eigen::Ref<Vector> upper) const;
   value_type scaleAt(value_type s) const;
   /// The bounded quantity at (q, qd, qdd, qddd), compared with the limits by limitRatios().
   virtual Vector boundedValue(const Vector& q, const Vector& qd, const Vector& qdd,

@@ -62,30 +62,31 @@ class VEGAM_EXPORT Limits {
   Eigen::Index size() const { return m_size; }
   /// Whether the limits vary with the path position.
   bool varies() const { return static_cast<bool>(m_limitFn) || static_cast<bool>(m_scaleFn); }
-  /// Whether the limits are constant bounds multiplied by a scalar function of s.
-  bool isScaled() const { return static_cast<bool>(m_scaleFn); }
-  /// Whether the limits use piecewise-linear scale points `(scalePositions(), scaleFactors())`.
-  bool hasScalePoints() const { return m_scalePositions.size() > 0; }
   /// Constant lower limits (empty when the limits vary).
   const Vector& lower() const;
   /// Constant upper limits (empty when the limits vary).
   const Vector& upper() const;
+  /// The limit function (empty when the limits are constant).
+  const BoundsLimitFn& function() const { return m_limitFn; }
+
+ private:
+  friend struct vegam::detail::LimitsAccess;
+  using BatchScaleFn = std::function<void(const Eigen::Ref<const Vector>&, Vector&)>;
+
+  /// Whether the limits are constant bounds multiplied by a scalar function of s.
+  bool isScaled() const { return static_cast<bool>(m_scaleFn); }
+  /// Whether the limits use piecewise-linear scale points `(scalePositions(), scaleFactors())`.
+  bool hasScalePoints() const { return m_scalePositions.size() > 0; }
   /// Nominal lower limits (populated for constant and scaled limits; empty for general callbacks).
   const Vector& baseLower() const { return m_lower; }
   /// Nominal upper limits (populated for constant and scaled limits; empty for general callbacks).
   const Vector& baseUpper() const { return m_upper; }
-  /// The limit function (empty when the limits are constant).
-  const BoundsLimitFn& function() const { return m_limitFn; }
   /// The scalar scale function (empty unless constructed via scaled()).
   const ScalarLimitFn& scaleFunction() const { return m_scaleFn; }
   /// Scale knot positions (empty unless constructed via scaled(positions, factors)).
   const Vector& scalePositions() const { return m_scalePositions; }
   /// Scale knot factors (empty unless constructed via scaled(positions, factors)).
   const Vector& scaleFactors() const { return m_scaleFactors; }
-
- private:
-  friend struct vegam::detail::LimitsAccess;
-  using BatchScaleFn = std::function<void(const Eigen::Ref<const Vector>&, Vector&)>;
 
   static Limits symmetric(const Eigen::Ref<const Matrix>& limit);
 

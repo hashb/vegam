@@ -13,7 +13,10 @@ namespace constraint {
 ///
 /// All constraint hooks except `computeInverseDynamicsDot()` (and `print()`) are `final`, so C++
 /// subclasses overriding only `computeInverseDynamicsDot()` automatically keep TorqueCurve
-/// interpolation and stepped-limit detection.
+/// interpolation and stepped-limit detection when paired with a `JointTorque` (or `JointTorque`
+/// subclass). Standalone `JointTorqueRate` subclasses without a `JointTorque` or
+/// `InverseDynamics` callback fall back to direct evaluation, since fitting the torque quartic
+/// requires torque values.
 class VEGAM_EXPORT JointTorqueRate : public ThirdOrderComponentwiseConstraint {
  public:
   /// Time derivative of the inverse dynamics, d(tau)/dt at (q, qd, qdd, qddd).
@@ -28,6 +31,14 @@ class VEGAM_EXPORT JointTorqueRate : public ThirdOrderComponentwiseConstraint {
   JointTorqueRate(InverseDynamicsDot inverseDynamicsDot, const Limits& limits);
   /// Torque-rate `limits` on `inverseDynamics`, differentiated by finite differences.
   JointTorqueRate(InverseDynamics inverseDynamics, const Limits& limits);
+
+  /// Construct from an analytic time derivative d(tau)/dt (avoids constructor overload ambiguity
+  /// with generic lambdas or overloaded functors).
+  static JointTorqueRate fromInverseDynamicsDot(InverseDynamicsDot inverseDynamicsDot,
+                                                const Limits& limits);
+  /// Construct from `inverseDynamics` tau(q, qd, qdd), differentiated by central finite
+  /// differences (avoids constructor overload ambiguity and makes finite-differencing explicit).
+  static JointTorqueRate fromInverseDynamics(InverseDynamics inverseDynamics, const Limits& limits);
 
   /// Number of joints.
   Eigen::Index dof() const { return m_count; }

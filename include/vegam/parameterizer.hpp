@@ -39,7 +39,7 @@ class VEGAM_EXPORT Parameterizer {
   /// Non-allocating single-time, single-order evaluation into pre-sized `out`
   /// (configSize for order 0, dof for orders 1 to 3). Zero heap allocations for
   /// PiecewisePolyPath (any dof), and for allocation-free custom paths (orders 0 to 1 for any
-  /// dof; orders 2 to 3 for dof <= 32). Throws std::invalid_argument on invalid `t`, `order`,
+  /// dof; orders 2 to 3 for dof <= 64). Throws std::invalid_argument on invalid `t`, `order`,
   /// or output size.
   void evalInto(value_type t, int order, Eigen::Ref<Vector> out) const;
   /// Derivative of the given order of q at each of `times`.

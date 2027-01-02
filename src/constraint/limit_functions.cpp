@@ -108,8 +108,9 @@ BoundsLimitFn scaledLimits(const Vector& lower, const Vector& upper, ScalarLimit
 
 Limits::Limits(const Vector& lower, const Vector& upper)
     : m_size(lower.size()), m_lower(lower), m_upper(upper) {
-  if (upper.size() != lower.size())
-    throw std::invalid_argument("Limits: lower and upper limits must have the same size.");
+  if (lower.size() == 0 || upper.size() != lower.size())
+    throw std::invalid_argument("Limits: lower and upper limits must be non-empty and equal size.");
+  checkOrderedLimits(m_lower, m_upper, m_size, "Limits");
 }
 
 Limits::Limits(Eigen::Index size, BoundsLimitFn limitFn)

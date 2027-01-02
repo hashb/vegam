@@ -106,8 +106,8 @@ export interface Deletable {
 
 export interface SerialChain extends Deletable {
   addFixed(xyz?: NumberArray | null, rpy?: NumberArray | null): void;
-  addRevolute(xyz?: NumberArray | null, rpy?: NumberArray | null, axis?: NumberArray): void;
-  addPrismatic(xyz?: NumberArray | null, rpy?: NumberArray | null, axis?: NumberArray): void;
+  addRevolute(xyz: NumberArray | null | undefined, rpy: NumberArray | null | undefined, axis: NumberArray): void;
+  addPrismatic(xyz: NumberArray | null | undefined, rpy: NumberArray | null | undefined, axis: NumberArray): void;
   dof(): number;
   pose(q: NumberArray): Float64Array;
   toolStates(
@@ -164,11 +164,13 @@ export interface PlanResult {
   warnings: string[];
   computeTime: number;
   timeScaling: number;
+  stationary: boolean;
   limitsSatisfied: boolean;
   minimumDuration: number | null;
   maxLimitRatio: number | null;
   limitingConstraint: number | null;
   limitingPosition: number | null;
+  failurePosition: number | null;
   duration: number;
   trajectory: Trajectory | null;
   bestAttempt: Trajectory | null;
@@ -181,7 +183,7 @@ export interface VegamModule {
     cubicSpline(
       waypoints: NumberArray,
       dof: number,
-      bc?: 'not-a-knot' | 'clamped' | 'natural' | '',
+      bc?: 'not-a-knot' | 'clamped' | 'natural' | '' | null,
       positions?: NumberArray | null,
     ): Path;
     blendedWaypoints(waypoints: NumberArray, dof: number, tolerance: number | NumberArray): Path;
@@ -193,7 +195,15 @@ export interface VegamModule {
     ): Path;
   };
   Constraints: new () => Constraints;
+  /**
+   * Throws Error on unknown option keys or wrong JS option types; planning failures and
+   * invalid `algorithm`/`output` names are returned with `ok: false`.
+   */
   plan(path: Path, constraints: Constraints, options?: PlanOptions | null): PlanResult;
+  /**
+   * Throws Error on unknown option keys or wrong JS option types; planning failures are
+   * returned with `ok: false`.
+   */
   planWaypoints(
     waypoints: NumberArray,
     dof: number,

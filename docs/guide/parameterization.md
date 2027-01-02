@@ -144,7 +144,8 @@ if (!traj->tryEvalDerivativesSingle(t, q, qd, qdd, qddd, &hint)) {
 `std::invalid_argument` on invalid input. Release the last pointer to a
 trajectory outside the real-time thread, since that frees memory. A custom
 `GeometricPath` must override the single-point `evalInto` without allocating. In
-Rust, use [`eval_into`](../rust.md#quickstart-plan-and-sample-a-move).
+Rust, use [`try_eval_derivatives_into` / `eval_derivatives_into`](../rust.md#quickstart-plan-and-sample-a-move)
+(or single-order `try_eval_into` / `eval_into`).
 
 ## Next steps
 

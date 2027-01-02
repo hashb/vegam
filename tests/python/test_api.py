@@ -717,6 +717,13 @@ def test_blended_path_drops_waypoints_on_the_lines():
     assert len(deduped.waypoint_positions) == 4
     with pytest.raises(ValueError):
         ta.BlendedPath(step, tolerance=0.01, collinear_tolerance=0, duplicate_tolerance=0)
+    opts = ta.BlendedWaypointsOptions(collinear_tolerance=0, duplicate_tolerance=0.01)
+    by_opts = ta.BlendedPath(dense, tolerance=0.01, options=opts)
+    assert len(by_opts.breakpoints) > 3 * len(reference.breakpoints)
+    with pytest.raises(ValueError):
+        ta.BlendedPath(dense, tolerance=0.01, collinear_tolerance=0, options=opts)
+    with pytest.raises(TypeError):
+        ta.BlendedPath(dense, tolerance=0.01, options="bad")  # ty: ignore[invalid-argument-type]
 
 
 def test_time_at_path_position():

@@ -57,7 +57,14 @@ _scoped_log_handlers: dict[object, tuple[LogHandler | None, LogLevel]] = {}
 
 
 def python_log_handler(level: LogLevel, message: str) -> None:
-    """Forward a C++ core log message to Python's ``logging.getLogger('vegam')``."""
+    """Forward a C++ core log message to Python's ``logging.getLogger('vegam')``.
+
+    Note that the C++ threshold is independent of Python's logger level: because this
+    handler is installed at ``LogLevel.Warning`` by default, calling
+    ``logging.getLogger("vegam").setLevel(logging.DEBUG)`` does not surface C++
+    ``Info`` or ``Debug`` messages unless you also call
+    ``vegam.set_log_handler(vegam.python_log_handler, vegam.LogLevel.Debug)``.
+    """
     _logger.log(_PYTHON_LOG_LEVELS.get(level, _logging.WARNING), "%s", message.rstrip())
 
 
@@ -71,7 +78,10 @@ def set_log_handler(handler: LogHandler | None, level: LogLevel = LogLevel.Warni
     """Install ``handler(level, message)`` for C++ core logs >= ``level`` (``None`` disables).
 
     By default, ``python_log_handler`` is installed at ``LogLevel.Warning``, bridging
-    warnings from the C++ core to Python's ``logging.getLogger('vegam')``.
+    warnings from the C++ core to Python's ``logging.getLogger('vegam')``. To surface
+    C++ ``Info`` or ``Debug`` logs through Python logging, call
+    ``vegam.set_log_handler(vegam.python_log_handler, vegam.LogLevel.Debug)`` in
+    addition to lowering Python's logger level.
     """
     global _base_log_handler
     with _log_lock:

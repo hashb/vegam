@@ -390,7 +390,9 @@ void bindPaths(nb::module_& m) {
 
   nb::class_<PiecewisePolyPath, GeometricPath>(
       m, "PiecewisePolyPath",
-      "A piecewise polynomial path: splines, and straight lines with blends.")
+      "A piecewise polynomial path: splines, and straight lines with blends.\n\n"
+      "To write a custom path in Python, subclass ``GeometricPath`` instead; overriding "
+      "``__call__`` on a ``PiecewisePolyPath`` subclass is ignored by the C++ solvers.")
       .def(
           "__init__",
           [](PiecewisePolyPath* self, const Matrices& coefficients, const Vector& breakpoints) {

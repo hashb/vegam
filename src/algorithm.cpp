@@ -65,14 +65,15 @@ void evalBoxGrid(const constraint::ComponentwiseConstraint& box, std::size_t cid
                  Merge&& merge) {
   const Eigen::Index m = box.count(), N1 = positions.size();
   Vector lo(m), hi(m), scales;
-  const bool varies = box.isPositionDependent(), scaled = varies && box.isScaled();
+  const bool varies = box.isPositionDependent(),
+             scaled = varies && detail::ConstraintAccess::isScaled(box);
   if (!varies)
     box.limitsInto(positions[0], lo, hi);
   else if (scaled)
-    box.evalScales(positions, scales);
+    detail::ConstraintAccess::evalScales(box, positions, scales);
   for (Eigen::Index i = 0; i < N1; ++i) {
     if (scaled)
-      box.writeScaledBounds(scales[i], lo, hi);
+      detail::ConstraintAccess::writeScaledBounds(box, scales[i], lo, hi);
     else if (varies)
       box.limitsInto(positions[i], lo, hi);
     write(i, lo, hi);

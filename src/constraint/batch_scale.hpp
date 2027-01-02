@@ -9,6 +9,20 @@ namespace vegam::detail {
 struct LimitsAccess {
   using BatchScaleFn = std::function<void(const Eigen::Ref<const Vector>&, Vector&)>;
 
+  static bool isScaled(const constraint::Limits& limits) { return limits.isScaled(); }
+  static bool hasScalePoints(const constraint::Limits& limits) { return limits.hasScalePoints(); }
+  static const Vector& baseLower(const constraint::Limits& limits) { return limits.baseLower(); }
+  static const Vector& baseUpper(const constraint::Limits& limits) { return limits.baseUpper(); }
+  static const constraint::ScalarLimitFn& scaleFunction(const constraint::Limits& limits) {
+    return limits.scaleFunction();
+  }
+  static const Vector& scalePositions(const constraint::Limits& limits) {
+    return limits.scalePositions();
+  }
+  static const Vector& scaleFactors(const constraint::Limits& limits) {
+    return limits.scaleFactors();
+  }
+
   static const BatchScaleFn& batchScale(const constraint::Limits& limits) {
     return limits.m_batchScaleFn;
   }

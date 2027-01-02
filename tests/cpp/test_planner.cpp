@@ -731,3 +731,69 @@ TEST(Planner, ToppraMovingEndInvokesThrowingOrderOnce) {
   EXPECT_EQ(c->order_calls, 1);
   EXPECT_NE(res.data.message.find("order failed"), std::string::npos) << res.data.message;
 }
+
+TEST(Planner, AllHeaderIncludesVersionAndOptionBuildersWork) {
+  EXPECT_NE(std::string(VEGAM_VERSION_STRING), "");
+
+  const LimitEnforcementOptions enf = LimitEnforcementOptions{}
+                                          .withEnabled(false)
+                                          .withMaxIterations(3)
+                                          .withTolerance(2e-4)
+                                          .withGridRefinements(4)
+                                          .withUniformSlowdown(false)
+                                          .withSamplesPerSegment(12);
+  EXPECT_FALSE(enf.enabled);
+  EXPECT_EQ(enf.max_iterations, 3);
+  EXPECT_DOUBLE_EQ(enf.tolerance, 2e-4);
+  EXPECT_EQ(enf.grid_refinements, 4);
+  EXPECT_FALSE(enf.uniform_slowdown);
+  EXPECT_EQ(enf.samples_per_segment, 12);
+
+  const algorithm::TOPPRA3Options t3 = algorithm::TOPPRA3Options{}
+                                           .withMaxIterations(25)
+                                           .withTolerance(1e-4)
+                                           .withZeroEndAcceleration(false)
+                                           .withStopAtFirstValid(true);
+  EXPECT_EQ(t3.max_iterations, 25);
+  EXPECT_DOUBLE_EQ(t3.tolerance, 1e-4);
+  EXPECT_FALSE(t3.zero_end_acceleration);
+  EXPECT_TRUE(t3.stop_at_first_valid);
+
+  const BlendedWaypointsOptions blend = BlendedWaypointsOptions{}
+                                            .withLowerBound(Vector::Constant(2, -1.0))
+                                            .withUpperBound(Vector::Constant(2, 1.0))
+                                            .withCollinearTolerance(1e-5)
+                                            .withDuplicateTolerance(1e-4);
+  EXPECT_EQ(blend.lower_bound.size(), 2);
+  EXPECT_EQ(blend.upper_bound.size(), 2);
+  EXPECT_DOUBLE_EQ(blend.collinear_tolerance, 1e-5);
+  EXPECT_DOUBLE_EQ(blend.duplicate_tolerance, 1e-4);
+
+  const PathSmoothingOptions smooth = PathSmoothingOptions{}
+                                          .withSamples(20)
+                                          .withMaxIterations(40)
+                                          .withTolerance(1e-8)
+                                          .withLowerBound(Vector::Constant(2, -2.0))
+                                          .withUpperBound(Vector::Constant(2, 2.0));
+  EXPECT_EQ(smooth.samples, 20);
+  EXPECT_EQ(smooth.max_iterations, 40);
+  EXPECT_DOUBLE_EQ(smooth.tolerance, 1e-8);
+  EXPECT_EQ(smooth.lower_bound.size(), 2);
+  EXPECT_EQ(smooth.upper_bound.size(), 2);
+}
+
+TEST(Planner, PlanWaypointsExplicitZeroStateDoesNotWidenTolerance) {
+  const Vectors wps{Vector::Zero(2), Vector::Ones(2)};
+  const LinearConstraintPtrs lims{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 2.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0)),
+      std::make_shared<constraint::JointJerk>(Vector::Constant(2, 40.0)),
+  };
+  const PlanResult base = planWaypoints(wps, lims);
+  ASSERT_TRUE(base.ok()) << base.data.message;
+  const JointState rest0 = base.trajectory->jointState(0.0);
+  const JointState rest1 = base.trajectory->jointState(base.trajectory->duration());
+  const PlanResult replanned = planWaypoints(wps, lims, rest0, rest1);
+  ASSERT_TRUE(replanned.ok()) << replanned.data.message;
+  EXPECT_TRUE(replanned.data.limits_satisfied);
+}

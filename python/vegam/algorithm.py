@@ -91,7 +91,7 @@ class PathParameterizationAlgorithm:
         )
 
     def _default_gridpoints(self) -> NDArray[np.float64]:
-        return np.asarray(_default_gridpoints(self.path, self._third_order), dtype=float)
+        return np.asarray(_default_gridpoints(self.path, self._third_order, self._algo.options.fast_mode), dtype=float)
 
     @property
     def options(self) -> PlanOptions:
@@ -101,7 +101,12 @@ class PathParameterizationAlgorithm:
     @property
     def gridpoints(self) -> NDArray[np.float64]:
         """Gridpoints actually used (after solving, including adaptive refinement),
-        or configured/proposed gridpoints before solving."""
+        or configured/proposed gridpoints before solving.
+
+        Before solving, auto-proposed gridpoints reflect only the path geometry (and
+        ``options.fast_mode`` for ``TOPPRA3``), before constraint-induced limit-step
+        knots, the 100-interval continuous-limit floor, or adaptive refinement.
+        """
         data = self.problem_data
         if data.gridpoints.size > 0:
             return np.array(data.gridpoints, dtype=float)
@@ -157,13 +162,26 @@ class PathParameterizationAlgorithm:
         """Plan the trajectory.
 
         Returns ``None`` unless the status is ``OK``; :attr:`problem_data` then holds the
-        status and message. Nothing is raised for invalid input. To change the target
+        status and message. Nothing is raised for invalid input. On
+        ``ERR_LIMITS_NOT_SATISFIED`` or ``ERR_TARGET_DURATION``, call
+        :meth:`make_best_attempt` to inspect the best attempt. To change the target
         duration or cycle time, construct a new solver with other :class:`vegam.PlanOptions`.
         """
         data = self._compute()
         if data.status != ReturnCode.OK:
             return None
         return self._algo.make_parameterizer()
+
+    def make_parameterizer(self) -> Parameterizer | None:
+        """Return the trajectory from the last computation when status is ``OK``; ``None`` otherwise."""
+        return self._algo.make_parameterizer()
+
+    def make_best_attempt(self) -> Parameterizer | None:
+        """Return the best-attempt trajectory after ``ERR_LIMITS_NOT_SATISFIED`` or ``ERR_TARGET_DURATION``.
+
+        Returns ``None`` after ``OK`` or any other status.
+        """
+        return self._algo.make_best_attempt()
 
     def compute_feasible_sets(self) -> NDArray[np.float64] | None:
         """Feasible sets of squared path velocities, shape ``(N + 1, 2)``."""

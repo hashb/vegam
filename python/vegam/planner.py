@@ -125,6 +125,8 @@ def _apply_plan_overrides(
     if cycle_time is not None:
         opts.cycle_time = _number("cycle_time", cycle_time)
     if fast_mode is not None:
+        if not isinstance(fast_mode, (bool, np.bool_)):
+            raise TypeError(f"fast_mode must be a bool, got {type(fast_mode).__name__}")
         opts.fast_mode = bool(fast_mode)
     return opts
 
@@ -299,7 +301,11 @@ def plan_waypoints(
     arrival times are available via ``result.trajectory.waypoint_times``.
 
     Position-dependent limits are best effort, see the `zuegig guide
-    <https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits>`__.
+    <https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits>`__. Post-solve
+    verification populates ``result.data.limits_satisfied`` and
+    ``result.data.max_limit_ratio``; if a position-dependent limit is violated,
+    ``plan_waypoints()`` still returns ``OK`` with a warning, so check
+    ``result.data.limits_satisfied``.
 
     :param waypoints: 2D array-like of joint positions, shape ``(num_waypoints, dof)``.
     :param constraints: Sequence of joint velocity, acceleration, and jerk constraints.

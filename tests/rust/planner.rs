@@ -188,7 +188,7 @@ fn short_target_preserves_diagnostics_and_best_attempt() {
     let err = plan_with(&line(), &limits(), &opts).unwrap_err();
     assert_eq!(err.status, ReturnCode::TargetDuration);
     assert!(!err.data.message.is_empty());
-    let best = err.trajectory.unwrap();
+    let best = err.best_attempt.unwrap();
     assert!(best.duration() > opts.duration);
     close(best.duration(), err.data.minimum_duration.unwrap());
 }
@@ -214,7 +214,7 @@ fn invalid_inputs_return_errors() {
     let bad = [Constraint::joint_velocity(&[1.0; 2]).unwrap()];
     let err = plan(&line(), &bad).unwrap_err();
     assert_eq!(err.status, ReturnCode::InvalidInput);
-    assert!(err.trajectory.is_none());
+    assert!(err.best_attempt.is_none());
     let opts = PlanOptions {
         intervals: 30,
         gridpoints: vec![0.0, 1.0],
@@ -319,21 +319,65 @@ fn varying_limits_and_reusable_buffers() {
     assert_eq!(traj.dof(), path.dof());
     let t = traj.time_at_path_position(0.5).unwrap();
     let [mut q, mut qd, mut qdd, mut qddd] = [[0.0; 1]; 4];
-    traj.eval_into(t, &mut q, &mut qd, &mut qdd, &mut qddd)
+    traj.eval_derivatives_into(t, &mut q, &mut qd, &mut qdd, &mut qddd)
         .unwrap();
     close(q[0], 0.5);
     assert!(qd[0] > 0.0 && qd[0] <= 0.5001);
     for (order, state) in [q, qd, qdd, qddd].iter().enumerate() {
         close(state[0], traj.eval(t, order as i32).unwrap()[0]);
+        let mut single = [0.0; 1];
+        traj.eval_into(t, order as i32, &mut single).unwrap();
+        close(single[0], state[0]);
     }
+    assert!(traj.eval_into(t, 0, &mut []).is_err());
+    assert!(traj.eval_into(t, 4, &mut q).is_err());
     assert!(traj
-        .eval_into(t, &mut [], &mut qd, &mut qdd, &mut qddd)
+        .eval_derivatives_into(t, &mut [], &mut qd, &mut qdd, &mut qddd)
         .is_err());
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(traj
-            .eval_into(bad, &mut q, &mut qd, &mut qdd, &mut qddd)
+            .eval_derivatives_into(bad, &mut q, &mut qd, &mut qdd, &mut qddd)
             .is_err());
     }
+
+    // Real-time non-throwing variants with interval hints and invalid-input guards.
+    let mut hint = 0usize;
+    let mut rt_q = [0.0; 1];
+    let mut rt_qd = [0.0; 1];
+    let mut rt_qdd = [0.0; 1];
+    let mut rt_qddd = [0.0; 1];
+    for step in 0..=10 {
+        let ts = traj.duration() * (step as f64 / 10.0);
+        assert!(traj.try_eval_derivatives_into(
+            ts,
+            &mut rt_q,
+            &mut rt_qd,
+            &mut rt_qdd,
+            &mut rt_qddd,
+            Some(&mut hint),
+        ));
+        close(rt_q[0], traj.eval(ts, 0).unwrap()[0]);
+        close(rt_qd[0], traj.eval(ts, 1).unwrap()[0]);
+        let mut rt_single = [0.0; 1];
+        assert!(traj.try_eval_into(ts, 0, &mut rt_single, Some(&mut hint)));
+        close(rt_single[0], rt_q[0]);
+    }
+    let sentinel = [42.0; 1];
+    let mut bad_buf = sentinel;
+    assert!(!traj.try_eval_into(f64::NAN, 0, &mut bad_buf, None));
+    assert_eq!(bad_buf, sentinel);
+    assert!(!traj.try_eval_into(t, 4, &mut bad_buf, None));
+    assert_eq!(bad_buf, sentinel);
+    assert!(!traj.try_eval_derivatives_into(
+        f64::INFINITY,
+        &mut bad_buf,
+        &mut rt_qd,
+        &mut rt_qdd,
+        &mut rt_qddd,
+        None,
+    ));
+    assert_eq!(bad_buf, sentinel);
+    assert_eq!(vegam::Diagnostics::default().time_scaling, 1.0);
 }
 
 #[test]
@@ -626,7 +670,7 @@ fn plan_waypoints_supports_options_duration_and_invalid_inputs() {
         vegam::plan_waypoints_with(&corner, &sym, &opts.with_duration(min_dur * 0.25)).unwrap_err();
     assert_eq!(short.status, ReturnCode::TargetDuration);
     close(
-        short.trajectory.unwrap().duration(),
+        short.best_attempt.unwrap().duration(),
         short.data.minimum_duration.unwrap(),
     );
 
@@ -640,7 +684,7 @@ fn plan_waypoints_supports_options_duration_and_invalid_inputs() {
 
     let err = vegam::plan_waypoints(&corner, &sym[..2]).unwrap_err();
     assert_eq!(err.status, ReturnCode::InvalidInput);
-    assert!(err.trajectory.is_none());
+    assert!(err.best_attempt.is_none());
 
     let varying = [
         Constraint::joint_velocity_varying(2, |s| Ok(vec![1.0 + s; 2])).unwrap(),

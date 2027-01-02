@@ -161,7 +161,10 @@ struct ZuegigOptions {
 /// https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits. After solving,
 /// planWaypoints() runs one verification pass (mapping sample times to normalized `[0, 1]`
 /// waypoint-segment coordinates) and populates `limits_satisfied`, `max_limit_ratio`,
-/// `limiting_constraint`, and `limiting_position`.
+/// `limiting_constraint`, and `limiting_position`. If verification finds a violation of a
+/// position-dependent limit, planWaypoints() still returns ReturnCode::OK with
+/// `limits_satisfied == false` and a warning; callers relying on position-dependent limits
+/// should check `result.data.limits_satisfied`.
 ///
 /// Supports `duration` and `cycle_time` (exact uniform time-scaling; a `duration` shorter than
 /// `minimum_duration` returns ReturnCode::ERR_TARGET_DURATION with the unscaled trajectory in

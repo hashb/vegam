@@ -1,18 +1,54 @@
 #include "common.hpp"
 
+#include <nanobind/stl/variant.h>
+
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <exception>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <variant>
 
 #include "algorithm/toppra3_core.hpp"
 #include "planner_internal.hpp"  // plan*WithCause: retain exceptions from failed solves
 
 namespace vegam::py {
 namespace {
+
+PlanOptions::Algorithm parseAlgorithmArg(
+    const std::variant<PlanOptions::Algorithm, std::string>& arg) {
+  if (const auto* alg = std::get_if<PlanOptions::Algorithm>(&arg)) return *alg;
+  std::string key = std::get<std::string>(arg);
+  const auto first = key.find_first_not_of(" \t\r\n");
+  const auto last = key.find_last_not_of(" \t\r\n");
+  key = (first == std::string::npos) ? "" : key.substr(first, last - first + 1);
+  std::transform(key.begin(), key.end(), key.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (key == "auto") return PlanOptions::Algorithm::Auto;
+  if (key == "toppra") return PlanOptions::Algorithm::TOPPRA;
+  if (key == "toppra3") return PlanOptions::Algorithm::TOPPRA3;
+  throw std::invalid_argument(
+      "algorithm must be 'auto', 'toppra', 'toppra3', or PlanOptions.Algorithm, got '" +
+      std::get<std::string>(arg) + "'.");
+}
+
+OutputType parseOutputTypeArg(const std::variant<OutputType, std::string>& arg) {
+  if (const auto* out = std::get_if<OutputType>(&arg)) return *out;
+  std::string key = std::get<std::string>(arg);
+  const auto first = key.find_first_not_of(" \t\r\n");
+  const auto last = key.find_last_not_of(" \t\r\n");
+  key = (first == std::string::npos) ? "" : key.substr(first, last - first + 1);
+  std::transform(key.begin(), key.end(), key.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (key == "default") return OutputType::Default;
+  if (key == "constaccel" || key == "const_accel") return OutputType::ConstAccel;
+  if (key == "quinticspline" || key == "quintic_spline") return OutputType::QuinticSpline;
+  throw std::invalid_argument("Unknown parameterizer '" + std::get<std::string>(arg) +
+                              "'; expected 'ConstAccel', 'QuinticSpline', or OutputType.");
+}
 
 // Re-raise a Python BaseException that is not an Exception (KeyboardInterrupt,
 // SystemExit) raised by a callback during a computation, which the solver
@@ -254,19 +290,20 @@ void bindOptions(nb::module_& m) {
     planOptions
         .def(
             "__init__",
-            [](PlanOptions* self, PlanOptions::Algorithm algorithm,
+            [](PlanOptions* self, std::variant<PlanOptions::Algorithm, std::string> algorithm,
                std::optional<Vector> gridpoints, int intervals,
                const LimitEnforcementOptions& enforcement, const algorithm::TOPPRA3Options& toppra3,
-               value_type duration, value_type cycle_time, OutputType output, bool fast_mode) {
+               value_type duration, value_type cycle_time,
+               std::variant<OutputType, std::string> output, bool fast_mode) {
               new (self) PlanOptions();
-              self->algorithm = algorithm;
+              self->algorithm = parseAlgorithmArg(algorithm);
               if (gridpoints) self->gridpoints = std::move(*gridpoints);
               self->intervals = intervals;
               self->enforcement = enforcement;
               self->toppra3 = toppra3;
               self->duration = duration;
               self->cycle_time = cycle_time;
-              self->output = output;
+              self->output = parseOutputTypeArg(output);
               self->fast_mode = fast_mode;
             },
             nb::arg("algorithm").sig("PlanOptions.Algorithm.Auto") = d.algorithm,
@@ -379,11 +416,13 @@ void bindSolversAndPlanner(nb::module_& m) {
   // neither gridpoints nor intervals are set, before its adaptive refinement.
   m.def(
       "_default_gridpoints",
-      [](const GeometricPath& path, bool thirdOrder) {
-        return thirdOrder ? algorithm::Toppra3Core::proposeGridpoints(path)
-                          : vegam::detail::AlgorithmCore::proposeGridpoints(path);
+      [](const GeometricPath& path, bool thirdOrder, bool fastMode) {
+        if (thirdOrder)
+          return algorithm::Toppra3Core::proposeGridpoints(
+              path, fastMode ? algorithm::Toppra3Core::kFastIntervalsPerSegment : 15);
+        return vegam::detail::AlgorithmCore::proposeGridpoints(path);
       },
-      nb::arg("path"), nb::arg("third_order"));
+      nb::arg("path"), nb::arg("third_order"), nb::arg("fast_mode") = false);
 
   withIntConversion(
       nb::enum_<LogLevel>(m, "LogLevel", "Severity of a log message.")
