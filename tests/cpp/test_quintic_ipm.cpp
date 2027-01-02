@@ -11,6 +11,8 @@
 
 #include "algorithm/toppra3_core.hpp"
 #include "solver/band3_cholesky.hpp"
+#include "solver/interval_kinematics.hpp"
+#include "solver/profile_repair.hpp"
 #include "solver/quintic_ipm.hpp"
 
 using namespace vegam;
@@ -1127,4 +1129,369 @@ TEST(QuinticIPM, ControllableSetsEmptyOnlyForThirdOrder) {
       path, limsRestInfeas, strictPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3));
   ASSERT_TRUE(seedRes.ok()) << seedRes.data.message;
   EXPECT_EQ(seedRes.data.controllable_sets.size(), 0);
+}
+
+TEST(QuinticIPMMath, MovingEndsEnforceP1P2MonotonicityAndRestUnchanged) {
+  auto makeSingleIv = [](double x0, double a0, double x1, double a1) {
+    solver::QuinticProblem p;
+    p.N = 1;
+    p.vScale = 1.0;
+    p.pathLength = 1.0;
+    p.deltas = Vector::Constant(1, 1.0);
+    p.xLo = Vector::Zero(2);
+    p.xHi = Vector::Constant(2, 10.0);
+    p.aLo = Vector::Constant(2, -10.0);
+    p.aHi = Vector::Constant(2, 10.0);
+    p.freeX = {0, 0};
+    p.freeA = {0, 0};
+    p.knotBox2Begin = {0, 0};
+    p.knotBox2End = {0, 0};
+    p.knotNorm2Begin = {0, 0};
+    p.knotNorm2End = {0, 0};
+    p.sampleBegin = {0, 0};
+    Vector x(2), a(2);
+    x << x0, x1;
+    a << a0, a1;
+    return std::make_tuple(p, x, a);
+  };
+
+  solver::QuinticIPM ipm;
+  solver::QuinticIPM::Options opts;
+  opts.max_iterations = 50;
+  opts.tolerance = 1e-6;
+
+  // Moving start with negative fixed a0: disc = 1 - 2.9/3 > 0, but P1 = v0 + a0*T/3 < 0.
+  {
+    auto [p, x, a] = makeSingleIv(1.0, -2.9, 1.0, 0.0);
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+    EXPECT_GT(solver::profileExcess(p, x, a), 0.0);
+    p.freeX = {1, 1};
+    bool rf = true;
+    EXPECT_DOUBLE_EQ(ipm.computeMaxFeasibleScale(p, x, a, rf), 0.0);
+    EXPECT_FALSE(rf);
+  }
+  // Symmetric moving end with positive fixed a1: P2 = v1 - a1*T/3 < 0.
+  {
+    auto [p, x, a] = makeSingleIv(1.0, 0.0, 1.0, 2.9);
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+    EXPECT_GT(solver::profileExcess(p, x, a), 0.0);
+    p.freeX = {1, 1};
+    bool rf = true;
+    EXPECT_DOUBLE_EQ(ipm.computeMaxFeasibleScale(p, x, a, rf), 0.0);
+    EXPECT_FALSE(rf);
+  }
+  // Moving start with negative fixed a0 and free interior knots stays strictly monotone (P1 > 0).
+  {
+    const Eigen::Index N = 4;
+    solver::QuinticProblem p = make1DProblem(N, 1.0, 4.0, 20.0, 500.0);
+    p.xHi[0] = 10.0;
+    p.aLo[0] = -10.0;
+    p.aHi[0] = 10.0;
+    Vector x = Vector::Constant(N + 1, 2.0);
+    x[0] = 1.0;
+    x[N] = 0.0;
+    Vector a = Vector::Zero(N + 1);
+    a[0] = -2.5;
+    a[N] = 0.0;
+    bool rf = true;
+    const value_type g0 = ipm.computeMaxFeasibleScale(p, x, a, rf);
+    ASSERT_GT(g0, 0.0);
+    ASSERT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::Optimal);
+    solver::IntervalKinematicsX kin0;
+    ASSERT_TRUE(kin0.computePrimal(p.deltas[0], x[0], a[0], x[1], a[1], true, true));
+    EXPECT_GT(kin0.P1, 0.0);
+    for (int i = 0; i <= 20; ++i) {
+      const auto basis = solver::QuinticBasis::make(i / 20.0);
+      value_type sd = 0.0, sdd = 0.0, sddd = 0.0;
+      kin0.evalSample(basis, sd, sdd, sddd);
+      EXPECT_GE(sd, 0.0) << "theta=" << basis.theta;
+    }
+  }
+  // Rest-to-rest (x[0] = 0, a[0] = 0, fixed) remains unaffected.
+  {
+    solver::QuinticProblem p = make1DProblem(10, 2.0, 1.5, 3.0, 12.0);
+    Vector x = Vector::Constant(11, 0.16);
+    x[0] = x[10] = 0.0;
+    Vector a = Vector::Zero(11);
+    bool rf = true;
+    const value_type g = 0.9 * ipm.computeMaxFeasibleScale(p, x, a, rf);
+    ASSERT_TRUE(rf && g > 0.0);
+    x *= g * g;
+    a *= g * g;
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::Optimal);
+  }
+}
+
+TEST(QuinticIPMMath, ComputeMaxFeasibleScaleHandlesNonMonotoneFlatBox3) {
+  auto makeBox3Test = [](double c, double e, double lo, double hi) {
+    solver::QuinticProblem p;
+    p.N = 1;
+    p.vScale = 1.0;
+    p.pathLength = 1.0;
+    p.deltas = Vector::Constant(1, 1.0);
+    p.xLo = Vector::Zero(2);
+    p.xHi = Vector::Constant(2, 10.0);
+    p.aLo = Vector::Constant(2, -10.0);
+    p.aHi = Vector::Constant(2, 10.0);
+    p.freeX = {1, 1};
+    p.freeA = {0, 0};
+    p.knotBox2Begin = {0, 0};
+    p.knotBox2End = {0, 0};
+    p.knotNorm2Begin = {0, 0};
+    p.knotNorm2End = {0, 0};
+    solver::FlatSample s;
+    s.basis = solver::QuinticBasis::make(0.5);  // sd = 1, sdd = 0, sddd = 0
+    s.box3Begin = 0;
+    s.box3End = 1;
+    p.sampBox3.push_back({0.0, 0.0, c, e, lo, hi, 1.0 / lo, 1.0 / hi});
+    p.samples.push_back(s);
+    p.sampleBegin = {0, 1};
+    return p;
+  };
+
+  solver::QuinticIPM ipm;
+  const Vector x = Vector::Ones(2);
+  const Vector a = Vector::Zero(2);
+
+  // p(g) = -100 * g^3 + 10 * g peaks at g* = sqrt(1/30) with p(g*) = 1.217 > 1, while p(1) = -90.
+  for (const double sign : {1.0, -1.0}) {
+    const double A = -100.0 * sign, B = 10.0 * sign;
+    const solver::QuinticProblem p = makeBox3Test(A, B, 1.0, 1.0);
+    bool rf = true;
+    const value_type g = ipm.computeMaxFeasibleScale(p, x, a, rf);
+    EXPECT_TRUE(rf);
+    EXPECT_GT(g, 0.11);
+    EXPECT_LT(g, 0.12);
+    for (int i = 0; i <= 200; ++i) {
+      const double t = g * (static_cast<double>(i) / 200.0);
+      const double val = (A * t * t + B) * t;
+      EXPECT_LE(val, 1.0 + 1e-12) << "sign=" << sign << " t=" << t;
+      EXPECT_GE(val, -1.0 - 1e-12) << "sign=" << sign << " t=" << t;
+    }
+  }
+  // Upper peak 1.217 <= 2.0 with loose lower bound 100.0: entire interval [0, 1] is feasible.
+  {
+    const solver::QuinticProblem p = makeBox3Test(-100.0, 10.0, 100.0, 2.0);
+    bool rf = true;
+    EXPECT_DOUBLE_EQ(ipm.computeMaxFeasibleScale(p, x, a, rf), 1.0);
+    EXPECT_TRUE(rf);
+  }
+  // Symmetric lower peak -1.217 >= -2.0 with loose upper bound 100.0.
+  {
+    const solver::QuinticProblem p = makeBox3Test(100.0, -10.0, 2.0, 100.0);
+    bool rf = true;
+    EXPECT_DOUBLE_EQ(ipm.computeMaxFeasibleScale(p, x, a, rf), 1.0);
+    EXPECT_TRUE(rf);
+  }
+}
+
+TEST(QuinticIPMMath, ProfileRepairSignedAccelBoundsInfeasibleRowsAndDegenerateInputs) {
+  auto makeBasic = []() {
+    solver::QuinticProblem p = make1DProblem(4, 1.0, 4.0, 10.0, 100.0);
+    p.xHi.setConstant(16.0);
+    p.freeX = {0, 1, 1, 1, 0};
+    p.freeA = {1, 1, 1, 1, 1};
+    Vector x = Vector::Constant(5, 1.0);
+    Vector a = Vector::Zero(5);
+    return std::make_tuple(p, x, a);
+  };
+
+  // N == 0 must return infinity safely across all entry points.
+  {
+    solver::QuinticProblem empty;
+    Vector x, a;
+    EXPECT_TRUE(std::isinf(solver::profileExcess(empty, x, a)));
+    EXPECT_TRUE(std::isinf(solver::approximateProfile(empty, x, a)));
+    EXPECT_TRUE(std::isinf(solver::repairProfile(empty, x, a, 0.01)));
+  }
+
+  // Signed acceleration bounds: aLo[0] >= 0 and aHi[N] <= 0.
+  {
+    auto [p, x, a] = makeBasic();
+    p.aLo[0] = 1.0;
+    p.aHi[0] = 5.0;
+    p.aLo[4] = -5.0;
+    p.aHi[4] = -1.0;
+    EXPECT_GT(solver::profileExcess(p, x, a), 0.0);
+    a[0] = 1.5;
+    a[4] = -1.5;
+    EXPECT_LT(solver::profileExcess(p, x, a), 0.0);
+    // Zero bounds (aHi == 0 or aLo == 0) must still flag violations.
+    p.aHi[0] = 0.0;
+    p.aLo[0] = -5.0;
+    a[0] = 0.5;
+    EXPECT_GT(solver::profileExcess(p, x, a), 0.0);
+  }
+
+  // Infeasible invR2 <= 0 (knotNorm2, sampNorm2, sampNorm3), xHi <= 0, and vMax <= 0.
+  {
+    auto [p, x, a] = makeBasic();
+    p.knotNorm2.push_back({{1.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 0.0});
+    p.knotNorm2Begin[2] = 0;
+    p.knotNorm2End[2] = 1;
+    EXPECT_GE(solver::profileExcess(p, x, a), 1.0);
+    EXPECT_GE(solver::repairProfile(p, x, a, 0.01), 1.0);
+    EXPECT_GE(solver::approximateProfile(p, x, a), 1.0);
+  }
+  {
+    auto [p, x, a] = makeBasic();
+    p.sampNorm2.push_back({{1.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, -1.0});
+    p.samples[0].norm2Begin = 0;
+    p.samples[0].norm2End = 1;
+    EXPECT_GE(solver::profileExcess(p, x, a), 1.0);
+    EXPECT_GE(solver::repairProfile(p, x, a, 0.01), 1.0);
+  }
+  {
+    auto [p, x, a] = makeBasic();
+    p.sampNorm3.push_back({{1.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 0.0});
+    p.samples[0].norm3Begin = 0;
+    p.samples[0].norm3End = 1;
+    EXPECT_GE(solver::profileExcess(p, x, a), 1.0);
+    EXPECT_GE(solver::approximateProfile(p, x, a), 1.0);
+  }
+  {
+    auto [p, x, a] = makeBasic();
+    p.xHi[2] = 0.0;
+    EXPECT_GE(solver::profileExcess(p, x, a), 1.0);
+    EXPECT_GE(solver::approximateProfile(p, x, a), 1.0);
+  }
+  {
+    auto [p, x, a] = makeBasic();
+    p.samples[0].vMax = 0.0;
+    EXPECT_GE(solver::profileExcess(p, x, a), 1.0);
+  }
+
+  // Tiny acceleration and speed values must not overflow stiffness or produce NaN.
+  {
+    auto [p, x, a] = makeBasic();
+    x.setConstant(1e-10);
+    a.setConstant(1e-200);
+    const value_type exRep = solver::repairProfile(p, x, a, 0.01);
+    EXPECT_FALSE(std::isnan(exRep));
+    EXPECT_TRUE(x.allFinite());
+    EXPECT_TRUE(a.allFinite());
+    const value_type exApp = solver::approximateProfile(p, x, a);
+    EXPECT_FALSE(std::isnan(exApp));
+    EXPECT_TRUE(x.allFinite());
+    EXPECT_TRUE(a.allFinite());
+  }
+}
+
+TEST(QuinticIPMMath, FixedProblemVerifiesAllConstraints) {
+  auto makeFixed = []() {
+    solver::QuinticProblem p = make1DProblem(2, 2.0, 2.0, 5.0, 50.0);
+    p.xLo.setZero();
+    p.xHi.setConstant(4.0);
+    p.aLo.setConstant(-5.0);
+    p.aHi.setConstant(5.0);
+    std::fill(p.freeX.begin(), p.freeX.end(), 0);
+    std::fill(p.freeA.begin(), p.freeA.end(), 0);
+    Vector x = Vector::Ones(3);
+    Vector a = Vector::Zero(3);
+    return std::make_tuple(p, x, a);
+  };
+
+  solver::QuinticIPM ipm;
+  solver::QuinticIPM::Options opts;
+
+  {
+    auto [p, x, a] = makeFixed();
+    ASSERT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::Optimal);
+    EXPECT_NEAR(ipm.finalObjective(), 2.0, 1e-12);
+    EXPECT_DOUBLE_EQ(ipm.finalGap(), 0.0);
+  }
+  {
+    auto [p, x, a] = makeFixed();
+    a[1] = 10.0;  // exceeds aHi and triggers disc <= 0
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+  }
+  {
+    auto [p, x, a] = makeFixed();
+    p.xHi[1] = 0.5;
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+  }
+  {
+    auto [p, x, a] = makeFixed();
+    p.knotBox2.push_back({0.0, 1.0, infty, 1.0, 0.0, 1.0});  // slack == 0 at x[1] = 1
+    p.knotBox2Begin[1] = 0;
+    p.knotBox2End[1] = 1;
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+  }
+  {
+    auto [p, x, a] = makeFixed();
+    p.knotNorm2.push_back({{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, 1.0});  // norm == 1 at x[1] = 1
+    p.knotNorm2Begin[1] = 0;
+    p.knotNorm2End[1] = 1;
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+  }
+  {
+    auto [p, x, a] = makeFixed();
+    p.sampBox2.push_back({0.0, 1.0, infty, 0.5, 0.0, 2.0});
+    p.samples[0].box2Begin = static_cast<std::uint32_t>(p.sampBox2.size() - 1);
+    p.samples[0].box2End = static_cast<std::uint32_t>(p.sampBox2.size());
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+  }
+  {
+    auto [p, x, a] = makeFixed();
+    p.sampNorm2.push_back({{0.0, 0.0, 0.0}, {2.0, 0.0, 0.0}, 1.0});
+    p.samples[0].norm2Begin = 0;
+    p.samples[0].norm2End = 1;
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+  }
+  {
+    auto [p, x, a] = makeFixed();
+    p.sampBox3.push_back({0.0, 0.0, 1.0, 0.0, infty, 0.5, 0.0, 2.0});
+    p.samples[0].box3Begin = static_cast<std::uint32_t>(p.sampBox3.size() - 1);
+    p.samples[0].box3End = static_cast<std::uint32_t>(p.sampBox3.size());
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+  }
+  {
+    auto [p, x, a] = makeFixed();
+    p.sampNorm3.push_back({{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {2.0, 0.0, 0.0}, 1.0});
+    p.samples[0].norm3Begin = 0;
+    p.samples[0].norm3End = 1;
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+  }
+  {
+    auto [p, x, a] = makeFixed();
+    p.velW0 = Vector::Constant(2, 2.0);
+    p.velW1 = Vector::Constant(2, 2.0);
+    EXPECT_EQ(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::InitialInfeasible);
+  }
+}
+
+TEST(QuinticIPMMath, StallAndNonFiniteNeverReturnFalseOptimal) {
+  solver::QuinticIPM ipm;
+  solver::QuinticIPM::Options opts;
+  opts.max_iterations = 50;
+  opts.tolerance = 1e-11;
+
+  // Non-finite constraint coefficient must fail cleanly instead of returning Optimal.
+  {
+    solver::QuinticProblem p = make1DProblem(6, 2.0, 1.5, 3.0, 12.0);
+    p.sampBox2[0].a = std::numeric_limits<value_type>::quiet_NaN();
+    Vector x = Vector::Constant(7, 0.16);
+    x[0] = x[6] = 0.0;
+    Vector a = Vector::Zero(7);
+    EXPECT_NE(ipm.solve(p, x, a, opts), solver::QuinticIPM::Status::Optimal);
+  }
+  // Extremely tight barrier tolerance with tiny feasible headroom must never claim Optimal
+  // with a stale gap above tolerance or an infeasible iterate.
+  {
+    solver::QuinticProblem p = make1DProblem(10, 2.0, 1.5, 3.0, 12.0);
+    p.xHi.setConstant(1e-10 + 1e-15);
+    p.xHi[0] = p.xHi[10] = 0.0;
+    Vector x = Vector::Constant(11, 1e-10);
+    x[0] = x[10] = 0.0;
+    Vector a = Vector::Zero(11);
+    const auto st = ipm.solve(p, x, a, opts);
+    if (st == solver::QuinticIPM::Status::Optimal) {
+      EXPECT_LE(ipm.finalGap(), 10.0 * opts.tolerance + 1e-12);
+      bool rf = true;
+      EXPECT_GE(ipm.computeMaxFeasibleScale(p, x, a, rf), 1.0 - 1e-9);
+    } else {
+      EXPECT_TRUE(st == solver::QuinticIPM::Status::MaxIterations ||
+                  st == solver::QuinticIPM::Status::NumericalFailure);
+    }
+  }
 }

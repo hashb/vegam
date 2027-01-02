@@ -30,6 +30,10 @@ void collectRows(const QuinticProblem& problem, const Vector& v, const Vector& x
                  std::vector<Row>& rows) {
   rows.clear();
   const Eigen::Index N = problem.N;
+  value_type xMax = 0.0;
+  for (Eigen::Index k = 0; k <= N; ++k) xMax = std::max(xMax, v[k] * v[k]);
+  const value_type aScale =
+      std::max<value_type>(xMax / std::max<value_type>(problem.deltas.sum(), 1e-12), 1e-6);
   auto push = [&](Eigen::Index knot, const std::array<value_type, 4>& d, value_type scale,
                   value_type rhs) {
     rows.push_back({knot, {d[0] * scale, d[1] * scale, d[2] * scale, d[3] * scale}, rhs * scale});
@@ -62,16 +66,25 @@ void collectRows(const QuinticProblem& problem, const Vector& v, const Vector& x
       return d;
     };
     if (problem.freeX[uk]) {
-      push(knot, atKnot(-1, 0), 0.5 / xFloor[k], -xFloor[k]);
-      if (std::isfinite(problem.xHi[k]) && problem.xHi[k] > 0)
-        push(knot, atKnot(1, 0), 1 / problem.xHi[k], problem.xHi[k]);
+      if (xFloor[k] > 0) push(knot, atKnot(-1, 0), 0.5 / xFloor[k], -xFloor[k]);
+      if (std::isfinite(problem.xHi[k])) {
+        if (problem.xHi[k] > 0)
+          push(knot, atKnot(1, 0), 1 / problem.xHi[k], problem.xHi[k]);
+        else
+          rows.push_back({knot, {0, 0, 0, 0}, -1.0, 1.0});
+      }
       if (problem.xLo[k] > 0) push(knot, atKnot(-1, 0), 1 / problem.xLo[k], -problem.xLo[k]);
     }
     if (problem.freeA[uk]) {
-      if (std::isfinite(problem.aHi[k]) && problem.aHi[k] > 0)
-        push(knot, atKnot(0, 1), 1 / problem.aHi[k], problem.aHi[k]);
-      if (std::isfinite(problem.aLo[k]) && problem.aLo[k] < 0)
-        push(knot, atKnot(0, -1), -1 / problem.aLo[k], -problem.aLo[k]);
+      const value_type aHi = problem.aHi[k], aLo = problem.aLo[k];
+      if (std::isfinite(aHi)) {
+        const value_type aNorm = std::max<value_type>(std::abs(aHi), aScale);
+        push(knot, atKnot(0, 1), 1 / aNorm, aHi);
+      }
+      if (std::isfinite(aLo)) {
+        const value_type aNorm = std::max<value_type>(std::abs(aLo), aScale);
+        push(knot, atKnot(0, -1), 1 / aNorm, -aLo);
+      }
     }
     for (std::uint32_t r = problem.knotBox2Begin[uk]; r < problem.knotBox2End[uk]; ++r) {
       const FlatBox2& b = problem.knotBox2[r];
@@ -84,6 +97,8 @@ void collectRows(const QuinticProblem& problem, const Vector& v, const Vector& x
         pushBall(knot,
                  {atKnot(n.p2[0], n.p1[0]), atKnot(n.p2[1], n.p1[1]), atKnot(n.p2[2], n.p1[2])},
                  n.invR2);
+      else
+        rows.push_back({knot, {0, 0, 0, 0}, -1.0, 1.0});
     }
   }
   for (Eigen::Index k = 0; k < N; ++k) {
@@ -91,9 +106,10 @@ void collectRows(const QuinticProblem& problem, const Vector& v, const Vector& x
     const value_type h = problem.deltas[k], mean = 0.5 * (v[k] + v[k + 1]);
     // Keeps x(s) positive, and with it the motion going forward: lower bounds for the values at the
     // knots and for the control points of the cubic, relative to the values at both knots.
-    {
+    const value_type xPair = v[k] * v[k] + v[k + 1] * v[k + 1];
+    if (xPair > 0) {
       constexpr value_type kLeast = 0.02;
-      const value_type scale = 1 / (v[k] * v[k] + v[k + 1] * v[k + 1]), slope = 2 * h / 3;
+      const value_type scale = 1 / xPair, slope = 2 * h / 3;
       if (problem.freeX[uk]) {
         push(k, {kLeast - 1, 0, kLeast, 0}, scale, 0);
         push(k, {kLeast - 1, -slope, kLeast, 0}, scale, 0);
@@ -136,6 +152,8 @@ void collectRows(const QuinticProblem& problem, const Vector& v, const Vector& x
                    {combine(n.p1[0], 3 * n.p2[0], n.p3[0]), combine(n.p1[1], 3 * n.p2[1], n.p3[1]),
                     combine(n.p1[2], 3 * n.p2[2], n.p3[2])},
                    n.invR2);
+        else
+          rows.push_back({k, {0, 0, 0, 0}, -1.0, 1.0});
       }
     }
   }
@@ -147,7 +165,10 @@ bool linearizeRows(const QuinticProblem& problem, const Vector& z, const Vector&
                    value_type radius, std::vector<Row>& rows) {
   rows.clear();
   const Eigen::Index N = problem.N;
-  const value_type aScale = z.maxCoeff() / problem.deltas.sum();
+  value_type xMax = 0.0;
+  for (Eigen::Index k = 0; k <= N; ++k) xMax = std::max(xMax, z[2 * k]);
+  const value_type aScale =
+      std::max<value_type>(xMax / std::max<value_type>(problem.deltas.sum(), 1e-12), 1e-6);
   // c: the relative excess at z, d: its derivatives.
   auto push = [&](Eigen::Index knot, value_type c, const std::array<value_type, 4>& d,
                   value_type share = 1) {
@@ -178,18 +199,30 @@ bool linearizeRows(const QuinticProblem& problem, const Vector& z, const Vector&
       atKnot(c, byX, byA, 0);
     };
     if (problem.freeX[uk]) {
-      requireAtKnot(0.5 - x / xFloor[k], -1 / xFloor[k], 0);
-      if (std::isfinite(problem.xHi[k]) && problem.xHi[k] > 0)
-        atKnot(x / problem.xHi[k] - 1, 1 / problem.xHi[k], 0);
+      if (xFloor[k] > 0) requireAtKnot(0.5 - x / xFloor[k], -1 / xFloor[k], 0);
+      if (std::isfinite(problem.xHi[k])) {
+        if (problem.xHi[k] > 0)
+          atKnot(x / problem.xHi[k] - 1, 1 / problem.xHi[k], 0);
+        else
+          atKnot(1.0, 0, 0);
+      }
       if (problem.xLo[k] > 0) atKnot(1 - x / problem.xLo[k], -1 / problem.xLo[k], 0);
-      const value_type scale = 1 / (radius * x);
-      requireAtKnot(-1, scale, 0);
-      requireAtKnot(-1, -scale, 0);
+      if (x > 0) {
+        const value_type scale = 1 / (radius * x);
+        requireAtKnot(-1, scale, 0);
+        requireAtKnot(-1, -scale, 0);
+      }
     }
     if (problem.freeA[uk]) {
       const value_type aLo = problem.aLo[k], aHi = problem.aHi[k];
-      if (std::isfinite(aHi) && aHi > 0) atKnot(a / aHi - 1, 0, 1 / aHi);
-      if (std::isfinite(aLo) && aLo < 0) atKnot(a / aLo - 1, 0, 1 / aLo);
+      if (std::isfinite(aHi)) {
+        const value_type aNorm = std::max<value_type>(std::abs(aHi), aScale);
+        atKnot((a - aHi) / aNorm, 0, 1 / aNorm);
+      }
+      if (std::isfinite(aLo)) {
+        const value_type aNorm = std::max<value_type>(std::abs(aLo), aScale);
+        atKnot((aLo - a) / aNorm, 0, -1 / aNorm);
+      }
       const value_type scale = 1 / (radius * std::max(std::abs(a), aScale));
       requireAtKnot(-1, 0, scale);
       requireAtKnot(-1, 0, -scale);
@@ -202,7 +235,10 @@ bool linearizeRows(const QuinticProblem& problem, const Vector& z, const Vector&
     }
     for (std::uint32_t r = problem.knotNorm2Begin[uk]; r < problem.knotNorm2End[uk]; ++r) {
       const FlatNorm2& n = problem.knotNorm2[r];
-      if (!(n.invR2 > 0)) continue;
+      if (!(n.invR2 > 0)) {
+        atKnot(1.0, 0, 0);
+        continue;
+      }
       value_type square = 0, byX = 0, byA = 0;
       for (int i = 0; i < 3; ++i) {
         const value_type w = n.p1[i] * a + n.p2[i] * x;
@@ -244,8 +280,11 @@ bool linearizeRows(const QuinticProblem& problem, const Vector& z, const Vector&
       auto forward = [&](value_type value, const std::array<value_type, 4>& d) {
         push(k, above(value), d, value > 0 ? 0 : 1);
       };
-      if (k > 0 || problem.freeA[0]) forward(kin.P1 * perV, scaled(p1, -perV));
-      if (k + 1 < N || problem.freeA[uk + 1]) forward(kin.P2 * perV, scaled(p2, -perV));
+      if (k > 0 || problem.freeX[0] || problem.freeA[0] || z[0] > 0 || z[1] != 0)
+        forward(kin.P1 * perV, scaled(p1, -perV));
+      if (k + 1 < N || problem.freeX[uk + 1] || problem.freeA[uk + 1] || z[2 * N] > 0 ||
+          z[2 * N + 1] != 0)
+        forward(kin.P2 * perV, scaled(p2, -perV));
       const value_type byV = 4 * problem.deltas[k] * kin.alpha * perSquare / kin.beta;
       require(k, above(kin.M * kin.M * perSquare), {byV * kin.iv0, -byA, byV * kin.iv1, byA});
     }
@@ -276,8 +315,12 @@ bool linearizeRows(const QuinticProblem& problem, const Vector& z, const Vector&
         push(k, c, d);
       };
       if (sample.vMin > 0) add(1 - sd / sample.vMin, -1 / sample.vMin, 0, 0);
-      if (std::isfinite(sample.vMax) && sample.vMax > 0)
-        add(sd / sample.vMax - 1, 1 / sample.vMax, 0, 0);
+      if (std::isfinite(sample.vMax)) {
+        if (sample.vMax > 0)
+          add(sd / sample.vMax - 1, 1 / sample.vMax, 0, 0);
+        else
+          add(1.0, 0, 0, 0);
+      }
       for (std::uint32_t r = sample.box2Begin; r < sample.box2End; ++r) {
         const FlatBox2& b = problem.sampBox2[r];
         const value_type f = b.a * sdd + b.b * sd2, g = 2 * b.b * sd;
@@ -294,8 +337,12 @@ bool linearizeRows(const QuinticProblem& problem, const Vector& z, const Vector&
       }
       auto addNorm = [&](const std::array<value_type, 3>& w, value_type invR2,
                          const std::array<std::array<value_type, 3>, 3>& by) {
+        if (!(invR2 > 0)) {
+          add(1.0, 0, 0, 0);
+          return;
+        }
         const value_type norm = std::sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
-        if (!(norm > 0) || !(invR2 > 0)) return;
+        if (!(norm > 0)) return;
         const value_type invR = std::sqrt(invR2);
         std::array<value_type, 3> g{};
         for (std::size_t r = 0; r < 3; ++r)
@@ -359,8 +406,8 @@ value_type minimizeExcess(const std::vector<Row>& rows, const std::vector<char>&
     const value_type x = std::max(z[2 * k], 1e-3 * (z[2 * left] + z[2 * right])),
                      a = std::abs(z[2 * left + 1]) + std::abs(z[2 * k + 1]) +
                          std::abs(z[2 * right + 1]);
-    stiffness[2 * k] = x > 0 ? stay / (x * x) : 0;
-    stiffness[2 * k + 1] = a > 0 ? stay / (a * a) : 0;
+    stiffness[2 * k] = x > 1e-100 ? std::min<value_type>(stay / (x * x), 1e30) : 0;
+    stiffness[2 * k + 1] = a > 1e-100 ? std::min<value_type>(stay / (a * a), 1e30) : 0;
   }
   const std::size_t M = rows.size();
   const Eigen::Index n = z.size();
@@ -371,9 +418,13 @@ value_type minimizeExcess(const std::vector<Row>& rows, const std::vector<char>&
       multiplierStep(last + 1), target(last + 1);
   const value_type worst = largestExcess(rows, z);
   value_type t = worst + 0.1 * (1 + std::abs(worst));
-  for (std::size_t i = 0; i < M; ++i)
-    slack[static_cast<Eigen::Index>(i)] = rows[i].share * t + rows[i].rhs - product(rows[i], z);
+  for (std::size_t i = 0; i < M; ++i) {
+    const value_type s = rows[i].share * t + rows[i].rhs - product(rows[i], z);
+    if (!(s > 0.0) || !std::isfinite(s)) return worst;
+    slack[static_cast<Eigen::Index>(i)] = s;
+  }
   slack[last] = t + kRoom;
+  if (!(slack[last] > 0.0) || !std::isfinite(slack[last])) return worst;
   value_type mu = (t + kRoom) / static_cast<value_type>(M + 1);
   multiplier = mu / slack;
 
@@ -477,8 +528,13 @@ value_type minimizeExcess(const std::vector<Row>& rows, const std::vector<char>&
 // distance.
 Vector lowestProfile(const QuinticProblem& problem, const Vector& x) {
   const Eigen::Index N = problem.N;
-  const value_type length = problem.deltas.sum(), highest = x.maxCoeff();
+  const value_type length = std::max<value_type>(problem.deltas.sum(), 1e-12);
+  const value_type highest = std::max<value_type>(x.maxCoeff(), 0.0);
   Vector lowest(N + 1);
+  if (!(highest > 0.0)) {
+    lowest.setZero();
+    return lowest;
+  }
   value_type s = 0;
   for (Eigen::Index k = 0; k <= N; ++k) {
     value_type share = 1;
@@ -519,6 +575,7 @@ struct Unknowns {
 }  // namespace
 
 value_type approximateProfile(const QuinticProblem& problem, Vector& x, Vector& a) {
+  if (problem.N <= 0) return infty;
   constexpr int kRounds = 4;
   const Vector xFloor = lowestProfile(problem, x);
   Unknowns unknowns(problem, x, a);
@@ -542,6 +599,7 @@ value_type approximateProfile(const QuinticProblem& problem, Vector& x, Vector& 
 }
 
 value_type profileExcess(const QuinticProblem& problem, const Vector& x, const Vector& a) {
+  if (problem.N <= 0) return infty;
   std::vector<Row> rows;
   const Unknowns unknowns(problem, x, a);
   return linearizeRows(problem, unknowns.z, lowestProfile(problem, x), 1, rows)
@@ -550,6 +608,7 @@ value_type profileExcess(const QuinticProblem& problem, const Vector& x, const V
 }
 
 value_type repairProfile(const QuinticProblem& problem, Vector& x, Vector& a, value_type room) {
+  if (problem.N <= 0) return infty;
   constexpr int kRounds = 40;
   constexpr value_type kLargestRadius = 0.3, kSmallestRadius = 1e-3;
   const Vector xFloor = lowestProfile(problem, x);
@@ -579,7 +638,7 @@ value_type repairProfile(const QuinticProblem& problem, Vector& x, Vector& a, va
       if (excess - predicted < 1e-5) break;
       radius *= 0.3;
     }
-    linearizeRows(problem, unknowns.z, xFloor, radius, rows);
+    if (!linearizeRows(problem, unknowns.z, xFloor, radius, rows)) break;
   }
   unknowns.copyTo(x, a);
   return excess;

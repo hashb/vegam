@@ -42,6 +42,10 @@ Forthcoming
   except in ``TOPPRAsd``.
 * Messages about states or waypoints outside the position bounds name the state
   or waypoint, the joint, and the bounds.
+* Harden ``TOPPRA3``'s interior-point solver and profile repair: enforce
+  moving-end boundary monotonicity, handle non-monotone cubic box scaling,
+  reject non-finite/negative Newton decrements, and exit stalled line searches
+  with ``MaxIterations`` instead of returning a false ``OK``.
 * The fuzz tests cover motions between moving states of earlier trajectories and
   random ones.
 
