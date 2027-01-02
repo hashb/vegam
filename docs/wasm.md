@@ -131,11 +131,15 @@ for [how limits that change along the path are handled](guide/zuegig.md#position
 | `duration` | Target duration [s] |
 | `cycleTime` | Controller period to round the duration up to [s] |
 | `algorithm` | `"auto"`, `"toppra"`, or `"toppra3"` |
+| `output` | `"default"`, `"constAccel"`, or `"quinticSpline"` |
 | `intervals`, `gridpoints` | Initial [grid](guide/paths.md#gridpoints), as a uniform interval count or an array |
 | `strict` | Use the [strict preset](guide/diagnostics.md#fast-and-strict-options) |
 | `fastMode` | Override `PlanOptions::fast_mode` |
-| `enforcement` | `false` disables limit enforcement |
+| `enforcement` | `false` disables limit enforcement, or `{ enabled, maxIterations, tolerance, gridRefinements, uniformSlowdown, samplesPerSegment }` |
+| `toppra3` | `{ maxIterations, tolerance, zeroEndAcceleration, stopAtFirstValid }` |
 | `start`, `end` | [Moving states](guide/end-states.md) `{ position, velocity, acceleration }`, such as `trajectory.pathState(t)` |
+
+TypeScript declarations ship in `bindings/wasm/vegam.d.ts`.
 
 ## Errors
 
@@ -150,8 +154,9 @@ for [how limits that change along the path are handled](guide/zuegig.md#position
 
 `status` is `"OK"` or one of the
 [error codes](guide/diagnostics.md#errors-and-how-to-fix-them), such as
-`"ERR_INVALID_INPUT"`. On `"ERR_LIMITS_NOT_SATISFIED"` and `"ERR_TARGET_DURATION"`, `trajectory` is the best
-attempt, for inspection only. Check `ok` before executing it.
+`"ERR_INVALID_INPUT"`. `trajectory` is always `null` when `ok` is `false`. On
+`"ERR_LIMITS_NOT_SATISFIED"` and `"ERR_TARGET_DURATION"`, `bestAttempt` holds the best attempt for
+inspection only (free it with `.delete()` when non-null).
 
-Invalid arguments, such as wrong array lengths, negative limits, or options of the wrong type, throw a
-JavaScript `Error`.
+Invalid arguments, such as wrong array lengths, negative limits, unknown option keys, or options of
+the wrong type, throw a JavaScript `Error`.

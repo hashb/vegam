@@ -48,7 +48,7 @@ platforms.
 
 ## Fast and strict mode
 
-`plan()` uses fast mode, and `strictPlanOptions()` uses strict mode. See
+`PlanOptions()` and `plan()` use fast mode, and `strictPlanOptions()` uses strict mode. See
 [Fast and strict options](guide/diagnostics.md#fast-and-strict-options) for how to choose.
 
 | | Fast mode | Strict mode |

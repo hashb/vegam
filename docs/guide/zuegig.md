@@ -36,8 +36,12 @@ available in [C++](#c-example), [Rust](#rust-example), and
 - The problem is nonconvex, and the result is a local optimum.
 - There is no collision checking. `max_path_deviation` bounds the deviation from the polyline
   through the waypoints.
-- Unlike `plan()`, it does not verify the output trajectory. `limits_satisfied` is always `True`
-  for a returned trajectory, and `max_limit_ratio` is not set.
+- Post-solve verification checks the output trajectory on dense samples per
+  spline interval and records `limits_satisfied`, `max_limit_ratio`,
+  `limiting_constraint`, and `limiting_position` in `result.data`. Unlike
+  `plan()`, it does not retry or slow down on a missed limit-function dip: it
+  still returns `OK` with the trajectory, sets `limits_satisfied = False`,
+  and appends a warning to `result.data.warnings`.
 
 (position-dependent-limits)=
 
@@ -52,7 +56,9 @@ segment that it overlaps. Support for bounds given as functions is best effort:
   each segment is exact.
 - **Functions are sampled** at 9 points per segment. A zone wider than an eighth of a segment is
   always found. A narrower one can be missed, and the trajectory then violates the bound although
-  the status is `OK`. For a smooth function, the minimum can lie between two samples, which allows
+  the status is `OK`. In that case, post-solve verification sets `limits_satisfied = False`
+  (beyond `1 + 5e-4`, with up to `1e-3` extra allowance at moving endpoints) and records a warning.
+  For a smooth function, the minimum can lie between two samples, which allows
   a small violation.
 
 Use scale points for narrow slow zones. In Rust, varying limits are always functions.
@@ -62,7 +68,7 @@ Use scale points for narrow slow zones. In Rust, varying limits are always funct
 | Option | Default | Meaning |
 |---|---|---|
 | `max_path_deviation` | $\infty$ | Maximum Euclidean deviation from the waypoint polyline in joint space |
-| `duration` | `0` | Target duration [s], `0` for minimum time. Infeasible targets return `ERR_TARGET_DURATION` with the time-optimal trajectory. |
+| `duration` | `0` | Target duration [s], `0` for minimum time. Infeasible targets return `ERR_TARGET_DURATION` with `trajectory` set to `None` and the time-optimal trajectory in `best_attempt`. |
 | `cycle_time` | `0` | Controller period [s] to round the duration up to, `0` for none |
 | `lower_bound`, `upper_bound` | none | Joint position bounds |
 | `duplicate_tolerance` | `0` | $L_\infty$ threshold for merging consecutive waypoints. `0` merges only exact duplicates. |

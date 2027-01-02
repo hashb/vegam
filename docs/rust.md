@@ -53,9 +53,9 @@ Each waypoint is a row of joint positions.
 
 ## Options
 
-`plan(&path, &limits)` uses `PlanOptions::fast()`. `plan_with` takes explicit options:
-`PlanOptions::strict()` for denser verification and higher solver budgets, or
-`PlanOptions::default()` for the C++ struct defaults. See
+`plan(&path, &limits)` uses `PlanOptions::default()` (equivalent to `PlanOptions::fast()`).
+`plan_with` takes explicit options, such as `PlanOptions::strict()` for denser verification and
+higher solver budgets. See
 [Fast and strict options](guide/diagnostics.md#fast-and-strict-options).
 
 `duration` sets a target duration, and `cycle_time` rounds the duration up to an integer multiple
@@ -67,8 +67,10 @@ of the controller period.
   the path position, and `q`, `qd`, `qdd`, `qddd`.
 - `time_at_path_position(s)` returns the arrival time at path position `s`.
 - `waypoint_times()` returns the arrival time at each waypoint.
-- `eval_into` is for real-time loops. It writes one sample into four caller-provided slices of length
-  `dof()`, without heap allocation for valid inputs.
+- `try_eval_into` / `try_eval_derivatives_into` (and throwing `eval_into` /
+  `eval_derivatives_into`) are for real-time loops. They write one derivative order or all four
+  (`q`, `qd`, `qdd`, `qddd`) into caller-provided slices of length `dof()` with an optional
+  `interval_hint`, without heap allocation on valid inputs.
 
 Paths, constraints, and trajectories are `Send + Sync`, so they can be shared across planning threads and moved to a
 controller thread. Drop trajectories outside the real-time thread, because that deallocates.
@@ -110,7 +112,7 @@ Building a path or a constraint returns `Result<_, vegam::Error>`. Planning retu
 `Result<Plan, PlanError>`. Both have a `data` field with the grid, limit checks, and warnings. On failure,
 inspect `status` and `data.message`.
 
-The optional `trajectory` of a `PlanError` is the best attempt, for inspection only. It can violate
+The optional `best_attempt` of a `PlanError` is the best attempt, for inspection only. It can violate
 constraints.
 [Errors and how to fix them](guide/diagnostics.md#errors-and-how-to-fix-them) lists
 all return codes.

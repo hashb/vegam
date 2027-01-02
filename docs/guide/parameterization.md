@@ -121,4 +121,4 @@ if (!traj->tryEvalDerivativesSingle(t, q, qd, qdd, qddd, &hint)) {
 - Release the last pointer to a trajectory outside the real-time thread, because that deallocates.
 - A custom `GeometricPath` must override the single-point `evalInto` without allocating.
 
-In Rust, use [`eval_into`](../rust.md#reading-the-trajectory).
+In Rust, use [`try_eval_derivatives_into` / `eval_derivatives_into`](../rust.md#reading-the-trajectory) (or single-order `try_eval_into` / `eval_into`).

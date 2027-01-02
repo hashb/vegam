@@ -8,7 +8,7 @@ Return codes, diagnostics, option presets, and direct use of the solvers.
 
 `OK` means that the solver converged and the output trajectory passed limit enforcement. Every
 limit ratio, sampled also between gridpoints, is at most $1 + \text{tolerance}$. The tolerance is
-`5e-4` for `plan()` and `1e-4` for [strict options](#fast-and-strict-options).
+`5e-4` by default and `1e-4` for [strict options](#fast-and-strict-options).
 
 The check is sample-based, which leaves two gaps:
 
@@ -34,8 +34,11 @@ The check is sample-based, which leaves two gaps:
 | `ERR_UNKNOWN` | A user callback raised an exception | Read `message` and fix the callback. |
 
 :::{important}
-With `ERR_LIMITS_NOT_SATISFIED` and `ERR_TARGET_DURATION`, `result.trajectory` is the best attempt,
-for inspection only. Do not execute it. For all other errors it is `None`.
+On any error, `result.trajectory` is `None` (C++: `nullptr`). With
+`ERR_LIMITS_NOT_SATISFIED` and `ERR_TARGET_DURATION`, `result.best_attempt`
+holds the best attempt for inspection only—it may violate a constraint or
+miss the target duration. For all other errors (and `OK`), `best_attempt`
+is `None`.
 :::
 
 (reading-parameterizationdata)=
@@ -73,18 +76,18 @@ result = vegam.plan(path, limits, options=vegam.strict_plan_options())
 
 In C++ this is `strictPlanOptions()`, and in Rust `PlanOptions::strict()`.
 
-There are three sets of defaults. The `PlanOptions()` column also applies to
-[solver objects](#solver-objects) that you construct without options:
+`PlanOptions()`, `fast_plan_options()`, `plan()`, and direct [solver objects](#solver-objects)
+all share the same fast-balanced defaults:
 
-| Setting | `plan()` | `PlanOptions()` | `strict_plan_options()` |
-|---|---:|---:|---:|
-| `fast_mode` | `True` | `False` | `False` |
-| `enforcement.tolerance` | `5e-4` | `1e-4` | `1e-4` |
-| `enforcement.max_iterations` | `5` | `10` | `15` |
-| `enforcement.grid_refinements` | `2` | `3` | `5` |
-| `enforcement.samples_per_segment` | `4` | `4` | `32` |
-| `toppra3.tolerance` | `5e-4` | `1e-4` | `1e-4` |
-| `toppra3.max_iterations` | `30` | `50` | `80` |
+| Setting | Default | `strict_plan_options()` |
+|---|---:|---:|
+| `fast_mode` | `True` | `False` |
+| `enforcement.tolerance` | `5e-4` | `1e-4` |
+| `enforcement.max_iterations` | `5` | `15` |
+| `enforcement.grid_refinements` | `2` | `5` |
+| `enforcement.samples_per_segment` | `4` | `32` |
+| `toppra3.tolerance` | `1e-3` | `1e-4` |
+| `toppra3.max_iterations` | `50` | `80` |
 
 - **`fast_mode`** starts with a small safety margin and interpolates tool and torque callbacks along
   the path instead of evaluating them at every sample. See
@@ -94,7 +97,8 @@ There are three sets of defaults. The `PlanOptions()` column also applies to
   and the sampling density. `uniform_slowdown=False` disables the final time scaling, so that
   planning fails instead.
 - **`toppra3`** ({py:class}`~vegam.TOPPRA3Options`) sets the convergence tolerance and iteration
-  budget of the interior-point solver. `stop_at_first_valid=True` stops at a relative gap of `3e-2`,
+  budget of the interior-point solver. Both values are passed verbatim to the solver without silent
+  overrides. `stop_at_first_valid=True` stops at a relative gap of `3e-2`,
   which is faster but can give a slightly longer duration. `zero_end_acceleration=True` fixes
   $a_0 = a_N = 0$ at rest endpoints (unless $\|q'\| \approx 0$); a moving end keeps the acceleration
   of its [state](end-states.md).
@@ -107,8 +111,9 @@ options.enforcement.grid_refinements = 4
 result = vegam.plan(path, limits, options=options)
 ```
 
-In C++20, the option structs support designated initializers. Unset fields get the `PlanOptions()`
-defaults, not those of `plan()`:
+In C++20, the option structs support designated initializers. Unset fields use the `PlanOptions()`
+defaults, which match `fastPlanOptions()` and `plan()` (use `strictPlanOptions()` for strict
+defaults):
 
 ```cpp
 PlanResult result = plan(path, limits, {.cycle_time = 0.004});
@@ -133,6 +138,8 @@ if traj is None:
 ```
 
 - `compute_trajectory()` returns `None` on any error. `problem_data` holds the status and message.
+  `make_best_attempt()` (C++: `makeBestAttempt()`) returns the best attempt on
+  `ERR_LIMITS_NOT_SATISFIED` and `ERR_TARGET_DURATION` (`None` otherwise).
 - Options are fixed at construction. `solver.options` returns a copy to modify and pass to a new
   solver.
 - The solver caches path and constraint data, and cannot detect changes to data captured by
