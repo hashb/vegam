@@ -120,6 +120,7 @@ ogp_custom_meta_tags = ['<meta name="twitter:card" content="summary_large_image"
 # _generated/static/viz-data is written by docs/viz/generate.py at builder-inited.
 (DOCS / "_generated" / "static").mkdir(parents=True, exist_ok=True)
 html_static_path = ["_static", "_generated/static"]
+html_extra_path = ["llms.txt"]  # https://llmstxt.org, an index of these pages for AI tools
 html_css_files = ["viz/vegam-viz.css", "version-switcher.css"]
 html_js_files = ["viz/vegam-viz.js", "version-switcher.js"]
 html_theme_options = {

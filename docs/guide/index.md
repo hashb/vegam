@@ -1,53 +1,37 @@
 # How vegam works
 
-This section moves from practical usage into the mathematics, three-phase
-solver architecture, implementation details, and research literature behind
-vegam.
+Mathematical formulation and solver architecture. You do not need this to use the library.
 
-Given a geometric path $q(s)$ in joint space, vegam computes a time
-parameterization $s(t)$, from rest to rest or between
-[moving states](end-states.md), minimizing traversal duration subject to kinematic
-and dynamic constraints. The diagram traces a single planning call from the
-input path through optimization and sampled limit enforcement.
+Given a geometric path $q(s)$, vegam computes a time parameterization $s(t)$, from rest to rest
+or between [moving states](end-states.md), that minimizes the traversal time subject to kinematic
+and dynamic constraints:
 
 <div class="vviz" data-viz="pipeline"></div>
 
-## Reading order
+1. **Second-order solve.** [TOPP-RA](toppra.md) computes controllable sets in a backward pass over
+   the grid, and the time-optimal profile in a greedy forward pass. Without third-order constraints,
+   this is the solution.
+2. **Third-order solve.** With jerk or torque-rate constraints, [TOPPRA3](toppra3.md) optimizes
+   $(\dot s^2, \ddot s)$ at all gridpoints with a banded nonlinear interior-point method. It replaces the
+   second-order solve and uses it only as a starting point for moving-end problems or as a fallback
+   when rest is infeasible.
+3. **Limit enforcement.** [Limit enforcement](limit-enforcement.md) samples the continuous output
+   trajectory, tightens violated constraints, and re-solves.
 
-1. **[Path parameterization](parameterization.md)** — decoupling path geometry
-   from timing, chain-rule derivatives up to third order, canonical linear
-   constraints in $(u, x) = (\ddot s, \dot s^2)$, and why second-order TOPP is
-   convex while third-order jerk planning is nonconvex.
-2. **[TOPP-RA](toppra.md)** — Phase 1: interpolation discretization, backward
-   reachability pass computing controllable sets $\mathcal{K}_i$ with
-   `solver::LP2D`, and greedy analytic forward pass.
-3. **[TOPPRA3](toppra3.md)** — Phase 2: smooth `QuinticSpline` Hermite
-   parameterization, direct band-3 nonlinear interior-point optimization over
-   $(x_k, a_k)$, exact smooth norm constraints, and connection to recent
-   jerk-constrained TOPP papers.
-4. **[Limit enforcement](limit-enforcement.md)** — Phase 3: dense continuous
-   output sampling, targeted tightening and collocation insertion, local
-   re-solves, adaptive 2:1-graded refinement, uniform slowdown, and path-varying
-   limit caveats.
-5. **[Design and internals](../design.md)** — `solver::QuinticIPM` (band-3
-   $LDL^T$ factorization, dynamic working set, multigrid warm start),
-   `solver::LP2D`, gridpoint selection, blending/smoothing algorithms, and
-   static headroom scaling.
-6. **[Research references](../references.md)** — annotated bibliography with
-   DOIs and links covering TOPP/TOPP-RA, jerk-constrained speed planning,
-   manipulation constraints, and numerical optimization.
+For waypoints without a fixed geometric path (`plan_waypoints()`),
+[Zuegig](zuegig-algorithm.md) optimizes interior waypoint states and section durations jointly
+using closed-form section reachability and trust-region linear programs.
 
-## About the animated diagrams
+[Path parameterization](parameterization.md) defines the notation.
+[Design and internals](../design.md) covers the implementation, and
+[Research references](../references.md) is an annotated bibliography.
 
-During the documentation build, Sphinx runs `docs/viz/generate.py` against the
-installed copy of vegam. It plans the trajectories shown in the diagrams and
-simulates a UR5e arm following them, for example with a 5 kg payload under
-actuator torque limits. The browser draws the arm in 3D with Three.js at half
-speed, next to the exact solver outputs; drag to orbit. The three contact scenes
-of the [MuJoCo UR5e gallery](../mujoco-examples.md) (spilling, suction, and
-stacking) are simulated ahead of time in [MuJoCo](https://mujoco.org) and stored
-with the documentation.
+## About the animations
 
-*(Robot model: the UR5e from
+The trajectories in the diagrams are planned during each documentation build with the current
+version of vegam, and rendered at half speed. Drag to orbit. The spilling, suction, and stacking scenes
+are precomputed [MuJoCo](https://mujoco.org) simulations.
+
+*The UR5e model is from
 [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie/tree/main/universal_robots_ur5e),
-BSD-3-Clause, copyright ROS-Industrial Consortium.)*
+BSD-3-Clause, copyright ROS-Industrial Consortium.*

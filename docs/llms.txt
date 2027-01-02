@@ -1,0 +1,49 @@
+# vegam
+
+> vegam is an open-source C++17 library with Python, Rust, and WebAssembly bindings for time-optimal path parameterization (TOPP). It computes the fastest timing along a given robot path, from rest to rest or between moving states, within joint velocity, acceleration, jerk, torque, and torque-rate limits, Cartesian tool limits, and custom constraints.
+
+- Install for Python with `pip install pyvegam`, then `import vegam`. The package named `vegam` on PyPI is an unrelated project.
+- Install for Rust with `cargo add vegam`.
+- vegam does not plan collision-free paths. It times a path that you already have, or plans motion through waypoints with `plan_waypoints()`.
+- Trajectories start and end at rest by default; pass a `start` or `end` state (`PathState` or `JointState`) to plan while moving.
+- The Markdown source of each page is at `https://docs.vegam.fyi/stable/_sources/<page>.md.txt`.
+
+## Start here
+
+- [Getting started](https://docs.vegam.fyi/stable/getting-started.html): install vegam and plan a first trajectory in Python or C++
+- [Core concepts](https://docs.vegam.fyi/stable/concepts.html): paths, timing, and jerk without math
+- [Tutorial](https://docs.vegam.fyi/stable/tutorial.html): waypoints, jerk limits, blending, controller ticks, and diagnostics in Python
+- [Which tool should I use?](https://docs.vegam.fyi/stable/choosing-a-tool.html): vegam compared with toppra, Ruckig, and MoveIt 2
+- [Porting from toppra](https://docs.vegam.fyi/stable/porting.html): drop-in compatibility layer and name mapping
+
+## User guide
+
+- [Paths and timing](https://docs.vegam.fyi/stable/guide/paths.html): splines, blends, smoothing, and cycle times
+- [Constraints](https://docs.vegam.fyi/stable/guide/constraints.html): joint, torque, tool, path-varying, and custom limits
+- [Results, errors, and tuning](https://docs.vegam.fyi/stable/guide/diagnostics.html): status codes, messages, and solver options
+- [Zuegig waypoint planning](https://docs.vegam.fyi/stable/guide/zuegig.html): jerk-limited motion through waypoints without a fixed path
+- [Moving start and end states](https://docs.vegam.fyi/stable/guide/end-states.html): replanning from or to a moving robot state
+
+## Examples and integrations
+
+- [Python examples](https://docs.vegam.fyi/stable/examples.html)
+- [C++, Pinocchio, and ROS 2](https://docs.vegam.fyi/stable/cpp-examples.html)
+- [MuJoCo UR5e gallery](https://docs.vegam.fyi/stable/mujoco-examples.html)
+- [Rust](https://docs.vegam.fyi/stable/rust.html)
+- [WebAssembly](https://docs.vegam.fyi/stable/wasm.html)
+- [MoveIt 2 adapter](https://moveit.vegam.fyi/)
+
+## API reference
+
+- [Python API](https://docs.vegam.fyi/stable/api/python.html)
+- [C++ API](https://docs.vegam.fyi/stable/api/cpp.html)
+
+## Optional
+
+- [TOPPRA3](https://docs.vegam.fyi/stable/guide/toppra3.html): how jerk and torque-rate limits are solved
+- [TOPP-RA](https://docs.vegam.fyi/stable/guide/toppra.html): how second-order limits are solved
+- [Limit enforcement](https://docs.vegam.fyi/stable/guide/limit-enforcement.html): how limits are checked between gridpoints
+- [Zuegig algorithm](https://docs.vegam.fyi/stable/guide/zuegig-algorithm.html): exact-limits waypoint optimization, reachability, and profile realization
+- [Design and internals](https://docs.vegam.fyi/stable/design.html)
+- [Research references](https://docs.vegam.fyi/stable/references.html)
+- [Benchmarks](https://demos.vegam.fyi/benchmarks/): planning times compared with toppra

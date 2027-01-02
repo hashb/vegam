@@ -1,50 +1,18 @@
 # Rust bindings
 
-The `vegam` crate builds the C++ planner and links it statically. You need
-Rust 1.88 or newer with Cargo, CMake 3.18 or newer, a C++17 compiler, and a
-build tool such as Make, Ninja, or Visual Studio. CMake uses an installed Eigen
-3.4 or 5.x, downloading a pinned copy if needed.
-
-Run the examples below from the repository root (use Rust 1.94 or newer for
-the examples and tests, which build the Phyz development dependencies). They
-need no Python installation, simulator, or graphical display.
-
-| Command | What it demonstrates |
-|---|---|
-| `cargo run --example waypoints` | Compare `TOPPRA` and `TOPPRA3` arrival times on a six-joint path. |
-| `cargo run --example controller_ticks` | Recover from a target that's too short and sample at 250 Hz. |
-| `cargo run --example stop_or_blend` | Compare stopping at corners with blending within `0.05 rad`. |
-| `cargo run --example diagnostics` | Use a two-link torque model and distinguish infeasibility from invalid input. |
-| `cargo run --example custom_constraints` | Limit shared wrist acceleration, kinetic energy, and wrist jerk with Rust closures. |
-| `cargo run --example zuegig` | Plan free motion between waypoints with `plan_waypoints`. |
-| `cargo run --release --example ur5e` | Plan motion with a payload using Phyz for inverse dynamics and tool kinematics. |
-
-## Using vegam in another project
-
-Install the `vegam` crate from crates.io:
-
 ```bash
 cargo add vegam
 ```
 
-To use a local checkout instead, add the repository root to that project's
-`Cargo.toml` (adjust the relative path as needed):
+The `vegam` crate builds the C++ library and links it statically. Requirements:
 
-```toml
-[dependencies]
-vegam = { path = "../vegam" }
-```
+- Rust 1.88 or newer
+- CMake 3.18 or newer and a build tool such as Ninja or Make
+- a C++17 compiler
 
-For an offline build, first cache the Rust dependencies with `cargo fetch`.
-Set `CMAKE_PREFIX_PATH` to an Eigen installation prefix or
-`FETCHCONTENT_SOURCE_DIR_EIGEN` to an absolute path to an Eigen source tree.
-With an installed Eigen, `VEGAM_FETCH_DEPENDENCIES=OFF` disables CMake
-downloads. Cargo's `--offline` flag only affects Cargo.
+CMake uses an installed Eigen 3.4 or 5.x, or downloads a pinned copy.
 
 ## Quickstart: plan and sample a move
-
-Each waypoint is a row of joint positions. Paths can be built from arrays,
-vectors, or slices, and constraints take one limit per joint:
 
 ```rust
 use vegam::{plan_with, Constraint, Path, PlanOptions};
@@ -67,52 +35,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`Path::cubic_spline` uses chord-length spacing on `[0, 1]`. Use
-`cubic_spline_with` for custom boundary conditions or explicit path positions
-(pass `&[]` for positions to keep chord-length spacing, e.g. with
-`BoundaryCond::Clamped`, and read them back with `path.waypoint_positions()`),
-`cubic_hermite_spline` for specified tangents, and `blended_waypoints` for
-straight segments with rounded corners. `path.smooth(&tolerance, &options)`
-smooths a path within a per-joint tube before planning. Path position `s` and
-time `t` [s] are distinct; `traj.time_at_path_position(s)` returns the arrival
-time at `s`.
+Run `cargo doc --no-deps --open` for the full API.
 
-`Algorithm::Auto` selects `TOPPRA3` for jerk or torque-rate limits and
-`TOPPRA` otherwise. Use `plan(&path, &limits)` for the default fast-balanced
-settings (`PlanOptions::default()` == `PlanOptions::fast()`), or
-`plan_with(&path, &limits, &options)` to pass explicit options
-(`PlanOptions::strict()` for stricter verification and higher solver budgets).
-Set `duration` to request a longer move or `cycle_time` to round up the
-duration to controller ticks. The returned trajectory owns its path and remains
-usable after the input objects are dropped.
+## Paths
 
-`eval_derivatives(&times)` and `sample_at_cycle(dt)` return samples with time,
-path position, and joint position, velocity, acceleration, and jerk (`q`, `qd`,
-`qdd`, `qddd`). For a real-time controller loop, `try_eval_into` /
-`try_eval_derivatives_into` (or throwing `eval_into` / `eval_derivatives_into`)
-write into reusable slices of length `traj.dof()` with zero heap allocations on
-valid inputs and accept an optional `interval_hint`.
+Each waypoint is a row of joint positions.
 
-`Path`, `Constraint`, `Trajectory`, `Plan`, and `PlanError` are `Send + Sync`,
-so you can share immutable paths and constraints across planning threads and
-move trajectories to a controller thread. Keep dropping retired `Trajectory`
-handles off the real-time thread so deallocation runs outside the control loop.
+| Function | Path |
+|---|---|
+| `Path::cubic_spline` | $C^2$ cubic spline, chord-length spacing on `[0, 1]` |
+| `Path::cubic_spline_with` | With explicit boundary conditions (such as `BoundaryCond::Clamped`) or path positions (`&[]` for chord length) |
+| `Path::cubic_hermite_spline` | Cubic Hermite spline with specified tangents |
+| `Path::blended_waypoints` | Straight segments with $C^2$ corner blends |
+| `path.smooth(&tolerance, &options)` | Curvature smoothing within a per-joint tube |
 
-If the path between the waypoints does not matter,
-`plan_waypoints(&waypoints, &limits)` (or `plan_waypoints_with` and
-`ZuegigOptions`) optimizes it along with the timing; see
-[Zuegig waypoint planning](guide/zuegig.md). `traj.waypoint_times()` returns the
-arrival time at each waypoint for both planners.
+`plan_waypoints` optimizes the geometry between waypoints along with the timing. See [Zuegig waypoint planning](guide/zuegig.md).
+
+## Options
+
+`plan(&path, &limits)` uses `PlanOptions::default()` (equivalent to `PlanOptions::fast()`).
+`plan_with` takes explicit options, such as `PlanOptions::strict()` for denser verification and
+higher solver budgets. See
+[Fast and strict options](guide/diagnostics.md#fast-and-strict-options).
+
+`duration` sets a target duration, and `cycle_time` rounds the duration up to an integer multiple
+of the controller period.
+
+## Reading the trajectory
+
+- `eval_derivatives(&times)` and `sample_at_cycle(dt)` return samples with `time`,
+  the path position, and `q`, `qd`, `qdd`, `qddd`.
+- `time_at_path_position(s)` returns the arrival time at path position `s`.
+- `waypoint_times()` returns the arrival time at each waypoint.
+- `try_eval_into` / `try_eval_derivatives_into` (and throwing `eval_into` /
+  `eval_derivatives_into`) are for real-time loops. They write one derivative order or all four
+  (`q`, `qd`, `qdd`, `qddd`) into caller-provided slices of length `dof()` with an optional
+  `interval_hint`, without heap allocation on valid inputs.
+
+Paths, constraints, and trajectories are `Send + Sync`, so they can be shared across planning threads and moved to a
+controller thread. Drop trajectories outside the real-time thread, because that deallocates.
 
 To start or end a motion while the robot moves, use `plan_between` or
 `plan_waypoints_between` with the states of `traj.path_state(t)` or
-`traj.joint_state(t)`; see [Moving start and end states](guide/end-states.md).
+`traj.joint_state(t)`. See [Moving start and end states](guide/end-states.md).
 
 ## Variable limits and robot models
 
-Use the `_bounds` constructors for asymmetric joint limits. For joint velocity,
-acceleration, or jerk limits that vary with path position, pass a closure
-returning symmetric limits:
+The `_bounds` constructors take asymmetric bounds. The `_varying` constructors take a closure that
+returns symmetric bounds as a function of path position:
 
 ```rust
 let speed = Constraint::joint_velocity_varying(2, |s| {
@@ -120,63 +90,69 @@ let speed = Constraint::joint_velocity_varying(2, |s| {
 })?;
 ```
 
-Torque, torque-rate, and Cartesian tool limits take owned `Send + Sync` Rust
-closures returning `Result<Vec<f64>, String>`. Supply rigid-body inverse
-dynamics for torque and its time derivative for torque rate. For tool limits,
-return the components to constrain in the same frame and units as the limits.
-For example, a Cartesian stage whose first two joint velocities are its tool's
-$x$ and $y$ velocities can be limited with:
+Torque, torque-rate, and tool constraints take closures for the inverse dynamics, its time
+derivative, or the forward kinematics. For a Cartesian stage whose first two joint velocities are the
+$x$ and $y$ velocities of the tool:
 
 ```rust
 let tool = Constraint::tool_velocity_norm(0.5, |_, qd| Ok(qd[..2].to_vec()))?;
 ```
 
-The same `Constraint::tool_*` closures also let you express custom coupled,
-energy, or kinematic limits directly in Rust (see
-`cargo run --example custom_constraints`).
+The closures return `Result<Vec<f64>, String>` and must be `Send + Sync`. Torque
+closures must compute rigid-body dynamics
+[without friction](guide/constraints.md#torque-and-torque-rate).
 
-### UR5e with Phyz
+The `Constraint::tool_*` closures can also express coupled, energy, or other kinematic constraints
+(`examples/custom_constraints.rs`). `LinearConstraint` subclasses and direct use of the `TOPPRA` and
+`TOPPRA3` solvers are only available in C++ and Python.
 
-Run `cargo run --release --example ur5e` to compare three plans for the same
-five waypoints. The example uses [Phyz](https://github.com/muni-works/phyz) to
-load `examples/ur5e/ur5e.urdf`, adds a 5 kg point mass at `tool0`, and shares
-the model between Rust callbacks (Phyz is a development dependency, so your
-application can choose any robot model library):
+## Errors
 
-1. Plan with joint velocity, acceleration, and jerk limits.
-2. Use [inverse dynamics](https://docs.rs/phyz-rigid/latest/phyz_rigid/) to
-   limit each joint's torque to 80% of its URDF effort rating.
-3. Use forward kinematics to compute the tool's linear velocity and
-   acceleration, rotating both vectors into the world frame to limit motion
-   along each axis to `1 m/s` and `4 m/s²`.
+Building a path or a constraint returns `Result<_, vegam::Error>`. Planning returns
+`Result<Plan, PlanError>`. Both have a `data` field with the grid, limit checks, and warnings. On failure,
+inspect `status` and `data.message`.
 
-The table reports peaks over 2,001 samples. A torque ratio above `1` means at
-least one sampled joint exceeded the configured torque limit. The speed and
-acceleration columns show the largest absolute component over all three axes.
+The optional `best_attempt` of a `PlanError` is the best attempt, for inspection only. It can violate
+constraints.
+[Errors and how to fix them](guide/diagnostics.md#errors-and-how-to-fix-them) lists
+all return codes.
 
-## Standalone CSV application
+## Examples
 
-The separate Cargo project in `examples/rust_project` uses the checkout as a
-path dependency. Write 250 Hz position and velocity setpoints to a file, or
-omit the filename to write CSV to standard output:
+Run these from a checkout of the repository. They need Rust 1.94 or newer.
+
+| Command | What it shows |
+|---|---|
+| `cargo run --example waypoints` | `TOPPRA` vs. `TOPPRA3` on a 6-DOF spline |
+| `cargo run --example controller_ticks` | Infeasible target duration, and sampling at 250 Hz |
+| `cargo run --example stop_or_blend` | Corner blending vs. stopping |
+| `cargo run --example diagnostics` | Torque constraint, infeasibility, and invalid input |
+| `cargo run --example custom_constraints` | Coupled acceleration, kinetic energy, and coupled jerk with closures |
+| `cargo run --example zuegig` | `plan_waypoints` |
+| `cargo run --release --example ur5e` | Torque and tool constraints with Phyz |
+
+`ur5e` plans through five waypoints with a 5 kg payload and three cumulative constraint sets: joint
+velocity, acceleration, and jerk; joint torque at 80% of the URDF effort limits; and tool velocity and
+acceleration of 1 m/s and 4 m/s² per world axis. Inverse dynamics and kinematics come from
+[Phyz](https://github.com/muni-works/phyz), which is only a development dependency.
+
+`examples/rust_project` is a standalone Cargo project that writes 250 Hz setpoints as CSV:
 
 ```bash
 cd examples/rust_project
 cargo run --release -- setpoints.csv
 ```
 
-## Errors and diagnostics
+## Building from a checkout or offline
 
-Path construction, constraint construction, and evaluation return
-`Result<_, vegam::Error>`. Planning returns `Result<Plan, PlanError>`. Both
-outcomes carry `data` with the solver grid, sampled limit checks, warnings, and
-enforcement remedies. Sampled checks can miss peaks between samples. On
-failure, inspect `status` and `data.message`. The optional `best_attempt` of
-a `PlanError` is the best attempt, which can violate limits or miss the
-requested duration.
+To use a checkout, point Cargo to it:
 
-Run `cargo doc --no-deps --open` for the Rust API reference. Rust supports
-custom coupled, energy, and kinematic limits via `Constraint::tool_*` closures
-(`examples/custom_constraints.rs`); arbitrary `LinearConstraint` subclasses and
-reusable `TOPPRA` / `TOPPRA3` solver objects remain part of the C++ and Python
-APIs.
+```toml
+[dependencies]
+vegam = { path = "../vegam" }
+```
+
+To build offline, run `cargo fetch` first. Then tell CMake where Eigen is: set
+`CMAKE_PREFIX_PATH` to an installed copy, or `FETCHCONTENT_SOURCE_DIR_EIGEN` to its
+source code. Cargo's `--offline` flag does not stop CMake from downloading.
+`VEGAM_FETCH_DEPENDENCIES=OFF` does.

@@ -1,55 +1,43 @@
 # Paths and timing
 
-Choose how to represent your robot's geometric path $q(s)$, handle corners or
-duplicate waypoints, align durations to a controller clock, and control the
-solver discretization grid.
-
-For an intuitive overview of paths vs. trajectories, see
-[Core concepts](../concepts.md#path-vs-trajectory).
+How to represent the geometric path $q(s)$ and set the duration, and how to control the
+discretization.
 
 ## Which path should I use?
 
-| Scenario | Recommended choice | Python / C++ |
+| Input | Representation | C++ |
 |---|---|---|
-| Smooth free-space curve through waypoints | Cubic spline | {py:class}`vegam.SplineInterpolator` / `PiecewisePolyPath::cubicSpline` |
-| Straight segments (pick-and-place, RRT/PRM) without stopping or spline overshoot | Corner-blended polyline | {py:class}`vegam.BlendedPath` / `PiecewisePolyPath::blendedWaypoints` |
-| Existing path with sharp kinks or jerky curvature | Bounded-deviation smoothing | {py:func}`vegam.smooth_path` / `vegam::smoothPath` |
-| Custom polynomials or explicit waypoint tangents | Piecewise polynomial / Hermite spline | {py:class}`vegam.PiecewisePolyPath` / `PiecewisePolyPath::cubicHermiteSpline` |
-| Analytic or IK-mapped curve | Custom subclass | {py:class}`vegam.GeometricPath` / `vegam::GeometricPath` |
-| Free inter-waypoint geometry (joint limits only) | Zuegig waypoint planner | `planWaypoints` / `plan_waypoints` ([details](zuegig.md)) |
+| Waypoints, smooth curve | {py:class}`vegam.SplineInterpolator` ($C^2$ cubic spline) | `PiecewisePolyPath::cubicSpline` |
+| Waypoints, straight segments | {py:class}`vegam.BlendedPath` ($C^2$ corner blends) | `PiecewisePolyPath::blendedWaypoints` |
+| Waypoints with tangents | `PiecewisePolyPath.cubic_hermite_spline` | `PiecewisePolyPath::cubicHermiteSpline` |
+| Existing path with kinks or high curvature | {py:func}`vegam.smooth_path` | `smoothPath` |
+| Polynomial coefficients | {py:class}`vegam.PiecewisePolyPath` | `PiecewisePolyPath` |
+| Analytic or IK-based curve | {py:class}`vegam.GeometricPath` [subclass](#custom-paths) | `GeometricPath` |
+| Waypoints with free geometry in between, joint limits only | {py:func}`vegam.plan_waypoints` ([guide](zuegig.md)) | `planWaypoints` |
 
 :::{note}
-**Smoothness requirements:** `TOPPRA` requires continuous first derivatives
-$q'(s)$ ($C^1$), and `TOPPRA3` with third-order constraints requires continuous
-second derivatives $q''(s)$ ($C^2$). Kinks imply infinite acceleration or jerk.
-vegam checks this automatically for `PiecewisePolyPath` inputs; round corners
-with `smooth_path` or `BlendedPath` first.
+`TOPPRA` requires a $C^1$ path and `TOPPRA3` a $C^2$ path. A discontinuity in $q'$ or $q''$
+implies unbounded acceleration or jerk at nonzero path velocity. vegam checks this for
+`PiecewisePolyPath` and returns `ERR_INVALID_INPUT`. It does not check custom paths.
 :::
 
-Built-in polynomial paths clamp to their endpoint configurations outside
-`path_interval` and return zero derivatives there. `Parameterizer` outputs
-behave identically outside `[0, duration]`.
+(waypoint-splines-and-boundary-conditions)=
 
-## Waypoint splines and boundary conditions
-
-{py:class}`vegam.SplineInterpolator` (C++: `PiecewisePolyPath::cubicSpline`)
-fits a $C^2$ cubic spline through your waypoints. In almost all cases, omit
-`path_positions`: vegam spaces the positions automatically by the distance
-between waypoints (normalized chord length on `[0, 1]`), and
-`path.waypoint_positions` returns them if you need them later.
-
-Use `bc_type="clamped"` for rest-to-rest moves that should start and finish
-with zero tangent $q'(s) = 0$:
+## Cubic splines
 
 ```python
 path = vegam.SplineInterpolator(waypoints, bc_type="clamped")
-waypoint_s = path.waypoint_positions  # path positions s of each input waypoint
+waypoint_s = path.waypoint_positions  # path position s of each waypoint
 ```
 
-A cubic spline can overshoot its waypoints, so a path through valid waypoints
-(such as an OMPL path) can still leave the joint limits. Call `path.bounds()`
-(C++: `PiecewisePolyPath::bounds()`) to get the exact per-joint `(lower, upper)`
-range over any `PiecewisePolyPath`, and fall back to `BlendedPath` when needed:
+`bc_type="clamped"` sets $q'(s) = 0$ at both ends, which suits rest-to-rest motion. The
+waypoint positions default to normalized chord length on `[0, 1]`. Pass `path_positions` only
+if you need a specific parameterization.
+
+A cubic spline can overshoot its waypoints, so a path through valid waypoints (such as an OMPL
+path) can still leave the joint limits. Call `path.bounds()` (C++: `PiecewisePolyPath::bounds()`)
+to get the exact per-joint `(lower, upper)` range over any `PiecewisePolyPath`, and fall back to
+`BlendedPath` when needed:
 
 ```python
 path = vegam.SplineInterpolator(waypoints)
@@ -58,31 +46,18 @@ if np.any(lo < q_min) or np.any(hi > q_max):
     path = vegam.BlendedPath(waypoints, tolerance=0.05, lower_bound=q_min, upper_bound=q_max)
 ```
 
-`bounds()` evaluates the exact polynomial extrema of every segment (no sampling)
-and never modifies the path. It does not check collisions: a planner that checked
-the straight segments between waypoints has not checked the spline.
+`bounds()` evaluates the exact polynomial extrema of every segment (no sampling) and never
+modifies the path. It does not check collisions: a planner that checked the straight segments
+between waypoints has not checked the spline.
 
-For explicit tangents at every waypoint, use `PiecewisePolyPath.cubic_hermite_spline`
-(C++: `PiecewisePolyPath::cubicHermiteSpline`).
+Outside `path_interval`, polynomial paths hold the end configuration with zero derivatives.
 
-## Corner blending with `BlendedPath`
+(corner-blending-with-blendedpath)=
 
-`BlendedPath` keeps straight-line segments between waypoints and inserts a
-symmetric $C^2$ polynomial blend at each interior corner bounded by a per-joint
-`tolerance`. Unlike a cubic spline, it never overshoots past your waypoints,
-and unlike separate point-to-point moves, the arm keeps moving through corners.
+## Corner blending
 
-<div class="vviz" data-viz="blend"></div>
-
-Every blend lies inside the convex hull of its corner and endpoints, so valid
-waypoints automatically preserve joint position limits along the entire path
-(optionally verified via `lower_bound` and `upper_bound`). Interior collinear
-waypoints within `collinear_tolerance` (default `1e-6`) are pruned, and
-consecutive waypoints within `duplicate_tolerance` (default `1e-6` of total
-path length, capped by the minimum blend tolerance; `0` falls back to `1e-12`)
-are collapsed. Recover
-arrival times at the original waypoints / blend centers with
-`time_at_path_position`:
+`BlendedPath` keeps the straight segments between waypoints and replaces each interior corner
+with a symmetric $C^2$ polynomial blend. `tolerance` bounds the deviation per joint:
 
 ```python
 path = vegam.BlendedPath(waypoints, tolerance=0.01)
@@ -91,134 +66,121 @@ assert result.ok, result.data.message
 waypoint_times = result.trajectory.time_at_path_position(path.waypoint_positions)
 ```
 
-For the degree 4–6 blend math, see
-[Blended paths and path smoothing](../design.md#blended-paths-and-path-smoothing).
+<div class="vviz" data-viz="blend"></div>
 
-## Path smoothing with `smooth_path`
+- Each blend lies in the convex hull of its corner and endpoints. If the waypoints satisfy
+  the joint position limits, so does the whole path. Pass `lower_bound` and `upper_bound` to
+  verify this.
+- The path is parameterized by the Euclidean arc length of the polyline in joint space, so
+  $s$ is not normalized to `[0, 1]`.
+- `tolerance` must be positive. With `inf`, only the lengths of the adjacent segments bound
+  the blend.
+- Consecutive waypoints within `duplicate_tolerance` are merged, and interior waypoints that
+  are collinear within `collinear_tolerance` are removed. Both default to `1e-6`.
 
-When you already have a path—perhaps a noisy or piecewise-linear curve from a
-planner—call `smooth_path` (C++: `smoothPath`) to relax it inside a per-joint
-deviation tube before timing. Smoothing minimizes discrete curvature $\|q''\|^2$
-while holding endpoint positions and tangents fixed:
+[Blended paths and path smoothing](../design.md#blended-paths-and-path-smoothing) describes
+the blend polynomials.
+
+(path-smoothing-with-smooth-path)=
+
+## Path smoothing
+
+`smooth_path` minimizes the discrete integral of $\|q''\|^2$ within a per-joint deviation
+tube around an existing path, such as the output of a sampling-based planner. Positions and
+tangents at the ends are preserved:
 
 ```python
 smoothed_path = vegam.smooth_path(path, 0.05)
 result = vegam.plan(smoothed_path, constraints)
 ```
 
-Pass `samples` (for example, the gridpoints you plan on) to control where the
-tube is enforced, and `PathSmoothingOptions` for joint position bounds.
+A tolerance of `0` holds that joint exact. `samples` sets where the tube is enforced, and
+{py:class}`~vegam.PathSmoothingOptions` adds joint position bounds.
 
 :::{important}
-Both `BlendedPath` and `smooth_path` bound **joint-space** deviation at the
-same path position $s$; Cartesian end-effector deviation requires a separate
-kinematic check.
-
-- `BlendedPath` requires strictly positive `tolerance` (`inf` limits blends by
-  adjacent segment lengths alone).
-- `smooth_path` requires finite, non-negative tolerances (`0` holds that joint
-  exact).
+Both functions bound the **joint-space** deviation at equal path position. Check Cartesian
+deviation with forward kinematics, and check the modified path for collisions again.
 :::
 
-## Removing duplicate waypoints
+## Duplicate waypoints
 
-Repeated or near-duplicate waypoints at distinct path positions cause cubic
-splines to overshoot or oscillate between identical poses. Filter them with
-{py:func}`vegam.remove_duplicate_waypoints` (C++:
-`vegam::removeDuplicateWaypoints`) using a scalar or per-joint tolerance. Each
-consecutive run collapses to its first waypoint, except the final run, which
-keeps the last waypoint to preserve the goal configuration. Pass
-`return_indices=True` to keep explicit `path_positions` aligned:
+Near-duplicate waypoints at distinct path positions make a cubic spline oscillate. Filter them
+with a scalar or per-joint tolerance:
+
+```python
+waypoints = vegam.remove_duplicate_waypoints(waypoints, 1e-6)
+```
+
+Each run of duplicates is reduced to its first waypoint, except the last run, which keeps the
+goal configuration. With explicit `path_positions`, use the returned indices:
 
 ```python
 kept, idx = vegam.remove_duplicate_waypoints(waypoints, 1e-6, return_indices=True)
-if len(kept) == 1:
-    path = vegam.SplineInterpolator([kept[0], kept[0]])  # stationary hold
-else:
-    path = vegam.SplineInterpolator(kept, path_positions[idx])
+path = vegam.SplineInterpolator(kept, path_positions[idx])
 ```
 
-Path constructors retain all provided waypoints except for numerically
-degenerate spacings: `SplineInterpolator(waypoints)` (chord-length default)
-assigns a shared position to consecutive waypoints closer than $10^{-6}$ of
-total path length, and `BlendedPath` merges waypoints within
-`duplicate_tolerance` (default `1e-6` of total path length, capped by the
-minimum blend tolerance; `0` keeps the `1e-12` floor).
+If only one waypoint remains, `SplineInterpolator([kept[0], kept[0]])` gives a stationary path.
 
-## Fixed duration and controller cycle time
+(fixed-duration-and-controller-cycle-time)=
 
-By default, vegam computes the shortest feasible duration on the active grid.
-Two options adjust the final timing:
+## Duration and cycle time
 
-- **`duration=T`**: uniformly stretches time to $T$ seconds. If $T$ is shorter
-  than the achieved minimum duration, planning fails with `ERR_TARGET_DURATION`
-  and reports the minimum in `result.data.minimum_duration`.
-- **`cycle_time=dt`**: rounds duration up to an integer multiple of `dt`
-  seconds. When both `duration` and `cycle_time` are set, `duration` is
-  checked first and then rounded up (e.g., `duration=2.001` with
-  `cycle_time=0.004` yields `2.004 s` if feasible).
+By default, the duration is the shortest one that is feasible on the grid.
 
-When limit enforcement is enabled, stretched trajectories are re-verified;
-constraints that forbid slow motion (such as positive lower velocity bounds)
-can fail with `ERR_LIMITS_NOT_SATISFIED`. Both options need a motion from rest to
-rest, not one with a [moving start or end](end-states.md).
+- **`duration=T`** scales time uniformly to reach $T$ seconds. If $T$ is below the
+  time-optimal duration, planning fails with `ERR_TARGET_DURATION`, and
+  `result.data.minimum_duration` holds the bound.
+- **`cycle_time=dt`** rounds the duration up to an integer multiple of `dt`.
+
+With both, `duration` is applied first. A stretched trajectory is verified again, because
+constraints with a positive lower velocity bound can forbid slow motion. Both options require
+rest-to-rest motion, not a [moving start or end](end-states.md).
 
 ```python
-# Fixed 4.0 s duration:
-res = vegam.plan(path, constraints, options=vegam.fast_plan_options(duration=4.0))
-
-# Quantize to a 250 Hz controller clock and sample every 4 ms:
 result = vegam.plan(path, constraints, options=vegam.fast_plan_options(cycle_time=0.004))
 assert result.ok, result.data.message
 times, q, qd, qdd, qddd = result.trajectory.sample_at_cycle(0.004)
 ```
 
-To evaluate derivatives at the exact terminal time, call
-`traj.eval_derivatives(traj.duration)` directly; floating-point rounding on
-fixed-step grids can place a tick slightly past `duration`, where evaluation
-returns the terminal configuration with zero derivatives.
+On a time grid of your own, floating-point rounding can place the last sample slightly past
+the end, where all derivatives are zero. Evaluate at `traj.duration` for the terminal values.
 
-## Discretization gridpoints
+(discretization-gridpoints)=
 
-Omit `gridpoints` and `intervals` to use automatic geometry-aware gridpoint
-proposal. Short blends require local resolution that coarse uniform grids can
-miss, causing unnecessary enforcement slowdowns.
+## Gridpoints
 
-To specify an initial grid explicitly, pass `intervals=N` (uniform spacing) or
-`gridpoints=...` (strictly increasing array spanning `path_interval`, or the part
-of it between the positions of a [start and end state](end-states.md)). Adaptive
-refinement may insert additional gridpoints, and `TOPPRA3` snaps interior
-gridpoints within `0.2` of an interval onto nearby `PiecewisePolyPath`
-breakpoints to avoid sliver intervals. Inspect `result.data.gridpoints` for the
-grid actually used. The automatic grid also has a gridpoint at each step of
-path-varying limits. A grid that you pass in does not get them, so include the
-steps in `gridpoints` to plan faster. Zones of path-varying limits narrower than
-`0.5%` of the path can be missed on any grid; see
-[Limit enforcement](limit-enforcement.md#path-varying-limits).
+Omit `gridpoints` and `intervals` to use the automatic grid, which adapts to the path
+geometry. A coarse uniform grid can miss a short blend, and limit enforcement then slows the
+trajectory down more than necessary.
 
-For how the automatic grid is built, see
-[Gridpoint selection](../design.md#gridpoint-selection).
+To set the initial grid, pass `intervals=N` for uniform spacing, or `gridpoints` as a strictly
+increasing array that spans `path_interval` (or the part of it between the positions of a
+[start and end state](end-states.md)):
 
-## Custom and stationary paths
+- Adaptive refinement can still insert gridpoints, and `TOPPRA3` snaps gridpoints to nearby
+  path breakpoints. `result.data.gridpoints` has the final grid.
+- The automatic grid has a gridpoint at each step of a path-varying limit. Include these steps
+  in your own grid, or planning takes longer.
 
-Subclass {py:class}`vegam.GeometricPath` and implement
-`__call__(self, path_positions, order=0)` (handling both scalar and 1D array
-inputs) plus the `path_interval` property. The output dimension `d` is
-`config_size` for `order=0` and `dof` for `order >= 1`:
+See [Gridpoint selection](../design.md#gridpoint-selection) for the algorithm.
 
-| Input `path_positions` | Return shape | Also accepted when `d = 1` |
-|---|---|---|
-| Scalar | `(d,)` | Scalar |
-| 1D array of length `n` | `(n, d)` | `(n,)` |
+(custom-and-stationary-paths)=
+(custom-paths)=
 
-If a custom path is stationary ($q(s) \equiv q_0$), set `is_constant = True` in
-Python (or override `isConstant()` in C++). The planner checks rest feasibility
-and returns a `Stationary` trajectory of the requested duration (default `0`).
-A non-constant path whose tangent happens to vanish at every gridpoint is not
-inferred as stationary; refine the grid to sample the motion instead.
+## Custom paths
 
-## Next steps
+Subclass {py:class}`vegam.GeometricPath` and define the `path_interval` property and
+`__call__(self, path_positions, order=0)`, which returns $q$ or its derivative of that
+order with respect to $s$:
 
-With your path defined, explore all supported limits—from joint jerk and
-motor torque to Cartesian tool bounds and custom constraints—in
-[Constraints](constraints.md).
+| `path_positions` | Return shape |
+|---|---|
+| Scalar | `(d,)` |
+| 1D array of length `n` | `(n, d)` |
+
+Here `d` is `config_size` for `order=0` and `dof` for derivatives. For `d = 1`, the last
+dimension can be omitted.
+
+For a stationary path $q(s) \equiv q_0$, set `is_constant = True` (C++: override
+`isConstant()`). The planner then checks that rest is feasible and returns a `Stationary`
+trajectory. It does not infer this from a tangent that vanishes at every gridpoint.

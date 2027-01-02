@@ -1,4 +1,11 @@
 {% extends "!base.html" %}
+{% block htmltitle %}
+{%- if pagename == master_doc %}
+<title>vegam documentation: time-optimal robot trajectories</title>
+{%- else %}
+{{ super() }}
+{%- endif %}
+{% endblock %}
 {% block extrahead %}
 {{ super() }}
 <script defer src="https://umi.chenna.me/xyz.js" data-website-id="aea23259-b0ff-4b85-9cd6-de4565e4221b"></script>

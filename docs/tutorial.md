@@ -1,18 +1,13 @@
-# 5-step Python tutorial
+# Python tutorial
 
-This hands-on tutorial builds directly on [Getting started](getting-started.md).
-In five short steps, you will go from moving a single joint to planning smooth,
-blended, tick-aligned trajectories for a 6-DOF arm and diagnosing what limits
-its speed.
+Plan trajectories for a 6-DOF arm in five steps, using only `vegam` and `numpy`. The
+snippets build on each other.
 
-Every snippet uses only `vegam` and `numpy`, and matches a runnable script in
-`examples/`.
+(step-1-move-a-6-dof-arm-through-waypoints)=
 
-## Step 1: Move a 6-DOF arm through waypoints
+## Step 1: Interpolate waypoints
 
-Real robot motions usually pass through several poses (waypoints), not just a
-start and end. Give `SplineInterpolator` a `(num_waypoints, dof)` array to
-thread a smooth curve through all of them:
+`SplineInterpolator` fits a cubic spline through a `(num_waypoints, dof)` array:
 
 ```python
 import numpy as np
@@ -41,61 +36,43 @@ print(f"Duration: {traj.duration:.3f} s")
 print("Waypoint times:", np.round(traj.time_at_path_position(path.waypoint_positions), 3))
 ```
 
-A few details worth noticing:
+- `bc_type="clamped"` sets $q'(s) = 0$ at both ends, which suits rest-to-rest motion.
+- The path positions of the waypoints default to normalized chord length on `[0, 1]`.
+  `path.waypoint_positions` returns them.
+- `time_at_path_position` evaluates the inverse $t(s)$. Here it gives the arrival time at
+  each waypoint, for example to trigger a gripper or camera.
 
-- **`bc_type="clamped"`** sets the slope $q'(s) = 0$ at both endpoints, which
-  pairs cleanly with rest-to-rest motion and keeps the curve flat at the start
-  and finish.
-- **`path.waypoint_positions`** returns the path coordinate $s$ of each input
-  waypoint—vegam spaces them automatically by the distance between waypoints on
-  `[0, 1]`, so you rarely need to pass `path_positions` yourself.
-- **`traj.time_at_path_position(...)`** converts those path coordinates into
-  exact arrival timestamps in seconds—handy for triggering a gripper or camera
-  right as the arm passes a waypoint.
+## Step 2: Limit jerk
 
-## Step 2: Add jerk limits for smooth motion
-
-With only velocity and acceleration limits, `vegam.plan` runs `TOPPRA`, which
-can jump instantaneously between full acceleration and full braking. On real
-hardware, those jumps excite vibration, wear gears, and spill liquids.
-
-Add one line—`constraint.JointJerk`—and `vegam.plan` automatically switches to
-`TOPPRA3`:
+A second-order solution has bang-bang acceleration, which excites structural vibration on
+real hardware. Adding a `JointJerk` constraint makes the problem third-order, and `plan`
+switches to `TOPPRA3`:
 
 ```python
 jerk_limits = limits + [constraint.JointJerk(np.full(6, 150.0))]
 
 smooth = vegam.plan(path, jerk_limits)
 assert smooth.ok, smooth.data.message
-print(f"TOPPRA3 duration: {smooth.trajectory.duration:.3f} s")
-print("Waypoint times:", np.round(smooth.trajectory.time_at_path_position(path.waypoint_positions), 3))
+print(f"Duration: {smooth.trajectory.duration:.3f} s")
 ```
 
-Running `python -m examples.waypoints` compares the two plans side by side:
+Bounding the jerk increases the duration from 1.035 s to 1.180 s.
+`python -m examples.waypoints` compares the two:
 
 ```text
-TOPPRA: 1.043 s
-Waypoint times: [0.    0.307 0.603 1.043]
+TOPPRA: 1.035 s
+Waypoint times: [0.    0.302 0.598 1.035]
 TOPPRA3: 1.180 s
 Waypoint times: [0.    0.372 0.669 1.18 ]
 ```
 
-Watch the acceleration curve in the UR5e animation below: adding `JointJerk`
-turns sharp vertical cliffs into smooth ramps for just ~0.14 s of extra time.
-
 <div class="vviz" data-viz="ur5e"></div>
 
-## Step 3: Round sharp corners without stopping
+## Step 3: Blend corners
 
-For pick-and-place moves, you often want straight lines (lift up, move across,
-lower down) rather than a curvy spline that might swing past the corners. If
-you plan each straight segment separately, the robot must brake to a complete
-stop at every intermediate waypoint.
-
-`BlendedPath` keeps the straight lines and inserts a smooth corner blend within
-a per-joint `tolerance` (here `0.05` rad). The arm glides around each corner
-without stopping—and every blend stays inside the convex hull of its corner and
-neighbors, so it never overshoots past your waypoints.
+Pick-and-place motions are usually piecewise linear. A polyline is only $C^0$, so planning
+it segment by segment means a full stop at every corner. `BlendedPath` replaces each corner
+with a $C^2$ blend, here within 0.05 rad per joint:
 
 ```python
 pick_place = np.array(
@@ -111,13 +88,9 @@ blended_path = vegam.BlendedPath(pick_place, tolerance=0.05)
 result = vegam.plan(blended_path, jerk_limits)
 assert result.ok, result.data.message
 print(f"Blended duration: {result.trajectory.duration:.3f} s")
-print(
-    "Times at blend centers:",
-    np.round(result.trajectory.time_at_path_position(blended_path.waypoint_positions), 3),
-)
 ```
 
-Run `python -m examples.stop_or_blend` to see the difference:
+This is 20% faster than stopping at the corners (`python -m examples.stop_or_blend`):
 
 ```text
 Stop at each waypoint: 2.092 s
@@ -125,27 +98,17 @@ Blend with 0.05 rad tolerance: 1.674 s
 Times at the blend centers: [0.    0.489 1.185 1.674]
 ```
 
-Blending saves over 0.4 s (about 20%) on this single pick-and-place move:
-
 <div class="vviz" data-viz="example" data-example="stop_or_blend"></div>
 
-## Step 4: Align with a real-time controller clock
+## Step 4: Align with the controller cycle
 
-Real robot controllers expect setpoints at a fixed rate—for instance, every
-`4 ms` (`250 Hz`). You may also need a move to take an exact target duration
-(for example, to synchronize two arms).
+Adjust the final duration with these options:
 
-Set `duration` in the options to stretch a trajectory to a fixed time, and
-`cycle_time` to round the final duration up to a whole multiple of your
-controller period:
+- `duration` sets a fixed duration by uniform time scaling.
+- `cycle_time` rounds the duration up to an integer multiple of the controller period, here
+  4 ms (250 Hz).
 
 ```python
-# Try asking for a duration that is physically too short (0.1 s):
-too_short = vegam.plan(path, jerk_limits, options=vegam.fast_plan_options(duration=0.1))
-if not too_short.ok:
-    print(f"{too_short.status.name}: minimum feasible is {too_short.data.minimum_duration:.3f} s")
-
-# Request a feasible duration aligned to 4 ms (250 Hz) controller ticks:
 options = vegam.fast_plan_options(duration=1.6, cycle_time=0.004)
 on_time = vegam.plan(path, jerk_limits, options=options)
 assert on_time.ok, on_time.data.message
@@ -154,65 +117,63 @@ times, q, qd, qdd, qddd = on_time.trajectory.sample_at_cycle(0.004)
 print(f"{len(times) - 1} controller ticks, arriving at {times[-1]:.3f} s")
 ```
 
-Run `python -m examples.controller_ticks` to see vegam reject the infeasible
-`0.1 s` target gracefully, tell you the minimum achievable duration (`1.038 s`
-on that straight-line move), and sample the `1.6 s` plan at exact 4 ms ticks:
-
 ```text
-ERR_TARGET_DURATION: The target duration (0.1) is shorter than the time-optimal duration on 52 gridpoint intervals (1.03773).
-
-Minimum duration: 1.038 s
 400 controller ticks, arriving at 1.600 s
 ```
 
+A duration below the time-optimal one fails with `ERR_TARGET_DURATION`, and
+`minimum_duration` reports the bound:
+
+```python
+too_short = vegam.plan(path, jerk_limits, options=vegam.fast_plan_options(duration=0.1))
+if not too_short.ok:
+    print(f"{too_short.status.name}: needs at least {too_short.data.minimum_duration:.3f} s")
+```
+
+`examples/controller_ticks.py` does the same for a point-to-point motion:
+
 <div class="vviz" data-viz="example" data-example="controller_ticks"></div>
 
-## Step 5: Check results and find what limited speed
+## Step 5: Find the limiting constraint
 
-When a trajectory feels slower than expected—or fails to plan—`result.data`
-tells you exactly *why* and *where* along the path:
+`result.data` reports the constraint with the highest limit ratio and its path position, or
+the reason for a failure:
 
 ```python
 result = vegam.plan(blended_path, jerk_limits)
 data = result.data
 
 if result.ok:
-    print(f"OK: {result.trajectory.duration:.3f} s (solved in {1000 * data.compute_time:.1f} ms)")
-    if data.limiting_constraint is not None:
-        idx = data.limiting_constraint
-        print(
-            f"Tightest limit: {type(jerk_limits[idx]).__name__} "
-            f"at s = {data.limiting_position:.3f} (ratio {data.max_limit_ratio:.4f})"
-        )
+    limit = jerk_limits[data.limiting_constraint]
+    print(f"Tightest limit: {type(limit).__name__} at s = {data.limiting_position:.3f}")
 else:
-    where = f" at s = {data.failure_position:.3f}" if data.failure_position is not None else ""
-    print(f"Failed ({result.status.name}){where}: {data.message}")
+    print(f"Failed ({result.status.name}): {data.message}")
 ```
 
-Key habits to take into production:
+```text
+Tightest limit: JointVelocity at s = 1.694
+```
 
-1. **Always check `result.ok` before executing `result.trajectory`.** On
-   failure, `result.trajectory` is `None`; on `ERR_LIMITS_NOT_SATISFIED` and
-   `ERR_TARGET_DURATION`, `result.best_attempt` holds the best attempt for
-   inspection only—it may exceed a limit or miss your target time.
-2. **Use `limiting_constraint` and `limiting_position`** to see which bound
-   (velocity, acceleration, jerk, torque, or tool limit) is actually holding
-   your robot back.
-3. **Use `max_limit_ratio`** to confirm how close you came to the bound (`1.0`
-   means right on the limit; up to `1.0005` passes under default tolerance, or
-   `1.0001` with `strict_plan_options()`).
+A `BlendedPath` is parameterized by the Euclidean arc length of the polyline in joint space,
+so $s$ is not normalized to `[0, 1]`.
 
-For a complete runnable example that includes a gravity-loaded torque failure
-and live solver logs, run `python -m examples.diagnostics` (see
-[Inspecting diagnostics, errors, and logs](examples.md#inspecting-diagnostics-errors-and-logs)).
+:::{important}
+On failure, `result.trajectory` is `None`. With `ERR_LIMITS_NOT_SATISFIED` and
+`ERR_TARGET_DURATION`, `result.best_attempt` holds the best attempt for inspection only. It can
+violate the constraints or miss the target duration. Execute a trajectory only if `result.ok` is
+`True`.
+:::
 
-## Where to go next
+`python -m examples.diagnostics` shows an infeasible problem, where the shoulder torque limit
+is below the static gravity load.
 
-| Goal | Read next |
-|---|---|
-| See real physics payoffs (spilling liquid, suction cups, friction cones) | [MuJoCo UR5e gallery](mujoco-examples.md) |
-| Choose between splines, blends, smoothing, and custom paths | [Paths and timing](guide/paths.md) |
-| Add torque, Cartesian tool, path-varying, or custom limits | [Constraints](guide/constraints.md) |
-| Handle every error code, tune options, or read solver logs | [Results, errors, and tuning](guide/diagnostics.md) |
-| Migrate existing `toppra` scripts | [Porting from toppra](porting.md) |
-| Understand the math and solver architecture | [How vegam works](guide/index.md) |
+## Next steps
+
+- [Paths and timing](guide/paths.md): splines, blends, smoothing, and
+  gridpoints.
+- [Constraints](guide/constraints.md): torque, Cartesian tool,
+  path-varying, and custom constraints.
+- [Results, errors, and tuning](guide/diagnostics.md): return codes,
+  presets, and solver objects.
+- [MuJoCo gallery](mujoco-examples.md): task-level constraints in physics
+  simulation.

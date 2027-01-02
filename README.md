@@ -36,37 +36,37 @@
 > [!WARNING]
 > Under active development. Expect breaking changes until version 0.1.0
 
-vegam (VAY-gum, from Telugu వేగం, "speed") is a C++17 library 
-(with Python, Rust, and WebAssembly bindings) for
-time-optimal path parameterization (TOPP) of robot trajectories. Given a
-geometric path $q(s)$ in joint space and kinematic or dynamic constraints,
-vegam computes a time parameterization $s(t)$, from rest to rest or between moving
-states, that minimizes traversal duration while satisfying the constraints.
+vegam (VAY-gum, from Telugu వేగం, "speed") is a C++17 library for time-optimal path
+parameterization (TOPP), with Python, Rust, and WebAssembly bindings. Given a geometric
+path $q(s)$ in joint space, it computes the time parameterization $s(t)$, from rest to
+rest or between [moving states](https://docs.vegam.fyi/stable/guide/end-states.html), that
+minimizes the duration under kinematic and dynamic constraints.
 
-Building on [toppra](https://github.com/hungpham2511/toppra) (TOPP-RA), vegam
-adds third-order constraints (joint jerk, Cartesian tool jerk, and joint torque
-rate) via an interior-point solver (`TOPPRA3`), alongside joint velocity,
-acceleration, and torque limits and Cartesian tool velocity and acceleration
-limits. The `TOPPRA3` solver is inspired by
-[Chen & Ding (2026)](https://arxiv.org/abs/2612.21150), and waypoint planning
-builds on [Ruckig](https://github.com/pantor/ruckig). See
-[Research references](https://docs.vegam.fyi/references.html) for all the papers
-behind vegam.
+- **Second-order constraints** (joint velocity, acceleration, and torque; tool velocity
+  and acceleration) are solved with TOPP-RA, based on
+  [toppra](https://github.com/hungpham2511/toppra).
+- **Third-order constraints** (joint jerk, tool jerk, and joint torque rate) are solved
+  with `TOPPRA3`, a nonlinear interior-point method inspired by
+  [Chen & Ding (2026)](https://arxiv.org/abs/2612.21150).
+- **Waypoint planning** without a fixed path builds on [Zuegig](https://github.com/hashb/zuegig_int) a fork of 
+  [Ruckig](https://github.com/pantor/ruckig).
 
-Documentation is published at [docs.vegam.fyi](https://docs.vegam.fyi/).
+See also [references](https://docs.vegam.fyi/references.html) section.
+
+Read the documentation at [docs.vegam.fyi](https://docs.vegam.fyi/).
 
 
 ## Installation
 
-For Python, install `pyvegam` from PyPI and import it as `vegam`. Wheels target
-Python 3.10+ on Linux (x86-64 and aarch64), macOS (Apple silicon), and Windows
-(x86-64).
+Prebuilt binaries are available on PYPI for Python >= 3.10 on Linux (x86-64 and aarch64), macOS (aarch64) and Windows (x86-64)
 
 ```bash
 uv pip install pyvegam
 ```
 
-For other languages, see the documentation:
+PYPI package name of this project is `pyvegam`. There is another package called `vegam` which is not related to this project.
+
+For all other languages:
 
 - **C++**: [Getting started](https://docs.vegam.fyi/getting-started.html#c) and
   [C++, Pinocchio, and ROS 2](https://docs.vegam.fyi/cpp-examples.html)
@@ -78,29 +78,26 @@ For other languages, see the documentation:
 
 - [Getting started](https://docs.vegam.fyi/getting-started.html): plan your
   first trajectory in Python or C++
-- [5-step Python tutorial](https://docs.vegam.fyi/tutorial.html): waypoints,
-  jerk limits, blending, controller ticks, and diagnostics
+- [Python tutorial](https://docs.vegam.fyi/tutorial.html): waypoints,
+  jerk limits, corner blending, and controller cycles
 - [Core concepts](https://docs.vegam.fyi/concepts.html) and
   [Constraints](https://docs.vegam.fyi/guide/constraints.html)
 - [Examples](https://docs.vegam.fyi/examples.html) and the
   [MuJoCo UR5e gallery](https://docs.vegam.fyi/mujoco-examples.html)
-- [Porting from toppra](https://docs.vegam.fyi/porting.html)
+- [Choosing a tool](https://docs.vegam.fyi/choosing-a-tool.html): vegam,
+  toppra, Ruckig, or MoveIt 2, and [Porting from toppra](https://docs.vegam.fyi/porting.html)
 - [How vegam works](https://docs.vegam.fyi/guide/index.html) and
   [Research references](https://docs.vegam.fyi/references.html)
 
 
 ## Development
 
-See [CONTRIBUTING.md](https://github.com/hashb/vegam/blob/main/CONTRIBUTING.md) for how to run the C++, Python, and
-Rust tests and build the documentation. The standalone benchmarks
-live in [vegam_demos](https://github.com/hashb/vegam_demos/tree/main/benchmarks).
-
+See [CONTRIBUTING.md](https://github.com/hashb/vegam/blob/main/CONTRIBUTING.md) on how to run the C++, Python, and
+Rust examples and tests.
 
 ## Citing vegam
 
-If you use vegam in your research, please cite it. GitHub's "Cite this
-repository" button (from [CITATION.cff](https://github.com/hashb/vegam/blob/main/CITATION.cff))
-provides APA and BibTeX formats, or use:
+If you use vegam in your research, please cite it as:
 
 ```bibtex
 @software{vegam,
@@ -114,13 +111,7 @@ provides APA and BibTeX formats, or use:
 
 ## License
 
-vegam is licensed under either of
+vegam is licensed under either of [Apache License, Version 2.0](https://github.com/hashb/vegam/blob/main/LICENSE-APACHE) or [MIT License](https://github.com/hashb/vegam/blob/main/LICENSE-MIT) at your option. The [SPDX](https://spdx.dev/) license identifier for this project is `MIT OR Apache-2.0`.
+See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for more information.
 
-- [Apache License, Version 2.0](https://github.com/hashb/vegam/blob/main/LICENSE-APACHE)
-- [MIT License](https://github.com/hashb/vegam/blob/main/LICENSE-MIT)
-
-at your option.
-
-See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for additional attributions and the papers vegam builds on.
-
-If you use vegam, please let me know. I would love to add a "_Used by_" section here.
+If you use vegam, please let me know. I would love to hear your feedback!. Give the repo a star while you are at it :)
