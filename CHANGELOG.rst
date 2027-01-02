@@ -16,11 +16,18 @@ Forthcoming
 * ``planWaypoints()`` has a new optimizer, which uses the exact limits of each
   section. It replaces the interior-point method and the search over sampled
   states. Motions between states at rest are 0.1% shorter on average, and 2% with
-  ``max_path_deviation``. Planning takes about half as long with up to 8
-  waypoints, the same with up to 16, and about 3 times as long with more.
+  ``max_path_deviation``. The median planning time is about half as long with up
+  to 8 waypoints, the same with up to 16, and about 3 times as long with more. With
+  ``max_path_deviation``, some problems take much longer than before, and the mean
+  time is 3 to 6 times as long.
+* ``planWaypoints()`` gives the same motion in any unit of length. Before, the
+  motions between waypoints less than about 0.01 apart in all joints could be much
+  longer than necessary, or fail.
 * **Breaking:** The options ``global_steps`` and ``local_steps`` of
-  ``planWaypoints()`` / ``plan_waypoints()`` are removed, with their C++ setters.
-  The new optimizer has no options for its effort.
+  ``planWaypoints()`` / ``plan_waypoints()`` are removed: also the C++ setters
+  ``withGlobalSteps()`` and ``withLocalSteps()``, ``with_global_steps()`` and
+  ``with_local_steps()`` in Rust, and ``globalSteps`` and ``localSteps`` in
+  WebAssembly. The new optimizer has no options for its effort.
 * **Breaking:** In Python, ``plan()`` and ``plan_waypoints()`` take settings only
   as ``options=``, not as separate keywords: instead of ``plan(path, limits,
   duration=2.0)``, write ``plan(path, limits,

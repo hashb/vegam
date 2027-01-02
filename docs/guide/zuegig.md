@@ -184,7 +184,8 @@ Median times for random waypoints and 1 to 8 joints, on one core of a cloud serv
 | 17 to 40 | 14 ms | 50 ms |
 
 Single problems can take several times as long, in particular with moving states or a
-tight path deviation limit, where more than one start is needed.
+tight path deviation limit, where more than one start is needed. Therefore the mean is
+1.5 to 2 times the median, and 4 to 5 times with `max_path_deviation`.
 
 ## Limitations
 
