@@ -18,6 +18,10 @@ and dynamic constraints:
 3. **Limit enforcement.** [Limit enforcement](limit-enforcement.md) samples the continuous output
    trajectory, tightens violated constraints, and re-solves.
 
+For waypoints without a fixed geometric path (`plan_waypoints()`),
+[Zuegig](zuegig-algorithm.md) optimizes interior waypoint states and section durations jointly
+using closed-form section reachability and trust-region linear programs.
+
 [Path parameterization](parameterization.md) defines the notation.
 [Design and internals](../design.md) covers the implementation, and
 [Research references](../references.md) is an annotated bibliography.

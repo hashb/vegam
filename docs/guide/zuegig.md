@@ -146,6 +146,9 @@ intermediate waypoints.
    `parameterizer::CubicSpline`, with uniform time scaling when `duration` or `cycle_time` extends
    the minimum duration.
 
+For the mathematical formulation, closed-form reachability, SLP solver, and realization details,
+see [Zuegig: exact-limits waypoint optimization](zuegig-algorithm.md).
+
 ## Planning time
 
 Median times for random waypoints and 1 to 8 joints, on one core of a cloud server:

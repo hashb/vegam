@@ -43,6 +43,7 @@
 - [TOPPRA3](https://docs.vegam.fyi/stable/guide/toppra3.html): how jerk and torque-rate limits are solved
 - [TOPP-RA](https://docs.vegam.fyi/stable/guide/toppra.html): how second-order limits are solved
 - [Limit enforcement](https://docs.vegam.fyi/stable/guide/limit-enforcement.html): how limits are checked between gridpoints
+- [Zuegig algorithm](https://docs.vegam.fyi/stable/guide/zuegig-algorithm.html): exact-limits waypoint optimization, reachability, and profile realization
 - [Design and internals](https://docs.vegam.fyi/stable/design.html)
 - [Research references](https://docs.vegam.fyi/stable/references.html)
 - [Benchmarks](https://demos.vegam.fyi/benchmarks/): planning times compared with toppra

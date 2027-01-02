@@ -46,6 +46,18 @@ scaled coordinates. If boundary updates exceed a budget of `4 * nrows`, the rema
 with a fixed seed. This avoids worst-case quadratic behavior and makes results deterministic across
 platforms.
 
+(solver-zuegig)=
+
+### `zuegig` (`src/algorithm/zuegig/`)
+
+Multi-waypoint jerk-limited optimizer used by `planWaypoints()`, adapted from
+[Ruckig](references.md#jerk-limited-waypoint-trajectories). `waypoints_start.cpp` builds
+path-following initial guesses, `reach.hpp` provides closed-form fixed-time reachability bounds and
+adjoint gradients, `waypoints_exact.cpp` solves the trust-region cutting-plane SLP with structured
+block-tridiagonal or per-DoF-chain Cholesky factorizations, and `waypoints_calculator.cpp` with
+`plateau.hpp` realizes and synchronizes the exact 7-phase profiles. See
+[Zuegig: exact-limits waypoint optimization](guide/zuegig-algorithm.md).
+
 ## Fast and strict mode
 
 `PlanOptions()` and `plan()` use fast mode, and `strictPlanOptions()` uses strict mode. See

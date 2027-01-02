@@ -110,6 +110,7 @@ guide/parameterization
 guide/toppra
 guide/toppra3
 guide/limit-enforcement
+guide/zuegig-algorithm
 design
 references
 ```
