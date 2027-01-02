@@ -144,9 +144,9 @@ traj = instance.compute_trajectory()  # returns parameterizer.QuinticSpline, or 
 
 instance.problem_data.path_accelerations  # optimized path accelerations a_k at gridpoints
 
-# Adjust IPM iteration budget or enable fast mode explicitly (fixed at construction):
-fast = vegam.PlanOptions(fast_mode=True, toppra3=vegam.TOPPRA3Options(max_iterations=25, tolerance=5e-4))
-instance = algo.TOPPRA3(path, constraints, fast)
+# Adjust IPM iteration budget or switch to strict mode (fixed at construction):
+strict = vegam.PlanOptions(fast_mode=False, toppra3=vegam.TOPPRA3Options(max_iterations=80, tolerance=1e-4))
+instance = algo.TOPPRA3(path, constraints, strict)
 ```
 
 Continue to Phase 3 in [Limit enforcement](limit-enforcement.md).

@@ -126,12 +126,13 @@ void verifyWaypointsTrajectory(const Parameterizer& traj, const LinearConstraint
         steps = std::clamp(static_cast<int>(needed), 4, 64);
       }
       const value_type eps = value_type(1e-9) * dt;
-      const value_type t0 = (a <= knotTol) ? value_type(0) : (a + eps);
-      const value_type t1 = (b >= T - knotTol) ? T : (b - eps);
+      const value_type t0 =
+          (a <= knotTol) ? value_type(0) : std::max(a + eps, std::nextafter(a, b));
+      const value_type t1 = (b >= T - knotTol) ? T : std::min(b - eps, std::nextafter(b, a));
       if (!(t1 >= t0)) return;
       for (int i = 0; i <= steps; ++i) {
         const value_type frac = static_cast<value_type>(i) / static_cast<value_type>(steps);
-        const value_type t = t0 + frac * (t1 - t0);
+        const value_type t = (i == steps) ? t1 : std::clamp(t0 + frac * (t1 - t0), t0, t1);
         const value_type u =
             std::clamp((t - segStart) / segDt, value_type(1e-9), value_type(1) - value_type(1e-9));
         const value_type s =

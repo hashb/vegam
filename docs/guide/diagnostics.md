@@ -8,9 +8,9 @@ capture C++ core logs.
 
 Under default settings, `ReturnCode::OK` means the output trajectory passed
 sampled limit checks (and discretized model checks for custom constraints
-without a ratio callback) within `1 + tolerance` (default `1.0005` in `plan()`,
-or `1.0001` with direct solver `PlanOptions` struct defaults, where `1`
-is the bound). Because verification is sample-based, narrow peaks and
+without a ratio callback) within `1 + tolerance` (default `1.0005`, or
+`1.0001` with `strictPlanOptions()` / `strict_plan_options()`, where `1` is the
+bound). Because verification is sample-based, narrow peaks and
 reduced-speed zones shorter than `0.5%` of the path can be missed, and the
 looser limit may apply for up to `0.25%` of the path inside a step edge; see
 [Limit enforcement](limit-enforcement.md#path-varying-limits).
@@ -24,21 +24,24 @@ classes report it in `problem_data.status` (C++: the return value of
 invalid input makes the computation return `ERR_INVALID_INPUT`, with the reason
 in `data.message`.
 
-| `ReturnCode` | Meaning | `result.trajectory` | `compute_trajectory()` | Recommended action |
+| `ReturnCode` | Meaning | `result.trajectory` | `result.best_attempt` | Recommended action |
 |---|---|---|---|---|
-| `OK` | Planning succeeded and enabled checks passed | Trajectory | Trajectory | Ready to execute |
-| `ERR_LIMITS_NOT_SATISFIED` | Best attempt still exceeds a limit | Best attempt *(inspect only)* | `None` | Inspect `limiting_constraint` / `limiting_position`; increase `grid_refinements`, relax tight zones, or smooth sharp corners |
+| `OK` | Planning succeeded and enabled checks passed | Trajectory | `None` | Ready to execute |
+| `ERR_LIMITS_NOT_SATISFIED` | Best attempt still exceeds a limit | `None` | Best attempt *(inspect only)* | Inspect `limiting_constraint` / `limiting_position`; increase `grid_refinements`, relax tight zones, or smooth sharp corners |
 | `ERR_FAIL_CONTROLLABLE`, `ERR_FAIL_FORWARD_PASS` | Constraints are infeasible along the path | `None` | `None` | Inspect `failure_position`; check if gravity/static torque exceeds limits or constraints conflict |
 | `ERR_FAIL_JERK_REFINEMENT` | Jerk refinement found no feasible profile | `None` | `None` | Check `failure_position` and path $C^2$ continuity; verify jerk/torque-rate limits can stop from the path geometry |
-| `ERR_FAIL_FEASIBLE` | `plan_waypoints()` found no motion, or `compute_feasible_sets()` found no feasible set | `None` | — | Inspect `data.message`; relax the joint limits, position bounds, or `max_path_deviation` |
-| `ERR_TARGET_DURATION` | Requested `duration` is below `minimum_duration` | Best attempt *(inspect only)* | `None` | Re-plan with `duration >= result.data.minimum_duration` (or omit `duration`) |
+| `ERR_FAIL_FEASIBLE` | `plan_waypoints()` found no motion, or `compute_feasible_sets()` found no feasible set | `None` | `None` | Inspect `data.message`; relax the joint limits, position bounds, or `max_path_deviation` |
+| `ERR_TARGET_DURATION` | Requested `duration` is below `minimum_duration` | `None` | Best attempt *(inspect only)* | Re-plan with `duration >= result.data.minimum_duration` (or omit `duration`) |
 | `ERR_UNKNOWN` | Exception raised by a user callback | `None` | `None` | Inspect `data.message` and fix the exception inside your dynamics/kinematics/custom constraint callback |
 | `ERR_INVALID_INPUT` | Invalid shapes, non-finite values, non-smooth path, or unbounded velocity | `None` | `None` | Read `data.message`; fix array dimensions, smooth $C^1$/$C^2$ kinks, or add a velocity limit |
 
 On `ERR_LIMITS_NOT_SATISFIED` or `ERR_TARGET_DURATION`, `result.trajectory` is
-the best attempt, for inspection only: **execute it only when `result.ok` is
-`True`.** A `KeyboardInterrupt` or `SystemExit` raised by a Python callback
-still propagates.
+`None` (C++: `nullptr`) and `result.best_attempt` holds the best attempt for
+inspection only—it may exceed a limit or miss the target duration. Algorithm
+classes return `None` from `compute_trajectory()` on every failure and expose
+the same best attempt via `make_best_attempt()` (C++: `makeBestAttempt()`). A
+`KeyboardInterrupt` or `SystemExit` raised by a Python callback still
+propagates.
 
 ## Reading `ParameterizationData`
 
@@ -115,8 +118,9 @@ if traj is None:
 
 In C++20, `PlanOptions` and its nested option structs are aggregates, so you
 can use designated initializers to specify only the fields you change (in
-declaration order). Note that aggregate initialization starts from the struct
-defaults, whereas `fastPlanOptions()` returns `plan()`'s preset:
+declaration order). `PlanOptions` defaults equal `fastPlanOptions()`, so
+aggregate initialization and `fastPlanOptions()` use the same fast-balanced
+defaults; use `strictPlanOptions()` for strict defaults:
 
 ```cpp
 PlanResult result = plan(path, limits, {.cycle_time = 0.004});
@@ -158,12 +162,10 @@ modifying the previous trajectory's velocity profile or status. It returns
 
 ## Tuning limit enforcement
 
-`plan()` uses `fastPlanOptions()` (`max_iterations=5`,
-`grid_refinements=2`, `tolerance=5e-4`, `uniform_slowdown=True`,
-`samples_per_segment=4`), while the `LimitEnforcementOptions` struct default
-(used by direct `TOPPRA`/`TOPPRA3` construction and explicit `PlanOptions()`)
-is `max_iterations=10`, `grid_refinements=3`, `tolerance=1e-4`,
-`uniform_slowdown=True`, `samples_per_segment=4` (`QuinticSpline` outputs raise
+`PlanOptions()`, `fastPlanOptions()`, `plan()`, and direct `TOPPRA`/`TOPPRA3`
+construction all share the same fast-balanced `LimitEnforcementOptions`
+defaults (`max_iterations=5`, `grid_refinements=2`, `tolerance=5e-4`,
+`uniform_slowdown=True`, `samples_per_segment=4`; `QuinticSpline` outputs raise
 the floor to `10` for limits that are constant within grid intervals on cubic
 paths when `tolerance >= 5e-4`, and `16` when limits change inside grid
 intervals, for higher-degree or custom paths, or when `tolerance < 5e-4`).
@@ -209,13 +211,12 @@ works internally.
 {py:class}`~vegam.TOPPRA3Options` configures the third-order direct
 `QuinticSpline` IPM solver:
 
-- **`max_iterations`** (`30` in `plan()`, struct default `50`, `80` in
-  `strictPlanOptions()`) and **`tolerance`** (`5e-4` in `plan()`, struct
-  default `1e-4`, `1e-4` in `strictPlanOptions()`): direct IPM iteration budget
-  and relative optimality convergence threshold. A budget of `30` or more is
-  raised to at least `50`, or `80` on grids with 800 or more intervals; smaller
-  budgets are used as given. `0` skips the jerk refinement, so limit enforcement
-  slows down the second-order motion instead.
+- **`max_iterations`** (default `50`, `80` in `strictPlanOptions()`) and
+  **`tolerance`** (default `1e-3`, `1e-4` in `strictPlanOptions()`): direct
+  IPM iteration budget and relative optimality convergence threshold. Both
+  values are passed verbatim to the solver without silent overrides. `0` skips
+  the jerk refinement, so limit enforcement slows down the second-order motion
+  instead.
 - **`zero_end_acceleration`** (default `True`): fixes path acceleration
   $a_0 = a_N = 0$ at rest endpoints, except where $\|q'\| \approx 0$ (where
   $\ddot q = q' \ddot s + q'' \dot s^2 = 0$ at rest regardless of $a$). A moving end keeps the acceleration of its
@@ -227,11 +228,11 @@ works internally.
 ### Fast mode vs. strict mode
 
 Setting `PlanOptions.fast_mode = True` (C++: `PlanOptions::fast_mode = true`,
-used by `plan()` / `fastPlanOptions()`) enables **fast mode** across
-`TOPPRA` and `TOPPRA3`, while `fast_mode = False` (used by
-`strictPlanOptions()` and direct `PlanOptions()` struct defaults) selects
-**strict mode**. Fast mode is controlled explicitly by `fast_mode` rather than
-inferred from solver or enforcement tolerances.
+the default in `PlanOptions()`, `fastPlanOptions()`, and `plan()`) enables
+**fast mode** across `TOPPRA` and `TOPPRA3`, while `fast_mode = False` (used by
+`strictPlanOptions()`) selects **strict mode**. Fast mode is controlled
+explicitly by `fast_mode` rather than inferred from solver or enforcement
+tolerances.
 
 | Internal setting | Fast mode (`fast_mode = True`) | Strict mode (`fast_mode = False`) |
 |---|---:|---:|
@@ -246,7 +247,8 @@ inferred from solver or enforcement tolerances.
 
 Fast mode trades a small initial safety margin (`0.45%` on enforced
 acceleration, torque, and jerk limits, with `0.05%` on knot velocity limits
-inside the IPM while `limit_scale` stays at `1.0`), relaxed IPM tolerances, and
+inside the IPM while `limit_scale` stays at `1.0`), a higher default IPM
+tolerance (`1e-3` vs. `1e-4` in `strictPlanOptions()`), and
 interpolated torque/tool curves for substantially faster solves, while keeping
 `limits_satisfied=True` through continuous output verification. If a local
 re-solve fails to converge, `TOPPRA3` falls back to a full-grid warm retry

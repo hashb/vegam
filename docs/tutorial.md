@@ -192,15 +192,15 @@ else:
 Key habits to take into production:
 
 1. **Always check `result.ok` before executing `result.trajectory`.** On
-   `ERR_LIMITS_NOT_SATISFIED` and `ERR_TARGET_DURATION`, `result.trajectory`
-   holds the best attempt for inspection only—it may exceed a limit or miss
-   your target time.
+   failure, `result.trajectory` is `None`; on `ERR_LIMITS_NOT_SATISFIED` and
+   `ERR_TARGET_DURATION`, `result.best_attempt` holds the best attempt for
+   inspection only—it may exceed a limit or miss your target time.
 2. **Use `limiting_constraint` and `limiting_position`** to see which bound
    (velocity, acceleration, jerk, torque, or tool limit) is actually holding
    your robot back.
 3. **Use `max_limit_ratio`** to confirm how close you came to the bound (`1.0`
-   means right on the limit; up to `1.0005` passes under `vegam.plan()` default
-   tolerance, or `1.0001` with `PlanOptions()` struct defaults).
+   means right on the limit; up to `1.0005` passes under default tolerance, or
+   `1.0001` with `strict_plan_options()`).
 
 For a complete runnable example that includes a gravity-loaded torque failure
 and live solver logs, run `python -m examples.diagnostics` (see

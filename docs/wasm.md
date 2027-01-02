@@ -133,32 +133,44 @@ and limitations.
 
 ## Options and error handling
 
-`plan()` accepts `{ algorithm, intervals, gridpoints, duration, cycleTime,
-enforcement, strict, fastMode, start, end }`:
+`plan()` accepts `{ algorithm, output, intervals, gridpoints, duration,
+cycleTime, enforcement, toppra3, strict, fastMode, start, end }`:
 
 - `algorithm`: `"auto"`, `"toppra"`, or `"toppra3"`. Any other string returns
   `"ERR_INVALID_INPUT"`.
+- `output`: `"default"`, `"constAccel"`, or `"quinticSpline"`. Any other string
+  returns `"ERR_INVALID_INPUT"`.
 - `intervals` / `gridpoints`: uniform interval count (an integer of at most
   1e6) or explicit array.
 - `duration` / `cycleTime`: fixed duration or controller tick period [s].
-- `enforcement`: boolean enabling continuous-output limit enforcement.
+- `enforcement`: boolean enabling continuous-output limit enforcement, or an
+  object `{ enabled, maxIterations, tolerance, gridRefinements, uniformSlowdown,
+  samplesPerSegment }`.
+- `toppra3`: object `{ maxIterations, tolerance, zeroEndAcceleration,
+  stopAtFirstValid }`.
 - `strict`: boolean selecting `strictPlanOptions()` instead of
   `fastPlanOptions()`.
 - `fastMode`: boolean overriding `PlanOptions::fast_mode` explicitly.
 - `start` / `end`: [moving states](guide/end-states.md) `{ position, velocity,
   acceleration }`, such as `trajectory.pathState(t)`. Every field is optional.
 
+TypeScript declarations ship in `bindings/wasm/vegam.d.ts`.
+
 Invalid arguments to the bindings (wrong array lengths, negative limits) throw
-a JavaScript `Error` with vegam's message. `plan()` reports planning failures
-in its result object instead of throwing (only an option of the wrong type, or
-a fractional or out-of-range integer option, throws):
+a JavaScript `Error` with vegam's message. `plan()` and `planWaypoints()` report
+planning failures in their result object instead of throwing (unknown option
+keys, options of the wrong type, or fractional or out-of-range integer options
+throw `Error`):
 
 ```js
 { ok, status, message, warnings, duration, computeTime, trajectory,
-  maxLimitRatio, limitingConstraint, timeScaling }
+  bestAttempt, stationary, limitsSatisfied, minimumDuration,
+  maxLimitRatio, limitingConstraint, limitingPosition, failurePosition,
+  timeScaling }
 ```
 
 `status` is one of the `ReturnCode` names (`"OK"`, `"ERR_INVALID_INPUT"`, ...),
-and `warnings` is an array of strings, empty if there are none.
-On `"ERR_LIMITS_NOT_SATISFIED"` and `"ERR_TARGET_DURATION"`, `trajectory` is
-the best attempt, for inspection only: check `ok` before executing it.
+and `warnings` is an array of strings, empty if there are none. `trajectory` is
+always `null` when `ok` is `false`; on `"ERR_LIMITS_NOT_SATISFIED"` and
+`"ERR_TARGET_DURATION"`, `bestAttempt` holds the best attempt for inspection
+only (free it with `.delete()` when non-null).

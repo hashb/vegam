@@ -846,3 +846,85 @@ TEST(Planner, PlanWaypointsMovingEndDoesNotWidenInteriorTolerance) {
   ASSERT_TRUE(res.data.max_limit_ratio.has_value());
   EXPECT_GT(*res.data.max_limit_ratio, 1.0005);
 }
+
+TEST(Planner, PlanWaypointsDifferingSegmentLimitsNoFalseViolation) {
+  std::mt19937 rng(0x5eed1234u);
+  std::uniform_int_distribution<int> dofDist(2, 4);
+  std::uniform_int_distribution<int> wpDist(3, 7);
+  std::uniform_real_distribution<double> posDist(-2.0, 2.0);
+  std::uniform_real_distribution<double> factorDist(0.1, 1.0);
+  std::bernoulli_distribution useScalePoints(0.5);
+
+  int okCount = 0;
+  for (int trial = 0; trial < 200; ++trial) {
+    const int dof = dofDist(rng);
+    const int nwp = wpDist(rng);
+    const int numSegs = nwp - 1;
+    Vectors wps;
+    wps.reserve(static_cast<std::size_t>(nwp));
+    for (int i = 0; i < nwp; ++i) {
+      Vector q(dof);
+      for (int j = 0; j < dof; ++j) q[j] = posDist(rng);
+      wps.push_back(q);
+    }
+
+    std::vector<double> segVel(static_cast<std::size_t>(numSegs));
+    std::vector<double> segAcc(static_cast<std::size_t>(numSegs));
+    std::vector<double> segJerk(static_cast<std::size_t>(numSegs));
+    for (int k = 0; k < numSegs; ++k) {
+      segVel[static_cast<std::size_t>(k)] = factorDist(rng);
+      segAcc[static_cast<std::size_t>(k)] = factorDist(rng);
+      segJerk[static_cast<std::size_t>(k)] = factorDist(rng);
+    }
+
+    const Vector vBase = Vector::Constant(dof, 2.0);
+    const Vector aBase = Vector::Constant(dof, 6.0);
+    const Vector jBase = Vector::Constant(dof, 40.0);
+    LinearConstraintPtrs lims;
+    if (useScalePoints(rng)) {
+      Vector sPos(2 * numSegs), vFac(2 * numSegs), aFac(2 * numSegs), jFac(2 * numSegs);
+      for (int k = 0; k < numSegs; ++k) {
+        const double s0 = static_cast<double>(k) / static_cast<double>(numSegs);
+        const double s1 = static_cast<double>(k + 1) / static_cast<double>(numSegs);
+        sPos[2 * k] = s0;
+        sPos[2 * k + 1] = s1;
+        vFac[2 * k] = vFac[2 * k + 1] = segVel[static_cast<std::size_t>(k)];
+        aFac[2 * k] = aFac[2 * k + 1] = segAcc[static_cast<std::size_t>(k)];
+        jFac[2 * k] = jFac[2 * k + 1] = segJerk[static_cast<std::size_t>(k)];
+      }
+      lims = {
+          std::make_shared<constraint::JointVelocity>(constraint::Limits(vBase).scaled(sPos, vFac)),
+          std::make_shared<constraint::JointAcceleration>(
+              constraint::Limits(aBase).scaled(sPos, aFac)),
+          std::make_shared<constraint::JointJerk>(constraint::Limits(jBase).scaled(sPos, jFac)),
+      };
+    } else {
+      auto makeStepFn = [numSegs](const std::vector<double>& vals) {
+        return [numSegs, vals](value_type s) -> value_type {
+          const int idx = std::clamp(static_cast<int>(std::floor(s * static_cast<double>(numSegs))),
+                                     0, numSegs - 1);
+          return vals[static_cast<std::size_t>(idx)];
+        };
+      };
+      lims = {
+          std::make_shared<constraint::JointVelocity>(
+              constraint::Limits(vBase).scaled(makeStepFn(segVel))),
+          std::make_shared<constraint::JointAcceleration>(
+              constraint::Limits(aBase).scaled(makeStepFn(segAcc))),
+          std::make_shared<constraint::JointJerk>(
+              constraint::Limits(jBase).scaled(makeStepFn(segJerk))),
+      };
+    }
+
+    const PlanResult res = planWaypoints(wps, lims);
+    if (!res.ok()) continue;
+    ++okCount;
+    const double ratio = res.data.max_limit_ratio.value_or(-1.0);
+    EXPECT_TRUE(res.data.limits_satisfied)
+        << "trial=" << trial << " dof=" << dof << " nwp=" << nwp << " max_limit_ratio=" << ratio;
+    EXPECT_TRUE(res.data.warnings.empty())
+        << "trial=" << trial
+        << " warning=" << (res.data.warnings.empty() ? "" : res.data.warnings[0]);
+  }
+  EXPECT_GT(okCount, 150);
+}
