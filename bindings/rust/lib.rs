@@ -136,7 +136,7 @@ pub enum ReturnCode {
     FailFeasible,
     /// Jerk refinement found no profile satisfying third-order limits.
     FailJerkRefinement,
-    /// Output still exceeds limits after enforcement; inspect `PlanError::trajectory`.
+    /// Output still exceeds limits after enforcement; inspect `PlanError::best_attempt`.
     LimitsNotSatisfied,
     /// Requested duration is shorter than `minimum_duration`.
     TargetDuration,
@@ -162,9 +162,8 @@ impl From<ffi::ReturnCode> for ReturnCode {
     }
 }
 
-/// Planning settings. [`plan`] uses [`PlanOptions::fast`]; pass
-/// custom options with [`plan_with`]. `PlanOptions::default()` reads the unchanged
-/// C++ struct defaults.
+/// Planning settings. [`plan`] uses [`PlanOptions::default`] (same as [`PlanOptions::fast`]);
+/// pass custom options with [`plan_with`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanOptions {
     /// Auto selects TOPPRA3 when any constraint is third order.
@@ -181,13 +180,12 @@ pub struct PlanOptions {
     pub cycle_time: f64,
     pub output: OutputType,
     /// Enable fast-mode solver heuristics and torque/tool curve interpolation
-    /// (`true` in [`PlanOptions::fast`], `false` in [`PlanOptions::default`] and [`PlanOptions::strict`]).
+    /// (`true` in [`PlanOptions::default`] and [`PlanOptions::fast`], `false` in [`PlanOptions::strict`]).
     pub fast_mode: bool,
 }
 
 impl PlanOptions {
-    /// Return the `plan()`-specific fast options (balanced leaning toward performance).
-    /// Struct defaults from `PlanOptions::default()` remain unchanged.
+    /// Return default fast-balanced planning options (equivalent to [`PlanOptions::default`]).
     #[must_use]
     pub fn fast() -> Self {
         ffi::fast_plan_options().into()
@@ -413,6 +411,10 @@ impl Path {
 
 /// An owned time-parameterized path. Cloning shares the native trajectory
 /// and can be shared across threads.
+///
+/// Evaluation uses endpoint tolerance `tol = 1e-9 * max(duration, 1)`: times in
+/// `[-tol, duration + tol]` clamp to `[0, duration]` (preserving moving-end derivatives),
+/// while times strictly outside hold the endpoint position with zero derivatives.
 #[derive(Clone)]
 pub struct Trajectory(SharedPtr<ffi::Parameterizer>);
 
@@ -466,8 +468,14 @@ impl Trajectory {
         ffi::eval(&self.0, time, order)
     }
 
+    /// Write a single position, velocity, acceleration, or jerk (orders 0 to 3) into `out`
+    /// (length [`Self::dof`]).
+    pub fn eval_into(&self, time: f64, order: i32, out: &mut [f64]) -> Result<(), Error> {
+        ffi::eval_into(&self.0, time, order, out)
+    }
+
     /// Write a single joint state to reusable buffers, each of length [`Self::dof`].
-    pub fn eval_into(
+    pub fn eval_derivatives_into(
         &self,
         time: f64,
         q: &mut [f64],
@@ -475,7 +483,63 @@ impl Trajectory {
         qdd: &mut [f64],
         qddd: &mut [f64],
     ) -> Result<(), Error> {
-        ffi::eval_into(&self.0, time, q, qd, qdd, qddd)
+        ffi::eval_derivatives_into(&self.0, time, q, qd, qdd, qddd)
+    }
+
+    /// Non-throwing real-time variant of [`Self::eval_into`]. Returns `false` without modifying
+    /// `out` if `time` is non-finite, `order` is outside `0..=3`, `out` has the wrong length, or
+    /// evaluation fails. Optional `interval_hint` accelerates sequential ticks to O(1) and is
+    /// updated on success.
+    pub fn try_eval_into(
+        &self,
+        time: f64,
+        order: i32,
+        out: &mut [f64],
+        interval_hint: Option<&mut usize>,
+    ) -> bool {
+        match interval_hint {
+            Some(h) => {
+                let mut hint = (*h).min(isize::MAX as usize) as isize;
+                let ok = ffi::try_eval_into(&self.0, time, order, out, &mut hint);
+                if ok && hint >= 0 {
+                    *h = hint as usize;
+                }
+                ok
+            }
+            None => {
+                let mut hint = -1isize;
+                ffi::try_eval_into(&self.0, time, order, out, &mut hint)
+            }
+        }
+    }
+
+    /// Non-throwing real-time variant of [`Self::eval_derivatives_into`]. Returns `false` without
+    /// modifying outputs if `time` is non-finite, any buffer has the wrong length, or evaluation
+    /// fails. Optional `interval_hint` accelerates sequential ticks to O(1) and is updated on
+    /// success.
+    pub fn try_eval_derivatives_into(
+        &self,
+        time: f64,
+        q: &mut [f64],
+        qd: &mut [f64],
+        qdd: &mut [f64],
+        qddd: &mut [f64],
+        interval_hint: Option<&mut usize>,
+    ) -> bool {
+        match interval_hint {
+            Some(h) => {
+                let mut hint = (*h).min(isize::MAX as usize) as isize;
+                let ok = ffi::try_eval_derivatives_into(&self.0, time, q, qd, qdd, qddd, &mut hint);
+                if ok && hint >= 0 {
+                    *h = hint as usize;
+                }
+                ok
+            }
+            None => {
+                let mut hint = -1isize;
+                ffi::try_eval_derivatives_into(&self.0, time, q, qd, qdd, qddd, &mut hint)
+            }
+        }
     }
 
     /// Evaluate position through jerk at each supplied time in seconds.
@@ -490,13 +554,15 @@ impl Trajectory {
     }
 
     /// Joint state at one time in seconds, to continue this trajectory with
-    /// [`plan_waypoints_between`]. Times outside the trajectory are an error.
+    /// [`plan_waypoints_between`]. Times within `1e-9 * max(duration, 1)` of `[0, duration]`
+    /// clamp to the interval; times further outside are an error.
     pub fn joint_state(&self, time: f64) -> Result<JointState, Error> {
         ffi::joint_state(&self.0, time)
     }
 
     /// State along the path at one time in seconds, to continue this trajectory on the same path
-    /// with [`plan_between`]. Times outside the trajectory are an error.
+    /// with [`plan_between`]. Times within `1e-9 * max(duration, 1)` of `[0, duration]` clamp to
+    /// the interval; times further outside are an error.
     pub fn path_state(&self, time: f64) -> Result<PathState, Error> {
         let raw = ffi::path_state(&self.0, time)?;
         Ok(PathState {
@@ -587,14 +653,13 @@ impl Default for ZuegigOptions {
 }
 
 /// Native solver diagnostics. Optional values are absent when unavailable.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Diagnostics {
     pub gridpoints: Vec<f64>,
     pub path_velocities_squared: Vec<f64>,
     pub path_accelerations: Vec<f64>,
     pub max_limit_ratio: Option<f64>,
-    /// True when verification ran and all checked limits held. [`plan_waypoints`] sets
-    /// it without verifying the trajectory.
+    /// True when verification ran and all checked limits held.
     pub limits_satisfied: bool,
     pub time_scaling: f64,
     /// Minimum duration in seconds before target duration and controller cycle adjustments.
@@ -608,6 +673,27 @@ pub struct Diagnostics {
     pub warnings: Vec<String>,
     /// Error and diagnostic messages, including the remedies applied.
     pub message: String,
+}
+
+impl Default for Diagnostics {
+    fn default() -> Self {
+        Self {
+            gridpoints: Vec::new(),
+            path_velocities_squared: Vec::new(),
+            path_accelerations: Vec::new(),
+            max_limit_ratio: None,
+            limits_satisfied: false,
+            time_scaling: 1.0,
+            minimum_duration: None,
+            stationary: false,
+            limiting_constraint: None,
+            limiting_position: None,
+            failure_position: None,
+            compute_time: 0.0,
+            warnings: Vec::new(),
+            message: String::new(),
+        }
+    }
 }
 
 impl From<ffi::OptionalValue> for Option<f64> {
@@ -625,8 +711,8 @@ pub struct Plan {
     pub data: Diagnostics,
 }
 
-/// A failed solve. Its trajectory, if any, is the best attempt, which can exceed
-/// limits or miss a requested duration and is provided for inspection only.
+/// A failed solve. Its `best_attempt`, if any, can exceed limits or miss a
+/// requested duration and is provided for inspection only.
 #[derive(Debug)]
 pub struct PlanError {
     /// Native failure status code.
@@ -634,7 +720,7 @@ pub struct PlanError {
     /// Solver diagnostics gathered before failure, including the message.
     pub data: Box<Diagnostics>,
     /// Best attempt on [`ReturnCode::LimitsNotSatisfied`] or [`ReturnCode::TargetDuration`].
-    pub trajectory: Option<Trajectory>,
+    pub best_attempt: Option<Trajectory>,
 }
 
 impl fmt::Display for PlanError {
@@ -672,7 +758,7 @@ fn plan_from_raw(r: ffi::RawResult) -> Result<Plan, PlanError> {
         return Err(PlanError {
             status,
             data: Box::new(data),
-            trajectory: (!r.trajectory.is_null()).then(|| Trajectory::from_raw(r.trajectory)),
+            best_attempt: (!r.trajectory.is_null()).then(|| Trajectory::from_raw(r.trajectory)),
         });
     }
     if r.trajectory.is_null() {
@@ -682,7 +768,7 @@ fn plan_from_raw(r: ffi::RawResult) -> Result<Plan, PlanError> {
                 message: "Native planner returned Ok without a trajectory.".into(),
                 ..data
             }),
-            trajectory: None,
+            best_attempt: None,
         });
     }
     Ok(Plan {
@@ -698,7 +784,7 @@ fn bridge_error(err: Error) -> PlanError {
             message: err.to_string(),
             ..Diagnostics::default()
         }),
-        trajectory: None,
+        best_attempt: None,
     }
 }
 
@@ -774,7 +860,10 @@ pub fn plan_between(
 /// [`Trajectory::waypoint_times`].
 ///
 /// Position-dependent limits are best effort, see the
-/// [zuegig guide](https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits).
+/// [zuegig guide](https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits). Post-solve
+/// verification populates `data.limits_satisfied` and `data.max_limit_ratio`; if a
+/// position-dependent limit is violated, `plan_waypoints` still returns `Ok` with a warning, so
+/// check `data.limits_satisfied`.
 pub fn plan_waypoints(
     points: &[impl AsRef<[f64]>],
     constraints: &[Constraint],

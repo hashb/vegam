@@ -78,19 +78,20 @@ time `t` [s] are distinct; `traj.time_at_path_position(s)` returns the arrival
 time at `s`.
 
 `Algorithm::Auto` selects `TOPPRA3` for jerk or torque-rate limits and
-`TOPPRA` otherwise. Use `plan(&path, &limits)` for the faster `plan()`-specific
-defaults (`PlanOptions::fast()`), or `plan_with(&path, &limits, &options)` to
-pass explicit options (`PlanOptions::strict()` for stricter verification
-and higher solver budgets, or `PlanOptions::default()` for the unchanged C++
-struct defaults). Set `duration` to request a longer move or `cycle_time` to
-round up the duration to controller ticks. The returned trajectory owns its path
-and remains usable after the input objects are dropped.
+`TOPPRA` otherwise. Use `plan(&path, &limits)` for the default fast-balanced
+settings (`PlanOptions::default()` == `PlanOptions::fast()`), or
+`plan_with(&path, &limits, &options)` to pass explicit options
+(`PlanOptions::strict()` for stricter verification and higher solver budgets).
+Set `duration` to request a longer move or `cycle_time` to round up the
+duration to controller ticks. The returned trajectory owns its path and remains
+usable after the input objects are dropped.
 
 `eval_derivatives(&times)` and `sample_at_cycle(dt)` return samples with time,
 path position, and joint position, velocity, acceleration, and jerk (`q`, `qd`,
-`qdd`, `qddd`). For a real-time controller loop, `eval_into` writes a single
-state into four reusable slices of length `traj.dof()` with zero heap
-allocations on valid inputs.
+`qdd`, `qddd`). For a real-time controller loop, `try_eval_into` /
+`try_eval_derivatives_into` (or throwing `eval_into` / `eval_derivatives_into`)
+write into reusable slices of length `traj.dof()` with zero heap allocations on
+valid inputs and accept an optional `interval_hint`.
 
 `Path`, `Constraint`, `Trajectory`, `Plan`, and `PlanError` are `Send + Sync`,
 so you can share immutable paths and constraints across planning threads and
@@ -170,9 +171,9 @@ Path construction, constraint construction, and evaluation return
 `Result<_, vegam::Error>`. Planning returns `Result<Plan, PlanError>`. Both
 outcomes carry `data` with the solver grid, sampled limit checks, warnings, and
 enforcement remedies. Sampled checks can miss peaks between samples. On
-failure, inspect `status` and `data.message`. The optional `trajectory` of a
-`PlanError` is the best attempt, which can violate limits or miss the requested
-duration.
+failure, inspect `status` and `data.message`. The optional `best_attempt` of
+a `PlanError` is the best attempt, which can violate limits or miss the
+requested duration.
 
 Run `cargo doc --no-deps --open` for the Rust API reference. Rust supports
 custom coupled, energy, and kinematic limits via `Constraint::tool_*` closures

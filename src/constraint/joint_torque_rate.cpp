@@ -28,6 +28,16 @@ JointTorqueRate::JointTorqueRate(InverseDynamics inverseDynamics, const Limits& 
   m_invDyn = std::move(inverseDynamics);
 }
 
+JointTorqueRate JointTorqueRate::fromInverseDynamicsDot(InverseDynamicsDot inverseDynamicsDot,
+                                                        const Limits& limits) {
+  return JointTorqueRate(std::move(inverseDynamicsDot), limits);
+}
+
+JointTorqueRate JointTorqueRate::fromInverseDynamics(InverseDynamics inverseDynamics,
+                                                     const Limits& limits) {
+  return JointTorqueRate(std::move(inverseDynamics), limits);
+}
+
 void JointTorqueRate::checkTorqueRates(const Vector& tauDot) const {
   if (tauDot.size() != m_count)
     throw std::invalid_argument("JointTorqueRate: dynamics returned " +
@@ -91,6 +101,7 @@ Vector JointTorqueRate::torqueRate(const Vector& q, const Vector& qd, const Vect
   checkDof(m_count, qddd.size(), "JointTorqueRate");
   Vector out;
   computeInverseDynamicsDot(q, qd, qdd, qddd, out);
+  checkTorqueRates(out);
   return out;
 }
 

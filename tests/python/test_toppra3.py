@@ -160,7 +160,10 @@ def test_options_and_data():
             constraint.JointJerk(20 * np.ones(3)),
         ],
         ta.PlanOptions(
-            gridpoints=np.linspace(0, 1, 51), toppra3=options, enforcement=ta.LimitEnforcementOptions(max_iterations=0)
+            gridpoints=np.linspace(0, 1, 51),
+            toppra3=options,
+            enforcement=ta.LimitEnforcementOptions(max_iterations=0),
+            fast_mode=False,
         ),
     )
     traj = instance.compute_trajectory()
@@ -207,7 +210,7 @@ def test_realistic_trajectory_does_not_chatter_at_grid_knots(intervals, jerk_lim
     instance = algo.TOPPRA3(
         ta.smooth_path(path, deviation, grid) if deviation else path,
         pcs,
-        ta.PlanOptions(gridpoints=grid),
+        ta.strict_plan_options(gridpoints=grid),
     )
     traj = instance.compute_trajectory()
     assert traj is not None and instance.problem_data.limits_satisfied
@@ -250,7 +253,7 @@ def test_velocity_limit_far_below_the_other_limits(case, vmax):
         constraint.JointAcceleration(limits[1]),
         constraint.JointJerk(limits[2]),
     ]
-    instance = algo.TOPPRA3(path, pcs)
+    instance = algo.TOPPRA3(path, pcs, ta.strict_plan_options())
     traj = instance.compute_trajectory()
     data = instance.problem_data
     assert traj is not None and data.limits_satisfied
@@ -342,7 +345,7 @@ def test_smoothing_within_a_deviation_tube():
     qs = bounded(np.linspace(0, 1, 4001))
     assert qs.min() >= -1e-9 and qs.max() <= 1.0 + 1e-9
     opts.lower_bound = None
-    assert len(opts.lower_bound) == 0
+    assert opts.lower_bound is None
     opts.lower_bound = [0.0]
     grid = np.linspace(0, 1, 21)
     inst = algo.TOPPRA3(

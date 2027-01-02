@@ -143,7 +143,8 @@ class BlendedPath(PiecewisePolyPath):
     within ``collinear_tolerance`` (default ``1e-6``) are pruned, and consecutive
     waypoints within ``duplicate_tolerance`` (default ``1e-6`` of total path
     length, capped by the minimum blend tolerance; ``0`` keeps the ``1e-12``
-    floor) are collapsed.
+    floor) are collapsed. Pass a :class:`BlendedWaypointsOptions` instance via
+    ``options`` instead of the individual tolerance/bound arguments if desired.
     """
 
     def __init__(
@@ -152,19 +153,36 @@ class BlendedPath(PiecewisePolyPath):
         tolerance: float | Sequence[float] | ArrayLike,
         lower_bound: ArrayLike | None = None,
         upper_bound: ArrayLike | None = None,
-        collinear_tolerance: float = 1e-6,
-        duplicate_tolerance: float = 1e-6,
+        collinear_tolerance: float | None = None,
+        duplicate_tolerance: float | None = None,
+        *,
+        options: BlendedWaypointsOptions | None = None,
     ) -> None:
         wp = np.asarray(waypoints, dtype=float)
         if wp.ndim == 1:
             wp = wp.reshape(-1, 1)
         tol = np.atleast_1d(np.asarray(tolerance, dtype=float))
-        opts = BlendedWaypointsOptions(
-            lower_bound=None if lower_bound is None else np.atleast_1d(np.asarray(lower_bound, dtype=float)),
-            upper_bound=None if upper_bound is None else np.atleast_1d(np.asarray(upper_bound, dtype=float)),
-            collinear_tolerance=float(collinear_tolerance),
-            duplicate_tolerance=float(duplicate_tolerance),
-        )
+        if options is not None:
+            if not isinstance(options, BlendedWaypointsOptions):
+                raise TypeError(f"options must be a BlendedWaypointsOptions instance, got {type(options).__name__}")
+            if (
+                lower_bound is not None
+                or upper_bound is not None
+                or collinear_tolerance is not None
+                or duplicate_tolerance is not None
+            ):
+                raise ValueError(
+                    "Pass either options or individual lower_bound/upper_bound/"
+                    "collinear_tolerance/duplicate_tolerance arguments, not both."
+                )
+            opts = options
+        else:
+            opts = BlendedWaypointsOptions(
+                lower_bound=None if lower_bound is None else np.atleast_1d(np.asarray(lower_bound, dtype=float)),
+                upper_bound=None if upper_bound is None else np.atleast_1d(np.asarray(upper_bound, dtype=float)),
+                collinear_tolerance=1e-6 if collinear_tolerance is None else float(collinear_tolerance),
+                duplicate_tolerance=1e-6 if duplicate_tolerance is None else float(duplicate_tolerance),
+            )
         _init_blended_path(self, wp, tol, opts)
         self._waypoints: NDArray[np.float64] = wp
         self._tolerance: NDArray[np.float64] = tol

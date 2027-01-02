@@ -61,6 +61,14 @@ const ones = (v) => new Array(dof).fill(v);
   for (const intervals of [2.9, '5', 2 ** 32 + 50, NaN, Infinity])
     assert.throws(() => vegam.plan(path, c, { intervals }), /intervals must be an integer/);
   assert.equal(vegam.plan(path, c, { intervals: -5 }).status, 'ERR_INVALID_INPUT');
+  assert.throws(() => vegam.plan(path, c, { unknownOption: 1 }), /Unknown key/);
+  assert.throws(() => vegam.plan(path, c, { enforcement: 'false' }), /boolean or an options object/);
+  assert.throws(() => vegam.plan(path, c, { enforcement: { bogus: 1 } }), /Unknown key/);
+  assert.throws(() => vegam.plan(path, c, { toppra3: { bogus: 1 } }), /Unknown key/);
+  const outOpt = vegam.plan(path, c, { output: 'constAccel', enforcement: { enabled: false } });
+  assert.ok(outOpt.ok, `${outOpt.status}: ${outOpt.message}`);
+  outOpt.trajectory.delete();
+  assert.equal(vegam.plan(path, c, { output: 'cubic' }).status, 'ERR_INVALID_INPUT');
   rc.trajectory.delete(); rt3.trajectory.delete();
   path.delete(); c.delete(); r.trajectory.delete();
 }
@@ -92,7 +100,10 @@ const ones = (v) => new Array(dof).fill(v);
   // The result has the same fields as the one of plan().
   const w = planWp();
   assert.deepEqual(w.warnings, []);
-  assert.ok(w.timeScaling >= 1 && 'maxLimitRatio' in w && 'limitingConstraint' in w);
+  assert.equal(w.stationary, false);
+  assert.equal(w.failurePosition, null);
+  assert.equal(w.limitsSatisfied, true);
+  assert.ok(w.timeScaling >= 1 && 'maxLimitRatio' in w && 'limitingConstraint' in w && 'limitingPosition' in w);
   w.trajectory.delete();
   // null options and null fields fall back to the defaults, as in plan().
   const d = planWp(null), n = planWp({ smoothingSteps: null });
@@ -100,11 +111,13 @@ const ones = (v) => new Array(dof).fill(v);
   const shortRes = planWp({ duration: d.duration * 0.25 });
   assert.equal(shortRes.ok, false);
   assert.equal(shortRes.status, 'ERR_TARGET_DURATION');
-  assert.ok(shortRes.trajectory !== null);
-  shortRes.trajectory.delete();
+  assert.equal(shortRes.trajectory, null);
+  assert.ok(shortRes.bestAttempt !== null);
+  shortRes.bestAttempt.delete();
   d.trajectory.delete(); n.trajectory.delete();
   assert.throws(() => planWp({ smoothingSteps: 8.5 }), Error);
   assert.throws(() => planWp({ smoothingSteps: 2 ** 32 + 8 }), Error);
+  assert.throws(() => planWp({ max_path_deviation: 0.1 }), /Unknown key/);
   const badOpt = planWp({ smoothingSteps: -1 });
   assert.equal(badOpt.ok, false);
   assert.equal(badOpt.status, 'ERR_INVALID_INPUT');
@@ -271,6 +284,9 @@ assert.equal(chain.dof(), 6);
 {
   const wp = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.5, 0.0];
   const sp = vegam.Path.cubicSpline(wp, 2);
+  const spUndefBc = vegam.Path.cubicSpline(wp, 2, undefined, [0.0, 0.4, 0.8, 1.0]);
+  assert.deepEqual(Array.from(spUndefBc.waypointPositions()), [0.0, 0.4, 0.8, 1.0]);
+  spUndefBc.delete();
   const { lower, upper } = sp.bounds();
   assert.ok(lower instanceof Float64Array && upper instanceof Float64Array);
   assert.equal(lower.length, 2);
@@ -287,6 +303,23 @@ assert.equal(chain.dof(), 6);
     assert.ok(Math.abs(lower[j] - mn) < 1e-4, `lower[${j}]: ${lower[j]} vs ${mn}`);
     assert.ok(Math.abs(upper[j] - mx) < 1e-4, `upper[${j}]: ${upper[j]} vs ${mx}`);
   }
+  // Mutating SerialChain after constraint registration must not affect the constraint.
+  const snapChain = new vegam.SerialChain();
+  snapChain.addFixed();
+  snapChain.addFixed([0, 0, 0]);
+  snapChain.addRevolute([0, 0, 0], [0, 0, 0], [0, 0, 1]);
+  snapChain.addFixed([1, 0, 0], [0, 0, 0]);
+  const snapPath = vegam.Path.cubicSpline([0.0, 1.0], 1);
+  const snapC = new vegam.Constraints();
+  snapC.jointAcceleration([10]);
+  snapC.toolVelocityNorm(snapChain, 0.5);
+  snapChain.addRevolute([0, 0, 0], [0, 0, 0], [0, 1, 0]);
+  const snapRes = vegam.plan(snapPath, snapC);
+  assert.ok(snapRes.ok, `${snapRes.status}: ${snapRes.message}`);
+  snapRes.trajectory.delete();
+  snapC.delete();
+  snapPath.delete();
+  snapChain.delete();
   sp.delete();
 }
 console.log('ok');

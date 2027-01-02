@@ -9,16 +9,18 @@ namespace vegam {
 
 /// Result of plan() and planWaypoints(): a trajectory, and the status and diagnostics in `data`.
 struct PlanResult {
-  /// The trajectory: the result when ok(), and the best attempt on
-  /// ERR_LIMITS_NOT_SATISFIED (which exceeds a limit) or ERR_TARGET_DURATION (which misses
-  /// the target duration). Null on any other status. Check ok() before executing it.
+  /// The trajectory when ok(); null on any non-OK status.
   ParameterizerPtr trajectory;
+  /// Best-attempt trajectory on ERR_LIMITS_NOT_SATISFIED (exceeds a limit) or
+  /// ERR_TARGET_DURATION (misses the target duration); null on OK and all other statuses.
+  ParameterizerPtr best_attempt;
   ParameterizationData data;  ///< Status, message and diagnostics of the solve.
 
   /// Outcome of the planning (data.status).
-  ReturnCode status() const { return data.status; }
+  [[nodiscard]] ReturnCode status() const { return data.status; }
   /// Whether the status is ReturnCode::OK.
-  bool ok() const { return data.status == ReturnCode::OK; }
+  [[nodiscard]] bool ok() const { return data.status == ReturnCode::OK; }
+  explicit operator bool() const { return ok(); }
 };
 
 /// Options for planWaypoints() (backed by zuegig).
@@ -110,9 +112,7 @@ struct ZuegigOptions {
   bool operator!=(const ZuegigOptions& other) const { return !(*this == other); }
 };
 
-/// Return the plan()-specific fast options (balanced leaning toward performance).
-/// Struct defaults in PlanOptions, LimitEnforcementOptions, and algorithm::TOPPRA3Options
-/// remain unchanged for direct TOPPRA and TOPPRA3 construction.
+/// Return default fast-balanced planning options (equivalent to `PlanOptions{}`).
 [[nodiscard]] VEGAM_EXPORT PlanOptions fastPlanOptions();
 
 /// Return strict planning options prioritizing tightest continuous-output limit
@@ -125,8 +125,9 @@ struct ZuegigOptions {
 /// are unset, the automatic grid has a gridpoint at each path position where limits step, and at
 /// least 100 intervals if limits change continuously along the path. Thread-safe if caller
 /// callbacks are thread-safe.
-VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
-                             const PlanOptions& options = fastPlanOptions());
+[[nodiscard]] VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path,
+                                           const LinearConstraintPtrs& constraints,
+                                           const PlanOptions& options = {});
 
 /// Like plan(), but the trajectory starts and ends with the given states along the path. A
 /// default-constructed PathState is at rest at the start or end of the path. Use
@@ -142,9 +143,10 @@ VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstrain
 ///
 /// The second-order TOPPRA with OutputType::ConstAccel chooses the acceleration at both ends
 /// itself and ignores PathState::acceleration.
-VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
-                             const PathState& start, const PathState& end,
-                             const PlanOptions& options = fastPlanOptions());
+[[nodiscard]] VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path,
+                                           const LinearConstraintPtrs& constraints,
+                                           const PathState& start, const PathState& end,
+                                           const PlanOptions& options = {});
 
 /// Plan a rest-to-rest trajectory interpolating `waypoints` without throwing (backed by
 /// zuegig). Unlike plan(), which parameterizes a fixed geometric path, planWaypoints() jointly
@@ -155,17 +157,23 @@ VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstrain
 /// JointJerk constraints (`lower == -upper`). Multiple constraints of the same type are
 /// intersected.
 ///
-/// Position-dependent limits are best effort, see
-/// https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits
+/// Position-dependent limits are best effort during solving, see
+/// https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits. After solving,
+/// planWaypoints() runs one verification pass (mapping sample times to normalized `[0, 1]`
+/// waypoint-segment coordinates) and populates `limits_satisfied`, `max_limit_ratio`,
+/// `limiting_constraint`, and `limiting_position`. If verification finds a violation of a
+/// position-dependent limit, planWaypoints() still returns ReturnCode::OK with
+/// `limits_satisfied == false` and a warning; callers relying on position-dependent limits
+/// should check `result.data.limits_satisfied`.
 ///
 /// Supports `duration` and `cycle_time` (exact uniform time-scaling; a `duration` shorter than
-/// `minimum_duration` returns ReturnCode::ERR_TARGET_DURATION with the unscaled trajectory as the
-/// best attempt). Per-waypoint arrival times are available via
-/// `result.trajectory->waypointTimes()`. Unsupported, missing, null, or invalid constraints yield
-/// ReturnCode::ERR_INVALID_INPUT; solver failures yield ReturnCode::ERR_FAIL_FEASIBLE.
-VEGAM_EXPORT PlanResult planWaypoints(const Vectors& waypoints,
-                                      const LinearConstraintPtrs& constraints,
-                                      const ZuegigOptions& options = {});
+/// `minimum_duration` returns ReturnCode::ERR_TARGET_DURATION with the unscaled trajectory in
+/// `result.best_attempt` and `result.trajectory` null). Per-waypoint arrival times are available
+/// via `result.trajectory->waypointTimes()`. Unsupported, missing, null, or invalid constraints
+/// yield ReturnCode::ERR_INVALID_INPUT; solver failures yield ReturnCode::ERR_FAIL_FEASIBLE.
+[[nodiscard]] VEGAM_EXPORT PlanResult planWaypoints(const Vectors& waypoints,
+                                                    const LinearConstraintPtrs& constraints,
+                                                    const ZuegigOptions& options = {});
 
 /// Like planWaypoints(), but the trajectory starts and ends with the given joint states. A
 /// default-constructed JointState is at rest at the first or last waypoint. Use
@@ -182,10 +190,10 @@ VEGAM_EXPORT PlanResult planWaypoints(const Vectors& waypoints,
 /// ReturnCode::ERR_FAIL_FEASIBLE means that no motion was found, for example when a joint is too
 /// fast to stop before a position bound. Options `duration` and `cycle_time` require a motion that
 /// starts and ends at rest.
-VEGAM_EXPORT PlanResult planWaypoints(const Vectors& waypoints,
-                                      const LinearConstraintPtrs& constraints,
-                                      const JointState& start, const JointState& end,
-                                      const ZuegigOptions& options = {});
+[[nodiscard]] VEGAM_EXPORT PlanResult planWaypoints(const Vectors& waypoints,
+                                                    const LinearConstraintPtrs& constraints,
+                                                    const JointState& start, const JointState& end,
+                                                    const ZuegigOptions& options = {});
 
 }  // namespace vegam
 

@@ -187,7 +187,7 @@ PlanResult makeStationaryResult(const Vectors& waypoints, const ZuegigOptions& o
   result.data.status = ReturnCode::OK;
   result.data.stationary = true;
   result.data.minimum_duration = 0.0;
-  result.data.limits_satisfied = true;
+  result.data.limits_satisfied = false;
   result.data.time_scaling = 1.0;
   return result;
 }
@@ -462,7 +462,7 @@ PlanResult convertTrajectory(const zuegig::WaypointsSolution& solution, const Ve
   PlanResult result;
   result.data.stationary = false;
   result.data.minimum_duration = optimal;
-  result.data.limits_satisfied = true;
+  result.data.limits_satisfied = false;
   result.data.time_scaling = 1.0;
 
   if (options.duration > 0 && options.duration < optimal * (1 - kDurationTolerance)) {
@@ -470,7 +470,8 @@ PlanResult convertTrajectory(const zuegig::WaypointsSolution& solution, const Ve
     std::ostringstream msg;
     msg << "The target duration (" << options.duration
         << ") is shorter than the time-optimal duration (" << optimal << ").";
-    result.trajectory = traj;
+    result.trajectory = nullptr;
+    result.best_attempt = traj;
     result.data.status = ReturnCode::ERR_TARGET_DURATION;
     result.data.gridpoints = traj->gridpoints();
     result.data.message = msg.str();

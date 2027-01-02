@@ -243,6 +243,46 @@ TEST(ParameterizerEval, AllEntryPointsAgree) {
   }
 }
 
+TEST(ParameterizerEval, EndpointTolerancePreservesMovingEndDerivatives) {
+  const auto path = PiecewisePolyPath::cubicSpline({Vector::Zero(2), Vector::Constant(2, 1.0)},
+                                                   (Vector(2) << 0.0, 1.0).finished(),
+                                                   {BoundaryCond::Natural, BoundaryCond::Natural});
+  const LinearConstraintPtrs lims2{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 2.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0))};
+  const LinearConstraintPtrs lims3{
+      lims2[0], lims2[1], std::make_shared<constraint::JointJerk>(Vector::Constant(2, 40.0))};
+  const PathState start{std::nullopt, 0.5, 0.0}, end{std::nullopt, 0.5, 0.0};
+  const PlanResult caRes =
+      plan(path, lims2, start, end, PlanOptions{}.withOutput(OutputType::ConstAccel));
+  const PlanResult qsRes =
+      plan(path, lims3, start, end, PlanOptions{}.withOutput(OutputType::QuinticSpline));
+  const PlanResult csRes = planWaypoints({Vector::Zero(2), Vector::Constant(2, 1.0)}, lims3,
+                                         JointState{{}, Vector::Constant(2, 0.5), {}},
+                                         JointState{{}, Vector::Constant(2, 0.5), {}});
+  ASSERT_TRUE(caRes.ok() && qsRes.ok() && csRes.ok());
+
+  for (const ParameterizerPtr& traj : {caRes.trajectory, qsRes.trajectory, csRes.trajectory}) {
+    const value_type T = traj->duration();
+    const value_type eps = 0.5e-9 * std::max(T, value_type(1));
+    const Vector tNear = (Vector(2) << -eps, T + eps).finished();
+    const Vector tFar = (Vector(2) << -0.05, T + 0.05).finished();
+    Matrix q(2, 2), qd(2, 2), qdd(2, 2), qddd(2, 2);
+    traj->evalDerivatives(tNear, q, qd, qdd, qddd);
+    EXPECT_TRUE(qd.col(0).isApprox(traj->evalSingle(0.0, 1), 1e-12));
+    EXPECT_TRUE(qd.col(1).isApprox(traj->evalSingle(T, 1), 1e-12));
+    EXPECT_GT(qd.col(0).norm(), 0.1);
+    EXPECT_GT(qd.col(1).norm(), 0.1);
+    EXPECT_TRUE(traj->evalSingle(-eps, 1).isApprox(traj->evalSingle(0.0, 1), 1e-12));
+    EXPECT_TRUE(traj->evalSingle(T + eps, 1).isApprox(traj->evalSingle(T, 1), 1e-12));
+    // Strictly outside tolerance still holds endpoints with zero derivatives.
+    traj->evalDerivatives(tFar, q, qd, qdd, qddd);
+    EXPECT_DOUBLE_EQ(qd.cwiseAbs().maxCoeff(), 0.0);
+    EXPECT_DOUBLE_EQ(qdd.cwiseAbs().maxCoeff(), 0.0);
+    EXPECT_DOUBLE_EQ(qddd.cwiseAbs().maxCoeff(), 0.0);
+  }
+}
+
 TEST(ParameterizerEval, SingleDerivativesAvoidHeapAllocations) {
 #if !VEGAM_TEST_HAS_ASAN
   // Positive control: verify that the allocation hook intercepts heap allocations.

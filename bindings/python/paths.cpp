@@ -235,14 +235,21 @@ void bindPaths(nb::module_& m) {
       "Second derivatives at `path_positions`: scalar -> (dof,), 1D -> (n, dof).",
       "Third derivatives at `path_positions`: scalar -> (dof,), 1D -> (n, dof).");
   geometricPath
-      .def("propose_gridpoints", &GeometricPath::proposeGridpoints,
-           nb::arg("max_err_threshold") = 1e-4, nb::arg("max_iteration") = 100,
-           nb::arg("max_seg_length") = 0.0, nb::arg("min_nb_points") = 100,
-           nb::arg("initial_gridpoints").sig("...") = Vector(),
-           "Bisect `initial_gridpoints` (default: the path interval) until the interpolation "
-           "error is at most `max_err_threshold` and segments are at most `max_seg_length` long "
-           "(default 5% of the path interval), then halve every interval until there are at "
-           "least `min_nb_points` points.")
+      .def(
+          "propose_gridpoints",
+          [](const GeometricPath& p, double max_err_threshold, int max_iteration,
+             double max_seg_length, int min_nb_points, std::optional<Vector> initial_gridpoints) {
+            return p.proposeGridpoints(
+                max_err_threshold, max_iteration, max_seg_length, min_nb_points,
+                initial_gridpoints ? std::move(*initial_gridpoints) : Vector());
+          },
+          nb::arg("max_err_threshold") = 1e-4, nb::arg("max_iteration") = 100,
+          nb::arg("max_seg_length") = 0.0, nb::arg("min_nb_points") = 100,
+          nb::arg("initial_gridpoints") = nb::none(),
+          "Bisect `initial_gridpoints` (None: the path interval) until the interpolation "
+          "error is at most `max_err_threshold` and segments are at most `max_seg_length` long "
+          "(default 5% of the path interval), then halve every interval until there are at "
+          "least `min_nb_points` points.")
       .def_prop_ro(
           "path_interval",
           [](const GeometricPath& p) {
@@ -335,9 +342,9 @@ void bindPaths(nb::module_& m) {
         return os.str();
       });
   bindOptionalVectorProp(blendOpts, "lower_bound", &BlendedWaypointsOptions::lower_bound,
-                         "Optional per-joint lower position bounds (empty or size dof).");
+                         "Optional per-joint lower position bounds (None or size dof).");
   bindOptionalVectorProp(blendOpts, "upper_bound", &BlendedWaypointsOptions::upper_bound,
-                         "Optional per-joint upper position bounds (empty or size dof).");
+                         "Optional per-joint upper position bounds (None or size dof).");
 
   {
     const PathSmoothingOptions d;
@@ -375,17 +382,17 @@ void bindPaths(nb::module_& m) {
              << ", upper_bound=" << optVectorRepr(o.upper_bound) << ")";
           return os.str();
         });
-    bindOptionalVectorProp(
-        smoothOpts, "lower_bound", &PathSmoothingOptions::lower_bound,
-        "Optional per-joint lower position bounds (empty or size dof; accepts None).");
-    bindOptionalVectorProp(
-        smoothOpts, "upper_bound", &PathSmoothingOptions::upper_bound,
-        "Optional per-joint upper position bounds (empty or size dof; accepts None).");
+    bindOptionalVectorProp(smoothOpts, "lower_bound", &PathSmoothingOptions::lower_bound,
+                           "Optional per-joint lower position bounds (None or size dof).");
+    bindOptionalVectorProp(smoothOpts, "upper_bound", &PathSmoothingOptions::upper_bound,
+                           "Optional per-joint upper position bounds (None or size dof).");
   }
 
   nb::class_<PiecewisePolyPath, GeometricPath>(
       m, "PiecewisePolyPath",
-      "A piecewise polynomial path: splines, and straight lines with blends.")
+      "A piecewise polynomial path: splines, and straight lines with blends.\n\n"
+      "To write a custom path in Python, subclass ``GeometricPath`` instead; overriding "
+      "``__call__`` on a ``PiecewisePolyPath`` subclass is ignored by the C++ solvers.")
       .def(
           "__init__",
           [](PiecewisePolyPath* self, const Matrices& coefficients, const Vector& breakpoints) {
@@ -506,18 +513,24 @@ void bindPaths(nb::module_& m) {
       "Indices of the waypoints kept by remove_duplicate_waypoints (`tolerance`: size 1 or "
       "dof).");
 
-  m.def("smooth_path",
-        nb::overload_cast<const GeometricPathPtr&, value_type, const Vector&,
-                          const PathSmoothingOptions&>(&smoothPath),
-        nb::arg("path"), nb::arg("tolerance"), nb::arg("samples").sig("...") = Vector(),
-        nb::arg("options").sig("PathSmoothingOptions()") = PathSmoothingOptions());
-  m.def("smooth_path",
-        nb::overload_cast<const GeometricPathPtr&, const Vector&, const Vector&,
-                          const PathSmoothingOptions&>(&smoothPath),
-        nb::arg("path"), nb::arg("tolerance"), nb::arg("samples").sig("...") = Vector(),
-        nb::arg("options").sig("PathSmoothingOptions()") = PathSmoothingOptions(),
-        "Smooth a path within a finite non-negative tube `tolerance` (scalar or per-joint; "
-        "0 keeps a joint exact, inf is rejected). Endpoints and end derivatives are preserved.");
+  m.def(
+      "smooth_path",
+      [](const GeometricPathPtr& path, value_type tolerance, std::optional<Vector> samples,
+         const PathSmoothingOptions& options) {
+        return smoothPath(path, tolerance, samples ? std::move(*samples) : Vector(), options);
+      },
+      nb::arg("path"), nb::arg("tolerance"), nb::arg("samples") = nb::none(),
+      nb::arg("options").sig("PathSmoothingOptions()") = PathSmoothingOptions());
+  m.def(
+      "smooth_path",
+      [](const GeometricPathPtr& path, const Vector& tolerance, std::optional<Vector> samples,
+         const PathSmoothingOptions& options) {
+        return smoothPath(path, tolerance, samples ? std::move(*samples) : Vector(), options);
+      },
+      nb::arg("path"), nb::arg("tolerance"), nb::arg("samples") = nb::none(),
+      nb::arg("options").sig("PathSmoothingOptions()") = PathSmoothingOptions(),
+      "Smooth a path within a finite non-negative tube `tolerance` (scalar or per-joint; "
+      "0 keeps a joint exact, inf is rejected). Endpoints and end derivatives are preserved.");
 }
 
 }  // namespace vegam::py

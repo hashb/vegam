@@ -206,11 +206,17 @@ void QuinticSpline::evalPathPositionSingleImpl(value_type time, value_type& s, v
 
 void QuinticSpline::evalInInterval(Eigen::Index k, value_type t, value_type& s, value_type& sd,
                                    value_type& sdd, value_type& sddd) const {
-  if (t < 0 || t > duration()) {
+  const value_type dur = duration();
+  const value_type tol = detail::endpointTimeTolerance(dur);
+  if (t < -tol || t > dur + tol) {
     s = m_gridpoints[t < 0 ? 0 : m_gridpoints.size() - 1];
     sd = sdd = sddd = 0;
     return;
   }
+  if (t < 0)
+    t = 0;
+  else if (t > dur)
+    t = dur;
   const value_type x = t - m_ts[k];
   const auto c = m_coeffs.row(k);
   s = c[0] + x * (c[1] + x * (c[2] + x * (c[3] + x * (c[4] + x * c[5]))));
@@ -249,6 +255,7 @@ void detail::ParameterizerAccess::evalQuintic(const parameterizer::QuinticSpline
   value_type* const sddOut = scratch.sdd.data();
   value_type* const sdddOut = scratch.sddd.data();
   const value_type dur = qs.duration();
+  const value_type tol = detail::endpointTimeTolerance(dur);
   const value_type* const ts = qs.m_ts.data();
   const value_type* const gp = qs.m_gridpoints.data();
   const value_type* const vs = qs.m_vs.data();
@@ -264,11 +271,15 @@ void detail::ParameterizerAccess::evalQuintic(const parameterizer::QuinticSpline
     const value_type c3_6 = 6 * c3, c4_12 = 12 * c4, c5_20 = 20 * c5;
     const value_type c4_24 = 24 * c4, c5_60 = 60 * c5;
     do {
-      const value_type t = tIn[j];
-      if (t < 0 || t > dur) {
+      value_type t = tIn[j];
+      if (t < -tol || t > dur + tol) {
         sOut[j] = gp[t < 0 ? 0 : lastG];
         sdOut[j] = sddOut[j] = sdddOut[j] = 0;
       } else {
+        if (t < 0)
+          t = 0;
+        else if (t > dur)
+          t = dur;
         const value_type x = t - t0;
         const value_type sVal = c0 + x * (c1 + x * (c2 + x * (c3 + x * (c4 + x * c5))));
         const value_type sdVal = c1 + x * (c2_2 + x * (c3_3 + x * (c4_4 + x * c5_5)));

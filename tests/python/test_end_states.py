@@ -35,6 +35,7 @@ def test_plan_waypoints_continues_a_running_motion():
     now = 0.3 * first.duration
     state = first.joint_state(now)
     assert_state(first, now, state)
+    assert state.velocity is not None
     assert np.max(np.abs(state.velocity)) > 0.1
 
     target = [[0.5, -0.5, 0.2, 0.0]]
@@ -134,7 +135,7 @@ def test_leaving_out_the_states_means_rest():
 
 def test_states_are_plain_values():
     joint = JointState(velocity=[1, 2])
-    assert joint.position.size == joint.acceleration.size == 0
+    assert joint.position is None and joint.acceleration is None
     np.testing.assert_array_equal(joint.velocity, [1.0, 2.0])
     joint.position = [3.0, 4.0]
     joint.velocity = None

@@ -310,6 +310,10 @@ if(VEGAM_BUILD_WASM)
     OUTPUT_NAME vegam
     SUFFIX ".js"
     RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/wasm)
+  add_custom_command(TARGET vegam_wasm POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      ${CMAKE_CURRENT_SOURCE_DIR}/bindings/wasm/vegam.d.ts
+      ${CMAKE_CURRENT_BINARY_DIR}/wasm/vegam.d.ts)
 endif()
 
 if(VEGAM_INSTALL AND NOT SKBUILD)

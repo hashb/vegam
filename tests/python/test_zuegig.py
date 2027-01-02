@@ -108,11 +108,12 @@ def test_waypoint_options_and_duration_and_cycle_time():
     short = plan_waypoints(corner, sym, options=ZuegigOptions(duration=min_dur * 0.25))
     assert not short.ok
     assert short.status == vegam.ReturnCode.ERR_TARGET_DURATION
-    assert isinstance(short.trajectory, vegam.parameterizer.CubicSpline)
-    assert short.trajectory.duration == pytest.approx(short.data.minimum_duration)
+    assert short.trajectory is None
+    assert isinstance(short.best_attempt, vegam.parameterizer.CubicSpline)
+    assert short.best_attempt.duration == pytest.approx(short.data.minimum_duration)
 
     base_opts.lower_bound = None
-    assert base_opts.lower_bound.size == 0
+    assert base_opts.lower_bound is None
 
 
 def test_asymmetric_intersection_duplicates_and_plan_waypoint_times():
@@ -191,6 +192,23 @@ def test_plan_waypoints_stepped_and_varying_limits():
     ]
     res_smooth = plan_waypoints(poses, smooth)
     assert res_smooth.ok, res_smooth.data.message
+    assert res_smooth.data.limits_satisfied
+    assert res_smooth.data.max_limit_ratio is not None
+
+    # Narrow dip strictly between zuegig's 9 sample fractions (0.375 and 0.5) is reported.
+    with pytest.warns(RuntimeWarning, match="max_limit_ratio"):
+        dip = plan_waypoints(
+            [[0.0, 0.0], [2.0, 2.0]],
+            [
+                constraint.JointVelocity([2.0, 2.0], scale=lambda s: 0.1 if 0.45 <= s <= 0.48 else 1.0),
+                constraint.JointAcceleration([5.0, 5.0]),
+                constraint.JointJerk([40.0, 40.0]),
+            ],
+        )
+    assert dip.ok
+    assert not dip.data.limits_satisfied
+    assert dip.data.max_limit_ratio is not None and dip.data.max_limit_ratio > 1.5
+    assert dip.data.limiting_position is not None and 0.45 <= dip.data.limiting_position <= 0.48
 
 
 def test_plan_waypoints_returns_invalid_input_without_raising():

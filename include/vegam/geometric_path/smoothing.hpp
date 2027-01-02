@@ -15,6 +15,52 @@ struct PathSmoothingOptions {
   Vector lower_bound{};          ///< Optional per-joint lower position bounds (empty or size dof).
   Vector upper_bound{};          ///< Optional per-joint upper position bounds (empty or size dof).
 
+  [[nodiscard]] PathSmoothingOptions withSamples(int value) const& {
+    PathSmoothingOptions copy(*this);
+    copy.samples = value;
+    return copy;
+  }
+  [[nodiscard]] PathSmoothingOptions withSamples(int value) && {
+    samples = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PathSmoothingOptions withMaxIterations(int value) const& {
+    PathSmoothingOptions copy(*this);
+    copy.max_iterations = value;
+    return copy;
+  }
+  [[nodiscard]] PathSmoothingOptions withMaxIterations(int value) && {
+    max_iterations = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PathSmoothingOptions withTolerance(value_type value) const& {
+    PathSmoothingOptions copy(*this);
+    copy.tolerance = value;
+    return copy;
+  }
+  [[nodiscard]] PathSmoothingOptions withTolerance(value_type value) && {
+    tolerance = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] PathSmoothingOptions withLowerBound(Vector value) const& {
+    PathSmoothingOptions copy(*this);
+    copy.lower_bound = std::move(value);
+    return copy;
+  }
+  [[nodiscard]] PathSmoothingOptions withLowerBound(Vector value) && {
+    lower_bound = std::move(value);
+    return std::move(*this);
+  }
+  [[nodiscard]] PathSmoothingOptions withUpperBound(Vector value) const& {
+    PathSmoothingOptions copy(*this);
+    copy.upper_bound = std::move(value);
+    return copy;
+  }
+  [[nodiscard]] PathSmoothingOptions withUpperBound(Vector value) && {
+    upper_bound = std::move(value);
+    return std::move(*this);
+  }
+
   bool operator==(const PathSmoothingOptions& other) const {
     return samples == other.samples && max_iterations == other.max_iterations &&
            tolerance == other.tolerance && lower_bound.size() == other.lower_bound.size() &&

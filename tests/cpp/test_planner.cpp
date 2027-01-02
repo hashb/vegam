@@ -211,7 +211,8 @@ TEST(Planner, DiagnosticsListRemediesAndPlannerKeepsBestAttempt) {
   options.enforcement.uniform_slowdown = false;
   const PlanResult exceeded = plan(path, jointLimits(6, true), options);
   EXPECT_EQ(exceeded.status(), ReturnCode::ERR_LIMITS_NOT_SATISFIED);
-  ASSERT_NE(exceeded.trajectory, nullptr);
+  EXPECT_EQ(exceeded.trajectory, nullptr);
+  ASSERT_NE(exceeded.best_attempt, nullptr);
   ASSERT_TRUE(exceeded.data.max_limit_ratio.has_value() && *exceeded.data.max_limit_ratio > 1);
   ASSERT_TRUE(exceeded.data.limiting_constraint.has_value() &&
               *exceeded.data.limiting_constraint >= 0);
@@ -220,7 +221,7 @@ TEST(Planner, DiagnosticsListRemediesAndPlannerKeepsBestAttempt) {
   // The limiting constraint at that position is indeed above its limit,
   // close to the reported ratio: find the time of that position.
   {
-    const Parameterizer& traj = *exceeded.trajectory;
+    const Parameterizer& traj = *exceeded.best_attempt;
     const Vector ts = Vector::LinSpaced(200001, 0, traj.duration());
     Vector s, sd, sdd, sddd;
     traj.evalPathPosition(ts, s, sd, sdd, sddd);
@@ -253,7 +254,8 @@ TEST(Planner, DiagnosticsListRemediesAndPlannerKeepsBestAttempt) {
   tooFast.duration = 0.01;
   const PlanResult fast = plan(path, jointLimits(6, true), tooFast);
   EXPECT_EQ(fast.status(), ReturnCode::ERR_TARGET_DURATION);
-  EXPECT_NE(fast.trajectory, nullptr);
+  EXPECT_EQ(fast.trajectory, nullptr);
+  EXPECT_NE(fast.best_attempt, nullptr);
   EXPECT_TRUE(fast.data.minimum_duration.has_value() && *fast.data.minimum_duration > 0.01);
 }
 
@@ -414,7 +416,7 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
     checkField([](auto& o) { o.duration = 2.0; });
     checkField([](auto& o) { o.cycle_time = 0.004; });
     checkField([](auto& o) { o.output = OutputType::QuinticSpline; });
-    checkField([](auto& o) { o.fast_mode = true; });
+    checkField([](auto& o) { o.fast_mode = false; });
   }
   {
     auto checkField = checkFields(BlendedWaypointsOptions{});
@@ -426,25 +428,20 @@ TEST(Planner, OptionEqualityDetectsChangesToEveryField) {
 }
 
 TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
-  // Struct defaults remain untouched for direct TOPPRA / TOPPRA3 users.
+  // Struct defaults match fastPlanOptions() so PlanOptions{} and plan() behave identically.
   const PlanOptions raw;
-  EXPECT_FALSE(raw.fast_mode);
-  EXPECT_EQ(raw.enforcement.max_iterations, 10);
-  EXPECT_DOUBLE_EQ(raw.enforcement.tolerance, 1e-4);
-  EXPECT_EQ(raw.enforcement.grid_refinements, 3);
+  EXPECT_TRUE(raw.fast_mode);
+  EXPECT_EQ(raw.enforcement.max_iterations, 5);
+  EXPECT_DOUBLE_EQ(raw.enforcement.tolerance, 5e-4);
+  EXPECT_EQ(raw.enforcement.grid_refinements, 2);
   EXPECT_TRUE(raw.enforcement.uniform_slowdown);
   EXPECT_EQ(raw.toppra3.max_iterations, 50);
-  EXPECT_DOUBLE_EQ(raw.toppra3.tolerance, 1e-4);
+  EXPECT_DOUBLE_EQ(raw.toppra3.tolerance, 1e-3);
   EXPECT_TRUE(raw.toppra3.zero_end_acceleration);
 
-  // plan()-specific factory returns the fast-balanced preset.
+  // fastPlanOptions() returns the exact same default configuration.
   const PlanOptions def = fastPlanOptions();
-  EXPECT_TRUE(def.fast_mode);
-  EXPECT_EQ(def.enforcement.max_iterations, 5);
-  EXPECT_DOUBLE_EQ(def.enforcement.tolerance, 5e-4);
-  EXPECT_EQ(def.enforcement.grid_refinements, 2);
-  EXPECT_EQ(def.toppra3.max_iterations, 30);
-  EXPECT_DOUBLE_EQ(def.toppra3.tolerance, 5e-4);
+  EXPECT_EQ(def, raw);
 
   // Fluent with* builders chain on rvalues and do not mutate lvalues.
   const PlanOptions chained = fastPlanOptions()
@@ -461,7 +458,7 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
   EXPECT_EQ(chained.output, OutputType::QuinticSpline);
   EXPECT_FALSE(chained.fast_mode);
   EXPECT_EQ(chained.enforcement.max_iterations, 5);
-  EXPECT_EQ(chained.toppra3.max_iterations, 30);
+  EXPECT_EQ(chained.toppra3.max_iterations, 50);
   const PlanOptions copy = def.withCycleTime(0.004)
                                .withGridpoints(Vector::LinSpaced(5, 0.0, 1.0))
                                .withEnforcement(LimitEnforcementOptions{})
@@ -572,11 +569,11 @@ TEST(Planner, DefaultPlanOptionsAndPlanHardening) {
 }
 
 TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
-  // Struct defaults and fastPlanOptions() remain untouched.
+  // Struct defaults and fastPlanOptions() match identically.
   const PlanOptions raw;
   EXPECT_EQ(raw.enforcement.samples_per_segment, 4);
   const PlanOptions def = fastPlanOptions();
-  EXPECT_EQ(def.enforcement.samples_per_segment, 4);
+  EXPECT_EQ(def, raw);
 
   // strictPlanOptions() returns the higher-budget, denser-verification preset.
   const PlanOptions cons = strictPlanOptions();
@@ -612,6 +609,23 @@ TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
     ASSERT_TRUE(rFast.ok()) << rFast.data.message;
     ASSERT_TRUE(rStrict.ok()) << rStrict.data.message;
     EXPECT_LT(rFast.data.gridpoints.size(), rStrict.data.gridpoints.size());
+
+    // Explicit toppra3.max_iterations and tolerance are passed verbatim (no silent override).
+    algorithm::TOPPRA3Options lowT3;
+    lowT3.max_iterations = 1;
+    lowT3.tolerance = 1e-12;
+    algorithm::TOPPRA3Options highT3;
+    highT3.max_iterations = 30;
+    highT3.tolerance = 1e-4;
+    const PlanOptions lowIt =
+        fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3).withToppra3(lowT3);
+    const PlanOptions highIt =
+        fastPlanOptions().withAlgorithm(PlanOptions::Algorithm::TOPPRA3).withToppra3(highT3);
+    const PlanResult rLow = plan(modePath, jointLimits(4, true), lowIt);
+    const PlanResult rHigh = plan(modePath, jointLimits(4, true), highIt);
+    EXPECT_TRUE(rHigh.ok()) << rHigh.data.message;
+    EXPECT_TRUE(!rLow.ok() || rLow.data.time_scaling >= rHigh.data.time_scaling ||
+                rLow.trajectory->duration() >= rHigh.trajectory->duration());
   }
 
   // Sharp path-varying slowdown ramp: strictPlanOptions() catches the cusp
@@ -716,4 +730,201 @@ TEST(Planner, ToppraMovingEndInvokesThrowingOrderOnce) {
   EXPECT_FALSE(res.ok());
   EXPECT_EQ(c->order_calls, 1);
   EXPECT_NE(res.data.message.find("order failed"), std::string::npos) << res.data.message;
+}
+
+TEST(Planner, AllHeaderIncludesVersionAndOptionBuildersWork) {
+  EXPECT_NE(std::string(VEGAM_VERSION_STRING), "");
+
+  const LimitEnforcementOptions enf = LimitEnforcementOptions{}
+                                          .withEnabled(false)
+                                          .withMaxIterations(3)
+                                          .withTolerance(2e-4)
+                                          .withGridRefinements(4)
+                                          .withUniformSlowdown(false)
+                                          .withSamplesPerSegment(12);
+  EXPECT_FALSE(enf.enabled);
+  EXPECT_EQ(enf.max_iterations, 3);
+  EXPECT_DOUBLE_EQ(enf.tolerance, 2e-4);
+  EXPECT_EQ(enf.grid_refinements, 4);
+  EXPECT_FALSE(enf.uniform_slowdown);
+  EXPECT_EQ(enf.samples_per_segment, 12);
+
+  const algorithm::TOPPRA3Options t3 = algorithm::TOPPRA3Options{}
+                                           .withMaxIterations(25)
+                                           .withTolerance(1e-4)
+                                           .withZeroEndAcceleration(false)
+                                           .withStopAtFirstValid(true);
+  EXPECT_EQ(t3.max_iterations, 25);
+  EXPECT_DOUBLE_EQ(t3.tolerance, 1e-4);
+  EXPECT_FALSE(t3.zero_end_acceleration);
+  EXPECT_TRUE(t3.stop_at_first_valid);
+
+  const BlendedWaypointsOptions blend = BlendedWaypointsOptions{}
+                                            .withLowerBound(Vector::Constant(2, -1.0))
+                                            .withUpperBound(Vector::Constant(2, 1.0))
+                                            .withCollinearTolerance(1e-5)
+                                            .withDuplicateTolerance(1e-4);
+  EXPECT_EQ(blend.lower_bound.size(), 2);
+  EXPECT_EQ(blend.upper_bound.size(), 2);
+  EXPECT_DOUBLE_EQ(blend.collinear_tolerance, 1e-5);
+  EXPECT_DOUBLE_EQ(blend.duplicate_tolerance, 1e-4);
+
+  const PathSmoothingOptions smooth = PathSmoothingOptions{}
+                                          .withSamples(20)
+                                          .withMaxIterations(40)
+                                          .withTolerance(1e-8)
+                                          .withLowerBound(Vector::Constant(2, -2.0))
+                                          .withUpperBound(Vector::Constant(2, 2.0));
+  EXPECT_EQ(smooth.samples, 20);
+  EXPECT_EQ(smooth.max_iterations, 40);
+  EXPECT_DOUBLE_EQ(smooth.tolerance, 1e-8);
+  EXPECT_EQ(smooth.lower_bound.size(), 2);
+  EXPECT_EQ(smooth.upper_bound.size(), 2);
+}
+
+TEST(Planner, PlanWaypointsExplicitZeroStateDoesNotWidenTolerance) {
+  const Vectors wps{Vector::Zero(2), Vector::Ones(2)};
+  const LinearConstraintPtrs lims{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(2, 2.0)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0)),
+      std::make_shared<constraint::JointJerk>(Vector::Constant(2, 40.0)),
+  };
+  const PlanResult base = planWaypoints(wps, lims);
+  ASSERT_TRUE(base.ok()) << base.data.message;
+  const JointState rest0 = base.trajectory->jointState(0.0);
+  const JointState rest1 = base.trajectory->jointState(base.trajectory->duration());
+  const PlanResult replanned = planWaypoints(wps, lims, rest0, rest1);
+  ASSERT_TRUE(replanned.ok()) << replanned.data.message;
+  EXPECT_TRUE(replanned.data.limits_satisfied);
+}
+
+TEST(Planner, PlanWaypointsVerificationRuntimeErrorIsUnknown) {
+  const Vectors wps{Vector::Zero(2), Vector::Ones(2)};
+  // Return valid limits during zuegig solving (9 samples per segment) and throw during
+  // post-solve verification (distinct sample points near the middle).
+  int calls = 0;
+  const auto throwingVel = std::make_shared<constraint::JointVelocity>(
+      constraint::Limits(2, constraint::symmetricLimits([&calls](value_type s) -> Vector {
+                           ++calls;
+                           if (calls > 20 && s > 0.2 && s < 0.8)
+                             throw std::runtime_error("verification callback boom");
+                           return Vector::Constant(2, 2.0);
+                         })));
+  const LinearConstraintPtrs lims{
+      throwingVel,
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0)),
+      std::make_shared<constraint::JointJerk>(Vector::Constant(2, 40.0)),
+  };
+  const PlanResult res = planWaypoints(wps, lims);
+  EXPECT_EQ(res.status(), ReturnCode::ERR_UNKNOWN) << res.data.message;
+  EXPECT_NE(res.data.message.find("verification callback boom"), std::string::npos);
+  EXPECT_EQ(res.trajectory, nullptr);
+  EXPECT_EQ(res.best_attempt, nullptr);
+}
+
+TEST(Planner, PlanWaypointsMovingEndDoesNotWidenInteriorTolerance) {
+  const Vectors wps{Vector::Zero(1), Vector::Constant(1, 2.0)};
+  const auto baseVel = std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 2.0));
+  const auto baseAcc = std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0));
+  const auto baseJerk = std::make_shared<constraint::JointJerk>(Vector::Constant(1, 40.0));
+  // Moving start slightly above nominal (1.0008x) is within moving-end tolerance; an interior dip
+  // strictly between zuegig's 9 sample points (0.375..0.5) causing ratio ~1.001x must still fail
+  // verification (interior samples keep the 5e-4 tolerance).
+  JointState start;
+  start.position = Vector::Zero(1);
+  start.velocity = Vector::Constant(1, 2.0 * 1.0008);
+  const PlanResult base = planWaypoints(wps, {baseVel, baseAcc, baseJerk}, start, JointState{});
+  ASSERT_TRUE(base.ok()) << base.data.message;
+  const double vAtDip = base.trajectory->evalSingle(0.465 * base.trajectory->duration(), 1)[0];
+  const auto interiorVel = std::make_shared<constraint::JointVelocity>(constraint::Limits(
+      1, constraint::symmetricLimits([vAtDip](value_type s) -> Vector {
+        return Vector::Constant(1, (s > 0.45 && s < 0.48) ? (vAtDip / 1.001) : 2.0);
+      })));
+  const PlanResult res = planWaypoints(wps, {interiorVel, baseAcc, baseJerk}, start, JointState{});
+  ASSERT_TRUE(res.ok()) << res.data.message;
+  EXPECT_FALSE(res.data.limits_satisfied);
+  ASSERT_TRUE(res.data.max_limit_ratio.has_value());
+  EXPECT_GT(*res.data.max_limit_ratio, 1.0005);
+}
+
+TEST(Planner, PlanWaypointsDifferingSegmentLimitsNoFalseViolation) {
+  std::mt19937 rng(0x5eed1234u);
+  std::uniform_int_distribution<int> dofDist(2, 4);
+  std::uniform_int_distribution<int> wpDist(3, 7);
+  std::uniform_real_distribution<double> posDist(-2.0, 2.0);
+  std::uniform_real_distribution<double> factorDist(0.1, 1.0);
+  std::bernoulli_distribution useScalePoints(0.5);
+
+  int okCount = 0;
+  for (int trial = 0; trial < 200; ++trial) {
+    const int dof = dofDist(rng);
+    const int nwp = wpDist(rng);
+    const int numSegs = nwp - 1;
+    Vectors wps;
+    wps.reserve(static_cast<std::size_t>(nwp));
+    for (int i = 0; i < nwp; ++i) {
+      Vector q(dof);
+      for (int j = 0; j < dof; ++j) q[j] = posDist(rng);
+      wps.push_back(q);
+    }
+
+    std::vector<double> segVel(static_cast<std::size_t>(numSegs));
+    std::vector<double> segAcc(static_cast<std::size_t>(numSegs));
+    std::vector<double> segJerk(static_cast<std::size_t>(numSegs));
+    for (int k = 0; k < numSegs; ++k) {
+      segVel[static_cast<std::size_t>(k)] = factorDist(rng);
+      segAcc[static_cast<std::size_t>(k)] = factorDist(rng);
+      segJerk[static_cast<std::size_t>(k)] = factorDist(rng);
+    }
+
+    const Vector vBase = Vector::Constant(dof, 2.0);
+    const Vector aBase = Vector::Constant(dof, 6.0);
+    const Vector jBase = Vector::Constant(dof, 40.0);
+    LinearConstraintPtrs lims;
+    if (useScalePoints(rng)) {
+      Vector sPos(2 * numSegs), vFac(2 * numSegs), aFac(2 * numSegs), jFac(2 * numSegs);
+      for (int k = 0; k < numSegs; ++k) {
+        const double s0 = static_cast<double>(k) / static_cast<double>(numSegs);
+        const double s1 = static_cast<double>(k + 1) / static_cast<double>(numSegs);
+        sPos[2 * k] = s0;
+        sPos[2 * k + 1] = s1;
+        vFac[2 * k] = vFac[2 * k + 1] = segVel[static_cast<std::size_t>(k)];
+        aFac[2 * k] = aFac[2 * k + 1] = segAcc[static_cast<std::size_t>(k)];
+        jFac[2 * k] = jFac[2 * k + 1] = segJerk[static_cast<std::size_t>(k)];
+      }
+      lims = {
+          std::make_shared<constraint::JointVelocity>(constraint::Limits(vBase).scaled(sPos, vFac)),
+          std::make_shared<constraint::JointAcceleration>(
+              constraint::Limits(aBase).scaled(sPos, aFac)),
+          std::make_shared<constraint::JointJerk>(constraint::Limits(jBase).scaled(sPos, jFac)),
+      };
+    } else {
+      auto makeStepFn = [numSegs](const std::vector<double>& vals) {
+        return [numSegs, vals](value_type s) -> value_type {
+          const int idx = std::clamp(static_cast<int>(std::floor(s * static_cast<double>(numSegs))),
+                                     0, numSegs - 1);
+          return vals[static_cast<std::size_t>(idx)];
+        };
+      };
+      lims = {
+          std::make_shared<constraint::JointVelocity>(
+              constraint::Limits(vBase).scaled(makeStepFn(segVel))),
+          std::make_shared<constraint::JointAcceleration>(
+              constraint::Limits(aBase).scaled(makeStepFn(segAcc))),
+          std::make_shared<constraint::JointJerk>(
+              constraint::Limits(jBase).scaled(makeStepFn(segJerk))),
+      };
+    }
+
+    const PlanResult res = planWaypoints(wps, lims);
+    if (!res.ok()) continue;
+    ++okCount;
+    const double ratio = res.data.max_limit_ratio.value_or(-1.0);
+    EXPECT_TRUE(res.data.limits_satisfied)
+        << "trial=" << trial << " dof=" << dof << " nwp=" << nwp << " max_limit_ratio=" << ratio;
+    EXPECT_TRUE(res.data.warnings.empty())
+        << "trial=" << trial
+        << " warning=" << (res.data.warnings.empty() ? "" : res.data.warnings[0]);
+  }
+  EXPECT_GT(okCount, 150);
 }

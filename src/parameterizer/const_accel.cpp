@@ -60,11 +60,17 @@ void ConstAccel::evalPathPositionSingleImpl(value_type time, value_type& s, valu
 
 void ConstAccel::evalInInterval(Eigen::Index k, value_type t, value_type& s, value_type& sd,
                                 value_type& sdd) const {
-  if (t < 0 || t > m_ts[m_ts.size() - 1]) {
+  const value_type dur = m_ts[m_ts.size() - 1];
+  const value_type tol = detail::endpointTimeTolerance(dur);
+  if (t < -tol || t > dur + tol) {
     s = m_gridpoints[t < 0 ? 0 : m_gridpoints.size() - 1];
     sd = sdd = 0;
     return;
   }
+  if (t < 0)
+    t = 0;
+  else if (t > dur)
+    t = dur;
   sdd = m_us[k];
   // At the final gridpoint, roundoff pushing s past the path interval would make the path
   // zero its derivatives; snap to the exact endpoint.

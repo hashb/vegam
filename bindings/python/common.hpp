@@ -248,11 +248,16 @@ void bindEvalMethods(Cls& cls, const char* argName, const char* callDoc, const c
           nb::arg(argName), evaldddDoc);
 }
 
-// Bind a Vector field that accepts None in Python to clear it to empty.
+// Bind a Vector field that represents unset as None in Python (and empty Vector in C++).
 template <class T, class Cls>
 void bindOptionalVectorProp(Cls& cls, const char* name, Vector T::*member, const char* doc) {
   cls.def_prop_rw(
-      name, [member](const T& o) { return o.*member; },
+      name,
+      [member](const T& o) -> std::optional<Vector> {
+        const Vector& v = o.*member;
+        if (v.size() == 0) return std::nullopt;
+        return v;
+      },
       [member](T& o, std::optional<Vector> v) { o.*member = v ? std::move(*v) : Vector(); }, doc);
 }
 

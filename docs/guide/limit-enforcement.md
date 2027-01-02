@@ -4,7 +4,7 @@ Discretized solvers enforce constraints at gridpoints (and interior
 collocation points in `TOPPRA3`), so inter-gridpoint peaks can still exceed
 physical bounds. Phase 3 verifies the continuous output trajectory and applies
 targeted corrections until every checked ratio is at most
-$1 + \text{tolerance}$ (`5e-4` in `plan()`, struct default `1e-4`).
+$1 + \text{tolerance}$ (default `5e-4`, `1e-4` in `strictPlanOptions()`).
 
 <div class="vviz" data-viz="enforcement"></div>
 
@@ -15,8 +15,8 @@ neighboring gridpoints and re-solve until all samples pass.
 
 ## Verification and correction loop
 
-Phase 3 runs when `enabled = true` and `max_iterations >= 1` (`5` in `plan()`,
-struct default `10` solves per grid; `max_iterations = 1` verifies the first solve on each grid
+Phase 3 runs when `enabled = true` and `max_iterations >= 1` (default `5`
+solves per grid, `15` in `strictPlanOptions()`; `max_iterations = 1` verifies the first solve on each grid
 without tightening retries while keeping grid refinement and uniform
 slowdown):
 
@@ -44,17 +44,16 @@ slowdown):
    units when a static term is present), with a fixed margin of `3e-3`, at
    gridpoints up to 1 (velocity), 2 (second-order), or 3 (third-order)
    gridpoints away.
-3. **Mode tolerances and local re-solves.** Under `PlanOptions` struct
-   defaults (strict mode, `fast_mode = False`), initial limit scales start at
-   `1.0`, `QuinticIPM` uses `TOPPRA3Options::tolerance` (default `1e-4`), and
-   local re-solves unfreeze a radius of `4` gridpoints (`6` when $N \ge 200$)
-   around violated or sample-added intervals (and `1` around tightened knots).
-   Under fast mode (`fast_mode = True`, used by `plan()`), enforced second- and
-   third-order limits start at `0.9955` (keeping velocity `limit_scale` at
-   `1.0`, with a `5e-4` knot velocity cushion inside the IPM), IPM tolerance
-   relaxes to `2e-3` on the first solve and `1e-3` on warm retries when
-   `TOPPRA3Options::tolerance >= 1e-4`, and the local re-solve radius is `3`
-   gridpoints. In both modes, a local re-solve runs when active intervals are
+3. **Mode tolerances and local re-solves.** `QuinticIPM` uses
+   `TOPPRA3Options::tolerance` verbatim (`1e-3` by default, `1e-4` in
+   `strictPlanOptions()`). In strict mode (`fast_mode = False`,
+   `strictPlanOptions()`), initial limit scales start at `1.0`, and local
+   re-solves unfreeze a radius of `4` gridpoints (`6` when $N \ge 200$) around
+   violated or sample-added intervals (and `1` around tightened knots). In fast
+   mode (`fast_mode = True`, default `PlanOptions()` / `fastPlanOptions()`),
+   enforced second- and third-order limits start at `0.9955` (keeping velocity
+   `limit_scale` at `1.0`, with a `5e-4` knot velocity cushion inside the IPM),
+   and the local re-solve radius is `3` gridpoints. In both modes, a local re-solve runs when active intervals are
    at most `N / 3` (for $N \ge 100$) or `3N / 4` (for $N < 100$), restoring
    feasibility via damped Gauss-Newton Phase-I (widening blocking boundaries up
    to `1` time in fast mode / `2` times in strict mode) before solving the
@@ -65,7 +64,7 @@ slowdown):
    - *Small uniform slowdown:* after 4 solves (before bisecting), if a uniform
      time scale $\le 1.001$ eliminates the residual overshoot, it is applied
      directly.
-   - *Adaptive grid refinement* (`grid_refinements`, `2` in `plan()`, struct default `3`): affected
+   - *Adaptive grid refinement* (`grid_refinements`, default `2`, `5` in `strictPlanOptions()`): affected
      intervals are bisected locally with 2:1 grading (or globally if a failure
      cannot be localized). Refinement is also triggered when static headroom
      was more than halved, an internal near-zero velocity dip appears, or a

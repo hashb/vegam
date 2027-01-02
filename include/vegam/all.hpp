@@ -3,6 +3,7 @@
 #define VEGAM_ALL_HPP
 
 #include <vegam/vegam.hpp>
+#include <vegam/version.hpp>
 #include <vegam/geometric_path.hpp>
 #include <vegam/geometric_path/piecewise_poly_path.hpp>
 #include <vegam/geometric_path/smoothing.hpp>

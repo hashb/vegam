@@ -260,7 +260,8 @@ RawResult solve(const GeometricPathPtr& path, rust::Slice<const Constraint> cons
                 const RawPathState& start, const RawPathState& end, const RawPlanOptions& options) {
   const auto result = plan(path, nativeConstraints(constraints), nativeState(start),
                            nativeState(end), optionsFrom<vegam::PlanOptions>(options));
-  return toRawResult(result.status(), result.data, result.trajectory);
+  return toRawResult(result.status(), result.data,
+                     result.ok() ? result.trajectory : result.best_attempt);
 }
 
 RawResult plan_waypoints(rust::Slice<const Row> points, rust::Slice<const Constraint> constraints,
@@ -269,7 +270,8 @@ RawResult plan_waypoints(rust::Slice<const Row> points, rust::Slice<const Constr
   const auto result =
       planWaypoints(waypoints(points), nativeConstraints(constraints), nativeState(start),
                     nativeState(end), zuegigOptionsFrom<vegam::ZuegigOptions>(options));
-  return toRawResult(result.status(), result.data, result.trajectory);
+  return toRawResult(result.status(), result.data,
+                     result.ok() ? result.trajectory : result.best_attempt);
 }
 
 std::size_t traj_dof(const Parameterizer& traj) { return static_cast<std::size_t>(traj.dof()); }
@@ -285,37 +287,76 @@ rust::Vec<double> eval(const Parameterizer& traj, double time, int order) {
   return convert(traj.evalSingle(time, order));
 }
 
-void eval_into(const Parameterizer& traj, double time, Buffer q, Buffer qd, Buffer qdd,
-               Buffer qddd) {
+void eval_into(const Parameterizer& traj, double time, int order, Buffer out) {
+  if (!std::isfinite(time)) throw std::invalid_argument("Time must be finite.");
+  Eigen::Map<Vector> map(out.data(), static_cast<Eigen::Index>(out.size()));
+  traj.evalInto(time, order, map);
+}
+
+void eval_derivatives_into(const Parameterizer& traj, double time, Buffer q, Buffer qd, Buffer qdd,
+                           Buffer qddd) {
   if (!std::isfinite(time)) throw std::invalid_argument("Time must be finite.");
   auto map = [](Buffer buffer) { return Eigen::Map<Vector>(buffer.data(), buffer.size()); };
   traj.evalDerivativesSingle(time, map(q), map(qd), map(qdd), map(qddd));
 }
 
-static rust::Vec<Sample> samples(const Parameterizer& traj, const Vector& ts, const Vectors& q,
-                                 const Vectors& qd, const Vectors& qdd, const Vectors& qddd) {
-  Vector s, sd, sdd, sddd;
-  traj.evalPathPosition(ts, s, sd, sdd, sddd);
+bool try_eval_into(const Parameterizer& traj, double time, int order, Buffer out,
+                   std::ptrdiff_t& hint) noexcept {
+  const bool has_hint = hint >= 0;
+  Eigen::Index h = has_hint ? static_cast<Eigen::Index>(hint) : 0;
+  Eigen::Map<Vector> map(out.data(), static_cast<Eigen::Index>(out.size()));
+  const bool ok = traj.tryEvalInto(time, order, map, has_hint ? &h : nullptr);
+  if (ok && has_hint) hint = static_cast<std::ptrdiff_t>(h);
+  return ok;
+}
+
+bool try_eval_derivatives_into(const Parameterizer& traj, double time, Buffer q, Buffer qd,
+                               Buffer qdd, Buffer qddd, std::ptrdiff_t& hint) noexcept {
+  auto map = [](Buffer buffer) noexcept {
+    return Eigen::Map<Vector>(buffer.data(), static_cast<Eigen::Index>(buffer.size()));
+  };
+  const bool has_hint = hint >= 0;
+  Eigen::Index h = has_hint ? static_cast<Eigen::Index>(hint) : 0;
+  const bool ok = traj.tryEvalDerivativesSingle(time, map(q), map(qd), map(qdd), map(qddd),
+                                                has_hint ? &h : nullptr);
+  if (ok && has_hint) hint = static_cast<std::ptrdiff_t>(h);
+  return ok;
+}
+
+static rust::Vec<Sample> packSamples(const Vector& ts, const Matrix& Q, const Matrix& Qd,
+                                     const Matrix& Qdd, const Matrix& Qddd, const Vector& s) {
+  auto colVec = [](const Matrix& m, Eigen::Index i) {
+    rust::Vec<double> v;
+    v.reserve(m.rows());
+    for (Eigen::Index r = 0; r < m.rows(); ++r) v.push_back(m(r, i));
+    return v;
+  };
   rust::Vec<Sample> out;
   out.reserve(ts.size());
   for (Eigen::Index i = 0; i < ts.size(); ++i)
-    out.push_back({ts[i], s[i], convert(q[i]), convert(qd[i]), convert(qdd[i]), convert(qddd[i])});
+    out.push_back({ts[i], s[i], colVec(Q, i), colVec(Qd, i), colVec(Qdd, i), colVec(Qddd, i)});
   return out;
 }
 
 rust::Vec<Sample> eval_derivatives(const Parameterizer& traj, Values times) {
   const Vector ts = toEigen(times);
   if (!ts.allFinite()) throw std::invalid_argument("Times must be finite.");
-  Vectors q, qd, qdd, qddd;
-  traj.evalDerivatives(ts, q, qd, qdd, qddd);
-  return samples(traj, ts, q, qd, qdd, qddd);
+  const Eigen::Index n = ts.size();
+  if (n == 0) return {};
+  Matrix Q(traj.configSize(), n), Qd(traj.dof(), n), Qdd(traj.dof(), n), Qddd(traj.dof(), n);
+  Vector s;
+  traj.evalDerivatives(ts, Q, Qd, Qdd, Qddd, &s);
+  return packSamples(ts, Q, Qd, Qdd, Qddd, s);
 }
 
 rust::Vec<Sample> sample_at_cycle(const Parameterizer& traj, double dt) {
-  Vector ts;
-  Vectors q, qd, qdd, qddd;
-  traj.sampleAtCycle(dt, ts, q, qd, qdd, qddd);
-  return samples(traj, ts, q, qd, qdd, qddd);
+  const Vector ts = traj.cycleTimes(dt);
+  const Eigen::Index n = ts.size();
+  if (n == 0) return {};
+  Matrix Q(traj.configSize(), n), Qd(traj.dof(), n), Qdd(traj.dof(), n), Qddd(traj.dof(), n);
+  Vector s;
+  traj.evalDerivatives(ts, Q, Qd, Qdd, Qddd, &s);
+  return packSamples(ts, Q, Qd, Qdd, Qddd, s);
 }
 
 JointState joint_state(const Parameterizer& traj, double time) {

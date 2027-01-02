@@ -62,6 +62,43 @@ struct BlendedWaypointsOptions {
   /// minimum blend tolerance (0 collapses only within 1e-12 of total path length).
   value_type duplicate_tolerance = 1e-6;
 
+  [[nodiscard]] BlendedWaypointsOptions withLowerBound(Vector value) const & {
+    BlendedWaypointsOptions copy(*this);
+    copy.lower_bound = std::move(value);
+    return copy;
+  }
+  [[nodiscard]] BlendedWaypointsOptions withLowerBound(Vector value) && {
+    lower_bound = std::move(value);
+    return std::move(*this);
+  }
+  [[nodiscard]] BlendedWaypointsOptions withUpperBound(Vector value) const & {
+    BlendedWaypointsOptions copy(*this);
+    copy.upper_bound = std::move(value);
+    return copy;
+  }
+  [[nodiscard]] BlendedWaypointsOptions withUpperBound(Vector value) && {
+    upper_bound = std::move(value);
+    return std::move(*this);
+  }
+  [[nodiscard]] BlendedWaypointsOptions withCollinearTolerance(value_type value) const & {
+    BlendedWaypointsOptions copy(*this);
+    copy.collinear_tolerance = value;
+    return copy;
+  }
+  [[nodiscard]] BlendedWaypointsOptions withCollinearTolerance(value_type value) && {
+    collinear_tolerance = value;
+    return std::move(*this);
+  }
+  [[nodiscard]] BlendedWaypointsOptions withDuplicateTolerance(value_type value) const & {
+    BlendedWaypointsOptions copy(*this);
+    copy.duplicate_tolerance = value;
+    return copy;
+  }
+  [[nodiscard]] BlendedWaypointsOptions withDuplicateTolerance(value_type value) && {
+    duplicate_tolerance = value;
+    return std::move(*this);
+  }
+
   bool operator==(const BlendedWaypointsOptions &other) const {
     return collinear_tolerance == other.collinear_tolerance &&
            duplicate_tolerance == other.duplicate_tolerance &&
@@ -107,6 +144,8 @@ class VEGAM_EXPORT PiecewisePolyPath : public GeometricPath {
   PiecewisePolyPath(std::vector<value_type> flatCoefficients, int degree, int dof,
                     std::vector<value_type> breakpoints);
 
+  /// Derivative of order `order` at `pos`. Positions outside `pathInterval()` clamp to the
+  /// nearest endpoint for order 0 and return zero for orders >= 1.
   Vector evalSingle(value_type pos, int order = 0) const override;
   Vectors eval(const Vector &positions, int order = 0) const override;
   void evalInto(value_type pos, int order, Eigen::Ref<Vector> out) const override;
@@ -114,9 +153,10 @@ class VEGAM_EXPORT PiecewisePolyPath : public GeometricPath {
   void evalColumns(const Vector &positions, int order, Eigen::Ref<Matrix> out) const override;
 
   Bound pathInterval() const override;
-  /// Write the coefficients and breakpoints as text, read back by deserialize().
+  /// Write the coefficients, breakpoints, and optional waypoint positions as text, read back by
+  /// deserialize(). Restores the stream's locale and precision.
   void serialize(std::ostream &os) const;
-  /// Read a path written by serialize().
+  /// Read a path written by serialize() (also accepts legacy output without waypoint positions).
   static PiecewisePolyPathPtr deserialize(std::istream &is);
 
   /// Largest relative jump of derivative `order` across breakpoints (0 when continuous).
@@ -173,6 +213,7 @@ class VEGAM_EXPORT PiecewisePolyPath : public GeometricPath {
   friend struct detail::PathColumns;
 
   void initialize();
+  void setWaypointPositions(Vector waypointPositions);
   std::size_t findSegmentIndex(value_type pos) const;
   template <typename F>
   void forEachPosition(const Vector &positions, F &&f) const;

@@ -45,15 +45,15 @@ ComponentwiseConstraint::ComponentwiseConstraint(const Limits& limits, const cha
                                                  bool uBound, bool xBound)
     : LinearConstraint(k, m, constantF, uBound, xBound),
       m_count(limits.size()),
-      m_limitFn(limits.isScaled() ? BoundsLimitFn() : limits.function()),
-      m_scaleFn(limits.scaleFunction()),
-      m_scalePositions(limits.scalePositions()),
-      m_scaleFactors(limits.scaleFactors()),
+      m_limitFn(detail::LimitsAccess::isScaled(limits) ? BoundsLimitFn() : limits.function()),
+      m_scaleFn(detail::LimitsAccess::scaleFunction(limits)),
+      m_scalePositions(detail::LimitsAccess::scalePositions(limits)),
+      m_scaleFactors(detail::LimitsAccess::scaleFactors(limits)),
       m_batchScaleFn(detail::LimitsAccess::batchScale(limits)),
       m_quantity(quantity) {
   if (m_limitFn) return;
-  m_lower = limits.baseLower();
-  m_upper = limits.baseUpper();
+  m_lower = detail::LimitsAccess::baseLower(limits);
+  m_upper = detail::LimitsAccess::baseUpper(limits);
   if (m_count == 0)
     throw std::invalid_argument(std::string(quantity) + " limits must not be empty.");
   checkOrderedLimits(m_lower, m_upper, -1, quantity);

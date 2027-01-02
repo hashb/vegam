@@ -59,12 +59,14 @@ std::size_t chunkSizeFor(const LinearConstraintPtrs& constraints, const ToolCurv
     if (torqueCurve && (torqueCurve->constraintId() == i || torqueCurve->rateId() == i)) continue;
     if (const ToolCurve* tc = toolCurves ? toolCurves->find(i) : nullptr) {
       const auto qty = toolCurves->quantity(i);
-      if (toolCurves->isBox(i) ? (tc->hasCachedBox(qty) || tc->box(qty)->hasScalePoints())
-                               : tc->hasCachedNorm(qty))
+      if (toolCurves->isBox(i)
+              ? (tc->hasCachedBox(qty) || ConstraintAccess::hasScalePoints(*tc->box(qty)))
+              : tc->hasCachedNorm(qty))
         continue;
     }
     const auto* cc = dynamic_cast<const constraint::ComponentwiseConstraint*>(constraints[i].get());
-    if (!cc || (cc->isPositionDependent() && !cc->hasScalePoints())) return kLargeChunkSize;
+    if (!cc || (cc->isPositionDependent() && !ConstraintAccess::hasScalePoints(*cc)))
+      return kLargeChunkSize;
   }
   return kChunkSize;
 }

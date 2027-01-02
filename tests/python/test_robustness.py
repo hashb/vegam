@@ -135,8 +135,11 @@ def test_coarse_grid_is_refined():
     instance = algo.TOPPRA3(
         path,
         limits(*lims),
-        ta.PlanOptions(
-            gridpoints=grid, enforcement=ta.LimitEnforcementOptions(max_iterations=2, uniform_slowdown=False)
+        ta.strict_plan_options(
+            gridpoints=grid,
+            enforcement=ta.LimitEnforcementOptions(
+                max_iterations=2, grid_refinements=3, uniform_slowdown=False, tolerance=1e-4
+            ),
         ),
     )
     traj = instance.compute_trajectory()
@@ -159,7 +162,12 @@ def test_small_excess_is_removed_by_a_small_slowdown():
     lims = (np.full(2, 3.0109474580482924), np.full(2, 2.969006047459732), np.full(2, 2227.545828728731))
     grid = np.linspace(0, 1, 55)
     instance = algo.TOPPRA3(
-        path, limits(*lims), ta.PlanOptions(gridpoints=grid, enforcement=ta.LimitEnforcementOptions(max_iterations=3))
+        path,
+        limits(*lims),
+        ta.strict_plan_options(
+            gridpoints=grid,
+            enforcement=ta.LimitEnforcementOptions(max_iterations=3, tolerance=1e-4, grid_refinements=3),
+        ),
     )
     traj = instance.compute_trajectory()
     data = instance.problem_data
@@ -282,12 +290,18 @@ def test_toppra3_default_gridpoints_follow_the_segments_of_the_path():
             first_grid = grid
         else:
             np.testing.assert_allclose(grid / length, first_grid, atol=1e-12)
-        instance = algo.TOPPRA3(path, limits(*lims))
+        instance = algo.TOPPRA3(path, limits(*lims), ta.strict_plan_options())
         np.testing.assert_allclose(instance.gridpoints, grid, rtol=1e-12)
         assert instance.compute_trajectory() is not None
         # Fixed endpoint refinement adds 8 geometric halving levels per end.
         used = len(instance.problem_data.gridpoints) - 1
         assert used == len(grid) - 1 + 16
+        fast_instance = algo.TOPPRA3(path, limits(*lims))
+        fast_grid = default_gridpoints(path, True, True)
+        np.testing.assert_allclose(fast_instance.gridpoints, fast_grid, rtol=1e-12)
+        assert len(fast_grid) <= len(grid)
+        assert fast_instance.compute_trajectory() is not None
+        assert len(fast_instance.problem_data.gridpoints) - 1 <= len(grid) - 1 + 12
     assert counts[0] == counts[1]
     # A straight move gets the minimum.
     line = ta.SplineInterpolator([[0.0, 0.0], [1.0, 2.0]], [0, 1])
@@ -388,7 +402,7 @@ def test_torque_limit_nearly_used_up_by_gravity(jerk):
     if jerk:
         constraints.append(constraint.JointJerk(400 * np.ones(3)))
         cls = algo.TOPPRA3
-    instance = cls(path, constraints, ta.PlanOptions(gridpoints=np.linspace(0, 1, 51)))
+    instance = cls(path, constraints, ta.strict_plan_options(gridpoints=np.linspace(0, 1, 51)))
     traj = instance.compute_trajectory()
     assert traj is not None
     pd = instance.problem_data
@@ -474,7 +488,7 @@ def test_peak_of_a_joint_next_to_another_at_its_limit():
     # joint by joint.
     waypoints = np.random.default_rng(4).uniform(-1.5, 1.5, (8, 6))
     lims = (np.full(6, 2.0), np.full(6, 8.0), np.full(6, 80.0))
-    instance = algo.TOPPRA3(ta.BlendedPath(waypoints, 1e-3), limits(*lims))
+    instance = algo.TOPPRA3(ta.BlendedPath(waypoints, 1e-3), limits(*lims), ta.strict_plan_options())
     traj = instance.compute_trajectory()
     assert instance.problem_data.limits_satisfied
     assert max_ratio(traj, lims, 400001) <= 1 + 1.5e-4

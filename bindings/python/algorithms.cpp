@@ -1,18 +1,54 @@
 #include "common.hpp"
 
+#include <nanobind/stl/variant.h>
+
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <exception>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <variant>
 
 #include "algorithm/toppra3_core.hpp"
 #include "planner_internal.hpp"  // plan*WithCause: retain exceptions from failed solves
 
 namespace vegam::py {
 namespace {
+
+PlanOptions::Algorithm parseAlgorithmArg(
+    const std::variant<PlanOptions::Algorithm, std::string>& arg) {
+  if (const auto* alg = std::get_if<PlanOptions::Algorithm>(&arg)) return *alg;
+  std::string key = std::get<std::string>(arg);
+  const auto first = key.find_first_not_of(" \t\r\n");
+  const auto last = key.find_last_not_of(" \t\r\n");
+  key = (first == std::string::npos) ? "" : key.substr(first, last - first + 1);
+  std::transform(key.begin(), key.end(), key.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (key == "auto") return PlanOptions::Algorithm::Auto;
+  if (key == "toppra") return PlanOptions::Algorithm::TOPPRA;
+  if (key == "toppra3") return PlanOptions::Algorithm::TOPPRA3;
+  throw std::invalid_argument(
+      "algorithm must be 'auto', 'toppra', 'toppra3', or PlanOptions.Algorithm, got '" +
+      std::get<std::string>(arg) + "'.");
+}
+
+OutputType parseOutputTypeArg(const std::variant<OutputType, std::string>& arg) {
+  if (const auto* out = std::get_if<OutputType>(&arg)) return *out;
+  std::string key = std::get<std::string>(arg);
+  const auto first = key.find_first_not_of(" \t\r\n");
+  const auto last = key.find_last_not_of(" \t\r\n");
+  key = (first == std::string::npos) ? "" : key.substr(first, last - first + 1);
+  std::transform(key.begin(), key.end(), key.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  if (key == "default") return OutputType::Default;
+  if (key == "constaccel" || key == "const_accel") return OutputType::ConstAccel;
+  if (key == "quinticspline" || key == "quintic_spline") return OutputType::QuinticSpline;
+  throw std::invalid_argument("Unknown parameterizer '" + std::get<std::string>(arg) +
+                              "'; expected 'ConstAccel', 'QuinticSpline', or OutputType.");
+}
 
 // Re-raise a Python BaseException that is not an Exception (KeyboardInterrupt,
 // SystemExit) raised by a callback during a computation, which the solver
@@ -56,9 +92,11 @@ void bindDiagnostics(nb::module_& m) {
           .value("ERR_FAIL_JERK_REFINEMENT", ReturnCode::ERR_FAIL_JERK_REFINEMENT,
                  "The jerk refinement found no profile within the third-order limits.")
           .value("ERR_LIMITS_NOT_SATISFIED", ReturnCode::ERR_LIMITS_NOT_SATISFIED,
-                 "The output still exceeds a limit after enforcement; the best attempt is kept.")
+                 "The output still exceeds a limit after enforcement; best attempt is in "
+                 "best_attempt / make_best_attempt().")
           .value("ERR_TARGET_DURATION", ReturnCode::ERR_TARGET_DURATION,
-                 "The requested duration is shorter than the minimum duration.")
+                 "The requested duration is shorter than the minimum duration; best attempt is "
+                 "in best_attempt / make_best_attempt().")
           .value("ERR_INVALID_INPUT", ReturnCode::ERR_INVALID_INPUT,
                  "Invalid input: a null or mismatched path or constraint, or invalid options."));
 
@@ -214,8 +252,7 @@ void bindOptions(nb::module_& m) {
             nb::arg("stop_at_first_valid") = d.stop_at_first_valid)
         .def(nb::init<const algorithm::TOPPRA3Options&>(), nb::arg("other"))
         .def_rw("max_iterations", &algorithm::TOPPRA3Options::max_iterations,
-                "Maximum number of interior-point iterations. Values >= 30 are raised to at least "
-                "50 (80 on grids with 800 or more intervals).")
+                "Maximum number of interior-point iterations (passed verbatim to the solver).")
         .def_rw("tolerance", &algorithm::TOPPRA3Options::tolerance,
                 "Relative convergence tolerance on complementarity and objective.")
         .def_rw("zero_end_acceleration", &algorithm::TOPPRA3Options::zero_end_acceleration,
@@ -253,19 +290,20 @@ void bindOptions(nb::module_& m) {
     planOptions
         .def(
             "__init__",
-            [](PlanOptions* self, PlanOptions::Algorithm algorithm,
+            [](PlanOptions* self, std::variant<PlanOptions::Algorithm, std::string> algorithm,
                std::optional<Vector> gridpoints, int intervals,
                const LimitEnforcementOptions& enforcement, const algorithm::TOPPRA3Options& toppra3,
-               value_type duration, value_type cycle_time, OutputType output, bool fast_mode) {
+               value_type duration, value_type cycle_time,
+               std::variant<OutputType, std::string> output, bool fast_mode) {
               new (self) PlanOptions();
-              self->algorithm = algorithm;
+              self->algorithm = parseAlgorithmArg(algorithm);
               if (gridpoints) self->gridpoints = std::move(*gridpoints);
               self->intervals = intervals;
               self->enforcement = enforcement;
               self->toppra3 = toppra3;
               self->duration = duration;
               self->cycle_time = cycle_time;
-              self->output = output;
+              self->output = parseOutputTypeArg(output);
               self->fast_mode = fast_mode;
             },
             nb::arg("algorithm").sig("PlanOptions.Algorithm.Auto") = d.algorithm,
@@ -276,14 +314,16 @@ void bindOptions(nb::module_& m) {
             nb::arg("output").sig("OutputType.Default") = d.output,
             nb::arg("fast_mode") = d.fast_mode)
         .def(nb::init<const PlanOptions&>(), nb::arg("other"))
-        .def_rw("algorithm", &PlanOptions::algorithm,
-                "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
-                "else TOPPRA), TOPPRA, or TOPPRA3.")
-        .def_rw("gridpoints", &PlanOptions::gridpoints, nb::for_getter(nb::rv_policy::copy),
-                "Explicit gridpoints; empty uses `intervals` or auto-proposed gridpoints.")
+        .def_prop_rw(
+            "algorithm", [](const PlanOptions& o) { return o.algorithm; },
+            [](PlanOptions& o, std::variant<PlanOptions::Algorithm, std::string> v) {
+              o.algorithm = parseAlgorithmArg(v);
+            },
+            "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
+            "else TOPPRA), TOPPRA, or TOPPRA3.")
         .def_rw(
             "intervals", &PlanOptions::intervals,
-            "Uniform interval count when `gridpoints` is empty (0 = auto-proposed from the path).")
+            "Uniform interval count when `gridpoints` is None (0 = auto-proposed from the path).")
         .def_rw("enforcement", &PlanOptions::enforcement,
                 "Limit enforcement options (LimitEnforcementOptions).")
         .def_rw("toppra3", &PlanOptions::toppra3,
@@ -292,10 +332,15 @@ void bindOptions(nb::module_& m) {
                 "Target duration in seconds (0 = time-optimal).")
         .def_rw("cycle_time", &PlanOptions::cycle_time,
                 "Controller period to round duration up to (0 = none).")
-        .def_rw("output", &PlanOptions::output, "Output trajectory type (OutputType).")
+        .def_prop_rw(
+            "output", [](const PlanOptions& o) { return o.output; },
+            [](PlanOptions& o, std::variant<OutputType, std::string> v) {
+              o.output = parseOutputTypeArg(v);
+            },
+            "Output trajectory type (OutputType).")
         .def_rw("fast_mode", &PlanOptions::fast_mode,
                 "Enable fast-mode solver heuristics and torque/tool curve interpolation "
-                "(True in fast_plan_options(), False in PlanOptions() and strict_plan_options()).")
+                "(True by default and in fast_plan_options(), False in strict_plan_options()).")
         .def(nb::self == nb::self)
         .def(nb::self != nb::self)
         .def("__repr__", [](const PlanOptions& o) {
@@ -311,6 +356,9 @@ void bindOptions(nb::module_& m) {
           os << ")";
           return os.str();
         });
+    bindOptionalVectorProp(
+        planOptions, "gridpoints", &PlanOptions::gridpoints,
+        "Explicit gridpoints, or None to use `intervals` or auto-proposed gridpoints.");
   }
 }
 
@@ -362,8 +410,11 @@ void bindSolversAndPlanner(nb::module_& m) {
       .def_prop_ro("parameterization_data", &PathParameterizationAlgorithm::parameterizationData,
                    nb::rv_policy::copy)
       .def("make_parameterizer", &PathParameterizationAlgorithm::makeParameterizer,
-           "The trajectory of the last computation (the best attempt after "
-           "ERR_LIMITS_NOT_SATISFIED or ERR_TARGET_DURATION); None after other failures.");
+           "The trajectory of the last computation when status is OK; None after any other "
+           "status.")
+      .def("make_best_attempt", &PathParameterizationAlgorithm::makeBestAttempt,
+           "Best-attempt trajectory after ERR_LIMITS_NOT_SATISFIED or ERR_TARGET_DURATION; None "
+           "after OK or any other status.");
 
   nb::class_<algorithm::TOPPRA, PathParameterizationAlgorithm> toppra(m, "TOPPRA");
   bindSolverInit(toppra);
@@ -374,11 +425,13 @@ void bindSolversAndPlanner(nb::module_& m) {
   // neither gridpoints nor intervals are set, before its adaptive refinement.
   m.def(
       "_default_gridpoints",
-      [](const GeometricPath& path, bool thirdOrder) {
-        return thirdOrder ? algorithm::Toppra3Core::proposeGridpoints(path)
-                          : vegam::detail::AlgorithmCore::proposeGridpoints(path);
+      [](const GeometricPath& path, bool thirdOrder, bool fastMode) {
+        if (thirdOrder)
+          return algorithm::Toppra3Core::proposeGridpoints(
+              path, fastMode ? algorithm::Toppra3Core::kFastIntervalsPerSegment : 15);
+        return vegam::detail::AlgorithmCore::proposeGridpoints(path);
       },
-      nb::arg("path"), nb::arg("third_order"));
+      nb::arg("path"), nb::arg("third_order"), nb::arg("fast_mode") = false);
 
   withIntConversion(
       nb::enum_<LogLevel>(m, "LogLevel", "Severity of a log message.")
@@ -401,9 +454,11 @@ void bindSolversAndPlanner(nb::module_& m) {
       .def("__bool__", &PlanResult::ok)
       .def_prop_ro("ok", &PlanResult::ok, "Whether status is OK.")
       .def_ro("trajectory", &PlanResult::trajectory,
-              "The trajectory: the result when ok, and the best attempt on "
-              "ERR_LIMITS_NOT_SATISFIED (exceeds a limit) or ERR_TARGET_DURATION (misses the "
-              "target duration); None otherwise. Check ok before executing it.")
+              "Planned trajectory when ok; None on any non-OK status.")
+      .def_ro("best_attempt", &PlanResult::best_attempt,
+              "Best-attempt trajectory on ERR_LIMITS_NOT_SATISFIED (exceeds a limit) or "
+              "ERR_TARGET_DURATION (misses the target duration); None on OK and all other "
+              "statuses.")
       .def_ro("data", &PlanResult::data, "Status, message and diagnostics (ParameterizationData).")
       .def("__repr__", [](const PlanResult& r) {
         std::ostringstream os;
@@ -414,7 +469,7 @@ void bindSolversAndPlanner(nb::module_& m) {
       });
 
   m.def("fast_plan_options", &fastPlanOptions,
-        "Return a fresh PlanOptions populated with vegam.plan()'s fast settings.");
+        "Return a fresh PlanOptions with the default fast-balanced settings.");
   m.def("strict_plan_options", &strictPlanOptions,
         "Return a fresh PlanOptions populated with strict verification and solver settings.");
   m.def("_plan_with_cause",
@@ -488,9 +543,9 @@ void bindZuegigOptionsAndPlanner(nb::module_& m) {
     nb::class_<ZuegigOptions> optsCls =
         nb::borrow<nb::class_<ZuegigOptions>>(m.attr("ZuegigOptions"));
     bindOptionalVectorProp(optsCls, "lower_bound", &ZuegigOptions::lower_bound,
-                           "Optional per-joint lower position bounds (empty or size dof).");
+                           "Optional per-joint lower position bounds (None or size dof).");
     bindOptionalVectorProp(optsCls, "upper_bound", &ZuegigOptions::upper_bound,
-                           "Optional per-joint upper position bounds (empty or size dof).");
+                           "Optional per-joint upper position bounds (None or size dof).");
   }
 
   m.def(

@@ -172,8 +172,9 @@ TEST(Stationary, HoldChecksAlgebraicLoadsWithoutRatioCallback) {
   options.duration = 1;
   const auto failed = plan(path, {std::make_shared<Load>(1)}, options);
   EXPECT_EQ(failed.status(), ReturnCode::ERR_LIMITS_NOT_SATISFIED);
-  ASSERT_TRUE(failed.trajectory);
-  EXPECT_EQ(failed.trajectory->duration(), 1);
+  EXPECT_EQ(failed.trajectory, nullptr);
+  ASSERT_TRUE(failed.best_attempt);
+  EXPECT_EQ(failed.best_attempt->duration(), 1);
   EXPECT_TRUE(!failed.data.limits_satisfied && failed.data.limiting_constraint.has_value() &&
               *failed.data.limiting_constraint == 0);
   ASSERT_TRUE(failed.data.max_limit_ratio.has_value());

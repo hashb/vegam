@@ -281,7 +281,8 @@ pub mod ffi {
         fn times(traj: &Parameterizer) -> Vec<f64>;
         fn waypoint_times(traj: &Parameterizer) -> Vec<f64>;
         fn eval(traj: &Parameterizer, time: f64, order: i32) -> Result<Vec<f64>>;
-        fn eval_into(
+        fn eval_into(traj: &Parameterizer, time: f64, order: i32, out: &mut [f64]) -> Result<()>;
+        fn eval_derivatives_into(
             traj: &Parameterizer,
             time: f64,
             q: &mut [f64],
@@ -289,6 +290,22 @@ pub mod ffi {
             qdd: &mut [f64],
             qddd: &mut [f64],
         ) -> Result<()>;
+        fn try_eval_into(
+            traj: &Parameterizer,
+            time: f64,
+            order: i32,
+            out: &mut [f64],
+            hint: &mut isize,
+        ) -> bool;
+        fn try_eval_derivatives_into(
+            traj: &Parameterizer,
+            time: f64,
+            q: &mut [f64],
+            qd: &mut [f64],
+            qdd: &mut [f64],
+            qddd: &mut [f64],
+            hint: &mut isize,
+        ) -> bool;
         fn eval_derivatives(traj: &Parameterizer, times: &[f64]) -> Result<Vec<Sample>>;
         fn sample_at_cycle(traj: &Parameterizer, dt: f64) -> Result<Vec<Sample>>;
         fn joint_state(traj: &Parameterizer, time: f64) -> Result<JointState>;

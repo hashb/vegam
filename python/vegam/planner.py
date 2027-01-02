@@ -109,12 +109,13 @@ def _apply_plan_overrides(
     if gridpoints is not None and intervals is not None:
         raise ValueError("specify either gridpoints or intervals, not both.")
     if gridpoints is not None:
-        opts.gridpoints = np.asarray(gridpoints, dtype=float)
-        if opts.gridpoints.size > 0:
+        arr = np.asarray(gridpoints, dtype=float)
+        opts.gridpoints = arr
+        if arr.size > 0:
             opts.intervals = 0
     if intervals is not None:
         opts.intervals = _integer("intervals", intervals)
-        opts.gridpoints = np.empty(0, dtype=float)
+        opts.gridpoints = None
     if enforcement is not None:
         opts.enforcement = enforcement
     if toppra3 is not None:
@@ -124,6 +125,8 @@ def _apply_plan_overrides(
     if cycle_time is not None:
         opts.cycle_time = _number("cycle_time", cycle_time)
     if fast_mode is not None:
+        if not isinstance(fast_mode, (bool, np.bool_)):
+            raise TypeError(f"fast_mode must be a bool, got {type(fast_mode).__name__}")
         opts.fast_mode = bool(fast_mode)
     return opts
 
@@ -140,11 +143,11 @@ def fast_plan_options(
     output: ParameterizerOption | None = None,
     fast_mode: bool | None = None,
 ) -> PlanOptions:
-    """Return a fresh :class:`PlanOptions` populated with :func:`vegam.plan`'s fast preset.
+    """Return a fresh :class:`PlanOptions` with the default fast-balanced settings.
 
-    Sets ``fast_mode=True``, ``LimitEnforcementOptions(max_iterations=5, tolerance=5e-4,
-    grid_refinements=2)`` for ``enforcement``, and ``TOPPRA3Options(max_iterations=30,
-    tolerance=5e-4)`` for ``toppra3``; struct defaults on ``PlanOptions()`` remain unchanged.
+    Equivalent to ``PlanOptions()`` (``fast_mode=True``, ``LimitEnforcementOptions(
+    max_iterations=5, tolerance=5e-4, grid_refinements=2)``, and ``TOPPRA3Options(
+    max_iterations=50, tolerance=1e-3)``).
 
     Keyword arguments set the :class:`PlanOptions` fields of the same name. ``algorithm`` and
     ``output`` also accept strings, such as ``"toppra3"`` and ``"ConstAccel"``.
@@ -243,14 +246,15 @@ def plan(
     :param start: Position, velocity and acceleration along the path at the start of the
         motion. Its position defaults to the start of the path.
     :param end: The same at the end of the motion. Its position defaults to the end of the path.
-    :param options: Settings of the solver. When ``None``, :func:`vegam.fast_plan_options`
-        (balanced leaning toward performance). To change some of them, pass
-        ``vegam.fast_plan_options(duration=3.0)``. :func:`vegam.strict_plan_options` is the
-        slower and tighter preset, and ``PlanOptions()`` has the struct defaults.
+    :param options: Settings of the solver. When ``None``, uses default :class:`PlanOptions`
+        (the fast-balanced preset, same as :func:`vegam.fast_plan_options`). To change some of
+        them, pass ``vegam.fast_plan_options(duration=3.0)``. :func:`vegam.strict_plan_options`
+        is the slower and tighter preset.
     :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
-        and the trajectory. Nothing is raised for invalid input or a failed solve: check
-        ``result.ok`` before executing ``result.trajectory``, which is the best attempt
-        on ``ERR_LIMITS_NOT_SATISFIED`` and ``ERR_TARGET_DURATION``.
+        and the trajectory. Nothing is raised for invalid input or a failed solve:
+        ``result.trajectory`` is ``None`` unless ``result.ok`` is ``True``; on
+        ``ERR_LIMITS_NOT_SATISFIED`` and ``ERR_TARGET_DURATION``, the best attempt is in
+        ``result.best_attempt``.
 
     States outside the limits are ``ERR_INVALID_INPUT``. So is a target ``duration`` or
     ``cycle_time`` with a start or end that moves. When no motion between the states stays
@@ -297,7 +301,11 @@ def plan_waypoints(
     arrival times are available via ``result.trajectory.waypoint_times``.
 
     Position-dependent limits are best effort, see the `zuegig guide
-    <https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits>`__.
+    <https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits>`__. Post-solve
+    verification populates ``result.data.limits_satisfied`` and
+    ``result.data.max_limit_ratio``; if a position-dependent limit is violated,
+    ``plan_waypoints()`` still returns ``OK`` with a warning, so check
+    ``result.data.limits_satisfied``.
 
     :param waypoints: 2D array-like of joint positions, shape ``(num_waypoints, dof)``.
     :param constraints: Sequence of joint velocity, acceleration, and jerk constraints.
@@ -307,9 +315,9 @@ def plan_waypoints(
     :param options: Settings of the solver, such as
         ``ZuegigOptions(duration=3.0, max_path_deviation=0.05)``. Defaults to ``ZuegigOptions()``.
     :returns: :class:`PlanResult` with the status, message and diagnostics in ``data``
-        and the trajectory. Nothing is raised for invalid input or a failed solve: check
-        ``result.ok`` before executing ``result.trajectory``, which is the best attempt on
-        ``ERR_TARGET_DURATION``.
+        and the trajectory. Nothing is raised for invalid input or a failed solve:
+        ``result.trajectory`` is ``None`` unless ``result.ok`` is ``True``; on
+        ``ERR_TARGET_DURATION``, the unscaled trajectory is in ``result.best_attempt``.
 
     States outside the velocity or acceleration limits, or within them but certain to cross
     one, are ``ERR_INVALID_INPUT``. So is a target ``duration`` or ``cycle_time`` with a start

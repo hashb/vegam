@@ -103,11 +103,11 @@ std::unique_ptr<TorqueCurve> TorqueCurve::create(const LinearConstraintPtrs& con
   int torques = 0, rates = 0;
   for (std::size_t i = 0; i < constraints.size(); ++i) {
     const LinearConstraint& c = *constraints[i];
-    if (const auto* t = exactCast<constraint::JointTorque>(c)) {
+    if (const auto* t = dynamic_cast<const constraint::JointTorque*>(&c)) {
       out->m_torque = t;
       out->m_id = i;
       ++torques;
-    } else if (const auto* r = exactCast<constraint::JointTorqueRate>(c)) {
+    } else if (const auto* r = dynamic_cast<const constraint::JointTorqueRate*>(&c)) {
       out->m_rate = r;
       out->m_rateId = i;
       ++rates;
@@ -397,6 +397,7 @@ bool TorqueCurve::matchesRate(const Piece& piece, value_type start, value_type u
   m_qdd = sdd * m_dq + (sd * sd) * m_ddq;
   m_qddd = sddd * m_dq + (3 * sd * sdd) * m_ddq + (sd * sd * sd) * m_dddq;
   m_rate->computeInverseDynamicsDot(m_q, m_qd, m_qdd, m_qddd, m_tauDot);
+  if (m_tauDot.size() != m_dof || !m_tauDot.allFinite()) return false;
   for (std::size_t blk = 0; blk < m_blocks; ++blk) {
     const Eigen::Index j0 = static_cast<Eigen::Index>(blk) * kBlockSize, nb = blockCount(blk);
     const Joints approx = f[blk].at(sd, sdd, sddd);

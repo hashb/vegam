@@ -26,7 +26,6 @@ struct ConstraintAccess;
 ///   `xbound_i[0] <= x <= xbound_i[1]`, `ubound_i[0] <= u <= ubound_i[1]`.
 class VEGAM_EXPORT LinearConstraint {
  public:
-  LinearConstraint(const LinearConstraint&) = default;
   LinearConstraint& operator=(const LinearConstraint&) = delete;
 
   /// Whether `F` and `g` are the same at every gridpoint.
@@ -104,6 +103,7 @@ class VEGAM_EXPORT LinearConstraint {
   virtual ~LinearConstraint() = default;
 
  protected:
+  LinearConstraint(const LinearConstraint&) = default;
   LinearConstraint(Eigen::Index k, Eigen::Index m, bool constantF, bool uBound, bool xBound)
       : m_k(k), m_m(m), m_constantF(constantF), m_hasUbounds(uBound), m_hasXbounds(xBound) {}
 

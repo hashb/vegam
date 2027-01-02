@@ -383,9 +383,9 @@ Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs cons
     const bool isPoly = dynamic_cast<const PiecewisePolyPath*>(m_path.get()) != nullptr;
     for (std::size_t c = 0; c < m_constraints.size(); ++c) {
       const LinearConstraint& lc = *m_constraints[c];
-      if (isPoly &&
-          (vegam::detail::isToolConstraint(lc) ||
-           detail::isAnyExactType<constraint::JointTorque, constraint::JointTorqueRate>(lc)))
+      if (isPoly && (vegam::detail::isToolConstraint(lc) ||
+                     dynamic_cast<const constraint::JointTorque*>(&lc) != nullptr ||
+                     dynamic_cast<const constraint::JointTorqueRate*>(&lc) != nullptr))
         m_hasCurveConstraints = true;
       if (lc.order() < 2 || lc.order() > 3)
         throw std::invalid_argument("TOPPRA3 only supports second- and third-order constraints.");
@@ -3105,16 +3105,8 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
                    warmRetry, dirtyMask);
 
   solver::QuinticIPM::Options ipmOpts;
-  ipmOpts.max_iterations = m_options.max_iterations >= 30
-                               ? std::max(m_options.max_iterations, N >= 800 ? 80 : 50)
-                               : m_options.max_iterations;
-  // In fast mode, a gap of 1e-3 is enough. A first solve whose output is verified may stop at
-  // 2e-3, since it is solved again if it exceeds a limit.
-  const bool fastDefaultTol = fastMode() && m_options.tolerance >= 1e-4;
-  ipmOpts.tolerance = fastDefaultTol
-                          ? std::max<value_type>(m_options.tolerance,
-                                                 (limitsEnforced() && !warmRetry) ? 2.0e-3 : 1.0e-3)
-                          : m_options.tolerance;
+  ipmOpts.max_iterations = m_options.max_iterations;
+  ipmOpts.tolerance = m_options.tolerance;
   ipmOpts.warm_start = warmRetry;
   ipmOpts.stop_at_first_valid = m_options.stop_at_first_valid;
 

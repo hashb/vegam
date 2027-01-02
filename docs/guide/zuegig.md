@@ -50,9 +50,14 @@ Support for limits that are given as functions is best effort:
   limit there, although the status is `OK`. A zone wider than an eighth of a segment
   is always found. Where a function varies smoothly, its lowest value can lie between
   two points, so the motion can exceed the limit slightly.
-- **The output is not checked.** Unlike `plan()`, `planWaypoints()` does not verify
-  the trajectory. `limits_satisfied` is `True` for every trajectory it returns, and
-  `max_limit_ratio` is not set.
+- **Post-solve verification.** `planWaypoints()` verifies the returned
+  trajectory against all constraints on dense samples per spline interval and
+  populates `limits_satisfied`, `max_limit_ratio`, `limiting_constraint`, and
+  `limiting_position` in `result.data`. If a narrow slow zone in a limit
+  function was missed during solving and the sampled ratio exceeds `1 + 5e-4`
+  (with up to `1e-3` additional allowance at moving endpoints),
+  `planWaypoints()` still returns `OK` with the trajectory, sets
+  `limits_satisfied = False`, and records a warning in `result.data.warnings`.
 
 If a narrow slow zone matters, give it as scale points, or make it wider than an
 eighth of a segment. In Rust, limits that vary are always functions.
@@ -169,7 +174,7 @@ that adds intermediate waypoints:
 | `duplicate_tolerance` | `0` | L-infinity threshold for collapsing consecutive near-duplicate waypoints (`0` collapses exact duplicates only). |
 | `lower_bound` | `{}` | Optional per-joint lower position bounds (empty or size `dof`). |
 | `upper_bound` | `{}` | Optional per-joint upper position bounds (empty or size `dof`). |
-| `duration` | `0` | Target duration [s] (`0` = minimum time). Shorter targets return `ERR_TARGET_DURATION` with the unscaled trajectory. |
+| `duration` | `0` | Target duration [s] (`0` = minimum time). Shorter targets return `ERR_TARGET_DURATION` with `trajectory` null and the unscaled trajectory in `best_attempt`. |
 | `cycle_time` | `0` | Controller period [s] to quantize duration up to (`0` = none). |
 | `smoothing_steps` | `0` | Zero-duration-cost slack-axis smoothing passes (`>= 0`). |
 

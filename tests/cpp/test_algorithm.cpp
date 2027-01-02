@@ -329,6 +329,7 @@ TEST(Algorithm, Toppra3OptionsWithoutLimitEnforcement) {
   algoOptions.intervals = 60;
   algoOptions.enforcement = e;
   algoOptions.toppra3 = o;
+  algoOptions.fast_mode = false;
   algorithm::TOPPRA3 algo(path,
                           {std::make_shared<constraint::JointVelocity>(lim),
                            std::make_shared<constraint::JointAcceleration>(3 * lim),
@@ -441,6 +442,7 @@ TEST(Algorithm, Toppra3RefinesSingleIntervalWithoutDuplicates) {
   const Vector lim = Vector::Ones(1);
   PlanOptions algoOptions;
   algoOptions.gridpoints = (Vector(2) << 0, 1).finished();
+  algoOptions.fast_mode = false;
   algorithm::TOPPRA3 algo(path,
                           {std::make_shared<constraint::JointVelocity>(lim),
                            std::make_shared<constraint::JointAcceleration>(2 * lim),
@@ -755,7 +757,9 @@ TEST(Algorithm, TargetDurationSlowsTrajectoryUniformly) {
   EXPECT_NE(
       hurried.parameterizationData().message.find("shorter than the time-optimal duration on"),
       std::string::npos);
-  EXPECT_NEAR(hurried.makeParameterizer()->duration(), T, 1e-9 * T);
+  EXPECT_EQ(hurried.makeParameterizer(), nullptr);
+  ASSERT_NE(hurried.makeBestAttempt(), nullptr);
+  EXPECT_NEAR(hurried.makeBestAttempt()->duration(), T, 1e-9 * T);
   // A duration of 0 asks for the time-optimal one.
   hurriedOptions.duration = 0;
   algorithm::TOPPRA3 untimed(path, constraints(true), hurriedOptions);
@@ -880,9 +884,10 @@ TEST(Algorithm, Toppra3EvaluatesNonlinearConstraintsAtInteriorSamples) {
     algorithm::Toppra3Core algo(path, {std::make_shared<constraint::JointVelocity>(vlim),
                                        std::make_shared<constraint::JointTorque>(invdyn, tlim),
                                        std::make_shared<constraint::JointJerk>(jlim)});
-    algo.setIntervals(20);
+    PlanOptions opts = strictPlanOptions().withIntervals(20);
+    opts.enforcement = unchecked;
+    algo.configure(opts);
     algo.setEndpointRefinement(0);
-    algo.setLimitEnforcement(unchecked);
     EXPECT_EQ(algo.computePathParameterization(), ReturnCode::OK);
     const double ratio = worstTorqueRatio(*algo.makeParameterizer(), invdyn, tauMax);
     std::cout << "    midpoint gravity bulge (unchecked): max torque ratio " << ratio << "\n";

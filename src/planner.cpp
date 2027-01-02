@@ -1,6 +1,7 @@
 #include <vegam/planner.hpp>
 
 #include "algorithm/zuegig_internal.hpp"
+#include "constraint/raw_params.hpp"
 #include "exact_type.hpp"
 #include "log_internal.hpp"
 #include "planner_internal.hpp"
@@ -88,18 +89,155 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
                           const JointState& start, const JointState& end,
                           const ZuegigOptions& options, std::exception_ptr& cause);
 
+void verifyWaypointsTrajectory(const Parameterizer& traj, const LinearConstraintPtrs& constraints,
+                               std::size_t numSegments, bool movingEnds,
+                               ParameterizationData& data) {
+  const Eigen::Index dof = traj.dof();
+  const value_type T = traj.duration();
+  const bool anyPosDep =
+      std::any_of(constraints.begin(), constraints.end(),
+                  [](const LinearConstraintPtr& c) { return c && c->isPositionDependent(); });
+  std::vector<value_type> sampleT, sampleS;
+  if (data.stationary || !(T > 0)) {
+    sampleT.push_back(0);
+    sampleS.push_back(0);
+    if (anyPosDep) {
+      for (std::size_t k = 0; k < numSegments; ++k) {
+        sampleT.push_back(0);
+        sampleS.push_back((static_cast<value_type>(k) + value_type(0.5)) /
+                          static_cast<value_type>(numSegments));
+      }
+    }
+  } else {
+    const Vector wpT = traj.waypointTimes();
+    const Vector& knots = traj.times();
+    const value_type knotTol = value_type(1e-12) * std::max(value_type(1), T);
+    const bool useWp = static_cast<std::size_t>(wpT.size()) == numSegments + 1;
+    const value_type targetSegSamples =
+        anyPosDep ? std::max<value_type>(16, value_type(400) / static_cast<value_type>(numSegments))
+                  : value_type(0);
+    auto appendSubInterval = [&](value_type a, value_type b, std::size_t k, value_type segStart,
+                                 value_type segDt) {
+      const value_type dt = b - a;
+      if (!(dt > knotTol)) return;
+      int steps = 4;
+      if (anyPosDep) {
+        const value_type needed = std::ceil(targetSegSamples * (dt / segDt));
+        steps = std::clamp(static_cast<int>(needed), 4, 64);
+      }
+      const value_type eps = value_type(1e-9) * dt;
+      const value_type t0 =
+          (a <= knotTol) ? value_type(0) : std::max(a + eps, std::nextafter(a, b));
+      const value_type t1 = (b >= T - knotTol) ? T : std::min(b - eps, std::nextafter(b, a));
+      if (!(t1 >= t0)) return;
+      for (int i = 0; i <= steps; ++i) {
+        const value_type frac = static_cast<value_type>(i) / static_cast<value_type>(steps);
+        const value_type t = (i == steps) ? t1 : std::clamp(t0 + frac * (t1 - t0), t0, t1);
+        const value_type u =
+            std::clamp((t - segStart) / segDt, value_type(1e-9), value_type(1) - value_type(1e-9));
+        const value_type s =
+            useWp ? (static_cast<value_type>(k) + u) / static_cast<value_type>(numSegments) : u;
+        sampleT.push_back(t);
+        sampleS.push_back(s);
+      }
+    };
+    if (useWp) {
+      Eigen::Index ki = 0;
+      for (std::size_t k = 0; k < numSegments; ++k) {
+        const value_type segStart = wpT[static_cast<Eigen::Index>(k)];
+        const value_type segEnd = wpT[static_cast<Eigen::Index>(k + 1)];
+        const value_type segDt = segEnd - segStart;
+        if (!(segDt > knotTol)) continue;
+        while (ki < knots.size() && knots[ki] <= segStart + knotTol) ++ki;
+        value_type cur = segStart;
+        while (ki < knots.size() && knots[ki] < segEnd - knotTol) {
+          appendSubInterval(cur, knots[ki], k, segStart, segDt);
+          cur = knots[ki];
+          ++ki;
+        }
+        appendSubInterval(cur, segEnd, k, segStart, segDt);
+      }
+    } else {
+      for (Eigen::Index k = 0; k + 1 < knots.size(); ++k)
+        appendSubInterval(knots[k], knots[k + 1], 0, 0, T);
+    }
+    if (sampleT.empty()) {
+      sampleT.push_back(0);
+      sampleS.push_back(0);
+    }
+  }
+
+  const Eigen::Index M = static_cast<Eigen::Index>(sampleT.size());
+  const Vector tVec = Eigen::Map<const Vector>(sampleT.data(), M);
+  const Vector sVec = Eigen::Map<const Vector>(sampleS.data(), M);
+  Matrix Q(dof, M), Qd(dof, M), Qdd(dof, M), Qddd(dof, M);
+  traj.evalDerivatives(tVec, Q, Qd, Qdd, Qddd);
+
+  Matrix ratios;
+  bool anyRatio = false, sawNaN = false;
+  value_type maxRatio = 0, startMax = 0, endMax = 0, interiorMax = 0;
+  int limitingConstraint = -1;
+  value_type limitingPosition = 0;
+  for (std::size_t i = 0; i < constraints.size(); ++i) {
+    constraints[i]->limitRatios(sVec, Q, Qd, Qdd, Qddd, ratios);
+    if (ratios.cols() != M || ratios.rows() == 0) continue;
+    for (Eigen::Index c = 0; c < M; ++c) {
+      for (Eigen::Index r = 0; r < ratios.rows(); ++r) {
+        const value_type val = ratios(r, c);
+        if (std::isnan(val)) {
+          sawNaN = true;
+          maxRatio = val;
+          limitingConstraint = static_cast<int>(i);
+          limitingPosition = sVec[c];
+          anyRatio = true;
+          break;
+        }
+        if (val < 0) continue;
+        anyRatio = true;
+        if (c == 0 && val > startMax) startMax = val;
+        if (c == M - 1 && val > endMax) endMax = val;
+        if (c > 0 && c < M - 1 && val > interiorMax) interiorMax = val;
+        if (limitingConstraint < 0 || val > maxRatio) {
+          maxRatio = val;
+          limitingConstraint = static_cast<int>(i);
+          limitingPosition = sVec[c];
+        }
+      }
+      if (sawNaN) break;
+    }
+    if (sawNaN) break;
+  }
+
+  if (!anyRatio) {
+    data.limits_satisfied = true;
+    return;
+  }
+  data.max_limit_ratio = maxRatio;
+  data.limiting_constraint = limitingConstraint;
+  data.limiting_position = limitingPosition;
+  if (movingEnds) {
+    value_type endExcess = 0;
+    if (std::isfinite(startMax) && std::isfinite(endMax)) {
+      endExcess =
+          std::clamp(std::max(startMax, endMax) - value_type(1), value_type(0), value_type(1e-3));
+    }
+    data.limits_satisfied =
+        !sawNaN && std::isfinite(maxRatio) && interiorMax <= value_type(1) + value_type(5e-4) &&
+        std::max(startMax, endMax) <= value_type(1) + value_type(5e-4) + endExcess;
+  } else {
+    data.limits_satisfied =
+        !sawNaN && std::isfinite(maxRatio) && maxRatio <= value_type(1) + value_type(5e-4);
+  }
+  if (!data.limits_satisfied) {
+    data.warnings.push_back(
+        "planWaypoints: verified trajectory exceeds constraint limits (max_limit_ratio=" +
+        std::to_string(maxRatio) + ").");
+  }
+}
+
 }  // namespace
 
-PlanOptions fastPlanOptions() {
-  PlanOptions options;
-  options.fast_mode = true;
-  options.enforcement.max_iterations = 5;
-  options.enforcement.tolerance = 5e-4;
-  options.enforcement.grid_refinements = 2;
-  options.toppra3.max_iterations = 30;
-  options.toppra3.tolerance = 5e-4;
-  return options;
-}
+PlanOptions fastPlanOptions() { return PlanOptions{}; }
 
 PlanOptions strictPlanOptions() {
   PlanOptions options;
@@ -133,6 +271,7 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
   auto fail = [&](ReturnCode status, const char* message) {
     cause = std::current_exception();
     result.trajectory = nullptr;
+    result.best_attempt = nullptr;
     result.data = ParameterizationData();
     result.data.status = status;
     result.data.message = message;
@@ -155,6 +294,7 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
     cause = detail::lastException(*algo);
     result.data = algo->parameterizationData();
     result.trajectory = algo->makeParameterizer();
+    result.best_attempt = algo->makeBestAttempt();
   } catch (const std::exception& e) {
     // Not expected: the solvers report errors as status codes.
     fail(ReturnCode::ERR_UNKNOWN, e.what());
@@ -220,7 +360,9 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
 
   PlanResult result;
   auto fail = [&](ReturnCode status, const std::string& message) {
+    cause = std::current_exception();
     result.trajectory = nullptr;
+    result.best_attempt = nullptr;
     result.data = ParameterizationData();
     result.data.status = status;
     result.data.message = message;
@@ -283,13 +425,14 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
         return false;
       }
       for (std::size_t k = 0; k < S; ++k) merge(seen, lo, hi, k, *c_lo, *c_hi);
-    } else if (cc.hasScalePoints()) {
+    } else if (detail::ConstraintAccess::hasScalePoints(cc)) {
       for (std::size_t k = 0; k < S; ++k) {
         const value_type s_lo = static_cast<value_type>(k) / static_cast<value_type>(S);
         const value_type s_hi = static_cast<value_type>(k + 1) / static_cast<value_type>(S);
         const value_type scale =
-            minScaleOnSegment(cc.scalePositions(), cc.scaleFactors(), s_lo, s_hi);
-        cc.writeScaledBounds(scale, seg_lo, seg_hi);
+            minScaleOnSegment(detail::ConstraintAccess::scalePositions(cc),
+                              detail::ConstraintAccess::scaleFactors(cc), s_lo, s_hi);
+        detail::ConstraintAccess::writeScaledBounds(cc, scale, seg_lo, seg_hi);
         merge(seen, lo, hi, k, seg_lo, seg_hi);
       }
     } else {
@@ -391,18 +534,42 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
 
   try {
     result = detail::solveZuegig(waypoints, v_min, v_max, a_min, a_max, j_hi, start, end, options);
-    result.data.compute_time = elapsed();
-    if (!result.ok())
-      VEGAM_LOG_WARN("planWaypoints: " << toString(result.status()) << ": " << result.data.message);
   } catch (const std::invalid_argument& e) {
     fail(ReturnCode::ERR_INVALID_INPUT, e.what());
+    return result;
   } catch (const std::runtime_error& e) {
     fail(ReturnCode::ERR_FAIL_FEASIBLE, e.what());
+    return result;
   } catch (const std::exception& e) {
     fail(ReturnCode::ERR_UNKNOWN, e.what());
+    return result;
   } catch (...) {
     fail(ReturnCode::ERR_UNKNOWN, "planWaypoints: unknown exception.");
+    return result;
   }
+
+  try {
+    const ParameterizerPtr& verifyTraj =
+        result.trajectory ? result.trajectory : result.best_attempt;
+    if (verifyTraj) {
+      auto hasNonZero = [](const Vector& v) { return v.size() > 0 && (v.array() != 0).any(); };
+      const bool movingEnds = hasNonZero(start.velocity) || hasNonZero(start.acceleration) ||
+                              hasNonZero(end.velocity) || hasNonZero(end.acceleration);
+      verifyWaypointsTrajectory(*verifyTraj, constraints, S, movingEnds, result.data);
+    }
+  } catch (const std::invalid_argument& e) {
+    fail(ReturnCode::ERR_INVALID_INPUT, e.what());
+    return result;
+  } catch (const std::exception& e) {
+    fail(ReturnCode::ERR_UNKNOWN, e.what());
+    return result;
+  } catch (...) {
+    fail(ReturnCode::ERR_UNKNOWN, "planWaypoints: unknown exception.");
+    return result;
+  }
+  result.data.compute_time = elapsed();
+  if (!result.ok())
+    VEGAM_LOG_WARN("planWaypoints: " << toString(result.status()) << ": " << result.data.message);
   return result;
 }
 

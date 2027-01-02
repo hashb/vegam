@@ -5,6 +5,51 @@ Changelog for package vegam
 Forthcoming
 -----------
 
+* **Breaking:** Unify ``PlanOptions``, ``LimitEnforcementOptions``, and
+  ``TOPPRA3Options`` defaults to fast mode (``fast_mode = true``,
+  ``enforcement``: ``max_iterations = 5``, ``tolerance = 5e-4``,
+  ``grid_refinements = 2``, ``toppra3``: ``max_iterations = 50``,
+  ``tolerance = 1e-3``) across ``plan()``, direct ``TOPPRA`` / ``TOPPRA3``
+  construction, and ``PlanOptions()`` in C++, Python, Rust, and WebAssembly
+  (matching ``fastPlanOptions()`` / ``fast_plan_options()`` /
+  ``PlanOptions::fast()``; use ``strictPlanOptions()`` /
+  ``strict_plan_options()`` / ``PlanOptions::strict()`` for strict defaults).
+  Remove silent solver overrides of ``TOPPRA3Options::max_iterations`` and
+  ``tolerance`` so configured values are respected verbatim.
+* **Breaking:** On failure (``ERR_LIMITS_NOT_SATISFIED`` and
+  ``ERR_TARGET_DURATION``), ``PlanResult::trajectory`` (WebAssembly:
+  ``trajectory``) is now always null (``nullptr`` / ``None`` / ``null``) and
+  the best attempt is exposed separately via ``PlanResult::best_attempt``
+  (WebAssembly: ``bestAttempt``; algorithm classes: ``makeBestAttempt()`` /
+  ``make_best_attempt()``). In Rust, ``PlanError::trajectory`` is renamed to
+  ``PlanError::best_attempt``.
+* **Breaking:** In Rust, ``Trajectory::eval_into()`` now evaluates a single
+  derivative order (``eval_into(time, order, out, hint)``). The four-buffer
+  variant is renamed to ``Trajectory::eval_derivatives_into()``, and
+  non-throwing real-time variants ``try_eval_into()`` and
+  ``try_eval_derivatives_into()`` are added.
+* **Breaking:** On ``JointTorque`` and ``JointTorqueRate``, non-dynamics
+  virtual hooks are now ``final`` so ``TOPPRA3``'s torque-curve path cannot
+  bypass subclass overrides; subclasses override only
+  ``computeInverseDynamics()`` (and ``computeInverseDynamicsDot()`` on
+  ``JointTorqueRate``, plus ``print()``). Add
+  ``JointTorqueRate::fromInverseDynamics()`` and
+  ``JointTorqueRate::fromInverseDynamicsDot()`` factories, make
+  ``LinearConstraint``'s copy constructor ``protected``, hide internal
+  ``Limits`` / ``ComponentwiseConstraint`` accessors behind ``vegam::detail``,
+  and validate ``Limits(lower, upper)`` eagerly at construction.
+* **Breaking:** In Python, unset optional vector attributes on ``JointState``,
+  ``ZuegigOptions``, ``PlanOptions.gridpoints``, and ``SmoothingOptions``
+  return ``None`` instead of empty arrays, and ``PlanOptions.fast_mode``
+  rejects non-boolean values. In WebAssembly, ``plan()`` and
+  ``planWaypoints()`` throw ``Error`` on unknown option keys, expose
+  ``output``, ``toppra3``, object ``enforcement``, and full diagnostic fields
+  on ``PlanResult``, and ship TypeScript definitions
+  (``bindings/wasm/vegam.d.ts``).
+* ``planWaypoints()`` / ``plan_waypoints()`` now verifies the output
+  trajectory against all constraints and populates ``limits_satisfied``,
+  ``max_limit_ratio``, ``limiting_constraint``, and ``limiting_position``
+  (emitting a warning if a missed limit-function dip exceeds tolerance).
 * Add ``PiecewisePolyPath::bounds()`` (Python, Rust, and WebAssembly:
   ``path.bounds()``) to compute the exact per-joint minimum and maximum
   positions of any piecewise polynomial path (splines, blended paths,

@@ -15,6 +15,11 @@ namespace vegam {
 
 /// Output time-parameterized trajectory mapping time `t` in `[0, duration()]` to `q(t)`.
 ///
+/// Evaluation accepts a small endpoint tolerance `tol = 1e-9 * max(duration(), 1)`: times in
+/// `[-tol, duration() + tol]` clamp to `[0, duration()]`, preserving non-zero endpoint derivatives
+/// on moving-end trajectories. Times strictly outside `[-tol, duration() + tol]` hold the start
+/// or end position with zero derivatives (`qd = qdd = qddd = 0`).
+///
 /// Built-in parameterizers (ConstAccel, CubicSpline, QuinticSpline, Stationary) are immutable after
 /// construction: concurrent read-only evaluation is lock-free and thread-safe. For real-time
 /// control loops, use tryEvalDerivativesSingle() or tryEvalInto() (or evalDerivativesSingle() /
@@ -34,7 +39,7 @@ class VEGAM_EXPORT Parameterizer {
   /// Non-allocating single-time, single-order evaluation into pre-sized `out`
   /// (configSize for order 0, dof for orders 1 to 3). Zero heap allocations for
   /// PiecewisePolyPath (any dof), and for allocation-free custom paths (orders 0 to 1 for any
-  /// dof; orders 2 to 3 for dof <= 32). Throws std::invalid_argument on invalid `t`, `order`,
+  /// dof; orders 2 to 3 for dof <= 64). Throws std::invalid_argument on invalid `t`, `order`,
   /// or output size.
   void evalInto(value_type t, int order, Eigen::Ref<Vector> out) const;
   /// Derivative of the given order of q at each of `times`.
@@ -68,8 +73,9 @@ class VEGAM_EXPORT Parameterizer {
                                 Eigen::Ref<Vector> qdd, Eigen::Ref<Vector> qddd,
                                 Eigen::Index* intervalHint = nullptr) const noexcept;
 
-  /// Position, velocity and acceleration at time `t` in `[0, duration()]`, for example as the
-  /// start of a new planWaypoints() motion. Throws std::invalid_argument on any other `t`.
+  /// Position, velocity and acceleration at time `t` in `[0, duration()]` (with endpoint
+  /// tolerance `tol = 1e-9 * max(duration(), 1)` clamped to `[0, duration()]`), for example as the
+  /// start of a new planWaypoints() motion. Throws std::invalid_argument outside `[-tol, T + tol]`.
   JointState jointState(value_type t) const;
 
   /// Time grid used by sampleAtCycle, including the final sample.
@@ -89,8 +95,9 @@ class VEGAM_EXPORT Parameterizer {
   /// evalPathPosition() at a single time.
   void evalPathPositionSingle(value_type t, value_type& s, value_type& sd, value_type& sdd,
                               value_type& sddd) const;
-  /// State along the path at time `t` in `[0, duration()]`, for example as the start of a new
-  /// plan() motion on the same path. Throws std::invalid_argument on any other `t`.
+  /// State along the path at time `t` in `[0, duration()]` (with endpoint tolerance
+  /// `tol = 1e-9 * max(duration(), 1)` clamped to `[0, duration()]`), for example as the start of
+  /// a new plan() motion on the same path. Throws std::invalid_argument outside `[-tol, T + tol]`.
   PathState pathState(value_type t) const;
   /// Earliest time at which s(t) reaches `s`.
   value_type timeAtPathPosition(value_type s) const { return timeAtPathPositionImpl(s); }

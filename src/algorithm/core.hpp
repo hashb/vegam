@@ -417,7 +417,7 @@ class AlgorithmCore {
   Bounds m_xBounds, m_uBounds;
 
   OutputType m_outputType = OutputType::Default;
-  bool m_fastMode = false;
+  bool m_fastMode = true;
   std::unique_ptr<detail::OutputSamples> m_samples;
   std::unique_ptr<detail::LimitSteps> m_limitSteps;
   std::unique_ptr<detail::ToolCurves> m_toolCurves;
