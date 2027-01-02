@@ -1,11 +1,11 @@
 # vegam
 
-> vegam is an open-source C++17 library with Python, Rust, and WebAssembly bindings for time-optimal path parameterization (TOPP). It computes the fastest rest-to-rest timing along a given robot path within joint velocity, acceleration, jerk, torque, and torque-rate limits, Cartesian tool limits, and custom constraints.
+> vegam is an open-source C++17 library with Python, Rust, and WebAssembly bindings for time-optimal path parameterization (TOPP). It computes the fastest timing along a given robot path, from rest to rest or between moving states, within joint velocity, acceleration, jerk, torque, and torque-rate limits, Cartesian tool limits, and custom constraints.
 
 - Install for Python with `pip install pyvegam`, then `import vegam`. The package named `vegam` on PyPI is an unrelated project.
 - Install for Rust with `cargo add vegam`.
 - vegam does not plan collision-free paths. It times a path that you already have, or plans motion through waypoints with `plan_waypoints()`.
-- Every trajectory starts and ends at rest.
+- Trajectories start and end at rest by default; pass a `start` or `end` state (`PathState` or `JointState`) to plan while moving.
 - The Markdown source of each page is at `https://docs.vegam.fyi/stable/_sources/<page>.md.txt`.
 
 ## Start here
@@ -22,6 +22,7 @@
 - [Constraints](https://docs.vegam.fyi/stable/guide/constraints.html): joint, torque, tool, path-varying, and custom limits
 - [Results, errors, and tuning](https://docs.vegam.fyi/stable/guide/diagnostics.html): status codes, messages, and solver options
 - [Zuegig waypoint planning](https://docs.vegam.fyi/stable/guide/zuegig.html): jerk-limited motion through waypoints without a fixed path
+- [Moving start and end states](https://docs.vegam.fyi/stable/guide/end-states.html): replanning from or to a moving robot state
 
 ## Examples and integrations
 

@@ -9,10 +9,10 @@ differ mainly in whether the geometric path is fixed.
 
 - **Fixed path with jerk, torque-rate, or tool limits:** use vegam.
 - **Fixed path with velocity, acceleration, or torque limits:** vegam and toppra
-  both fit. toppra can also start or end at a nonzero speed along the path, which
-  vegam cannot.
-- **React to sensors, or start from a moving state:** use Ruckig. vegam plans
-  ahead of time and always starts and ends at rest.
+  both fit.
+- **React to sensors inside every control cycle:** use Ruckig. vegam supports
+  [moving start and end states](guide/end-states.md) for replanning ahead of time,
+  not hard real-time every-tick replanning.
 - **Pass through waypoints, with the motion between them free:** use vegam's
   [zuegig](guide/zuegig.md), or Ruckig Pro.
 - **Already using MoveIt 2:** start with its built-in timing. Add
@@ -33,7 +33,7 @@ differ mainly in whether the geometric path is fixed.
 | Joint torque-rate limits | Yes | No | No | No |
 | Tool limits | Velocity, acceleration, jerk | Velocity, in C++ | No | No |
 | Custom constraints | Yes | Yes | No | No |
-| Starts or ends while moving | No | Yes | Yes | No |
+| Starts or ends while moving | Yes | Yes | Yes | No |
 | Recomputes in a control loop | No | No | Yes | No |
 | Several waypoints | Yes | Yes | Through a cloud API; locally in Ruckig Pro | Yes |
 | Languages | C++, Python, Rust, WebAssembly | C++, Python | C++, Python | C++ (ROS 2) |
@@ -54,10 +54,10 @@ algorithm that toppra introduced. Choose vegam for:
   for toppra in Python ([benchmarks](https://demos.vegam.fyi/benchmarks/),
   vegam v0.0.7).
 
-Choose toppra when you need a nonzero start or end speed, or want a library that
-has been in use for longer: vegam may still make breaking changes before version
-0.1.0. Most rest-to-rest toppra scripts run on vegam by changing the imports, as
-described in [Porting from toppra](porting.md).
+Choose toppra when you want a library that has been in use for longer: vegam may
+still make breaking changes before version 0.1.0. Most toppra scripts run on vegam
+by changing the imports (`vegam.compat.toppra` supports moving ends except in
+`TOPPRAsd`), as described in [Porting from toppra](porting.md).
 
 ## vegam or Ruckig
 
@@ -66,12 +66,12 @@ fast enough to run in every control cycle and accepts any start velocity and
 acceleration. It does not follow a predefined path, so it cannot keep a tool on a
 weld line, and it does not limit torque or tool motion.
 
-vegam answers "how fast can I follow this path?" It runs before the motion
-starts.
+vegam answers "how fast can I follow this path?" It runs ahead of time, from rest
+or from a [moving state](guide/end-states.md).
 
 For several waypoints, Ruckig's open-source version sends them to a cloud API,
 and Ruckig Pro computes them locally. vegam's [zuegig](guide/zuegig.md) solves
-that problem locally, from rest to rest, and builds on Ruckig's open-source code.
+that problem locally, and builds on Ruckig's open-source code.
 
 ## vegam or MoveIt 2's built-in timing
 
