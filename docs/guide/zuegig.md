@@ -131,17 +131,18 @@ intermediate waypoints.
 2. **Exact-limits optimization.** For a fixed duration, the states a section can connect form a
    convex set with a closed-form boundary (maximum velocity gain and maximum distance in that time).
    The optimizer uses those exact limits and their derivatives in a sequence of block-tridiagonal
-   linear programs, linear in the waypoint count. Position bounds limit turnaround distance.
+   linear programs, linear in the waypoint count. Position bounds also limit the
+   distance that a joint needs to turn around.
 3. **Exact profiles and limits.** Compute and synchronize the exact third-order time-optimal
    profiles per section, and enforce position bounds and `max_path_deviation`. If the path exceeds
    `max_path_deviation`, repeat step 2 with a limit on distance from the polyline.
 4. **Local-optima and line handling.** The problem is nonconvex. Between moving states, retry from
-   other starts if a section takes much longer than along the polyline, keeping the shortest motion.
-   Between rest states, if the path is more than 22% longer than the polyline, repeat with a detour
-   penalty unless that makes the trajectory more than 10% slower. Collinear waypoints are solved as
-   one joint (leaving the line only if more than 0.3% faster and allowed by `max_path_deviation`);
-   zero deviation stops at every corner. `smoothing_steps` relaxes non-limiting joints at no cost
-   in time.
+   other starts if a section takes much longer than along the polyline, and keep the shortest
+   motion. Between rest states, if the path is more than 22% longer than the polyline, repeat with a
+   detour penalty unless that makes the trajectory more than 10% slower. Collinear waypoints are
+   solved as one joint (leaving the line only if more than 0.3% faster and allowed by `max_path_deviation`).
+   With zero deviation, the motion stops at every corner. `smoothing_steps` relaxes non-limiting
+   joints without increasing the duration.
 5. **Output.** Convert the profiles directly to a `PiecewisePolyPath` in
    `parameterizer::CubicSpline`, with uniform time scaling when `duration` or `cycle_time` extends
    the minimum duration.
@@ -162,5 +163,5 @@ Median times for random waypoints and 1 to 8 joints, on one core of a cloud serv
 Dense waypoints on drawn shapes, such as 200 on a spiral or a gear, take 10 to 30 ms.
 
 Single problems can take several times as long, especially with moving states or a tight
-`max_path_deviation`, where more than one start is needed. The mean is therefore 1.5 to 2 times the
+`max_path_deviation`, where more than one start is needed. This makes the mean 1.5 to 2 times the
 median, and 4 to 5 times with `max_path_deviation`.

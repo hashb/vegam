@@ -139,7 +139,7 @@ for [how limits that change along the path are handled](guide/zuegig.md#position
 | `toppra3` | `{ maxIterations, tolerance, zeroEndAcceleration, stopAtFirstValid }` |
 | `start`, `end` | [Moving states](guide/end-states.md) `{ position, velocity, acceleration }`, such as `trajectory.pathState(t)` |
 
-TypeScript declarations ship in `bindings/wasm/vegam.d.ts`.
+TypeScript declarations are in `bindings/wasm/vegam.d.ts`.
 
 ## Errors
 

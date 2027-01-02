@@ -159,7 +159,7 @@ so $s$ is not normalized to `[0, 1]`.
 
 :::{important}
 On failure, `result.trajectory` is `None`. With `ERR_LIMITS_NOT_SATISFIED` and
-`ERR_TARGET_DURATION`, `result.best_attempt` holds the best attempt for inspection only—it can
+`ERR_TARGET_DURATION`, `result.best_attempt` holds the best attempt for inspection only. It can
 violate the constraints or miss the target duration. Execute a trajectory only if `result.ok` is
 `True`.
 :::

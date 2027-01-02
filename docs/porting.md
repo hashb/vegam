@@ -18,7 +18,7 @@ import vegam.compat.toppra.constraint as constraint
 
 Class names, argument order, and method signatures match toppra. Differences:
 
-- `TOPPRAsd` requires `sd_start = sd_end = 0`; the other algorithms support moving ends.
+- `TOPPRAsd` requires `sd_start = sd_end = 0`. The other algorithms support moving ends.
 - `solver_wrapper` is ignored. The discretization is fixed to toppra's interpolation scheme.
 - `TOPPRAsd` reaches the desired duration by uniform time scaling of the time-optimal solution.
 - `PolynomialPath`, `solverwrapper`, and the OpenRAVE helpers are not provided.
@@ -62,7 +62,7 @@ not the fitted spline. Use one of the path-exact parameterizers for verified out
 - **States instead of velocities.** `compute_trajectory()` and
   `compute_parameterization() -> ParameterizationData` take no arguments. Pass
   `start=vegam.PathState(velocity=sd_start)` and `end=...` to `vegam.plan()` or to the algorithm
-  constructor; see [Moving start and end states](guide/end-states.md).
+  constructor. See [Moving start and end states](guide/end-states.md).
 - **Spelling.** The native API uses `parameterization`, as in `compute_parameterization()`.
 - **Limit enforcement and automatic gridpoints** are on by default. To reproduce toppra's raw grid
   solution:

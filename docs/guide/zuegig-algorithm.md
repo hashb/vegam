@@ -13,16 +13,16 @@ $$
 \min_{h,\, v,\, a} \sum_{k=0}^{S-1} h_k .
 $$
 
-The solver lives in `src/algorithm/zuegig` (adapted from
+The solver is in `src/algorithm/zuegig` (adapted from
 [Ruckig](../references.md#jerk-limited-waypoint-trajectories)) and replaces
 direct optimization over minimum section durations with a sequence of structured
 linear programs built on closed-form fixed-time reachability.
 
 ## Why not optimize minimum durations directly?
 
-For a single DoF moving a fixed displacement $\Delta p$ between two states
+For one DoF moving a fixed displacement $\Delta p$ between two states
 $(v_0, a_0)$ and $(v_1, a_1)$, the set of feasible traversal times is not
-always a single ray $[t_{\min}, \infty)$. Depending on the boundary states, it
+always the ray $[t_{\min}, \infty)$. Depending on the boundary states, it
 can contain **blocked intervals** (`Block`): durations longer than $t_{\min}$
 that cannot be realized without exceeding a limit. As waypoint states move, the
 shortest feasible duration jumps discontinuously across these gaps, which breaks
@@ -31,8 +31,8 @@ gradient-based optimization over $t_{\min}(v_0, a_0, v_1, a_1)$.
 Fixing the section duration $h_k$ flips the geometry (`reach.hpp`). Because the
 triple-integrator dynamics $\dot p = v$, $\dot v = a$, $\dot a = j$ are linear
 and the velocity, acceleration, and jerk bounds are convex boxes, the set of
-states and displacements connectable in a fixed duration $h$ is **convex**. In
-particular, feasible displacements fill a single gap-free interval
+states and displacements connectable in a fixed duration $h$ is **convex**.
+Feasible displacements fill one gap-free interval
 $[\Delta p_{\min}, \Delta p_{\max}]$ whose boundaries are smooth (piecewise)
 closed-form functions of $(h, v_0, a_0, v_1, a_1)$ with exact gradients.
 
@@ -43,16 +43,16 @@ scalar constraints $c_i(h_k, v_0, a_0, v_1, a_1) \le 0$ per section $k$ and
 DoF $d$, using `reach.hpp`:
 
 - **Acceleration change (2 rows):** $|a_1 - a_0| \le j_{\max} h$.
-- **Velocity change (2 rows, `max_velocity_change`):** the largest velocity
-  change ramps jerk at $+j_{\max}$ up to $a_{\text{peak}} \le a_{\max}$,
-  optionally holds at $a_{\max}$, and ramps at $-j_{\max}$ to $a_1$. Mirroring
-  the DoF gives the lower bound.
+- **Velocity change (2 rows, `max_velocity_change`):** for the largest
+  change, the acceleration ramps at jerk $+j_{\max}$ up to
+  $a_{\text{peak}} \le a_{\max}$, optionally holds at $a_{\max}$, and ramps at
+  jerk $-j_{\max}$ to $a_1$. Mirroring the DoF gives the lower bound.
 - **Displacement (2 rows, `max_displacement`):** the largest displacement uses
   an up-to-7-phase jerk profile $(+, 0, -, 0, -, 0, +)$ with optional holds at
   $a_{\max}$ and $a_{\min}$ and a cruise phase at $v_{\max}$. Mirroring the DoF
   gives the lower bound.
 
-All rows are normalized to units of time by `section_units` and tightened by
+The rows are normalized to units of time by `section_units` and tightened by
 $10^{-9} h_k$ so floating-point rounding cannot push a realized section across
 a blocked-interval jump.
 
@@ -87,12 +87,13 @@ across the whole space.
 
 At each interior waypoint, `acceleration_range` also bounds $a$ against both
 adjacent sections using the velocity-overshoot parabolas (for example,
-$v + a^2 / (2 j_{\max}) \le v_{\max}$ when $a > 0$, ensuring the joint can
+$v + a^2 / (2 j_{\max}) \le v_{\max}$ when $a > 0$, which lets the joint
 decelerate to $a = 0$ without overshooting $v_{\max}$).
 
 When finite joint position bounds $[p_{\min}, p_{\max}]$ are set, four extra
 rows per section and DoF bound the turnaround overshoot leaving $p_k$ forward in
-time and arriving at $p_{k+1}$ backward in time. Two turning modes exist:
+time and arriving at $p_{k+1}$ backward in time. The turning mode sets how
+the joint turns around:
 
 - **`Turning::AtRest` (`resting_distance`):** brings both $v$ and $a$ to zero
   at the position limit so the joint can pause indefinitely while slower axes
@@ -153,8 +154,8 @@ of two exact Cholesky factorizations:
 
 | Factorization | When used | Complexity | Elimination order |
 |---|---|---:|---|
-| **Block-tridiagonal** (`factorize_blocks`) | Default, and always when path-deviation tube rows couple DoFs | $O(S D^3)$ | Eliminates section variables $(h_k, e_k)$ first, leaving a block-tridiagonal system in the $2D$-dimensional waypoint states (compile-time specialized for $D = 1 \dots 8$). |
-| **Per-DoF chains** (`factorize_chains`) | No tube active and $S^2 < (3 + D)(2D)^2 / 4$ | $O(S^3 D)$ | Eliminates each DoF's independent chain of $2 \times 2$ state blocks first, leaving a dense $2S \times 2S$ Schur complement in $(h_k, e_k)$. |
+| **Block-tridiagonal** (`factorize_blocks`) | Default, and always when the path-deviation tube couples DoFs | $O(S D^3)$ | Eliminates section variables $(h_k, e_k)$ first. The remaining system is block-tridiagonal in the $2D$-dimensional waypoint states (compile-time specialized for $D = 1 \dots 8$). |
+| **Per-DoF chains** (`factorize_chains`) | No tube active and $S^2 < (3 + D)(2D)^2 / 4$ | $O(S^3 D)$ | Eliminates each DoF's independent chain of $2 \times 2$ state blocks first. The remaining system is a dense $2S \times 2S$ Schur complement in $(h_k, e_k)$. |
 
 ## Path-deviation tube optimization
 
@@ -207,14 +208,15 @@ the realized motion stays within `max_path_deviation`.
    the earliest common non-blocked duration with `PositionThirdOrderStep2`.
 2. **Plateau profiles (`plateau.hpp`).** When `max_path_deviation` is active or
    a Step-2 profile exceeds position limits, `realize_with_plateau` replaces a
-   non-limiting DoF's profile with a single cruise velocity between boundary
+   non-limiting DoF's profile with one cruise velocity between boundary
    ramps (`Ramp` + constant cruise + reversed `Ramp`). `find_plateau` finds the
    cruise velocity via safeguarded secant/bisection, explicitly branching around
    interior infeasible velocity gaps so slack DoFs follow straight lines rather
    than drifting.
-3. **Fallback enforcement and cleanup.** If any section still violates position
-   or deviation limits, contains a smooth velocity reversal, or jumps across a
-   blocked interval, `enforce_path_and_position_constraints` and
+3. **Fallback enforcement and cleanup.** After these steps, a section can still
+   violate position or deviation limits. It can also contain a smooth velocity
+   reversal or jump across a blocked interval. In these cases,
+   `enforce_path_and_position_constraints` and
    `cleanup_reversals_and_blocked_jumps` try `realize_straight_section` or
    bisect a state scaling factor $\gamma \in [0, 1]$ ($v \leftarrow \gamma v$,
    $a \leftarrow \gamma^2 a$) at the offending section's interior waypoints

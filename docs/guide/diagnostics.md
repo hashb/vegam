@@ -36,7 +36,7 @@ The check is sample-based, which leaves two gaps:
 :::{important}
 On any error, `result.trajectory` is `None` (C++: `nullptr`). With
 `ERR_LIMITS_NOT_SATISFIED` and `ERR_TARGET_DURATION`, `result.best_attempt`
-holds the best attempt for inspection only—it may violate a constraint or
+holds the best attempt for inspection only. It may violate a constraint or
 miss the target duration. For all other errors (and `OK`), `best_attempt`
 is `None`.
 :::

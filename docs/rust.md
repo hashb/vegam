@@ -77,7 +77,7 @@ controller thread. Drop trajectories outside the real-time thread, because that 
 
 To start or end a motion while the robot moves, use `plan_between` or
 `plan_waypoints_between` with the states of `traj.path_state(t)` or
-`traj.joint_state(t)`; see [Moving start and end states](guide/end-states.md).
+`traj.joint_state(t)`. See [Moving start and end states](guide/end-states.md).
 
 ## Variable limits and robot models
 

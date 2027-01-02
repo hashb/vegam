@@ -89,8 +89,8 @@ $\{0, \tfrac14, \tfrac12, \tfrac34, 1\}$ on refined grids in strict mode.
 See [`solver::QuinticIPM`](../design.md#solver-quinticipm-and-toppra3-hot-paths) for the implementation.
 
 A [moving end](end-states.md) keeps the velocity and acceleration of its state. Stretching a
-motion in time would change them, so the optimizer then starts from a short sequence of linear
-programs instead of uniform time scaling.
+motion in time would change them. With a moving end, the optimizer starts from a short sequence of
+linear programs instead of uniform time scaling.
 
 (relation-to-jerk-constrained-topp-literature)=
 

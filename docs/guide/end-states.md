@@ -40,7 +40,7 @@ between waypoints and the other stays on a path:
 Everything that you leave out is zero, and a state that you leave out is at rest.
 
 - **`JointState`.** With a position, the state is one more waypoint before the
-  first or after the last one, so a single waypoint is enough, or none if both
+  first or after the last one, so one waypoint is enough, or none if both
   states have a position. A position equal to the first or last waypoint
   replaces it. Without a position, the velocity and acceleration apply to the
   first or last waypoint itself.
@@ -124,13 +124,13 @@ from it:
 | No motion found within `lower_bound`, `upper_bound`, or `max_path_deviation` | `ERR_FAIL_FEASIBLE` |
 | `duration` or `cycle_time` together with a moving state | `ERR_INVALID_INPUT` |
 
-The message names the state, the joint, and the limit. vegam does not brake a
+The message identifies the state, the joint, and the limit. vegam does not brake a
 state from outside the limits back into them. `duration` and `cycle_time` stretch
 a motion in time, which would also slow down the states at its ends.
 
-States of an earlier trajectory lie on its limits, give or take its tolerance.
-Therefore, a state can exceed the limits by 0.1% with `plan_waypoints()` and by
-0.2% with `plan()`. Near such a state, the motion can also exceed them: with
+States of an earlier trajectory lie on its limits, give or take its tolerance, so
+a state can exceed the limits by 0.1% with `plan_waypoints()` and by 0.2% with
+`plan()`. Near such a state, the motion can also exceed them: with
 `plan_waypoints()` by 0.1%, and with `plan()` by 0.1% or by as much as the state
 itself. With `plan()`, near means within about twice the distance that it takes to
 stop. Everywhere else, the tolerance of the options applies.
@@ -150,7 +150,7 @@ one almost every time. In the rare case that it finds none, keep the old motion.
 always. In our tests, random motions were continued from a random time, six times
 in a row. Of 100,000 such steps, 1 in 600 was more than 1% longer than the rest of
 the earlier motion, 1 in 1,400 more than 20% longer, and the worst took 3.7 times
-as long. One step found no motion. If the next waypoint is less than a millisecond
+as long. One step failed to find a motion. If the next waypoint is less than a millisecond
 away, rounding errors matter, and about 1 in 60 is more than 1% longer.
 
 If the waypoints ahead did not change, compare the durations and keep the old

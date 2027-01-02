@@ -48,26 +48,23 @@ minimizes the duration under kinematic and dynamic constraints.
 - **Third-order constraints** (joint jerk, tool jerk, and joint torque rate) are solved
   with `TOPPRA3`, a nonlinear interior-point method inspired by
   [Chen & Ding (2026)](https://arxiv.org/abs/2612.21150).
-- **Waypoint planning** without a fixed path builds on
+- **Waypoint planning** without a fixed path builds on [Zuegig](https://github.com/hashb/zuegig_int) a fork of 
   [Ruckig](https://github.com/pantor/ruckig).
 
-See [Research references](https://docs.vegam.fyi/references.html) for all the papers
-behind vegam.
+See also [references](https://docs.vegam.fyi/references.html) section.
 
 Read the documentation at [docs.vegam.fyi](https://docs.vegam.fyi/).
 
 
 ## Installation
 
-For Python 3.10 and newer on Linux (x86-64 and aarch64), macOS (Apple silicon), and
-Windows (x86-64):
+Prebuilt binaries are available on PYPI for Python >= 3.10 on Linux (x86-64 and aarch64), macOS (aarch64) and Windows (x86-64)
 
 ```bash
 uv pip install pyvegam
 ```
 
-The package is called `pyvegam`, and you import it as `vegam`. The package named `vegam`
-on PyPI is an unrelated project.
+PYPI package name of this project is `pyvegam`. There is another package called `vegam` which is not related to this project.
 
 For other languages, see the documentation:
 
@@ -96,15 +93,12 @@ For other languages, see the documentation:
 ## Development
 
 See [CONTRIBUTING.md](https://github.com/hashb/vegam/blob/main/CONTRIBUTING.md) for how to run the C++, Python, and
-Rust tests and build the documentation. The standalone benchmarks
-live in [`vegam_demos`](https://github.com/hashb/vegam_demos/tree/main/benchmarks).
+Rust tests and build the documentation.
 
 
 ## Citing vegam
 
-If you use vegam in your research, please cite it. GitHub's "Cite this
-repository" button (from [CITATION.cff](https://github.com/hashb/vegam/blob/main/CITATION.cff))
-provides APA and BibTeX formats, or use:
+If you use vegam in your research, please cite it as:
 
 ```bibtex
 @software{vegam,
@@ -118,13 +112,7 @@ provides APA and BibTeX formats, or use:
 
 ## License
 
-vegam is licensed under either of
-
-- [Apache License, Version 2.0](https://github.com/hashb/vegam/blob/main/LICENSE-APACHE)
-- [MIT License](https://github.com/hashb/vegam/blob/main/LICENSE-MIT)
-
-at your option.
-
+vegam is licensed under either of [Apache License, Version 2.0](https://github.com/hashb/vegam/blob/main/LICENSE-APACHE) or [MIT License](https://github.com/hashb/vegam/blob/main/LICENSE-MIT) at your option.  
 See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for additional attributions and the papers vegam builds on.
 
-If you use vegam, please let me know. I would love to add a "_Used by_" section here.
+If you use vegam, please let me know. I would love to hear your feedback!.
