@@ -451,8 +451,9 @@ value_type Toppra3Core::modelMargin() const {
 }
 
 value_type Toppra3Core::tightened(value_type margin, value_type s) const {
-  if (m_looseNearEnds) return 1.0 + 0.5 * detail::kMovingEndTolerance;
-  return 1.0 - margin * (1.0 - endRelief(s));
+  const value_type relief = endRelief(s);
+  return 1.0 - margin * (1.0 - relief) +
+         (m_looseNearEnds ? 0.5 * detail::kMovingEndTolerance * std::min(4 * relief, 1.0) : 0.0);
 }
 
 bool Toppra3Core::zeroDerivativeEnd(Eigen::Index e) const {
@@ -983,14 +984,14 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
     m_data.failure_position = g[N];
     return ReturnCode::ERR_FAIL_CONTROLLABLE;
   }
-  if (m_freeA0)
+  if (m_freeA0 && !movingStart)
     m_aLo[0] = std::max<value_type>(m_aLo[0], 0.0);
   else if (!movingStart && (m_aLo[0] > 1e-9 || m_aHi[0] < -1e-9)) {
     m_messages << "Zero start acceleration violates path acceleration bounds.\n";
     m_data.failure_position = g[0];
     return ReturnCode::ERR_FAIL_CONTROLLABLE;
   }
-  if (m_freeAN)
+  if (m_freeAN && !movingEnd)
     m_aHi[N] = std::min<value_type>(m_aHi[N], 0.0);
   else if (!movingEnd && (m_aLo[N] > 1e-9 || m_aHi[N] < -1e-9)) {
     m_messages << "Zero end acceleration violates path acceleration bounds.\n";
@@ -1156,10 +1157,12 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
       continue;
     }
     const value_type tight = tightened(margin, g[k]);
-    xUbKnot[k] = m_problem.freeX[uk] ? m_problem.xHi[k] : 0.0;
-    const value_type aLoB = m_problem.freeA[uk] ? m_aLo[k] : 0.0;
-    const value_type aHiB = m_problem.freeA[uk] ? m_aHi[k] : 0.0;
-    if (!m_problem.freeA[uk]) aUb[k] = 0.0;
+    xUbKnot[k] = m_problem.freeX[uk] ? m_problem.xHi[k] : (k == 0 ? startX() : endX());
+    const value_type given =
+        m_problem.freeA[uk] ? 0.0 : fixedEndAcceleration(k == 0 ? 0 : 1).value_or(0.0);
+    const value_type aLoB = m_problem.freeA[uk] ? m_aLo[k] : given;
+    const value_type aHiB = m_problem.freeA[uk] ? m_aHi[k] : given;
+    if (!m_problem.freeA[uk]) aUb[k] = std::abs(given);
     if (m_problem.freeX[uk] || m_problem.freeA[uk]) {
       const Vector& dq = m_dq[uk];
       const Vector& ddq = m_ddq[uk];
@@ -1398,6 +1401,10 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
 
       // ---- Interior 1st-order (collapsed to 1 scalar [vMin, vMax]) & 2nd-order ----
       if (isInterior) {
+        // A motion that slows down hard from a given state must not turn back before the next knot.
+        constexpr value_type kSlowest = 0.05;
+        if (k == 0) smp.vMin = kSlowest * std::sqrt(startX());
+        if (k == N - 1) smp.vMin = std::max(smp.vMin, kSlowest * std::sqrt(endX()));
         for (const BoxLimitTable& tab : m_velTables) {
           const value_type sc = scaleAt(tab.cid) * tightVel;
           const value_type *loP = nullptr, *hiP = nullptr;
@@ -2676,6 +2683,8 @@ void Toppra3Core::sweepFromEnd(int end, const Vector& aCap, const Vector& jCap, 
       const value_type h = std::abs(g[next] - g[k]), jerk = sign * std::min(jCap[k], jCap[next]),
                        bound = std::min(aCap[k], aCap[next]);
       if (!std::isfinite(jerk) || jerk == 0) break;
+      // No motion: it stops in spite of the largest jerk.
+      if (sign > 0 && acc < 0 && acc * acc >= 2 * jerk * v) return;
       // The time to advance by h, by bisection: s(t) grows until the velocity falls to zero.
       auto position = [&](value_type t) { return ((jerk / 6 * t + 0.5 * acc) * t + v) * t; };
       value_type hi = 0;
@@ -2769,7 +2778,7 @@ ReturnCode Toppra3Core::startBetweenEnds(Vector& x, Vector& a) {
   for (;;) {
     x = xSeed;
     a = aSeed;
-    value_type excess = 0;
+    value_type& excess = m_startExcess;
     if (findStartBetweenEnds(x, a, excess)) return ReturnCode::OK;
     // From a state on the edge of what the limits allow, the margins and the grid may leave no
     // motion. Use part of the tolerance then.

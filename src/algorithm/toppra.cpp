@@ -33,7 +33,7 @@ ReturnCode ToppraCore::computeForwardPass() {
   m_startVelocityInfeasible = false;
   const value_type xStart = startX(),
                    // A first guess of TOPPRA3 may start further off.
-      slack = (m_computingFeasibleSets ? 0.2 : 2 * limitTolerance()) * xStart +
+      slack = (m_computingFeasibleSets ? 0.2 : 2 * endTolerance()) * xStart +
               detail::kAbsTol * m_xScale;
   if (K(0, 0) > xStart + slack || K(0, 1) < xStart - slack) {
     m_startVelocityInfeasible = true;

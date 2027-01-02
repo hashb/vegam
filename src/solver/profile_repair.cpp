@@ -240,8 +240,12 @@ bool linearizeRows(const QuinticProblem& problem, const Vector& z, const Vector&
       };
       // Halfway to the condition if it is close already.
       auto above = [&](value_type value) { return std::min(kLeast, 0.5 * value) - value; };
-      if (k > 0 || problem.freeA[0]) require(k, above(kin.P1 * perV), scaled(p1, -perV));
-      if (k + 1 < N || problem.freeA[uk + 1]) require(k, above(kin.P2 * perV), scaled(p2, -perV));
+      // At a free end, the start can miss it. Then it counts as an excess.
+      auto forward = [&](value_type value, const std::array<value_type, 4>& d) {
+        push(k, above(value), d, value > 0 ? 0 : 1);
+      };
+      if (k > 0 || problem.freeA[0]) forward(kin.P1 * perV, scaled(p1, -perV));
+      if (k + 1 < N || problem.freeA[uk + 1]) forward(kin.P2 * perV, scaled(p2, -perV));
       const value_type byV = 4 * problem.deltas[k] * kin.alpha * perSquare / kin.beta;
       require(k, above(kin.M * kin.M * perSquare), {byV * kin.iv0, -byA, byV * kin.iv1, byA});
     }
@@ -550,6 +554,7 @@ value_type repairProfile(const QuinticProblem& problem, Vector& x, Vector& a, va
   constexpr value_type kLargestRadius = 0.3, kSmallestRadius = 1e-3;
   const Vector xFloor = lowestProfile(problem, x);
   Unknowns unknowns(problem, x, a);
+  unknowns.raise(unknowns.z, xFloor);
   value_type radius = kLargestRadius;
   std::vector<Row> rows, nextRows;
   if (!linearizeRows(problem, unknowns.z, xFloor, radius, rows)) return infty;

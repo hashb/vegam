@@ -814,9 +814,9 @@ ReturnCode detail::AlgorithmCore::enforceLimits() {
       if (m_violatedIntervals[k] >= detail::kViolatedSignificantly) significant_violated[k] = 1;
     if (!best || ratio < best_ratio) {
       best_ratio = ratio;
-      recordLimitingSample(ratio);
+      recordLimitingSample(m_worstRatio);
       best_violated = m_violatedIntervals;
-      const bool satisfied = ratio <= 1 + limitTolerance() &&
+      const bool satisfied = ratio <= 1 + m_enforcement.tolerance &&
                              std::all_of(m_violatedIntervals.begin(), m_violatedIntervals.end(),
                                          [](char v) { return v == 0; });
       if (satisfied || it + 1 == iterations) {
@@ -838,7 +838,7 @@ ReturnCode detail::AlgorithmCore::enforceLimits() {
   }
   if (best) restoreSolution(std::move(*best));
   m_data.limits_satisfied =
-      best_ratio <= 1 + limitTolerance() &&
+      best_ratio <= 1 + m_enforcement.tolerance &&
       std::all_of(best_violated.begin(), best_violated.end(), [](char v) { return v == 0; });
   m_violatedIntervals.assign(m_N, 0);
   for (Eigen::Index k = 0; k < m_N; ++k)
@@ -981,9 +981,19 @@ ReturnCode detail::AlgorithmCore::computeUnchecked() {
   if (failed && hasMovingEnd() && usesReachability() && canOptimizeSpline()) {
     // A spline through a second-order solution can leave the limits where the acceleration
     // switches, and between moving ends slowing down does not help.
+    const ParameterizationData data = m_data;
+    const Vector grid = m_adaptedGrid;
+    const detail::MessageLog messages = m_messages;
     m_splineBetweenEnds = true;
     m_initialized = m_initialGridReady = false;
-    rc = solve();
+    if (const ReturnCode second = solve();
+        second == ReturnCode::OK || rc != ReturnCode::ERR_LIMITS_NOT_SATISFIED) {
+      rc = second;
+    } else {
+      // The first attempt at least has a motion.
+      m_splineBetweenEnds = m_initialGridReady = false;
+      restoreGridSolution(data, grid, messages);
+    }
   }
   const bool hadMsg = !m_messages.str().empty();
   if (!m_stationary) reportOutputWarnings();
@@ -1034,7 +1044,7 @@ bool detail::AlgorithmCore::slowDownAndRecord(value_type largest) {
   if (!canScaleTime()) return false;
   const value_type excess = m_data.max_limit_ratio.value_or(infty),
                    ratio = slowDownToLimits(largest);
-  if (!(ratio <= 1 + limitTolerance())) return false;
+  if (!(ratio <= 1 + m_enforcement.tolerance)) return false;
   m_data.limits_satisfied = true;
   recordLimitingSample(ratio);
   m_messages << "Limit enforcement: the output exceeded its limits by a factor " << excess
@@ -1242,14 +1252,25 @@ bool detail::AlgorithmCore::refineGridOnce(ReturnCode& rc, value_type& targetGai
 }
 
 ReturnCode detail::AlgorithmCore::finishComputation(ReturnCode rc) {
-  value_type targetGain = infty;
+  value_type targetGain = infty, lastExcess = infty;
+  int futile = 0;
   const auto mayRefine = [&] {
     // A narrow passage next to a given state only opens up on a fine grid.
     const bool excluded = limitsEnforced() && (excludesStart(rc) || excludesEnd(rc));
     return m_enforcement.grid_refinements > 0 &&
            m_gridRefinement < m_enforcement.grid_refinements + (excluded ? 2 : 0);
   };
-  while (mayRefine() && refineGridOnce(rc, targetGain)) {
+  // Without a motion between the given states, a finer grid rarely helps if it does not get closer
+  // to one. If there is none, the excess hardly depends on the grid.
+  const auto isFutile = [&] {
+    if (rc != ReturnCode::ERR_FAIL_JERK_REFINEMENT || !hasMovingEnd()) return false;
+    const value_type left = m_startExcess / lastExcess;
+    const bool same = left > 0.99 && left < 1.01;
+    futile = left < 0.8 ? 0 : futile + (same || m_startExcess > 1 ? 2 : 1);
+    lastExcess = m_startExcess;
+    return futile >= 4;
+  };
+  while (mayRefine() && !isFutile() && refineGridOnce(rc, targetGain)) {
   }
   if (rc != ReturnCode::OK) return m_data.status = rc;
   if (!limitsEnforced()) return m_data.status = applyTargetDuration();
@@ -1291,7 +1312,7 @@ ReturnCode detail::AlgorithmCore::applyTargetDuration() {
                   "trajectory.\n";
     return ReturnCode::ERR_UNKNOWN;
   }
-  m_data.limits_satisfied = ratio <= 1 + limitTolerance();
+  m_data.limits_satisfied = ratio <= 1 + m_enforcement.tolerance;
   recordLimitingSample(ratio);
   if (!m_data.limits_satisfied) {
     m_messages << "Slowed down to the target duration, the trajectory exceeds its limits by a "
@@ -1387,7 +1408,7 @@ ReturnCode detail::AlgorithmCore::computeStationary() {
       }
       if (r >= 0) noteLimitRatio(c, g[i], r, worst);
     }
-  m_data.limits_satisfied = worst <= 1 + limitTolerance();
+  m_data.limits_satisfied = worst <= 1 + m_enforcement.tolerance;
   recordLimitingSample(worst);
   if (!m_data.limits_satisfied) {
     m_messages << "The path does not move, and rest exceeds a limit by a factor " << worst

@@ -178,11 +178,14 @@ value_type detail::AlgorithmCore::settleDistance(int end) const {
   const value_type v = state.velocity, L = m_path->length();
   value_type distance = v * v / acceleration;
   if (std::isfinite(jerk))
-    distance += 2 * v * std::min(acceleration, v * jerk / acceleration) / jerk;
-  return distance > 0 && std::isfinite(distance) ? distance : L;
+    distance += 2 * v * std::min(acceleration, v * jerk / acceleration) / jerk +
+                std::pow(std::abs(state.acceleration), 3) / (jerk * jerk);
+  if (!std::isfinite(distance)) return L;
+  // Without a velocity or a jerk limit, the acceleration can change at once.
+  return std::max(distance, m_deltas[end == 0 ? 0 : m_N - 1]);
 }
 
-value_type detail::AlgorithmCore::limitTolerance() const {
+value_type detail::AlgorithmCore::endTolerance() const {
   const value_type given = std::max(m_endRatio[0], m_endRatio[1]) - 1;
   value_type tolerance = m_enforcement.tolerance;
   if (given > 0) tolerance = std::max(tolerance, given + 1e-6);
@@ -191,10 +194,13 @@ value_type detail::AlgorithmCore::limitTolerance() const {
 }
 
 bool detail::AlgorithmCore::acceptMovingEndTolerance() {
-  const value_type ratio = m_data.max_limit_ratio.value_or(infty);
-  if (!hasMovingEnd() || !(ratio <= 1 + detail::kMovingEndTolerance)) return false;
-  m_data.limits_satisfied = true;
-  return true;
+  if (!hasMovingEnd() || m_looseNearEnds ||
+      !(m_data.max_limit_ratio.value_or(infty) <= 1 + detail::kMovingEndTolerance))
+    return false;
+  m_looseNearEnds = true;
+  m_data.limits_satisfied =
+      checkAndTightenLimits(*sampleOutput(), false) <= 1 + m_enforcement.tolerance;
+  return m_data.limits_satisfied;
 }
 
 void detail::AlgorithmCore::boundEndAccelerations() {
@@ -277,7 +283,7 @@ bool detail::AlgorithmCore::allowToleranceNear(int end) {
   // as little of the tolerance as needed instead, over the distance to stop. Then the next start, a
   // little later in the new motion, needs less.
   const Vector& g = m_data.gridpoints;
-  const value_type share = 0.8 * limitTolerance();
+  const value_type share = 0.8 * endTolerance();
   raise = std::min(raise > 0 ? 2 * raise : 0.125 * share, kLargestRaise);
   if (raise > share) m_looseNearEnds = true;
   const Vector raised =

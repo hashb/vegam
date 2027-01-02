@@ -156,10 +156,10 @@ VEGAM_EXPORT PlanResult plan(const GeometricPathPtr& path, const LinearConstrain
 /// States outside the path or the limits, and negative path velocities, yield
 /// ReturnCode::ERR_INVALID_INPUT. A state may exceed a limit by a relative tolerance of 2e-3, since
 /// states of an earlier trajectory can lie on a limit, give or take its tolerance. Near a moving
-/// end, the motion can exceed the limits by 1e-3. A state within the limits from which no motion
-/// stays within them yields the status of the solver that fails. Options `duration` and
-/// `cycle_time` require a motion that starts and ends at rest, and uniform slowdown is never
-/// applied to a moving start or end.
+/// end, within about twice the distance to stop, the motion can exceed the limits by 1e-3, or by as
+/// much as that state. A state within the limits from which no motion stays within them yields the
+/// status of the solver that fails. Options `duration` and `cycle_time` require a motion that starts
+/// and ends at rest, and uniform slowdown is never applied to a moving start or end.
 ///
 /// The second-order TOPPRA with OutputType::ConstAccel chooses the acceleration at both ends
 /// itself and ignores PathState::acceleration.

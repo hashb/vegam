@@ -199,7 +199,7 @@ ReturnCode detail::AlgorithmCore::computeControllableSets() {
   Matrix& K = m_data.controllable_sets;
   if (K.rows() != N + 1 || K.cols() != 2) K.setZero(N + 1, 2);
   const value_type abs_tol = detail::kAbsTol * m_xScale;
-  const value_type xEnd = endX(), endSlack = 2 * limitTolerance() * xEnd + abs_tol;
+  const value_type xEnd = endX(), endSlack = 2 * endTolerance() * xEnd + abs_tol;
   if (m_xBounds[N][0] > xEnd + endSlack || m_xBounds[N][1] < xEnd - endSlack) {
     if (xEnd > 0)
       m_messages << "The end path velocity " << m_end.velocity

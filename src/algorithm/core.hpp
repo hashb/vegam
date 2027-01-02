@@ -230,9 +230,14 @@ class AlgorithmCore {
   }
   /// Throws std::invalid_argument if a limit excludes a given state.
   void checkEndStates();
-  /// Accepted excess of a limit: that of the enforcement, or of a given state.
-  value_type limitTolerance() const;
-  /// Accepts a solution between moving ends that exceeds the limits only slightly.
+  /// Accepted excess of a limit next to a moving end: that of the enforcement, of a given state, or
+  /// the tolerance of moving ends.
+  value_type endTolerance() const;
+  /// Accepted excess of a limit at path position s.
+  value_type limitTolerance(value_type s) const {
+    return hasMovingEnd() && endRelief(s) > 0 ? endTolerance() : m_enforcement.tolerance;
+  }
+  /// Accepts a solution between moving ends that exceeds the limits only slightly, next to them.
   bool acceptMovingEndTolerance();
   /// Leaves the first and last interval room to start and end with the given acceleration.
   void boundEndAccelerations();
@@ -266,9 +271,12 @@ class AlgorithmCore {
   static value_type staticRowRatio(const Eigen::Ref<const Vector>& lhs,
                                    const Eigen::Ref<const Vector>& rhs);
   ParameterizerPtr makeStationaryParameterizer() const;
+  // Keeps the largest ratio for the diagnostics, and in `largest` the one that exceeds its
+  // tolerance the most, as a ratio that is fine up to 1 + m_enforcement.tolerance.
   void noteLimitRatio(std::size_t c, value_type s, value_type r, value_type& largest) {
-    if (r > largest || m_worstConstraint < 0) {
-      largest = std::max(largest, r);
+    largest = std::max(largest, r - (limitTolerance(s) - m_enforcement.tolerance));
+    if (r > m_worstRatio || m_worstConstraint < 0) {
+      m_worstRatio = r;
       m_worstConstraint = static_cast<int>(c);
       m_worstPosition = s;
     }
@@ -340,6 +348,7 @@ class AlgorithmCore {
   };
 
   int m_worstConstraint = -1;
+  value_type m_worstRatio = 0;
   value_type m_worstPosition = std::numeric_limits<value_type>::quiet_NaN();
   bool m_stationary = false;
   value_type m_stationaryDuration = 0;
@@ -367,6 +376,8 @@ class AlgorithmCore {
   bool m_splineBetweenEnds = false;                 // whether the spline itself is optimized
   bool m_looseNearEnds = false;                     // whether to use the tolerance of moving ends
   std::array<value_type, 2> m_raiseNearEnds{0, 0};  // how much the scales there exceed 1
+  // Excess over the limits that the search for a motion between moving ends could not remove
+  value_type m_startExcess = 0;
   PlanOptions m_planOptions;
   LimitEnforcementOptions m_enforcement;
   EnforcementTuning m_tuning;

@@ -303,6 +303,88 @@ TEST(PathStates, RejectsInvalidStates) {
             ReturnCode::ERR_INVALID_INPUT);
 }
 
+TEST(PathStates, ExceedsTheLimitsOnlyNextToMovingEnds) {
+  // States on a limit need some of the tolerance, but the rest of the motion must not use it.
+  PlanOptions options = strictPlanOptions();
+  options.algorithm = PlanOptions::Algorithm::TOPPRA;
+  options.output = OutputType::QuinticSpline;
+  for (unsigned seed = 1; seed <= 30; ++seed) {
+    SCOPED_TRACE(seed);
+    const int dof = 1 + static_cast<int>(seed % 6);
+    const auto path = spline(dof, 5, seed);
+    const LinearConstraintPtrs limits = jointLimits(dof, false);
+    const PlanResult full = plan(path, limits, options);
+    ASSERT_TRUE(full.ok()) << full.data.message;
+    const value_type T = full.trajectory->duration();
+    const PathState ends[2]{full.trajectory->pathState(0.1 * T),
+                            full.trajectory->pathState(0.9 * T)};
+    const PlanResult result = plan(path, limits, ends[0], ends[1], options);
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    const Parameterizer& t = *result.trajectory;
+    const auto settle = [&](const PathState& state) {
+      const value_type slope = path->evalSingle(*state.position, 1).cwiseAbs().maxCoeff();
+      return state.velocity * state.velocity * slope / 5;  // twice the distance to stop
+    };
+    const value_type first = *ends[0].position + settle(ends[0]),
+                     last = *ends[1].position - settle(ends[1]);
+    value_type worst = 0;
+    for (int i = 0; i <= 2000; ++i) {
+      const value_type time = t.duration() * i / 2000, s = t.pathState(time).position.value();
+      if (s <= first || s >= last) continue;
+      worst = std::max({worst, t.evalSingle(time, 1).cwiseAbs().maxCoeff() / 2,
+                        t.evalSingle(time, 2).cwiseAbs().maxCoeff() / 5});
+    }
+    EXPECT_LT(worst, 1 + 1.2 * options.enforcement.tolerance);
+  }
+}
+
+TEST(PathStates, GivesUpSoonWithoutAMotion) {
+  // The velocity is on the limit, give or take the tolerance, and the jerk limit leaves no way to
+  // stay within it. A finer grid does not help.
+  for (const bool strict : {false, true}) {
+    const PlanOptions options = strict ? strictPlanOptions() : fastPlanOptions();
+    const PlanResult result =
+        plan(line(2, 2), jointLimits(2, true), moving(2 * 1.0019), PathState{}, options);
+    EXPECT_FALSE(result.ok());
+    EXPECT_FALSE(result.trajectory);
+    EXPECT_LT(result.data.gridpoints.size(), 400);
+  }
+}
+
+TEST(PathStates, SlowsDownHardFromTheStart) {
+  // The path velocity falls to a fifth within the first few millimeters, and rises again.
+  const auto path = line(2, 1);
+  const LinearConstraintPtrs limits = jointLimits(2, true);
+  for (const value_type v : {0.02, 0.05, 0.1, 0.2})
+    for (const bool mirrored : {false, true}) {
+      SCOPED_TRACE(v);
+      const value_type a = 0.9 * std::sqrt(2 * 40 * v);
+      const PlanResult result = mirrored ? plan(path, limits, PathState{}, moving(v, a))
+                                         : plan(path, limits, moving(v, -a), PathState{});
+      ASSERT_TRUE(result.ok()) << result.data.message;
+      EXPECT_LT(worstRatio(*result.trajectory, limits), 1.0015);
+    }
+}
+
+TEST(PathStates, SmallGridsKeepTheLimitsNextToMovingEnds) {
+  for (unsigned seed = 1; seed <= 12; ++seed) {
+    SCOPED_TRACE(seed);
+    const int dof = 1 + static_cast<int>(seed % 4);
+    const auto path = spline(dof, 4, seed);
+    const LinearConstraintPtrs limits = jointLimits(dof, true);
+    const PlanResult full = plan(path, limits);
+    ASSERT_TRUE(full.ok());
+    const value_type T = full.trajectory->duration();
+    PlanOptions options = fastPlanOptions();
+    options.intervals = 20;
+    const PlanResult result =
+        plan(path, limits, full.trajectory->pathState(0.3 * T), PathState{}, options);
+    ASSERT_TRUE(result.ok()) << result.data.message;
+    EXPECT_LT(worstRatio(*result.trajectory, limits), 1.0015);
+    EXPECT_LT(result.trajectory->duration(), 0.7 * T * 1.05);
+  }
+}
+
 TEST(JointStates, ReplansInsideAMotion) {
   // States on the limits leave almost no choice, so that some of these motions take much longer than
   // the first one (see docs/guide/zuegig.md). Most of them take as long.
@@ -381,6 +463,50 @@ TEST(JointStates, PositionsAddWaypoints) {
   EXPECT_EQ(planWaypoints({}, limits, start, JointState{}).status(), ReturnCode::ERR_INVALID_INPUT);
 }
 
+TEST(JointStates, DuplicateToleranceIsAbsolute) {
+  // It once grew with the position, and dropped waypoints that are far from that of the state.
+  const LinearConstraintPtrs limits = jointLimits(1, true);
+  const auto at = [](value_type x) -> Vector { return Vector::Constant(1, x); };
+  JointState state;
+  state.position = at(100);
+  ZuegigOptions options;
+  options.duplicate_tolerance = 0.01;
+  const auto count = [&](value_type near, const ZuegigOptions& o) {
+    const PlanResult start = planWaypoints({at(near), at(102)}, limits, state, JointState{}, o);
+    const PlanResult end = planWaypoints({at(98), at(near)}, limits, JointState{}, state, o);
+    EXPECT_TRUE(start.ok() && end.ok()) << start.data.message << end.data.message;
+    EXPECT_EQ(start.trajectory->waypointTimes().size(), end.trajectory->waypointTimes().size());
+    return start.trajectory->waypointTimes().size();
+  };
+  EXPECT_EQ(count(100.5, options), 3);
+  EXPECT_EQ(count(100.005, options), 2);
+  EXPECT_EQ(count(100 + 1e-12, ZuegigOptions{}), 2);
+  // Never further from a waypoint than the allowed deviation
+  options.max_path_deviation = 1e-4;
+  EXPECT_EQ(count(100.005, options), 3);
+}
+
+TEST(JointStates, AWaypointEqualToTheStateIsEnough) {
+  const LinearConstraintPtrs limits = jointLimits(2, true);
+  JointState state;
+  state.position = Vector::Ones(2);
+  for (const value_type offset : {0.0, 1e-12}) {
+    const Vectors waypoint{Vector::Constant(2, 1 + offset)};
+    for (const bool atStart : {true, false}) {
+      const PlanResult rest = atStart ? planWaypoints(waypoint, limits, state, JointState{})
+                                      : planWaypoints(waypoint, limits, JointState{}, state);
+      ASSERT_TRUE(rest.ok()) << rest.data.message;
+      EXPECT_EQ(rest.trajectory->duration(), 0);
+    }
+    // Stop, and move back
+    JointState running = state;
+    running.velocity = Vector::Constant(2, 0.5);
+    const PlanResult stop = planWaypoints(waypoint, limits, running, JointState{});
+    ASSERT_TRUE(stop.ok()) << stop.data.message;
+    EXPECT_GT(stop.trajectory->duration(), 0.1);
+  }
+}
+
 TEST(JointStates, MovesBackToTheSamePosition) {
   // Equal positions with different velocities need a motion away and back.
   const LinearConstraintPtrs limits = jointLimits(1, true);
@@ -420,6 +546,13 @@ TEST(JointStates, ReportsStatesOutsideTheLimits) {
     EXPECT_EQ(end.status(), ReturnCode::ERR_INVALID_INPUT);
     EXPECT_TRUE(contains(end, "end")) << end.data.message;
   }
+  // The message is about the state, not about the limits
+  JointState wrongSize;
+  wrongSize.position = Vector::Zero(3);
+  const PlanResult start = planWaypoints(waypoints, limits, wrongSize, JointState{});
+  EXPECT_TRUE(contains(start, "start state has 3 values, but the waypoints have 2"));
+  const PlanResult end = planWaypoints(waypoints, limits, JointState{}, wrongSize);
+  EXPECT_TRUE(contains(end, "end state has 3 values, but the waypoints have 2"));
   for (const bool cycle : {false, true}) {
     ZuegigOptions timed;
     (cycle ? timed.cycle_time : timed.duration) = cycle ? 0.004 : 5;

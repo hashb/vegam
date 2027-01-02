@@ -69,14 +69,12 @@ value_type detail::AlgorithmCore::slowDownToLimits(value_type largest) {
     stretchTime(stretch);
     total *= stretch;
   }
-  if (!(reached <= 1 + limitTolerance())) restore();
+  if (!(reached <= 1 + m_enforcement.tolerance)) restore();
   return reached;
 }
 
 void detail::AlgorithmCore::sampleTrajectory(const Parameterizer& trajectory, bool incremental) {
-  LimitEnforcementOptions options = m_enforcement;
-  options.tolerance = limitTolerance();
-  m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, options,
+  m_samples->sample(trajectory, m_data.gridpoints, *m_path, m_constraints, m_enforcement,
                     m_toolCurves.get(), m_torqueCurve.get(), !m_limitSteps->constantInIntervals(),
                     incremental);
 }
@@ -234,7 +232,6 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
   detail::OutputSamples& samples = *m_samples;
   const Eigen::Index N = m_N, nsamples = samples.count();
   value_type max_ratio = 0;
-  const value_type tol = limitTolerance();
   m_violatedIntervals.assign(N, 0);
   m_worstConstraint = -1;
   m_worstPosition = std::numeric_limits<value_type>::quiet_NaN();
@@ -247,7 +244,6 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
                                 : (onTorqueGrid && m_torqueCurve->constraintId() == c) ? 2.5e-4
                                 : (onToolGrid && m_toolCurves->find(c))                ? 2e-4
                                                                                        : 0.0;
-    const value_type cTol = tol - curveErr;
     const int window = lc.order() == 3   ? m_tuning.jerk_window
                        : isPureXBound(c) ? m_tuning.velocity_window
                                          : m_tuning.acceleration_window;
@@ -266,7 +262,8 @@ value_type detail::AlgorithmCore::checkAndTightenLimits(const Parameterizer& tra
           checkable = false;
           break;
         }
-        if (curveErr > 0 && r > 1 + cTol && r <= 1 + tol + curveErr) {
+        const value_type tol = limitTolerance(samples.position(t));
+        if (curveErr > 0 && r > 1 + tol - curveErr && r <= 1 + tol + curveErr) {
           const auto d = samples.load(trajectory, t);
           const value_type exact = detail::maxLimitRatioAt(lc, samples.position(t), d.q, d.qd,
                                                            d.qdd, d.qddd, m_ratioScratch);
