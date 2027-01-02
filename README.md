@@ -115,4 +115,4 @@ If you use vegam in your research, please cite it as:
 vegam is licensed under either of [Apache License, Version 2.0](https://github.com/hashb/vegam/blob/main/LICENSE-APACHE) or [MIT License](https://github.com/hashb/vegam/blob/main/LICENSE-MIT) at your option.  
 See [NOTICE](https://github.com/hashb/vegam/blob/main/NOTICE) for additional attributions and the papers vegam builds on.
 
-If you use vegam, please let me know. I would love to hear your feedback!.
+If you use vegam, please let me know. I would love to hear your feedback!. Give the repo a star while you are at it :)
