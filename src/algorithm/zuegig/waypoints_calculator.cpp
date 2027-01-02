@@ -1350,6 +1350,26 @@ struct WaypointsSolver {
   //! Admissible velocities and accelerations at the internal waypoints
   void compute_waypoint_bounds(size_t N) {
     const size_t D = num_dofs_;
+    // Lowest and highest acceleration before and after each waypoint
+    std::vector<std::pair<double, double>> before(has_pos_limits_ ? (N + 1) * D : 0), after(before);
+    if (has_pos_limits_) {
+      const auto widen = [&](std::pair<double, double>& range, size_t k, size_t d) {
+        range = {std::min(range.first, lim_at(k, d).a_min),
+                 std::max(range.second, lim_at(k, d).a_max)};
+      };
+      for (size_t k = 1; k <= N; ++k) {
+        for (size_t d = 0; d < D; ++d) {
+          before[k * D + d] = before[(k - 1) * D + d];
+          widen(before[k * D + d], k - 1, d);
+        }
+      }
+      for (size_t k = N + 1; k-- > 1;) {
+        for (size_t d = 0; d < D; ++d) {
+          after[k * D + d] = k < N ? after[(k + 1) * D + d] : std::pair{0.0, 0.0};
+          widen(after[k * D + d], k, d);
+        }
+      }
+    }
     for (size_t k = 1; k <= N; ++k) {
       for (size_t d = 0; d < D; ++d) {
         const SectionLimits &lp = lim_at(k - 1, d), &ln = lim_at(k, d),
@@ -1359,18 +1379,20 @@ struct WaypointsSolver {
              std::max({lp.a_min, ln.a_min, lm.a_min}), std::min({lp.a_max, ln.a_max, lm.a_max})};
         // The speed can be reached and reduced within the position limits, from and to rest or the
         // speed at the start and at the end
-        const double up = lp.p_max - pos_at(k, d), down = pos_at(k, d) - lp.p_min;
-        const double v02 = v0_[d] * v0_[d], v12 = v1_[d] * v1_[d];
-        b.v_max = std::min({b.v_max, std::sqrt(v12 - 2.0 * ln.a_min * up),
-                            std::sqrt(v02 + 2.0 * lp.a_max * down)});
-        b.v_min = std::max({b.v_min, -std::sqrt(v12 + 2.0 * ln.a_max * down),
-                            -std::sqrt(v02 - 2.0 * lp.a_min * up)});
+        if (has_pos_limits_) {
+          const double up = lp.p_max - pos_at(k, d), down = pos_at(k, d) - lp.p_min;
+          const double v02 = v0_[d] * v0_[d], v12 = v1_[d] * v1_[d];
+          const auto &p = before[k * D + d], &n = after[k * D + d];
+          b.v_max = std::min({b.v_max, std::sqrt(v12 - 2.0 * n.first * up),
+                              std::sqrt(v02 + 2.0 * p.second * down)});
+          b.v_min = std::max({b.v_min, -std::sqrt(v12 + 2.0 * n.second * down),
+                              -std::sqrt(v02 - 2.0 * p.first * up)});
+        }
         // Without deviation, a single DoF cannot overshoot where it reverses
-        const double before = pos_at(k, d) - pos_at(k - 1, d),
-                     after = pos_at(k + 1, d) - pos_at(k, d);
-        if (dev_lim_ == 0.0 && before * after < 0.0) {
+        const double to = pos_at(k, d) - pos_at(k - 1, d), from = pos_at(k + 1, d) - pos_at(k, d);
+        if (dev_lim_ == 0.0 && to * from < 0.0) {
           b.v_min = b.v_max = 0.0;
-          (before > 0.0 ? b.a_max : b.a_min) = 0.0;
+          (to > 0.0 ? b.a_max : b.a_min) = 0.0;
         }
       }
     }
@@ -1481,6 +1503,20 @@ struct WaypointsSolver {
           merge_limits(coarse.lim_at(m, d), merged_limits_[k * D + d]);
         }
       }
+    }
+    // Tighter limits further along can exclude the given states
+    const auto excludes = [&](size_t m, const std::vector<double>& v,
+                              const std::vector<double>& a) {
+      for (size_t d = 0; d < D; ++d) {
+        const SectionLimits& l = coarse.lim_at(m, d);
+        if (v[d] < l.v_min || v[d] > l.v_max || a[d] < l.a_min || a[d] > l.a_max) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (excludes(0, v0_, a0_) || excludes(M, v1_, a1_)) {
+      return false;
     }
     coarse.compute_waypoint_bounds(M);
     for (const Start start : {Start::Coarse, Start::Monotone, Start::Follow, Start::Stop}) {
@@ -1917,12 +1953,16 @@ struct WaypointsSolver {
     }
     // The DoFs can be faster if they do not stay on the line. Otherwise, prefer the line. The gain
     // has to be larger than the tolerance of the optimizer.
-    best_dur_ = line_duration * (1.0 - ((N > 0) ? 3e-3 : 1e-9));
+    const double to_beat = line_duration * (1.0 - 3e-3);
     if (N > 0) {
+      best_dur_ = to_beat;
       optimize(N);
       if (std::isfinite(best_dur_) && !start_moves_ && !end_moves_) {
         shorten_path(N);
       }
+    }
+    if (N == 0 || best_dur_ == to_beat) {  // still the line
+      best_dur_ = line_duration * (1.0 - 1e-9);
     }
     stop_at_all_waypoints();
     const double stopping = evaluate_incumbent_all(N + 1, false);

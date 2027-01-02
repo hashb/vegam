@@ -236,7 +236,7 @@ double WaypointsExact::evaluate_tube(size_t k, size_t half, double h, const doub
     std::fill_n(w, 5, 0.0);
     for (size_t end = 0; end < 2; ++end) {
       const double turn = turn_[(2 * k + end) * D + d];
-      const double part = turn / units_[k];  // of the section
+      const double part = std::min(turn / units_[k], 1.0);  // of the section
       const double x = (end == 0 ? s : 1.0 - s) / part;
       if (x >= 1.0) continue;
       const double x3 = x * x * x, time = part * h, sign = end == 0 ? 1.0 : -1.0;
@@ -965,10 +965,13 @@ bool WaypointsExact::solve_program(double radius) {
     each([&](double s, double l, double ds, double dl, double&) {
       next += (s + step.first * ds) * (l + step.second * dl);
     });
-    const double target = std::pow(next / gap, 3) * gap / count;
+    const double target = std::pow(std::clamp(next / gap, 0.0, 1.0), 3) * gap / count;
     each([&](double, double, double ds, double dl, double& comp) { comp = target - ds * dl; });
     step = newton_step<N>();
-    if (!std::isfinite(step.first + step.second + dy_[X])) {
+    double sum = step.first + step.second;  // not finite if one of its parts is not
+    for (size_t i = X; i < S * X; ++i) sum += dy_[i];
+    for (const Section& z : sections_) sum += z.dh + z.de;
+    if (!std::isfinite(sum)) {
       done = gap < 1e-5 * cur_.duration * std::min(1.0, radius);
       break;
     }

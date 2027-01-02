@@ -1051,3 +1051,36 @@ TEST(Zuegig, DurationScalesWithLimits) {
         << "k=" << k;
   }
 }
+
+TEST(Zuegig, DurationDoesNotDependOnTheUnitOfLength) {
+  // With fixed thresholds in the unit of the positions, motions a thousand times smaller were up to
+  // 1.5 times as long, and some of those ten thousand times smaller failed.
+  std::mt19937 rng(4);
+  std::uniform_real_distribution<double> uniform(0, 1);
+  for (int i = 0; i < 20; ++i) {
+    const Eigen::Index n = 2 + i % 3;
+    const auto random = [&](double lo, double hi) -> Vector {
+      return Vector::NullaryExpr(n, [&](Eigen::Index) { return lo + (hi - lo) * uniform(rng); });
+    };
+    Vectors poses;
+    for (int k = 0; k < 4 + i % 4; ++k) poses.push_back(random(-1, 1));
+    const Vector v = random(1, 3), a = random(3, 12), j = random(20, 120), far = random(-10, 10);
+    ZuegigOptions options;
+    if (i % 4 == 3) options.max_path_deviation = 0.1;
+    const PlanResult base = planWaypoints(poses, makeLimits(v, a, j), options);
+    ASSERT_TRUE(base.ok()) << base.data.message;
+    for (const double k : {1e-6, 1e-4, 1e-3, 0.03, 1e3, 1e6})
+      for (const bool moved : {false, true}) {
+        Vectors scaled;
+        for (const Vector& q : poses) scaled.push_back(k * q + (moved ? 1.0 : 0.0) * far);
+        ZuegigOptions o = options;
+        o.max_path_deviation *= k;
+        const PlanResult result = planWaypoints(scaled, makeLimits(k * v, k * a, k * j), o);
+        ASSERT_TRUE(result.ok()) << result.data.message;
+        // Rounding changes the problem slightly, in particular the moved positions
+        EXPECT_NEAR(result.trajectory->duration() / base.trajectory->duration(), 1.0,
+                    moved ? 5e-3 : 1e-3)
+            << "k=" << k << " moved=" << moved << " i=" << i;
+      }
+  }
+}

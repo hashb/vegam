@@ -392,8 +392,9 @@ TEST(ZuegigExact, ReplansShortlyBeforeAWaypoint) {
 // The section between two waypoints that nearly coincide is very short, if the motion does not turn there
 TEST(ZuegigExact, NearlyEqualWaypointsAreNotSlowerThanStopping) {
   std::mt19937 rng(23);
-  for (unsigned seed = 0; seed < 60; ++seed) {
+  for (unsigned seed = 0; seed < 120; ++seed) {
     SCOPED_TRACE(seed);
+    const bool onLine = seed >= 60;  // the line must not be preferred to a faster stop
     const Eigen::Index n = 1 + seed % 4;
     const Limits3 l = randomJointLimits(n, rng);
     const double distance = std::pow(10.0, -4.0 - seed % 6);
@@ -401,6 +402,7 @@ TEST(ZuegigExact, NearlyEqualWaypointsAreNotSlowerThanStopping) {
     for (int k = 0; k < 6; ++k) {
       Vector q(n);
       for (Eigen::Index i = 0; i < n; ++i) q[i] = uniform(rng, -1, 1);
+      if (onLine) q.setConstant(q[0]);
       waypoints.push_back(q);
       if (k % 2) waypoints.push_back(q + Vector::Constant(n, distance));
     }

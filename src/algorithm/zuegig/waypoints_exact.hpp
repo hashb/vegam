@@ -67,8 +67,6 @@ class WaypointsExact {
                bool fine = false);
   //! Whether the last solution did not need the additional steps to remove a violation
   bool converged() const { return converged_; }
-  //! Sum of the violations of the solution, in units of time
-  double violation() const { return cur_.violation; }
 
  private:
   static constexpr size_t kMaxRows =
