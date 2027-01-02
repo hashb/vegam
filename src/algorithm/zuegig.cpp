@@ -108,8 +108,14 @@ void validateInputs(const Vectors& waypoints, const Vectors& v_min, const Vector
         const bool given =
             (i == 0 && start.position.size() > 0) || (i == S && end.position.size() > 0);
         const value_type tol = given ? kBoundTolerance * scale : 0;
-        if (waypoints[i][d] < lo - tol || waypoints[i][d] > hi + tol)
-          throw std::invalid_argument("Waypoint lies outside position bounds.");
+        if (waypoints[i][d] < lo - tol || waypoints[i][d] > hi + tol) {
+          std::ostringstream msg;
+          msg << (given ? (i == 0 ? "The start state" : "The end state")
+                        : "Waypoint " + std::to_string(i))
+              << " lies outside position bounds: joint " << d << " is at " << waypoints[i][d]
+              << ", the bounds are " << lo << " and " << hi << ".";
+          throw std::invalid_argument(msg.str());
+        }
       }
     }
   }
