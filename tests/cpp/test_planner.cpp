@@ -199,7 +199,7 @@ TEST(Planner, DiagnosticsListRemediesAndPlannerKeepsBestAttempt) {
   const GeometricPathPtr path = spline(6, 6, 3);
   PlanOptions options;
   options.intervals = 6;
-  options.enforcement.max_iterations = 2;
+  options.enforcement.max_iterations = 1;
   options.enforcement.grid_refinements = 0;
   const PlanResult slowed = plan(path, jointLimits(6, true), options);
   EXPECT_TRUE(slowed.ok());

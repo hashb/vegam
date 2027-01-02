@@ -13,9 +13,10 @@
 //      The grid passes over the others.
 // Other paths get equal intervals, more of them the more q' turns.
 //
-// refinePathGridpoints() prepares a grid for the solver: it moves gridpoints onto nearby
-// breakpoints or inserts the breakpoints, and halves the first and last intervals repeatedly
-// toward the ends of the path, where the acceleration changes most.
+// refinePathGridpoints() prepares a grid for the solver: it halves the first and last intervals
+// repeatedly toward the ends of the path (where the acceleration changes most), then moves
+// gridpoints onto nearby breakpoints or inserts the breakpoints so endpoints cannot drop a nearby
+// breakpoint inside a halved interval.
 #include "algorithm/toppra3_core.hpp"
 
 #include "tolerances.hpp"
@@ -333,10 +334,12 @@ Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, cons
                             const detail::LimitSteps* limitSteps, bool filterSmooth, int ep0,
                             int ep1) {
   Vector g = input;
-  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path)) {
+  const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path);
+  std::vector<char> keepBreak, forceBreak;
+  bool doFilter = false;
+  if (pp) {
     const auto& breaks = pp->breakpoints();
-    std::vector<char> keepBreak, forceBreak;
-    bool doFilter = filterSmooth && breaks.size() >= 3 && pp->numSegments() >= 2;
+    doFilter = filterSmooth && breaks.size() >= 3 && pp->numSegments() >= 2;
     if (doFilter) {
       if (breaks.size() > static_cast<std::size_t>(baseGrid.size()) &&
           std::includes(breaks.begin(), breaks.end(), baseGrid.data(),
@@ -364,6 +367,23 @@ Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, cons
         }
       }
     }
+  }
+  const Eigen::Index n = g.size();
+  if ((ep0 > 0 || ep1 > 0) && n >= 2) {
+    const value_type d0 = g[1] - g[0], d1 = g[n - 1] - g[n - 2];
+    std::vector<value_type> out{g[0]};
+    out.reserve(static_cast<std::size_t>(n + ep0 + ep1));
+    auto appendInterior = [&](value_type pt) {
+      if (pt > out.back() && pt < g[n - 1]) out.push_back(pt);
+    };
+    for (int l = ep0; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
+    for (Eigen::Index i = 1; i + 1 < n; ++i) appendInterior(g[i]);
+    for (int l = 1; l <= ep1; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
+    out.push_back(g[n - 1]);
+    g = Eigen::Map<const Vector>(out.data(), static_cast<Eigen::Index>(out.size()));
+  }
+  if (pp) {
+    const auto& breaks = pp->breakpoints();
     std::vector<value_type> merged{g[0]};
     merged.reserve(static_cast<std::size_t>(g.size()) + breaks.size());
     const value_type minGap = 1e-9 * (g[g.size() - 1] - g[0]);
@@ -411,21 +431,7 @@ Vector refinePathGridpoints(const GeometricPath& path, const Vector& input, cons
     }
     g = Eigen::Map<const Vector>(merged.data(), static_cast<Eigen::Index>(merged.size()));
   }
-  const Eigen::Index n = g.size();
-  if ((ep0 > 0 || ep1 > 0) && n >= 2) {
-    const value_type d0 = g[1] - g[0], d1 = g[n - 1] - g[n - 2];
-    std::vector<value_type> out{g[0]};
-    out.reserve(static_cast<std::size_t>(n + ep0 + ep1));
-    auto appendInterior = [&](value_type pt) {
-      if (pt > out.back() && pt < g[n - 1]) out.push_back(pt);
-    };
-    for (int l = ep0; l > 0; --l) appendInterior(g[0] + std::ldexp(d0, -l));
-    for (Eigen::Index i = 1; i + 1 < n; ++i) appendInterior(g[i]);
-    for (int l = 1; l <= ep1; ++l) appendInterior(g[n - 1] - std::ldexp(d1, -l));
-    out.push_back(g[n - 1]);
-    g = Eigen::Map<const Vector>(out.data(), static_cast<Eigen::Index>(out.size()));
-  }
-  if (const auto* pp = dynamic_cast<const PiecewisePolyPath*>(&path)) {
+  if (pp) {
     const auto& breaks = pp->breakpoints();
     std::size_t bi = 0;
     for (Eigen::Index i = 1; i + 1 < g.size(); ++i) {
