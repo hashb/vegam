@@ -56,6 +56,33 @@ inline value_type solveCubicScale(value_type A, value_type B, value_type h) {
   return std::max<value_type>(0.0, g);
 }
 
+// Largest g in (0, gIv] such that A * t^3 + B * t <= bound for all t in [0, g] (bound > 0).
+inline value_type maxCubicScale(value_type A, value_type B, value_type bound, value_type gIv) {
+  if (!(bound > 0.0) || !(gIv > 0.0)) return 0.0;
+  if (A < 0.0 && B > 0.0) {
+    // Strictly increasing and concave on [0, gStar], decreasing past gStar.
+    const value_type gStar2 = -B / (3.0 * A);
+    const value_type gCheck = (gStar2 < gIv * gIv) ? std::sqrt(gStar2) : gIv;
+    if ((A * gCheck * gCheck + B) * gCheck <= bound) return gIv;
+    value_type lo = 0.0, hi = gCheck;
+    value_type g = std::min(bound / B, gCheck);
+    for (int it = 0; it < 60; ++it) {
+      const value_type f = (A * g * g + B) * g - bound;
+      if (f <= 0.0)
+        lo = g;
+      else
+        hi = g;
+      if (hi - lo <= 1e-13 * hi) break;
+      const value_type df = 3.0 * A * g * g + B;
+      const value_type gNew = (df > 0.0) ? (g - f / df) : (0.5 * (lo + hi));
+      g = (gNew > lo && gNew < hi) ? gNew : (0.5 * (lo + hi));
+    }
+    return lo;
+  }
+  if ((A * gIv * gIv + B) * gIv > bound) return std::min(gIv, solveCubicScale(A, B, bound));
+  return gIv;
+}
+
 inline void project3x4(const value_type J[3][4], const value_type W[3][3], value_type Hloc[4][4]) {
   value_type Wf[3][3];
   for (int r = 0; r < 3; ++r) {
@@ -313,6 +340,13 @@ value_type QuinticIPM::computeMaxFeasibleScale(const QuinticProblem& prob, const
                                                const Vector& a, bool& restFeasible,
                                                Vector* ivGamma) const {
   const Eigen::Index N = prob.N;
+  if (N <= 0) {
+    restFeasible = false;
+    return 0.0;
+  }
+  const bool hasStartP1 = prob.freeX[0] || prob.freeA[0] || x[0] > 0.0 || a[0] != 0.0;
+  const bool hasEndP2 = prob.freeX[static_cast<std::size_t>(N)] ||
+                        prob.freeA[static_cast<std::size_t>(N)] || x[N] > 0.0 || a[N] != 0.0;
   value_type gMax = 1.0;
   restFeasible = true;
   if (ivGamma) ivGamma->setOnes(N);
@@ -407,7 +441,7 @@ value_type QuinticIPM::computeMaxFeasibleScale(const QuinticProblem& prob, const
     vPrev = v1;
     IntervalKinematicsX kin;
     if (!kin.computePrimalFromV(prob.deltas[k], 0.5 / prob.deltas[k], x0, v0, a[k], x1, v1,
-                                a[k + 1], k > 0, k + 1 < N)) {
+                                a[k + 1], k > 0 || hasStartP1, k + 1 < N || hasEndP2)) {
       restFeasible = false;
       return 0.0;
     }
@@ -477,14 +511,14 @@ value_type QuinticIPM::computeMaxFeasibleScale(const QuinticProblem& prob, const
         if (b.invHi > 0.0) {
           if (!(b.hi > 0.0))
             restFeasible = false;
-          else if ((A * gIv2 + B) * gIv > b.hi)
-            tightenIv(solveCubicScale(A, B, b.hi));
+          else
+            tightenIv(maxCubicScale(A, B, b.hi, gIv));
         }
         if (b.invLo > 0.0) {
           if (!(b.lo > 0.0))
             restFeasible = false;
-          else if ((-A * gIv2 - B) * gIv > b.lo)
-            tightenIv(solveCubicScale(-A, -B, b.lo));
+          else
+            tightenIv(maxCubicScale(-A, -B, b.lo, gIv));
         }
       }
       for (std::uint32_t r = smp.norm3Begin; r < smp.norm3End; ++r) {
@@ -514,6 +548,10 @@ QuinticIPM::PhaseIResult QuinticIPM::solvePhaseI(const QuinticProblem& prob, Vec
   const std::vector<char>& fA = prob.freeA;
   buildWindow(prob, m_win);
   const Eigen::Index N = prob.N;
+  if (N <= 0) return PhaseIResult{};
+  const bool hasStartP1 = fX[0] || fA[0] || x[0] > 0.0 || a[0] != 0.0;
+  const bool hasEndP2 = fX[static_cast<std::size_t>(N)] || fA[static_cast<std::size_t>(N)] ||
+                        x[N] > 0.0 || a[N] != 0.0;
   const Eigen::Index k0 = m_win.kBegin, nVar = m_win.nVar;
   const value_type xSc = std::max<value_type>(prob.vScale * prob.vScale, 1e-24);
   const value_type aSc =
@@ -615,7 +653,8 @@ QuinticIPM::PhaseIResult QuinticIPM::solvePhaseI(const QuinticProblem& prob, Vec
       const Eigen::Index lk = k - k0;
       IntervalKinematicsX kin;
       if (!kin.computePrimalFromV(prob.deltas[k], m_inv2D[ai], xx[k], vP[lk], aa[k], xx[k + 1],
-                                  vP[lk + 1], aa[k + 1], k > 0, k + 1 < N))
+                                  vP[lk + 1], aa[k + 1], k > 0 || hasStartP1,
+                                  k + 1 < N || hasEndP2))
         return false;
       if (prob.velW0.size() == N) {
         const value_type w0 = prob.velW0[k], w1 = prob.velW1[k];
@@ -804,7 +843,7 @@ QuinticIPM::PhaseIResult QuinticIPM::solvePhaseI(const QuinticProblem& prob, Vec
     for (std::size_t ai = 0; ai < m_win.activeIntervals.size(); ++ai) {
       const Eigen::Index k = m_win.activeIntervals[ai];
       const Eigen::Index lk = k - k0;
-      const bool hasP1 = k > 0, hasP2 = k + 1 < N;
+      const bool hasP1 = k > 0 || hasStartP1, hasP2 = k + 1 < N || hasEndP2;
       IntervalKinematicsX kinLocal;
       IntervalKinematicsX& kin = needDerivs ? m_kin[ai] : kinLocal;
       if (!kin.computePrimalFromV(prob.deltas[k], m_inv2D[ai], xx[k], vP[lk], aa[k], xx[k + 1],
@@ -984,11 +1023,11 @@ QuinticIPM::PhaseIResult QuinticIPM::solvePhaseI(const QuinticProblem& prob, Vec
       const value_type dz[4] = {m_du[2 * lk], m_du[2 * lk + 1], m_du[2 * lk + 2], m_du[2 * lk + 3]};
       const value_type dT =
           kin.gTx[0] * dz[0] + kin.gTx[1] * dz[1] + kin.gTx[2] * dz[2] + kin.gTx[3] * dz[3];
-      if (k > 0) {
+      if (k > 0 || hasStartP1) {
         const value_type dP1 = dz[0] * kin.iv0 + (kin.T * dz[1] + kin.a0 * dT) / 3.0;
         if (dP1 < 0.0) alpha = std::min(alpha, (-0.9 * kin.P1) / dP1);
       }
-      if (k + 1 < N) {
+      if (k + 1 < N || hasEndP2) {
         const value_type dP2 = dz[2] * kin.iv1 - (kin.T * dz[3] + kin.a1 * dT) / 3.0;
         if (dP2 < 0.0) alpha = std::min(alpha, (-0.9 * kin.P2) / dP2);
       }
@@ -1063,6 +1102,10 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
   const std::vector<char>& fA = prob.freeA;
   buildWindow(prob, m_win);
   const Eigen::Index N = prob.N;
+  if (N <= 0) return Status::InitialInfeasible;
+  const bool hasStartP1 = fX[0] || fA[0] || x[0] > 0.0 || a[0] != 0.0;
+  const bool hasEndP2 = fX[static_cast<std::size_t>(N)] || fA[static_cast<std::size_t>(N)] ||
+                        x[N] > 0.0 || a[N] != 0.0;
   const Eigen::Index k0 = m_win.kBegin, nVar = m_win.nVar;
   const value_type vSc = std::max<value_type>(prob.vScale, 1e-12);
   const value_type xSc = vSc * vSc;
@@ -1278,7 +1321,8 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
       const Eigen::Index lk = k - k0;
       IntervalKinematicsX kin;
       if (!kin.computePrimalFromV(prob.deltas[k], m_inv2D[ai], x[k], vSeed[lk], a[k], x[k + 1],
-                                  vSeed[lk + 1], a[k + 1], k > 0, k + 1 < N))
+                                  vSeed[lk + 1], a[k + 1], k > 0 || hasStartP1,
+                                  k + 1 < N || hasEndP2))
         return Status::InitialInfeasible;
       for (std::uint32_t p = prob.sampleBegin[uk]; p < prob.sampleBegin[uk + 1]; ++p) {
         const FlatSample& smp = prob.samples[p];
@@ -1383,7 +1427,7 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
     for (std::size_t ai = 0; ai < nActiveIv; ++ai) {
       const Eigen::Index k = m_win.activeIntervals[ai];
       const Eigen::Index lk = k - k0;
-      const bool hasP1 = k > 0, hasP2 = k + 1 < N;
+      const bool hasP1 = k > 0 || hasStartP1, hasP2 = k + 1 < N || hasEndP2;
       IntervalKinematicsX& kin = m_kinTrial[ai];
       if (!kin.computePrimalFromV(prob.deltas[k], m_inv2D[ai], xx[k], vP[lk], aa[k], xx[k + 1],
                                   vP[lk + 1], aa[k + 1], hasP1, hasP2))
@@ -1460,9 +1504,9 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
           pL = &m_kinTrial[uk - 1];
           pR = &m_kinTrial[uk];
         } else if (!kinLBuf.computePrimal(prob.deltas[k - 1], xx[k - 1], aa[k - 1], xx[k], aa[k],
-                                          k - 1 > 0, k < N) ||
-                   !kinRBuf.computePrimal(prob.deltas[k], xx[k], aa[k], xx[k + 1], aa[k + 1], k > 0,
-                                          k + 1 < N)) {
+                                          k - 1 > 0 || hasStartP1, k < N || hasEndP2) ||
+                   !kinRBuf.computePrimal(prob.deltas[k], xx[k], aa[k], xx[k + 1], aa[k + 1],
+                                          k > 0 || hasStartP1, k + 1 < N || hasEndP2)) {
           return false;
         }
         const IntervalKinematicsX &kinL = *pL, &kinR = *pR;
@@ -1478,6 +1522,101 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
     return std::isfinite(objOut) && std::isfinite(logSum);
   };
 
+  if (m_win.nFree == 0) {
+    for (Eigen::Index k = 0; k <= N; ++k) {
+      const std::size_t uk = static_cast<std::size_t>(k);
+      const value_type xk = x[k], ak = a[k];
+      if (!std::isfinite(xk) || !std::isfinite(ak) || xk < 0.0) return Status::InitialInfeasible;
+      const value_type xlo = prob.xLo[k], xhi = prob.xHi[k];
+      if (std::isfinite(xlo) && xk < xlo) return Status::InitialInfeasible;
+      if (std::isfinite(xhi) && xk > xhi) return Status::InitialInfeasible;
+      const value_type alo = prob.aLo[k], ahi = prob.aHi[k];
+      if (std::isfinite(alo) && ak < alo) return Status::InitialInfeasible;
+      if (std::isfinite(ahi) && ak > ahi) return Status::InitialInfeasible;
+      for (std::uint32_t r = prob.knotBox2Begin[uk]; r < prob.knotBox2End[uk]; ++r) {
+        const FlatBox2& b = prob.knotBox2[r];
+        const value_type f = b.a * ak + b.b * xk;
+        if (b.invHi > 0.0 && !((b.hi - f) * b.invHi > 0.0)) return Status::InitialInfeasible;
+        if (b.invLo > 0.0 && !((b.lo + f) * b.invLo > 0.0)) return Status::InitialInfeasible;
+      }
+      for (std::uint32_t r = prob.knotNorm2Begin[uk]; r < prob.knotNorm2End[uk]; ++r) {
+        const FlatNorm2& n = prob.knotNorm2[r];
+        if (!(n.invR2 > 0.0) || !(1.0 - evalNorm2Sq(n, ak, xk) > 0.0))
+          return Status::InitialInfeasible;
+      }
+    }
+    value_type totalObj = 0.0;
+    IntervalKinematicsX kinPrev;
+    for (Eigen::Index k = 0; k < N; ++k) {
+      const std::size_t uk = static_cast<std::size_t>(k);
+      IntervalKinematicsX kin;
+      if (!kin.computePrimal(prob.deltas[k], x[k], a[k], x[k + 1], a[k + 1], k > 0 || hasStartP1,
+                             k + 1 < N || hasEndP2))
+        return Status::InitialInfeasible;
+      totalObj += kin.T;
+      if (prob.bulgeWeight.size() == N && prob.bulgeWeight[k] > 0.0) {
+        const value_type bulge = 0.75 * (kin.a0 + kin.a1) - 1.5 * kin.dv;
+        totalObj += 0.5 * prob.bulgeWeight[k] * bulge * bulge;
+      }
+      if constexpr (HalfBand == 5) {
+        if (k > 0 && prob.knotJumpPenalty > 0.0 && prob.knotJumpScale.size() == N + 1) {
+          const value_type w = prob.knotJumpScale[k];
+          if (w > 0.0) {
+            const value_type delta = prob.knotJumpHuber;
+            const value_type jL =
+                (-6.0 * kinPrev.dv + 2.0 * kinPrev.a0 + 4.0 * kinPrev.a1) * kinPrev.invT;
+            const value_type jR = (6.0 * kin.dv - 4.0 * kin.a0 - 2.0 * kin.a1) * kin.invT;
+            const value_type u = w * (jR - jL) / delta;
+            totalObj += (prob.knotJumpPenalty * delta) * (std::sqrt(1.0 + u * u) - 1.0);
+          }
+        }
+      }
+      if (prob.velW0.size() == N && (prob.velW0[k] > 0.0 || prob.velW1[k] > 0.0)) {
+        const value_type w0 = prob.velW0[k], w1 = prob.velW1[k];
+        if (!(1.0 - 0.25 * (w1 * kin.v0 + 3.0 * w0 * kin.P1) > 0.0) ||
+            !(1.0 - 0.5 * (w1 * kin.P1 + w0 * kin.P2) > 0.0) ||
+            !(1.0 - 0.25 * (3.0 * w1 * kin.P2 + w0 * kin.v1) > 0.0))
+          return Status::InitialInfeasible;
+      }
+      for (std::uint32_t p = prob.sampleBegin[uk]; p < prob.sampleBegin[uk + 1]; ++p) {
+        const FlatSample& smp = prob.samples[p];
+        value_type sd, sdd, sddd;
+        kin.evalSample(smp.basis, sd, sdd, sddd);
+        const value_type sd2 = sd * sd, sd3 = sd2 * sd, sdsdd = sd * sdd, sdsdd3 = 3.0 * sdsdd;
+        if (smp.vMin > 0.0 && !(sd - smp.vMin > 0.0)) return Status::InitialInfeasible;
+        if (std::isfinite(smp.vMax) && (!(smp.vMax > 0.0) || !(1.0 - sd / smp.vMax > 0.0)))
+          return Status::InitialInfeasible;
+        for (std::uint32_t r = smp.box2Begin; r < smp.box2End; ++r) {
+          const FlatBox2& b = prob.sampBox2[r];
+          const value_type f = b.a * sdd + b.b * sd2;
+          if (b.invHi > 0.0 && !((b.hi - f) * b.invHi > 0.0)) return Status::InitialInfeasible;
+          if (b.invLo > 0.0 && !((b.lo + f) * b.invLo > 0.0)) return Status::InitialInfeasible;
+        }
+        for (std::uint32_t r = smp.norm2Begin; r < smp.norm2End; ++r) {
+          const FlatNorm2& n = prob.sampNorm2[r];
+          if (!(n.invR2 > 0.0) || !(1.0 - evalNorm2Sq(n, sdd, sd2) > 0.0))
+            return Status::InitialInfeasible;
+        }
+        for (std::uint32_t r = smp.box3Begin; r < smp.box3End; ++r) {
+          const FlatBox3& b = prob.sampBox3[r];
+          const value_type f = b.a * sddd + b.b * sdsdd + b.c * sd3 + b.e * sd;
+          if (b.invHi > 0.0 && !((b.hi - f) * b.invHi > 0.0)) return Status::InitialInfeasible;
+          if (b.invLo > 0.0 && !((b.lo + f) * b.invLo > 0.0)) return Status::InitialInfeasible;
+        }
+        for (std::uint32_t r = smp.norm3Begin; r < smp.norm3End; ++r) {
+          const FlatNorm3& n = prob.sampNorm3[r];
+          if (!(n.invR2 > 0.0) || !(1.0 - evalNorm3Sq(n, sddd, sdsdd3, sd3) > 0.0))
+            return Status::InitialInfeasible;
+        }
+      }
+      kinPrev = kin;
+    }
+    if (!std::isfinite(totalObj)) return Status::InitialInfeasible;
+    m_finalObj = totalObj;
+    m_finalGap = 0.0;
+    return Status::Optimal;
+  }
+
   value_type F = 0.0, logSum = 0.0;
   std::size_t M = 0;
   m_slacksTrial.resize(compactMaxConstraints());
@@ -1486,7 +1625,7 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
   m_vCur.swap(m_vBuf);
   bool kinValid = true;
   bool kinDerivsValid = false;
-  if (m_win.nFree == 0 || M == 0) {
+  if (M == 0) {
     m_finalObj = F;
     m_finalGap = 0.0;
     return Status::Optimal;
@@ -1614,7 +1753,8 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
       } else {
         const Eigen::Index lk = k - k0;
         if (!kinBuf.computePrimalFromV(prob.deltas[k], m_inv2D[ai], xx[k], vP[lk], aa[k], xx[k + 1],
-                                       vP[lk + 1], aa[k + 1], k > 0, k + 1 < N))
+                                       vP[lk + 1], aa[k + 1], k > 0 || hasStartP1,
+                                       k + 1 < N || hasEndP2))
           return false;
         kinPtr = &kinBuf;
       }
@@ -1686,8 +1826,8 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
     }
     for (Eigen::Index k : m_win.activeIntervals) {
       const std::size_t uk = static_cast<std::size_t>(k);
-      if (k > 0) copyOld();
-      if (k + 1 < N) copyOld();
+      if (k > 0 || hasStartP1) copyOld();
+      if (k + 1 < N || hasEndP2) copyOld();
       if (prob.velW0.size() == N && (prob.velW0[k] > 0.0 || prob.velW1[k] > 0.0)) {
         copyOld();
         copyOld();
@@ -1946,8 +2086,8 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
       const value_type da0 = dz[1], da1 = dz[3];
       const value_type dP1 = dv0 + (kin.T * da0 + kin.a0 * dT) / 3.0;
       const value_type dP2 = dv1 - (kin.T * da1 + kin.a1 * dT) / 3.0;
-      if (k > 0) step1(-dP1 / m_vRef[k]);
-      if (k + 1 < N) step1(-dP2 / m_vRef[k + 1]);
+      if (k > 0 || hasStartP1) step1(-dP1 / m_vRef[k]);
+      if (k + 1 < N || hasEndP2) step1(-dP2 / m_vRef[k + 1]);
       if (prob.velW0.size() == N) {
         const value_type w0 = prob.velW0[k], w1 = prob.velW1[k];
         if (w0 > 0.0 || w1 > 0.0) {
@@ -2106,7 +2246,8 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
           const Eigen::Index k = m_win.activeIntervals[ai];
           const Eigen::Index lk = k - k0;
           if (!m_kin[ai].computePrimalFromV(prob.deltas[k], m_inv2D[ai], x[k], vP[lk], a[k],
-                                            x[k + 1], vP[lk + 1], a[k + 1], k > 0, k + 1 < N))
+                                            x[k + 1], vP[lk + 1], a[k + 1], k > 0 || hasStartP1,
+                                            k + 1 < N || hasEndP2))
             return false;
         }
         m_vCur.swap(m_vBuf);
@@ -2129,7 +2270,7 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
     for (std::size_t ai = 0; ai < nActiveIv; ++ai) {
       const Eigen::Index k = m_win.activeIntervals[ai];
       const Eigen::Index lk = k - k0;
-      const bool hasP1 = k > 0, hasP2 = k + 1 < N;
+      const bool hasP1 = k > 0 || hasStartP1, hasP2 = k + 1 < N || hasEndP2;
       const IntervalKinematicsX& kin = m_kin[ai];
       if (fillGrads) {
         for (int w = 0; w < 4; ++w) m_gF[2 * lk + w] += kin.gTx[w];
@@ -2389,10 +2530,10 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
         if (fullWin) {
           pL = &m_kin[uk - 1];
           pR = &m_kin[uk];
-        } else if (!kinLBuf.compute(prob.deltas[k - 1], x[k - 1], a[k - 1], x[k], a[k], k - 1 > 0,
-                                    k < N) ||
-                   !kinRBuf.compute(prob.deltas[k], x[k], a[k], x[k + 1], a[k + 1], k > 0,
-                                    k + 1 < N)) {
+        } else if (!kinLBuf.compute(prob.deltas[k - 1], x[k - 1], a[k - 1], x[k], a[k],
+                                    k - 1 > 0 || hasStartP1, k < N || hasEndP2) ||
+                   !kinRBuf.compute(prob.deltas[k], x[k], a[k], x[k + 1], a[k + 1],
+                                    k > 0 || hasStartP1, k + 1 < N || hasEndP2)) {
           return false;
         }
         const IntervalKinematicsX &kinL = *pL, &kinR = *pR;
@@ -2462,6 +2603,7 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
   };
 
   bool converged = false;
+  int stalls = 0;
 
   for (int it = 0, maxIt = opts.max_iterations; it < maxIt; ++it) {
     m_iterations = it + 1;
@@ -2486,7 +2628,7 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
       chol.solveScaledInPlace(m_du);
       dec = -(m_gF + mu * m_bInv).dot(m_du);
       const value_type kMu = Mf * mu;
-      if (!std::isfinite(dec)) break;
+      if (!std::isfinite(dec) || dec < 0.0) break;
       if (kMu <= effTol * F && dec <= effTol * F) {
         m_finalGap = kMu / std::max<value_type>(F, 1e-12);
         converged = true;
@@ -2525,12 +2667,21 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
       chol.solveScaledInPlace(m_du);
       dec = -(m_gF + mu * m_bInv).dot(m_du);
       if (!(dec > 0.0) || !std::isfinite(dec)) {
-        if (!useWS || syncWorkingSet(0.15, true)) {
-          converged = true;
-          break;
+        if (!std::isfinite(dec)) return Status::NumericalFailure;
+        const value_type gInf = (m_gF + mu * m_bInv).cwiseAbs().maxCoeff();
+        const value_type gScale = std::max<value_type>(
+            {m_gF.cwiseAbs().maxCoeff(), (mu * m_bInv).cwiseAbs().maxCoeff(), F, 1.0});
+        if (Mf * mu <= effTol * F && std::isfinite(gInf) && gInf <= effTol * gScale &&
+            dec >= -effTol * F) {
+          if (!useWS || syncWorkingSet(0.15, true)) {
+            m_finalGap = (Mf * mu) / std::max<value_type>(F, 1e-12);
+            converged = true;
+            break;
+          }
+          if (wsFailed) return Status::NumericalFailure;
+          continue;
         }
-        if (wsFailed) return Status::NumericalFailure;
-        continue;
+        return Status::NumericalFailure;
       }
     }
 
@@ -2559,22 +2710,26 @@ QuinticIPM::Status QuinticIPM::solveImpl(const QuinticProblem& prob, Vector& x, 
       }
     }
     if (!accepted) {
-      if (Mf * mu <= 10.0 * effTol * F) {
+      if (!std::isfinite(dec)) return Status::NumericalFailure;
+      if (Mf * mu <= 10.0 * effTol * F && dec >= 0.0 && dec <= 10.0 * effTol * F) {
         if (!useWS || syncWorkingSet(0.15, true)) {
+          m_finalGap = (Mf * mu) / std::max<value_type>(F, 1e-12);
           converged = true;
           break;
         }
         if (wsFailed) return Status::NumericalFailure;
         continue;
       }
+      ++stalls;
       const value_type muMin = 0.1 * effTol * F * invM;
-      if (mu > 2.0 * muMin) {
+      if (stalls < 4 && mu > 2.0 * muMin) {
         mu = std::max(muMin, 0.2 * mu);
         for (std::size_t j = 0; j < M; ++j) m_lam[j] = mu * m_invSlacks[j];
         continue;
       }
       break;
     }
+    stalls = 0;
 
     for (Eigen::Index k : m_win.activeKnots) {
       x[k] = m_xTrial[k];
