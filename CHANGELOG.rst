@@ -19,8 +19,9 @@ Forthcoming
   options=vegam.fast_plan_options(duration=2.0))``, and instead of
   ``plan_waypoints(points, limits, cycle_time=0.004)``, write
   ``plan_waypoints(points, limits, options=vegam.ZuegigOptions(cycle_time=0.004))``.
-  Invalid settings now raise ``ValueError`` or ``TypeError`` when the options are
-  created, instead of returning ``ERR_INVALID_INPUT``.
+  The keyword ``parameterizer=`` is ``output=`` there. Settings of a wrong type
+  now raise ``TypeError`` or ``ValueError`` when the options are created. Values out
+  of range, such as a negative ``duration``, still return ``ERR_INVALID_INPUT``.
 * ``vegam.compat.toppra`` supports ``sd_start`` and ``sd_end`` other than zero,
   except in ``TOPPRAsd``.
 * The fuzz tests cover motions between moving states of earlier trajectories and

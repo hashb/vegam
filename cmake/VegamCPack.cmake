@@ -13,7 +13,7 @@ set(CPACK_PACKAGING_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}")
 
 set(_vegam_summary "Time-optimal path parameterization (TOPP) C++17 library for robots")
 set(_vegam_description
-  "vegam computes rest-to-rest time parameterizations of geometric robot paths\nsubject to joint, Cartesian tool, and torque constraints up to third order\n(jerk and torque rate), plus custom linear constraints.")
+  "vegam computes time parameterizations of geometric robot paths, from rest to\nrest or between moving states, subject to joint, Cartesian tool, and torque\nconstraints up to third order (jerk and torque rate), plus custom linear\nconstraints.")
 if(VEGAM_MARCH)
   string(APPEND _vegam_summary " (${VEGAM_MARCH})")
   string(APPEND _vegam_description "\n\nBuilt with -march=${VEGAM_MARCH}.")

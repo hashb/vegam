@@ -47,6 +47,7 @@ Everything that you leave out is zero, and a state that you leave out is at rest
 - **`PathState`.** With a position, the motion covers only the part of the path
   after the start position or before the end position. Path positions of the
   result are still those of the whole path. `gridpoints` have to span that part.
+  `waypoint_times` is empty then: use `time_at_path_position()`.
 
 ```python
 path = vegam.SplineInterpolator(np.array([[0.0, 0.0], [1.0, 0.5], [2.0, 0.0]]))
@@ -129,7 +130,10 @@ a motion in time, which would also slow down the states at its ends.
 
 States of an earlier trajectory lie on its limits, give or take its tolerance.
 Therefore, a state can exceed the limits by 0.1% with `plan_waypoints()` and by
-0.2% with `plan()`. Near such a state, the motion can exceed them by 0.1%.
+0.2% with `plan()`. Near such a state, the motion can also exceed them: with
+`plan_waypoints()` by 0.1%, and with `plan()` by 0.1% or by as much as the state
+itself. With `plan()`, near means within about twice the distance that it takes to
+stop. Everywhere else, the tolerance of the options applies.
 
 With `plan()` and `TOPPRA`, the acceleration of a state has no effect, because
 the acceleration of its trajectories jumps anyway. It counts for the quintic
@@ -154,7 +158,7 @@ motion:
   solver takes a detour to match both states.
 
 If the waypoints ahead did not change, compare the durations and keep the old
-motion if it is faster:
+motion if it is faster, or if there is no new one:
 
 ```python
 t = 0.3
