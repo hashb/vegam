@@ -378,7 +378,7 @@ constexpr value_type kHopelessExcess = 0.1, kSmallRoom = 5e-5;
 Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
                          bool asToppra)
     : ToppraCore(path, std::move(constraints), true), m_asToppra(asToppra) {
-  if (!m_inputError.empty()) return;
+  if (!m_inputError.empty() || !m_unknownError.empty()) return;
   try {
     const bool isPoly = dynamic_cast<const PiecewisePolyPath*>(m_path.get()) != nullptr;
     for (std::size_t c = 0; c < m_constraints.size(); ++c) {
@@ -406,8 +406,8 @@ Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs cons
         m_generalThirdOrderConstraints.push_back(c);
       }
     }
-  } catch (const std::invalid_argument& e) {
-    m_inputError = e.what();
+  } catch (...) {
+    recordInitException(std::current_exception());
   }
 }
 

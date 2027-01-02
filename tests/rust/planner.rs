@@ -732,4 +732,18 @@ fn joint_states_continue_a_trajectory() {
     let err =
         plan_waypoints_between(&[[0.2, 0.9]], &limits, &start, &wrong_size, &options).unwrap_err();
     assert_eq!(err.status, ReturnCode::InvalidInput);
+
+    let empty_waypoints: &[[f64; 2]] = &[];
+    let err = plan_waypoints_between(
+        empty_waypoints,
+        &limits,
+        &JointState::default(),
+        &JointState {
+            position: vec![0.2, 0.9],
+            ..JointState::default()
+        },
+        &options,
+    )
+    .unwrap_err();
+    assert_eq!(err.status, ReturnCode::InvalidInput);
 }

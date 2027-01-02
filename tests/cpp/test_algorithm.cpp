@@ -176,6 +176,57 @@ TEST(Algorithm, ToppraRejectsJerkConstraints) {
       ReturnCode::ERR_INVALID_INPUT);
 }
 
+TEST(Algorithm, ConstructorsRecordUnexpectedExceptionsWithoutThrowing) {
+  struct ThrowingIntervalPath : GeometricPath {
+    ThrowingIntervalPath() : GeometricPath(1) {}
+    Vector evalSingle(value_type, int) const override { return Vector::Zero(1); }
+    Bound pathInterval() const override { throw std::runtime_error("interval unavailable"); }
+  };
+  struct ThrowingOrderConstraint : LinearConstraint {
+    ThrowingOrderConstraint() : LinearConstraint(0, 0, true, false, false) {}
+    int order() const override { throw std::runtime_error("order unavailable"); }
+    void computeParamsImpl(const GeometricPath&, const Vector&, Vectors&, Vectors&, Vectors&,
+                           Matrices&, Vectors&, Bounds&, Bounds&) const override {}
+  };
+
+  const GeometricPathPtr badPath = std::make_shared<ThrowingIntervalPath>();
+  const LinearConstraintPtrs vel{std::make_shared<constraint::JointVelocity>(Vector::Ones(1))};
+  const PathState start{0.0, 0.0, 0.0};
+  EXPECT_NO_THROW({
+    algorithm::TOPPRA algo(badPath, vel, start, PathState{});
+    EXPECT_EQ(algo.computePathParameterization(), ReturnCode::ERR_UNKNOWN);
+    EXPECT_NE(algo.parameterizationData().message.find("interval unavailable"), std::string::npos);
+  });
+  EXPECT_NO_THROW({
+    algorithm::TOPPRA3 algo(badPath, vel, start, PathState{});
+    EXPECT_EQ(algo.computePathParameterization(), ReturnCode::ERR_UNKNOWN);
+    EXPECT_NE(algo.parameterizationData().message.find("interval unavailable"), std::string::npos);
+  });
+
+  const GeometricPathPtr path = straightLine(Vector::Zero(1), Vector::Ones(1));
+  const LinearConstraintPtrs badOrder{std::make_shared<ThrowingOrderConstraint>()};
+  EXPECT_NO_THROW({
+    algorithm::TOPPRA algo(path, badOrder);
+    EXPECT_EQ(algo.computePathParameterization(), ReturnCode::ERR_UNKNOWN);
+    EXPECT_NE(algo.parameterizationData().message.find("order unavailable"), std::string::npos);
+    EXPECT_EQ(algo.computeFeasibleSets(), ReturnCode::ERR_UNKNOWN);
+  });
+  EXPECT_NO_THROW({
+    PlanOptions splineOpts;
+    splineOpts.output = OutputType::QuinticSpline;
+    algorithm::TOPPRA algo(path, badOrder, PathState{std::nullopt, 0.1, 0.0}, PathState{},
+                           splineOpts);
+    EXPECT_EQ(algo.computePathParameterization(), ReturnCode::ERR_UNKNOWN);
+    EXPECT_NE(algo.parameterizationData().message.find("order unavailable"), std::string::npos);
+    EXPECT_EQ(algo.options().output, OutputType::QuinticSpline);
+  });
+  EXPECT_NO_THROW({
+    algorithm::TOPPRA3 algo(path, badOrder);
+    EXPECT_EQ(algo.computePathParameterization(), ReturnCode::ERR_UNKNOWN);
+    EXPECT_NE(algo.parameterizationData().message.find("order unavailable"), std::string::npos);
+  });
+}
+
 TEST(Algorithm, IdentityTorqueMatchesAcceleration) {
   const GeometricPathPtr path = wavyPath(2, 4, 3);
   const Vector lim = Vector::Constant(2, 2.0);

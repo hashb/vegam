@@ -95,6 +95,22 @@ class AlgorithmCore {
   void configure(const PlanOptions& options);
   void configureOrRecordError(const PathState& start, const PathState& end,
                               const PlanOptions& options);
+  void recordInitException(std::exception_ptr error) {
+    if (!error || !m_inputError.empty() || !m_unknownError.empty()) return;
+    try {
+      std::rethrow_exception(error);
+    } catch (const std::invalid_argument& e) {
+      m_inputError = e.what();
+      if (m_inputError.empty()) m_inputError = "Invalid input.";
+    } catch (const std::exception& e) {
+      m_unknownError = e.what();
+      if (m_unknownError.empty()) m_unknownError = "Unknown exception.";
+      m_initException = std::move(error);
+    } catch (...) {
+      m_unknownError = "Unknown exception.";
+      m_initException = std::move(error);
+    }
+  }
   /// Takes the states of plan() and cuts the path at their positions.
   void setEndStates(const PathState& start, const PathState& end);
   std::exception_ptr lastException() const { return m_lastException; }
@@ -361,6 +377,8 @@ class AlgorithmCore {
   const LinearConstraintPtrs m_constraints;
   GeometricPathPtr m_path;
   std::string m_inputError;
+  std::string m_unknownError;
+  std::exception_ptr m_initException;
   std::exception_ptr m_lastException;
   detail::MessageLog m_messages;
   ParameterizationData m_data;

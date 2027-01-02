@@ -40,8 +40,8 @@ void bindStates(nb::module_& m) {
           nb::arg("position") = nb::none(), nb::arg("velocity") = nb::none(),
           nb::arg("acceleration") = nb::none())
       .def(nb::init<const JointState&>(), nb::arg("other"))
-      .def("__eq__", [](const JointState& a, const JointState& b) { return a == b; })
-      .def("__ne__", [](const JointState& a, const JointState& b) { return a != b; })
+      .def(nb::self == nb::self)
+      .def(nb::self != nb::self)
       .def("__reduce__",
            [](const JointState& s) {
              return nb::make_tuple(nb::type<JointState>(),

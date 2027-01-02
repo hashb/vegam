@@ -542,7 +542,12 @@ bool hasOption(const em::val& options, const char* k) {
 // optional.
 em::val stateObject(const em::val& options, const char* k) {
   const em::val object = options[k];
-  if (object.typeOf().as<std::string>() != "object" || object.isArray())
+  const em::val arrayBuffer = em::val::global("ArrayBuffer");
+  // clang-format off
+  const bool isArrayBuffer = object.instanceof(arrayBuffer);
+  // clang-format on
+  if (object.typeOf().as<std::string>() != "object" || object.isArray() ||
+      arrayBuffer.call<bool>("isView", object) || isArrayBuffer)
     throw std::invalid_argument(std::string(k) +
                                 " must be an object with position, velocity, or acceleration");
   return object;

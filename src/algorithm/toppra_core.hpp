@@ -10,15 +10,14 @@ namespace algorithm {
 class ToppraCore : public detail::AlgorithmCore {
  public:
   ToppraCore(const GeometricPathPtr& path, LinearConstraintPtrs constraints);
+  /// With allowThirdOrder, the third-order constraints are accepted (and
+  /// left to a subclass).
+  ToppraCore(const GeometricPathPtr& path, LinearConstraintPtrs constraints, bool allowThirdOrder);
 
   ParameterizerPtr makeParameterizer() const override;
   value_type currentDuration() const override;
 
  protected:
-  /// With allowThirdOrder, the third-order constraints are accepted (and
-  /// left to a subclass).
-  ToppraCore(const GeometricPathPtr& path, LinearConstraintPtrs constraints, bool allowThirdOrder);
-
   ReturnCode computeForwardPass() override;
   std::optional<value_type> fixedEndAcceleration(int end) const override;
 };

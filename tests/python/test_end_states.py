@@ -63,6 +63,10 @@ def test_position_errors_name_the_state_or_waypoint():
     assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT
     assert "end state has 3 values, but the waypoints have 4" in result.data.message
 
+    empty_result = vegam.plan_waypoints([], LIMITS, end=JointState(np.zeros(4)))
+    assert empty_result.status == vegam.ReturnCode.ERR_INVALID_INPUT
+    assert empty_result.trajectory is None
+
 
 def test_plan_waypoints_ends_moving():
     velocity = np.array([0.5, -0.3, 0.0, 0.2])
@@ -147,6 +151,9 @@ def test_states_are_plain_values():
     for state in states:
         for clone in (type(state)(state), copy.deepcopy(state), pickle.loads(pickle.dumps(state))):
             assert clone == state and clone is not state
+    assert (JointState() == None) is False  # noqa: E711
+    assert (JointState() != PathState()) is True
+    assert (vegam.ZuegigOptions() == None) is False  # noqa: E711
 
 
 def test_reports_what_is_wrong_with_a_state():

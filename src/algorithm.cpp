@@ -160,17 +160,21 @@ void detail::AlgorithmCore::setGridpoints(const Vector& gridpoints) {
 void detail::AlgorithmCore::configureOrRecordError(const PathState& start, const PathState& end,
                                                    const PlanOptions& options) {
   m_planOptions = options;
-  if (!m_inputError.empty()) return;
+  if (!m_inputError.empty() || !m_unknownError.empty()) return;
   try {
     setEndStates(start, end);
     configure(options);
-  } catch (const std::invalid_argument& e) {
-    m_inputError = e.what();
+  } catch (...) {
+    recordInitException(std::current_exception());
   }
 }
 
 void detail::AlgorithmCore::configure(const PlanOptions& options) {
   if (!m_inputError.empty()) throw std::invalid_argument(m_inputError);
+  if (!m_unknownError.empty()) {
+    if (m_initException) std::rethrow_exception(m_initException);
+    throw std::runtime_error(m_unknownError);
+  }
   setFastMode(options.fast_mode);
   configureAlgorithm(options);
   if (options.gridpoints.size() > 0 && options.intervals != 0)
@@ -928,6 +932,12 @@ ReturnCode detail::AlgorithmCore::reportStatus(Compute&& compute) {
     rc = m_data.status = ReturnCode::ERR_INVALID_INPUT;
     m_messages << m_inputError << '\n';
     VEGAM_LOG_WARN("Parameterization failed: " << toString(rc) << ": " << m_inputError);
+  } else if (!m_unknownError.empty()) {
+    invalidateResult();
+    m_lastException = m_initException;
+    rc = m_data.status = ReturnCode::ERR_UNKNOWN;
+    m_messages << m_unknownError << '\n';
+    VEGAM_LOG_WARN("Parameterization failed: " << toString(rc) << ": " << m_unknownError);
   } else {
     try {
       rc = compute();

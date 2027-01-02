@@ -200,7 +200,7 @@ PlanResult detail::planWaypointsWithCause(const Vectors& waypoints,
       all.insert(all.begin(), start.position);
   }
   if (end.position.size() > 0) {
-    const bool replace = same(all.back(), end.position);
+    const bool replace = !all.empty() && same(all.back(), end.position);
     if (replace && (all.size() > 1 || start.position.size() == 0)) all.back() = end.position;
     if (!replace || all.size() == 1) all.push_back(end.position);
   }
@@ -233,9 +233,12 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
     return result;
   }
   // Before the sizes of the constraints, which would blame those
-  for (const auto& [name, position, other] :
-       {std::tuple("start", &start.position, &waypoints.back()),
-        std::tuple("end", &end.position, &waypoints.front())})
+  const Vector& start_ref =
+      (end.position.size() > 0 && waypoints.size() > 2) ? waypoints[1] : waypoints.back();
+  const Vector& end_ref =
+      (start.position.size() > 0 && waypoints.size() > 2) ? waypoints[1] : waypoints.front();
+  for (const auto& [name, position, other] : {std::tuple("start", &start.position, &start_ref),
+                                              std::tuple("end", &end.position, &end_ref)})
     if (position->size() > 0 && position->size() != other->size()) {
       fail(ReturnCode::ERR_INVALID_INPUT, "The position of the " + std::string(name) +
                                               " state has " + std::to_string(position->size()) +

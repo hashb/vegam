@@ -87,6 +87,12 @@ TEST(Planner, ReportsInvalidInputsAndCallerExceptions) {
   EXPECT_NE(invalid.data.message.find("dof mismatch"), std::string::npos);
   EXPECT_EQ(std::string(toString(invalid.status())), "ERR_INVALID_INPUT");
 
+  // Empty waypoints with a non-empty end state must not dereference all.back().
+  const PlanResult emptyWithEnd =
+      planWaypoints({}, jointLimits(3, true), JointState{}, JointState{Vector::Zero(3), {}, {}});
+  EXPECT_EQ(emptyWithEnd.status(), ReturnCode::ERR_INVALID_INPUT);
+  EXPECT_FALSE(emptyWithEnd.trajectory);
+
   // Jerk limits with the second-order algorithm.
   PlanOptions toppra;
   toppra.algorithm = PlanOptions::Algorithm::TOPPRA;
@@ -672,4 +678,42 @@ TEST(Planner, StrictPlanOptionsAndNearBreakpointSnap) {
     EXPECT_FALSE(gp < bp && bp - gp < 1e-12);
   }
   EXPECT_TRUE(foundExactBp);
+}
+
+TEST(Planner, PlanWaypointsBlamesWrongEndStateDofsWhenBothMismatch) {
+  Vectors wps{Vector::Zero(2), Vector::Ones(2)};
+  JointState start, end;
+  start.position = Vector::Zero(3);
+  end.position = Vector::Ones(3);
+  const LinearConstraintPtrs lims{
+      std::make_shared<constraint::JointVelocity>(Vector::Ones(2)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Ones(2)),
+      std::make_shared<constraint::JointJerk>(Vector::Ones(2)),
+  };
+  const PlanResult res = planWaypoints(wps, lims, start, end);
+  EXPECT_EQ(res.status(), ReturnCode::ERR_INVALID_INPUT);
+  EXPECT_NE(res.data.message.find("start state"), std::string::npos) << res.data.message;
+}
+
+TEST(Planner, ToppraMovingEndInvokesThrowingOrderOnce) {
+  struct ThrowingOrderVelocity : constraint::JointVelocity {
+    using JointVelocity::JointVelocity;
+    mutable int order_calls = 0;
+    int order() const override {
+      ++order_calls;
+      throw std::runtime_error("order failed");
+    }
+  };
+  auto path = std::make_shared<PiecewisePolyPath>(
+      Matrices{(Matrix(2, 2) << 1.0, 0.0, 0.0, 1.0).finished()}, std::vector<double>{0.0, 1.0});
+  auto c = std::make_shared<ThrowingOrderVelocity>(Vector::Ones(2));
+  PathState start;
+  start.velocity = 0.2;
+  PlanOptions opts;
+  opts.algorithm = PlanOptions::Algorithm::TOPPRA;
+  opts.output = OutputType::QuinticSpline;
+  const PlanResult res = plan(path, {c}, start, PathState{}, opts);
+  EXPECT_FALSE(res.ok());
+  EXPECT_EQ(c->order_calls, 1);
+  EXPECT_NE(res.data.message.find("order failed"), std::string::npos) << res.data.message;
 }

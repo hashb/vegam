@@ -54,6 +54,12 @@ Forthcoming
   and time normalization for ultra-short or large-offset motions, plateau
   search over concave infeasible gaps, tube realization, and ``CubicSpline``
   null-path and rate-underflow checks.
+* Fix empty-waypoints crash in ``planWaypoints()``, enforce the non-throwing
+  constructor contract on ``TOPPRA`` and ``TOPPRA3``, fix Python
+  ``JointState`` and ``ZuegigOptions`` equality against ``None`` and other
+  types, reject ``TypedArray`` / ``ArrayBuffer`` state objects in WebAssembly,
+  and reject non-finite boundary velocities and durations in
+  ``vegam.compat.toppra``.
 * The fuzz tests cover motions between moving states of earlier trajectories and
   random ones.
 
