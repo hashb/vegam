@@ -492,26 +492,30 @@ PiecewisePolyPathPtr PiecewisePolyPath::deserialize(std::istream &is) {
   }
   auto path = std::make_shared<PiecewisePolyPath>(std::move(coeffsFlat), degree, dof,
                                                   std::move(breakpoints));
-  // Optional trailing waypoint positions (leave any following serialized path untouched).
-  is >> std::ws;
-  if (is.peek() == 'w') {
-    std::string tag;
-    if (!(is >> tag) || tag != "waypoints")
-      throw std::runtime_error("PiecewisePolyPath: invalid trailing section.");
-    long long wpCountIn = -1;
-    if (!(is >> wpCountIn) || wpCountIn < 0 ||
-        static_cast<unsigned long long>(wpCountIn) >= maxElems)
-      throw std::runtime_error("PiecewisePolyPath: invalid waypoint count.");
-    std::vector<value_type> wpVec;
-    // Do not pre-reserve wpCountIn so malformed counts fail on EOF without OOM.
-    for (long long i = 0; i < wpCountIn; ++i) {
-      value_type s = 0;
-      if (!(is >> s)) throw std::runtime_error("PiecewisePolyPath: truncated waypoint positions.");
-      wpVec.push_back(s);
-    }
-    if (!wpVec.empty()) {
-      Vector wp = Eigen::Map<const Vector>(wpVec.data(), static_cast<Eigen::Index>(wpVec.size()));
-      path->setWaypointPositions(std::move(wp));
+  // Optional trailing waypoint positions (leave any following serialized path untouched, and do
+  // not touch the stream at EOF lest istream::sentry set failbit).
+  if (is.good()) {
+    is >> std::ws;
+    if (is.good() && is.peek() == 'w') {
+      std::string tag;
+      if (!(is >> tag) || tag != "waypoints")
+        throw std::runtime_error("PiecewisePolyPath: invalid trailing section.");
+      long long wpCountIn = -1;
+      if (!(is >> wpCountIn) || wpCountIn < 0 ||
+          static_cast<unsigned long long>(wpCountIn) >= maxElems)
+        throw std::runtime_error("PiecewisePolyPath: invalid waypoint count.");
+      std::vector<value_type> wpVec;
+      // Do not pre-reserve wpCountIn so malformed counts fail on EOF without OOM.
+      for (long long i = 0; i < wpCountIn; ++i) {
+        value_type s = 0;
+        if (!(is >> s))
+          throw std::runtime_error("PiecewisePolyPath: truncated waypoint positions.");
+        wpVec.push_back(s);
+      }
+      if (!wpVec.empty()) {
+        Vector wp = Eigen::Map<const Vector>(wpVec.data(), static_cast<Eigen::Index>(wpVec.size()));
+        path->setWaypointPositions(std::move(wp));
+      }
     }
   }
   return path;

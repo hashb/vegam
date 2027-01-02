@@ -174,7 +174,7 @@ void verifyWaypointsTrajectory(const Parameterizer& traj, const LinearConstraint
 
   Matrix ratios;
   bool anyRatio = false, sawNaN = false;
-  value_type maxRatio = 0, startMax = 0, endMax = 0;
+  value_type maxRatio = 0, startMax = 0, endMax = 0, interiorMax = 0;
   int limitingConstraint = -1;
   value_type limitingPosition = 0;
   for (std::size_t i = 0; i < constraints.size(); ++i) {
@@ -195,6 +195,7 @@ void verifyWaypointsTrajectory(const Parameterizer& traj, const LinearConstraint
         anyRatio = true;
         if (c == 0 && val > startMax) startMax = val;
         if (c == M - 1 && val > endMax) endMax = val;
+        if (c > 0 && c < M - 1 && val > interiorMax) interiorMax = val;
         if (limitingConstraint < 0 || val > maxRatio) {
           maxRatio = val;
           limitingConstraint = static_cast<int>(i);
@@ -213,14 +214,19 @@ void verifyWaypointsTrajectory(const Parameterizer& traj, const LinearConstraint
   data.max_limit_ratio = maxRatio;
   data.limiting_constraint = limitingConstraint;
   data.limiting_position = limitingPosition;
-  value_type endExcess = 0;
-  if (movingEnds && std::isfinite(startMax) && std::isfinite(endMax)) {
-    endExcess =
-        std::clamp(std::max(startMax, endMax) - value_type(1), value_type(0), value_type(1e-3));
+  if (movingEnds) {
+    value_type endExcess = 0;
+    if (std::isfinite(startMax) && std::isfinite(endMax)) {
+      endExcess =
+          std::clamp(std::max(startMax, endMax) - value_type(1), value_type(0), value_type(1e-3));
+    }
+    data.limits_satisfied =
+        !sawNaN && std::isfinite(maxRatio) && interiorMax <= value_type(1) + value_type(5e-4) &&
+        std::max(startMax, endMax) <= value_type(1) + value_type(5e-4) + endExcess;
+  } else {
+    data.limits_satisfied =
+        !sawNaN && std::isfinite(maxRatio) && maxRatio <= value_type(1) + value_type(5e-4);
   }
-  const value_type verifyTol = value_type(5e-4) + endExcess;
-  data.limits_satisfied =
-      !sawNaN && std::isfinite(maxRatio) && maxRatio <= value_type(1) + verifyTol;
   if (!data.limits_satisfied) {
     data.warnings.push_back(
         "planWaypoints: verified trajectory exceeds constraint limits (max_limit_ratio=" +
@@ -353,6 +359,7 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
 
   PlanResult result;
   auto fail = [&](ReturnCode status, const std::string& message) {
+    cause = std::current_exception();
     result.trajectory = nullptr;
     result.best_attempt = nullptr;
     result.data = ParameterizationData();
@@ -526,6 +533,21 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
 
   try {
     result = detail::solveZuegig(waypoints, v_min, v_max, a_min, a_max, j_hi, start, end, options);
+  } catch (const std::invalid_argument& e) {
+    fail(ReturnCode::ERR_INVALID_INPUT, e.what());
+    return result;
+  } catch (const std::runtime_error& e) {
+    fail(ReturnCode::ERR_FAIL_FEASIBLE, e.what());
+    return result;
+  } catch (const std::exception& e) {
+    fail(ReturnCode::ERR_UNKNOWN, e.what());
+    return result;
+  } catch (...) {
+    fail(ReturnCode::ERR_UNKNOWN, "planWaypoints: unknown exception.");
+    return result;
+  }
+
+  try {
     const ParameterizerPtr& verifyTraj =
         result.trajectory ? result.trajectory : result.best_attempt;
     if (verifyTraj) {
@@ -534,18 +556,19 @@ PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& 
                               hasNonZero(end.velocity) || hasNonZero(end.acceleration);
       verifyWaypointsTrajectory(*verifyTraj, constraints, S, movingEnds, result.data);
     }
-    result.data.compute_time = elapsed();
-    if (!result.ok())
-      VEGAM_LOG_WARN("planWaypoints: " << toString(result.status()) << ": " << result.data.message);
   } catch (const std::invalid_argument& e) {
     fail(ReturnCode::ERR_INVALID_INPUT, e.what());
-  } catch (const std::runtime_error& e) {
-    fail(ReturnCode::ERR_FAIL_FEASIBLE, e.what());
+    return result;
   } catch (const std::exception& e) {
     fail(ReturnCode::ERR_UNKNOWN, e.what());
+    return result;
   } catch (...) {
     fail(ReturnCode::ERR_UNKNOWN, "planWaypoints: unknown exception.");
+    return result;
   }
+  result.data.compute_time = elapsed();
+  if (!result.ok())
+    VEGAM_LOG_WARN("planWaypoints: " << toString(result.status()) << ": " << result.data.message);
   return result;
 }
 

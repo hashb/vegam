@@ -114,59 +114,35 @@ struct LimitEnforcementOptions {
   /// <= 2*delta.
   int samples_per_segment = 4;
 
-  [[nodiscard]] LimitEnforcementOptions withEnabled(bool value) const& {
+  [[nodiscard]] LimitEnforcementOptions withEnabled(bool value) const {
     LimitEnforcementOptions copy(*this);
     copy.enabled = value;
     return copy;
   }
-  [[nodiscard]] LimitEnforcementOptions withEnabled(bool value) && {
-    enabled = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] LimitEnforcementOptions withMaxIterations(int value) const& {
+  [[nodiscard]] LimitEnforcementOptions withMaxIterations(int value) const {
     LimitEnforcementOptions copy(*this);
     copy.max_iterations = value;
     return copy;
   }
-  [[nodiscard]] LimitEnforcementOptions withMaxIterations(int value) && {
-    max_iterations = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] LimitEnforcementOptions withTolerance(value_type value) const& {
+  [[nodiscard]] LimitEnforcementOptions withTolerance(value_type value) const {
     LimitEnforcementOptions copy(*this);
     copy.tolerance = value;
     return copy;
   }
-  [[nodiscard]] LimitEnforcementOptions withTolerance(value_type value) && {
-    tolerance = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] LimitEnforcementOptions withGridRefinements(int value) const& {
+  [[nodiscard]] LimitEnforcementOptions withGridRefinements(int value) const {
     LimitEnforcementOptions copy(*this);
     copy.grid_refinements = value;
     return copy;
   }
-  [[nodiscard]] LimitEnforcementOptions withGridRefinements(int value) && {
-    grid_refinements = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] LimitEnforcementOptions withUniformSlowdown(bool value) const& {
+  [[nodiscard]] LimitEnforcementOptions withUniformSlowdown(bool value) const {
     LimitEnforcementOptions copy(*this);
     copy.uniform_slowdown = value;
     return copy;
   }
-  [[nodiscard]] LimitEnforcementOptions withUniformSlowdown(bool value) && {
-    uniform_slowdown = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] LimitEnforcementOptions withSamplesPerSegment(int value) const& {
+  [[nodiscard]] LimitEnforcementOptions withSamplesPerSegment(int value) const {
     LimitEnforcementOptions copy(*this);
     copy.samples_per_segment = value;
     return copy;
-  }
-  [[nodiscard]] LimitEnforcementOptions withSamplesPerSegment(int value) && {
-    samples_per_segment = value;
-    return std::move(*this);
   }
 
   bool operator==(const LimitEnforcementOptions& other) const {
@@ -194,41 +170,25 @@ struct TOPPRA3Options {
   /// take a few percent longer.
   bool stop_at_first_valid = false;
 
-  [[nodiscard]] TOPPRA3Options withMaxIterations(int value) const& {
+  [[nodiscard]] TOPPRA3Options withMaxIterations(int value) const {
     TOPPRA3Options copy(*this);
     copy.max_iterations = value;
     return copy;
   }
-  [[nodiscard]] TOPPRA3Options withMaxIterations(int value) && {
-    max_iterations = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] TOPPRA3Options withTolerance(value_type value) const& {
+  [[nodiscard]] TOPPRA3Options withTolerance(value_type value) const {
     TOPPRA3Options copy(*this);
     copy.tolerance = value;
     return copy;
   }
-  [[nodiscard]] TOPPRA3Options withTolerance(value_type value) && {
-    tolerance = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] TOPPRA3Options withZeroEndAcceleration(bool value) const& {
+  [[nodiscard]] TOPPRA3Options withZeroEndAcceleration(bool value) const {
     TOPPRA3Options copy(*this);
     copy.zero_end_acceleration = value;
     return copy;
   }
-  [[nodiscard]] TOPPRA3Options withZeroEndAcceleration(bool value) && {
-    zero_end_acceleration = value;
-    return std::move(*this);
-  }
-  [[nodiscard]] TOPPRA3Options withStopAtFirstValid(bool value) const& {
+  [[nodiscard]] TOPPRA3Options withStopAtFirstValid(bool value) const {
     TOPPRA3Options copy(*this);
     copy.stop_at_first_valid = value;
     return copy;
-  }
-  [[nodiscard]] TOPPRA3Options withStopAtFirstValid(bool value) && {
-    stop_at_first_valid = value;
-    return std::move(*this);
   }
 
   bool operator==(const TOPPRA3Options& other) const {

@@ -383,9 +383,9 @@ Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs cons
     const bool isPoly = dynamic_cast<const PiecewisePolyPath*>(m_path.get()) != nullptr;
     for (std::size_t c = 0; c < m_constraints.size(); ++c) {
       const LinearConstraint& lc = *m_constraints[c];
-      if (isPoly &&
-          (vegam::detail::isToolConstraint(lc) ||
-           detail::isAnyExactType<constraint::JointTorque, constraint::JointTorqueRate>(lc)))
+      if (isPoly && (vegam::detail::isToolConstraint(lc) ||
+                     dynamic_cast<const constraint::JointTorque*>(&lc) != nullptr ||
+                     dynamic_cast<const constraint::JointTorqueRate*>(&lc) != nullptr))
         m_hasCurveConstraints = true;
       if (lc.order() < 2 || lc.order() > 3)
         throw std::invalid_argument("TOPPRA3 only supports second- and third-order constraints.");

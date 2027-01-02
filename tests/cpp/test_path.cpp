@@ -251,9 +251,21 @@ TEST(Path, SerializeRestoresPrecisionAndRoundTripsWaypointsAndLegacy) {
   ASSERT_NE(wpPos, std::string::npos);
   text.erase(wpPos);
   std::istringstream legacyIn(text);
+  legacyIn.exceptions(std::ios::failbit);
   const PiecewisePolyPathPtr old = PiecewisePolyPath::deserialize(legacyIn);
+  EXPECT_FALSE(legacyIn.fail());
   EXPECT_EQ(old->waypointPositions().size(), 0);
   EXPECT_LT((old->evalSingle(0.4, 0) - p->evalSingle(0.4, 0)).cwiseAbs().maxCoeff(), 1e-12);
+
+  // Legacy stream with no trailing whitespace/newline must also not set failbit.
+  std::string trimmed = text;
+  while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.back())))
+    trimmed.pop_back();
+  std::istringstream legacyTrimmed(trimmed);
+  legacyTrimmed.exceptions(std::ios::failbit);
+  const PiecewisePolyPathPtr oldTrimmed = PiecewisePolyPath::deserialize(legacyTrimmed);
+  EXPECT_FALSE(legacyTrimmed.fail());
+  EXPECT_EQ(oldTrimmed->waypointPositions().size(), 0);
 
   // Malformed huge waypoint count fails cleanly without OOM.
   std::istringstream huge(text + "waypoints 999999999999\n");

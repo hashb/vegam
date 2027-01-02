@@ -797,3 +797,52 @@ TEST(Planner, PlanWaypointsExplicitZeroStateDoesNotWidenTolerance) {
   ASSERT_TRUE(replanned.ok()) << replanned.data.message;
   EXPECT_TRUE(replanned.data.limits_satisfied);
 }
+
+TEST(Planner, PlanWaypointsVerificationRuntimeErrorIsUnknown) {
+  const Vectors wps{Vector::Zero(2), Vector::Ones(2)};
+  // Return valid limits during zuegig solving (9 samples per segment) and throw during
+  // post-solve verification (distinct sample points near the middle).
+  int calls = 0;
+  const auto throwingVel = std::make_shared<constraint::JointVelocity>(
+      constraint::Limits(2, constraint::symmetricLimits([&calls](value_type s) -> Vector {
+                           ++calls;
+                           if (calls > 20 && s > 0.2 && s < 0.8)
+                             throw std::runtime_error("verification callback boom");
+                           return Vector::Constant(2, 2.0);
+                         })));
+  const LinearConstraintPtrs lims{
+      throwingVel,
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(2, 5.0)),
+      std::make_shared<constraint::JointJerk>(Vector::Constant(2, 40.0)),
+  };
+  const PlanResult res = planWaypoints(wps, lims);
+  EXPECT_EQ(res.status(), ReturnCode::ERR_UNKNOWN) << res.data.message;
+  EXPECT_NE(res.data.message.find("verification callback boom"), std::string::npos);
+  EXPECT_EQ(res.trajectory, nullptr);
+  EXPECT_EQ(res.best_attempt, nullptr);
+}
+
+TEST(Planner, PlanWaypointsMovingEndDoesNotWidenInteriorTolerance) {
+  const Vectors wps{Vector::Zero(1), Vector::Constant(1, 2.0)};
+  const auto baseVel = std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 2.0));
+  const auto baseAcc = std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 5.0));
+  const auto baseJerk = std::make_shared<constraint::JointJerk>(Vector::Constant(1, 40.0));
+  // Moving start slightly above nominal (1.0008x) is within moving-end tolerance; an interior dip
+  // strictly between zuegig's 9 sample points (0.375..0.5) causing ratio ~1.001x must still fail
+  // verification (interior samples keep the 5e-4 tolerance).
+  JointState start;
+  start.position = Vector::Zero(1);
+  start.velocity = Vector::Constant(1, 2.0 * 1.0008);
+  const PlanResult base = planWaypoints(wps, {baseVel, baseAcc, baseJerk}, start, JointState{});
+  ASSERT_TRUE(base.ok()) << base.data.message;
+  const double vAtDip = base.trajectory->evalSingle(0.465 * base.trajectory->duration(), 1)[0];
+  const auto interiorVel = std::make_shared<constraint::JointVelocity>(constraint::Limits(
+      1, constraint::symmetricLimits([vAtDip](value_type s) -> Vector {
+        return Vector::Constant(1, (s > 0.45 && s < 0.48) ? (vAtDip / 1.001) : 2.0);
+      })));
+  const PlanResult res = planWaypoints(wps, {interiorVel, baseAcc, baseJerk}, start, JointState{});
+  ASSERT_TRUE(res.ok()) << res.data.message;
+  EXPECT_FALSE(res.data.limits_satisfied);
+  ASSERT_TRUE(res.data.max_limit_ratio.has_value());
+  EXPECT_GT(*res.data.max_limit_ratio, 1.0005);
+}

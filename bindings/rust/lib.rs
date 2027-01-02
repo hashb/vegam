@@ -860,7 +860,10 @@ pub fn plan_between(
 /// [`Trajectory::waypoint_times`].
 ///
 /// Position-dependent limits are best effort, see the
-/// [zuegig guide](https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits).
+/// [zuegig guide](https://docs.vegam.fyi/guide/zuegig.html#position-dependent-limits). Post-solve
+/// verification populates `data.limits_satisfied` and `data.max_limit_ratio`; if a
+/// position-dependent limit is violated, `plan_waypoints` still returns `Ok` with a warning, so
+/// check `data.limits_satisfied`.
 pub fn plan_waypoints(
     points: &[impl AsRef<[f64]>],
     constraints: &[Constraint],

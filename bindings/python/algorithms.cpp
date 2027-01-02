@@ -314,9 +314,13 @@ void bindOptions(nb::module_& m) {
             nb::arg("output").sig("OutputType.Default") = d.output,
             nb::arg("fast_mode") = d.fast_mode)
         .def(nb::init<const PlanOptions&>(), nb::arg("other"))
-        .def_rw("algorithm", &PlanOptions::algorithm,
-                "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
-                "else TOPPRA), TOPPRA, or TOPPRA3.")
+        .def_prop_rw(
+            "algorithm", [](const PlanOptions& o) { return o.algorithm; },
+            [](PlanOptions& o, std::variant<PlanOptions::Algorithm, std::string> v) {
+              o.algorithm = parseAlgorithmArg(v);
+            },
+            "PlanOptions.Algorithm: Auto (TOPPRA3 when any third-order constraint is present, "
+            "else TOPPRA), TOPPRA, or TOPPRA3.")
         .def_rw(
             "intervals", &PlanOptions::intervals,
             "Uniform interval count when `gridpoints` is None (0 = auto-proposed from the path).")
@@ -328,7 +332,12 @@ void bindOptions(nb::module_& m) {
                 "Target duration in seconds (0 = time-optimal).")
         .def_rw("cycle_time", &PlanOptions::cycle_time,
                 "Controller period to round duration up to (0 = none).")
-        .def_rw("output", &PlanOptions::output, "Output trajectory type (OutputType).")
+        .def_prop_rw(
+            "output", [](const PlanOptions& o) { return o.output; },
+            [](PlanOptions& o, std::variant<OutputType, std::string> v) {
+              o.output = parseOutputTypeArg(v);
+            },
+            "Output trajectory type (OutputType).")
         .def_rw("fast_mode", &PlanOptions::fast_mode,
                 "Enable fast-mode solver heuristics and torque/tool curve interpolation "
                 "(True by default and in fast_plan_options(), False in strict_plan_options()).")

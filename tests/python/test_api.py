@@ -722,6 +722,8 @@ def test_blended_path_drops_waypoints_on_the_lines():
     assert len(by_opts.breakpoints) > 3 * len(reference.breakpoints)
     with pytest.raises(ValueError):
         ta.BlendedPath(dense, tolerance=0.01, collinear_tolerance=0, options=opts)
+    with pytest.raises(ValueError):
+        ta.BlendedPath(dense, tolerance=0.01, collinear_tolerance=1e-6, options=opts)
     with pytest.raises(TypeError):
         ta.BlendedPath(dense, tolerance=0.01, options="bad")  # ty: ignore[invalid-argument-type]
 

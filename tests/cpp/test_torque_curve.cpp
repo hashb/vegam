@@ -651,6 +651,25 @@ TEST(TorqueCurve, SubclassOverridingOnlyDynamicsKeepsFastPath) {
   EXPECT_LT(2 * (*subArm.calls + *subRateArm.calls), *directArm.calls + *directRateArm.calls);
   EXPECT_NEAR(a.trajectory->duration(), b.trajectory->duration(), 0.03 * b.trajectory->duration());
 
+  // Confirm Toppra3Core enables curveMode() for subclasses just like built-in JointTorque/Rate.
+  const Arm builtinArm, builtinRateArm;
+  const LinearConstraintPtrs builtinLimits =
+      jointLimits(true) +
+      std::make_shared<constraint::JointTorque>(
+          [builtinArm](const Vector& q, const Vector& qd, const Vector& qdd) {
+            return builtinArm.torque(q, qd, qdd);
+          },
+          kTorque) +
+      std::make_shared<constraint::JointTorqueRate>(
+          [builtinRateArm](const Vector& q, const Vector& qd, const Vector& qdd,
+                           const Vector& qddd) {
+            return builtinRateArm.torqueRate(q, qd, qdd, qddd);
+          },
+          kTorqueRate);
+  const PlanResult builtinRes = plan(path, builtinLimits, fastPlanOptions());
+  ASSERT_TRUE(builtinRes.ok()) << builtinRes.data.message;
+  EXPECT_EQ(a.data.gridpoints.size(), builtinRes.data.gridpoints.size());
+
   // Friction in a subclass is still safely rejected by TorqueCurve::matches() and falls back.
   Arm sticky;
   sticky.friction = 5;

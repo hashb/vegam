@@ -428,6 +428,14 @@ def test_silent_option_ignores_and_guards():
     aliased = ta.PlanOptions(algorithm="toppra3", output="const_accel")
     assert aliased.algorithm == ta.PlanOptions.Algorithm.TOPPRA3
     assert aliased.output == ta.OutputType.ConstAccel
+    aliased.algorithm = "toppra"
+    aliased.output = "quintic_spline"
+    assert aliased.algorithm == ta.PlanOptions.Algorithm.TOPPRA
+    assert aliased.output == ta.OutputType.QuinticSpline
+    with pytest.raises((ValueError, TypeError)):
+        aliased.algorithm = "bogus"
+    with pytest.raises((ValueError, TypeError)):
+        aliased.output = "bogus"
     with pytest.raises((ValueError, TypeError)):
         ta.PlanOptions(algorithm="bogus")
     with pytest.raises((ValueError, TypeError)):

@@ -876,6 +876,12 @@ EMSCRIPTEN_BINDINGS(vegam) {
 
   em::class_<SerialChain>("SerialChain")
       .smart_ptr_constructor("SerialChain", &std::make_shared<SerialChain>)
+      .function("addFixed", em::optional_override([](SerialChain& self) {
+                  G<&SerialChain::addFixed>::call(self, em::val::undefined(), em::val::undefined());
+                }))
+      .function("addFixed", em::optional_override([](SerialChain& self, const em::val& xyz) {
+                  G<&SerialChain::addFixed>::call(self, xyz, em::val::undefined());
+                }))
       .function("addFixed", &G<&SerialChain::addFixed>::call)
       .function("addRevolute", &G<&SerialChain::addRevolute>::call)
       .function("addPrismatic", &G<&SerialChain::addPrismatic>::call)

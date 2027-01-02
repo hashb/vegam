@@ -305,6 +305,8 @@ assert.equal(chain.dof(), 6);
   }
   // Mutating SerialChain after constraint registration must not affect the constraint.
   const snapChain = new vegam.SerialChain();
+  snapChain.addFixed();
+  snapChain.addFixed([0, 0, 0]);
   snapChain.addRevolute([0, 0, 0], [0, 0, 0], [0, 0, 1]);
   snapChain.addFixed([1, 0, 0], [0, 0, 0]);
   const snapPath = vegam.Path.cubicSpline([0.0, 1.0], 1);
