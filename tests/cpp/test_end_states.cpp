@@ -425,6 +425,45 @@ TEST(PathStates, SmallGridsKeepTheLimitsNextToMovingEnds) {
   }
 }
 
+TEST(PathStates, BreakpointJustPastMovingEndStaysInGrid) {
+  // Regression test for nightly fuzz failure moving_path_states:1998900723.
+  const Vectors wps{
+      Vector::Constant(1, -1.420409086298985),  Vector::Constant(1, -1.4197479248969707),
+      Vector::Constant(1, -0.5755935940614506), Vector::Constant(1, 0.5420132535889035),
+      Vector::Constant(1, -1.149536129332275),
+  };
+  const auto path =
+      PiecewisePolyPath::cubicSpline(wps, {}, {BoundaryCond::NotAKnot, BoundaryCond::NotAKnot});
+  const LinearConstraintPtrs limits{
+      std::make_shared<constraint::JointVelocity>(Vector::Constant(1, 2.853639673115592)),
+      std::make_shared<constraint::JointAcceleration>(Vector::Constant(1, 10.65645230494901)),
+      std::make_shared<constraint::JointJerk>(Vector::Constant(1, 17.451089708601653)),
+  };
+  const value_type bp = path->breakpoints()[2];
+  PathState start;
+  start.position = 0.23056099971715407;
+  start.velocity = 0.67723328820146378;
+  start.acceleration = -0.17386602582744942;
+
+  const PlanResult full = plan(path, limits, strictPlanOptions());
+  ASSERT_TRUE(full.ok()) << full.data.message;
+  const PathState end =
+      full.trajectory->pathState(full.trajectory->timeAtPathPosition(bp + 6.4e-4));
+
+  for (const bool strict : {true, false}) {
+    const PlanOptions opts = strict ? strictPlanOptions() : fastPlanOptions();
+    for (const bool movingStart : {true, false}) {
+      SCOPED_TRACE(std::string(strict ? "strict " : "fast ") + (movingStart ? "start" : "end"));
+      const PlanResult res = movingStart ? plan(path, limits, start, PathState{}, opts)
+                                         : plan(path, limits, PathState{}, end, opts);
+      ASSERT_TRUE(res.ok()) << res.data.message;
+      EXPECT_TRUE(res.data.limits_satisfied);
+      EXPECT_LE((res.data.gridpoints.array() - bp).abs().minCoeff(), 1e-12);
+      EXPECT_LE(worstRatio(*res.trajectory, limits), 1.0 + 1.5e-3);
+    }
+  }
+}
+
 TEST(JointStates, ReplansInsideAMotion) {
   // The remaining part of the first motion is a valid solution. States on the limits leave almost no
   // choice, so that the second motion has to find it again.
