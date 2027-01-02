@@ -97,7 +97,10 @@ avoid sliver intervals.
 
 At an endpoint where $q' = 0$ (e.g., a clamped spline with zero end tangent),
 joint acceleration $\ddot q = q' a + q'' x$ vanishes at rest regardless of
-$a$, so $a$ is left free. On a straight-line path, `TOPPRA3` matches the
+$a$, so $a$ is left free. A [moving end](end-states.md) has the velocity and
+acceleration of its state. Stretching a motion in time would change them, so the
+optimizer then starts from a short sequence of linear programs instead of the
+exact time scaling above. On a straight-line path, `TOPPRA3` matches the
 closed-form 7-phase S-curve within 1%.
 
 ## Relation to jerk-constrained TOPP literature

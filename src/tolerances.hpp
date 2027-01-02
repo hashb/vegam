@@ -35,6 +35,13 @@ constexpr char kViolated = 1;
 constexpr char kViolatedSignificantly = 2;
 constexpr value_type kSignificantViolation = 1.01;
 
+/// Smallest tolerance of the limits of a motion between moving ends. A given state can leave just
+/// one motion, which a grid only approximates.
+constexpr value_type kMovingEndTolerance = 1e-3;
+
+/// Largest jump of a path or its derivatives that counts as continuous.
+constexpr value_type kPathJumpTolerance = 1e-6;
+
 }  // namespace detail
 }  // namespace vegam
 

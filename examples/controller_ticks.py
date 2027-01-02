@@ -18,8 +18,8 @@ def plan_move():
         constraint.JointAcceleration(np.full(6, 6.0)),
         constraint.JointJerk(np.full(6, 60.0)),
     ]
-    too_short = vegam.plan(path, limits, duration=0.1)
-    on_time = vegam.plan(path, limits, duration=DURATION, cycle_time=CYCLE_TIME)
+    too_short = vegam.plan(path, limits, options=vegam.fast_plan_options(duration=0.1))
+    on_time = vegam.plan(path, limits, options=vegam.fast_plan_options(duration=DURATION, cycle_time=CYCLE_TIME))
     assert on_time.ok, on_time.data.message
     return too_short, on_time
 

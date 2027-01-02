@@ -40,8 +40,8 @@ vegam (VAY-gum, from Telugu వేగం, "speed") is a C++17 library
 (with Python, Rust, and WebAssembly bindings) for
 time-optimal path parameterization (TOPP) of robot trajectories. Given a
 geometric path $q(s)$ in joint space and kinematic or dynamic constraints,
-vegam computes a rest-to-rest time parameterization $s(t)$ that minimizes
-traversal duration while satisfying the constraints.
+vegam computes a time parameterization $s(t)$, from rest to rest or between moving
+states, that minimizes traversal duration while satisfying the constraints.
 
 Building on [toppra](https://github.com/hungpham2511/toppra) (TOPP-RA), vegam
 adds third-order constraints (joint jerk, Cartesian tool jerk, and joint torque

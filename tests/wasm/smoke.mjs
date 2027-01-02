@@ -127,6 +127,51 @@ const ones = (v) => new Array(dof).fill(v);
   missingJerk.delete();
 }
 
+// Motions that continue another one without stopping, and that end moving.
+{
+  const near = (a, b, tolerance = 1e-6) => {
+    assert.equal(a.length, b.length);
+    a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < tolerance, `${v} vs ${b[i]}`));
+  };
+  const c = new vegam.Constraints();
+  c.jointVelocity(ones(2));
+  c.jointAcceleration(ones(5));
+  c.jointJerk(ones(30));
+  const ok = (r) => { assert.ok(r.ok, `${r.status}: ${r.message}`); return r.trajectory; };
+
+  const first = ok(vegam.planWaypoints(waypoints, dof, c));
+  const start = first.jointState(0.5);
+  near(start.velocity, first.evalAt([0.5]).qd);
+  const end = { velocity: ones(0.1) };
+  const next = ok(vegam.planWaypoints(waypoints.slice(-dof), dof, c, { start, end }));
+  const s = next.evalAt([0, next.duration()]);
+  near(s.q, [...start.position, ...waypoints.slice(-dof)]);
+  near(s.qd, [...start.velocity, ...end.velocity]);
+  near(s.qdd, [...start.acceleration, ...ones(0)]);
+
+  const path = vegam.Path.cubicSpline(waypoints, dof, 'clamped');
+  const whole = ok(vegam.plan(path, c));
+  const now = 0.4 * whole.duration();
+  const rest = ok(vegam.plan(path, c, { start: whole.pathState(now), end: null }));
+  near(rest.evalAt([0]).qd, whole.evalAt([now]).qd);
+  assert.ok(Math.abs(rest.duration() - (whole.duration() - now)) < 0.01);
+
+  for (const r of [
+    vegam.plan(path, c, { start: { velocity: 100 } }),
+    vegam.plan(path, c, { start: whole.pathState(now), duration: 20 }),
+    vegam.planWaypoints(waypoints, dof, c, { end: { velocity: [1] } }),
+  ]) {
+    assert.equal(r.status, 'ERR_INVALID_INPUT');
+    assert.equal(r.trajectory, null);
+  }
+  assert.throws(() => first.jointState(-1), Error);
+  for (const start of [42, 'bad', [0.5]]) {
+    assert.throws(() => vegam.plan(path, c, { start }), /start must be an object/);
+    assert.throws(() => vegam.planWaypoints(waypoints, dof, c, { start }), /start must be an object/);
+  }
+  for (const object of [first, next, whole, rest, path, c]) object.delete();
+}
+
 // A UR5 chain (URDF origins) with a tool point; derivatives against finite differences.
 const chain = new vegam.SerialChain();
 chain.addRevolute([0, 0, 0.089159], [0, 0, 0], [0, 0, 1]);

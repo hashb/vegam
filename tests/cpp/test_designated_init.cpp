@@ -19,6 +19,8 @@ static_assert(std::is_aggregate_v<algorithm::TOPPRA3Options>);
 static_assert(std::is_aggregate_v<PathSmoothingOptions>);
 static_assert(std::is_aggregate_v<BlendedWaypointsOptions>);
 static_assert(std::is_aggregate_v<ZuegigOptions>);
+static_assert(std::is_aggregate_v<JointState>);
+static_assert(std::is_aggregate_v<PathState>);
 
 namespace {
 
@@ -81,4 +83,17 @@ TEST(DesignatedInit, ConfiguresSolversAndPlan) {
   const ZuegigOptions wp_built = ZuegigOptions().withMaxPathDeviation(0.05).withCycleTime(0.004);
   EXPECT_EQ(wp_named, wp_built);
   EXPECT_TRUE(planWaypoints(w, limits(true), wp_named).ok());
+}
+
+TEST(DesignatedInit, StartAndEndStates) {
+  const auto path = makePath();
+  const PlanResult along = plan(path, limits(true), {.velocity = 0.1}, {.position = 0.8});
+  ASSERT_TRUE(along.ok()) << along.data.message;
+  EXPECT_NEAR(along.trajectory->pathState(0).velocity, 0.1, 1e-9);
+
+  const PlanResult waypoints =
+      planWaypoints({Vector::Zero(2), Vector::Ones(2)}, limits(true),
+                    {.velocity = Vector::Constant(2, 0.1)}, {.position = Vector::Constant(2, 2)});
+  ASSERT_TRUE(waypoints.ok()) << waypoints.data.message;
+  EXPECT_NEAR(waypoints.trajectory->jointState(0).velocity[0], 0.1, 1e-9);
 }

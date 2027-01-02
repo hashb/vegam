@@ -126,7 +126,8 @@ The optional fourth argument accepts `maxPathDeviation`, `duplicateTolerance`,
 `lowerBound`, `upperBound`, `duration`, `cycleTime`, `globalSteps`,
 `localSteps`, and `smoothingSteps` (with the C++ defaults). Per-waypoint arrival
 times are returned by `trajectory.waypointTimes()` (also available on `plan()`
-trajectories whose path has waypoints). Limits scaled along the path are
+trajectories whose path has waypoints). `start` and `end` in the same argument
+are [moving states](guide/end-states.md), such as `trajectory.jointState(t)`. Limits scaled along the path are
 [best effort](guide/zuegig.md#position-dependent-limits). The
 [zuegig waypoint planning guide](guide/zuegig.md) covers the solver details
 and limitations.
@@ -134,7 +135,7 @@ and limitations.
 ## Options and error handling
 
 `plan()` accepts `{ algorithm, intervals, gridpoints, duration, cycleTime,
-enforcement, strict, fastMode }`:
+enforcement, strict, fastMode, start, end }`:
 
 - `algorithm`: `"auto"`, `"toppra"`, or `"toppra3"`. Any other string returns
   `"ERR_INVALID_INPUT"`.
@@ -145,6 +146,8 @@ enforcement, strict, fastMode }`:
 - `strict`: boolean selecting `strictPlanOptions()` instead of
   `fastPlanOptions()`.
 - `fastMode`: boolean overriding `PlanOptions::fast_mode` explicitly.
+- `start` / `end`: [moving states](guide/end-states.md) `{ position, velocity,
+  acceleration }`, such as `trajectory.pathState(t)`. Every field is optional.
 
 Invalid arguments to the bindings (wrong array lengths, negative limits) throw
 a JavaScript `Error` with vegam's message. `plan()` reports planning failures

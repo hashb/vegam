@@ -119,7 +119,7 @@ def test_planned_trajectory_respects_varying_limits(make, order, nominal):
     cap = lambda s: nominal * (s - 1)
     limit = make(cap)
     limits = [c.JointVelocity([3.0]), c.JointAcceleration([6.0]), limit]
-    result = vegam.plan(path, limits, intervals=24)
+    result = vegam.plan(path, limits, options=vegam.fast_plan_options(intervals=24))
     assert result.ok, result.data.message
     traj = result.trajectory
     ts = np.linspace(0, traj.duration, 4001)
@@ -143,9 +143,9 @@ def test_toppra3_varying_joint_acceleration_matches_tool_acceleration(make):
     path = vegam.SplineInterpolator([[2.0], [3.0]], [2, 3])
     cap = lambda s: 1.5 * (s - 1)
     common = [c.JointVelocity([3.0]), c.JointJerk([50.0])]
-    joint_res = vegam.plan(path, [*common, make(cap)], intervals=24)
+    joint_res = vegam.plan(path, [*common, make(cap)], options=vegam.fast_plan_options(intervals=24))
     tool_lim = c.ToolAcceleration(last_derivative, lambda s: [cap(s)], axes="x")
-    tool_res = vegam.plan(path, [*common, tool_lim], intervals=24)
+    tool_res = vegam.plan(path, [*common, tool_lim], options=vegam.fast_plan_options(intervals=24))
     assert joint_res.ok and tool_res.ok
     assert joint_res.trajectory.duration == pytest.approx(tool_res.trajectory.duration, rel=1e-3)
 
@@ -177,7 +177,7 @@ def test_invalid_varying_bounds_are_rejected_at_the_position_where_they_occur():
         lambda s: [1.0] if s < 2.5 else [-1.0],
     ):
         jerk = c.ToolJerk(last_derivative, invalid, axes="x")
-        result = vegam.plan(path, [c.JointVelocity([1.0]), jerk], intervals=12)
+        result = vegam.plan(path, [c.JointVelocity([1.0]), jerk], options=vegam.fast_plan_options(intervals=12))
         assert result.status == vegam.ReturnCode.ERR_INVALID_INPUT
     for cls in (c.JointVelocity, c.JointAcceleration, c.JointJerk):
         with pytest.raises(ValueError):
@@ -209,10 +209,14 @@ def test_scale_accepts_points_tuple_and_pairs():
     fn = lambda s: float(np.interp(s, [0.0, 0.2, 0.3, 0.8, 1.0], [0.3, 0.3, 1.0, 1.0, 0.3]))
     pts = ([0.0, 0.2, 0.3, 0.8, 1.0], [0.3, 0.3, 1.0, 1.0, 0.3])
     r_fn = vegam.plan(
-        path, [c.JointVelocity([2.0, 2.0], scale=fn), c.JointAcceleration([6.0, 6.0], scale=fn)], intervals=40
+        path,
+        [c.JointVelocity([2.0, 2.0], scale=fn), c.JointAcceleration([6.0, 6.0], scale=fn)],
+        options=vegam.fast_plan_options(intervals=40),
     )
     r_pts = vegam.plan(
-        path, [c.JointVelocity([2.0, 2.0], scale=pts), c.JointAcceleration([6.0, 6.0], scale=pts)], intervals=40
+        path,
+        [c.JointVelocity([2.0, 2.0], scale=pts), c.JointAcceleration([6.0, 6.0], scale=pts)],
+        options=vegam.fast_plan_options(intervals=40),
     )
     assert r_fn.ok and r_pts.ok
     assert r_pts.trajectory.duration == pytest.approx(r_fn.trajectory.duration, rel=1e-9)
@@ -220,7 +224,9 @@ def test_scale_accepts_points_tuple_and_pairs():
     # NumPy callable without explicit float() cast produces identical result to scalar callable.
     vec_fn = lambda s: np.interp(s, pts[0], pts[1])
     r_vec = vegam.plan(
-        path, [c.JointVelocity([2.0, 2.0], scale=vec_fn), c.JointAcceleration([6.0, 6.0], scale=vec_fn)], intervals=40
+        path,
+        [c.JointVelocity([2.0, 2.0], scale=vec_fn), c.JointAcceleration([6.0, 6.0], scale=vec_fn)],
+        options=vegam.fast_plan_options(intervals=40),
     )
     assert r_vec.ok
     assert r_vec.trajectory.duration == pytest.approx(r_fn.trajectory.duration, rel=1e-9)

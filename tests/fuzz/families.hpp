@@ -2305,12 +2305,9 @@ inline CaseReport verifyZuegigCase(const vegam::Vectors& wps, const vegam::PlanR
   if (ar > 1.0 + spec.limit_tol) r.failed_checks.push_back("acc_limit");
   if (jr > 1.0 + spec.limit_tol) r.failed_checks.push_back("jerk_limit");
 
-  const double v_end =
-      std::max(qd.col(0).cwiseAbs().maxCoeff(), qd.col(n_eval - 1).cwiseAbs().maxCoeff());
-  if (v_end > 1e-4) r.failed_checks.push_back("boundary_vel");
-  const double a_end =
-      std::max(qdd.col(0).cwiseAbs().maxCoeff(), qdd.col(n_eval - 1).cwiseAbs().maxCoeff());
-  if (a_end > 1e-2) r.failed_checks.push_back("boundary_accel");
+  const EndErrors end_errors = endErrors(spec, qd, qdd);
+  if (end_errors.velocity > 1e-4) r.failed_checks.push_back("boundary_vel");
+  if (end_errors.acceleration > 1e-2) r.failed_checks.push_back("boundary_accel");
 
   if (opts.lower_bound.size() == spec.dof && opts.upper_bound.size() == spec.dof) {
     bool pos_fail = false;
@@ -3369,6 +3366,367 @@ inline CaseReport genCartesian6DofFlips(const Planner& planner, uint64_t seed, b
   return r;
 }
 
+// ---------------------------------------------------------------------------
+// 21. moving_path_states
+// ---------------------------------------------------------------------------
+
+/// Joint state of a path state. Only with `with_acceleration`, the trajectory has to start or end
+/// with its acceleration.
+inline vegam::JointState jointStateOnPath(const vegam::GeometricPath& path, double s,
+                                          const vegam::PathState& state, bool with_acceleration) {
+  vegam::JointState out;
+  const vegam::Vector qs = path.evalSingle(s, 1);
+  out.position = path.evalSingle(s, 0);
+  out.velocity = qs * state.velocity;
+  if (with_acceleration)
+    out.acceleration =
+        path.evalSingle(s, 2) * state.velocity * state.velocity + qs * state.acceleration;
+  return out;
+}
+
+inline bool sameTrajectory(const vegam::PlanResult& a, const vegam::PlanResult& b) {
+  if (a.status() != b.status() || a.ok() != b.ok()) return false;
+  if (!a.ok()) return true;
+  const double T = a.trajectory->duration();
+  if (b.trajectory->duration() != T) return false;
+  for (const double f : {0.0, 0.3, 0.5, 0.9, 1.0}) {
+    for (int order = 0; order < 3; ++order)
+      if (a.trajectory->evalSingle(f * T, order) != b.trajectory->evalSingle(f * T, order))
+        return false;
+  }
+  return true;
+}
+
+/// Outcome of a case in which the limits may exclude the states. `outside` is whether a state is
+/// clearly outside of the limits itself.
+inline CaseReport verifyRejectedState(const CaseSpec& spec, const vegam::PlanResult& res, double ms,
+                                      bool outside) {
+  using RC = vegam::ReturnCode;
+  CaseReport r;
+  r.family = spec.family;
+  r.seed = spec.seed;
+  r.algorithm = spec.algorithm;
+  r.dof = spec.dof;
+  r.n_waypoints = spec.n_waypoints;
+  r.solve_ms = ms;
+  r.status = vegam::toString(res.status());
+  r.message = res.data.message.substr(0, 220);
+  const RC status = res.status();
+  const bool expected =
+      outside ? status == RC::ERR_INVALID_INPUT
+              : (status == RC::ERR_INVALID_INPUT || status == RC::ERR_FAIL_FORWARD_PASS ||
+                 status == RC::ERR_FAIL_CONTROLLABLE || status == RC::ERR_FAIL_FEASIBLE ||
+                 status == RC::ERR_FAIL_JERK_REFINEMENT || status == RC::ERR_LIMITS_NOT_SATISFIED);
+  if (!expected) r.failed_checks.push_back("unexpected_status");
+  if (res.data.message.empty()) r.failed_checks.push_back("empty_message");
+  if (res.trajectory && status != RC::ERR_LIMITS_NOT_SATISFIED)
+    r.failed_checks.push_back("rejected_with_trajectory");
+  r.outcome = r.failed_checks.empty() ? Outcome::EXPECTED_REJECT : Outcome::ORACLE_FAIL;
+  return r;
+}
+
+inline CaseReport genMovingPathStates(const Planner& planner, uint64_t seed, bool force,
+                                      SpecimenData* out_spec) {
+  std::mt19937_64 rng(seed);
+  const bool torque = bern(rng, 0.1);
+  const int dof = torque ? randint(rng, 2, 4) : randint(rng, 1, 8);
+  const int n_wp = randint(rng, 2, 9);
+  const vegam::Vectors wps = randWaypoints(rng, n_wp, dof, -1.5, 1.5);
+  static const char* kBCs[] = {"clamped", "natural", "not-a-knot"};
+  const char* bc = kBCs[randint(rng, 0, 3)];
+  const bool use_blend = bern(rng, 0.25);
+  const double blend_tol = std::pow(10.0, uni(rng, -3.0, -0.8));
+  const vegam::GeometricPathPtr path =
+      use_blend ? vegam::PiecewisePolyPath::blendedWaypoints(wps, blend_tol)
+                : vegam::PiecewisePolyPath::cubicSpline(
+                      wps, {}, {vegam::BoundaryCond(bc), vegam::BoundaryCond(bc)});
+
+  static const char* kAlgos[] = {"toppra", "toppra3", "auto"};
+  const std::string algo = planner.algorithm(kAlgos[randint(rng, 0, 3)]);
+  const bool jerk = algo != "toppra";
+  const vegam::Vector vmax = randVec(rng, dof, 0.8, 3.5);
+  const vegam::Vector amax = randVec(rng, dof, 2.0, 12.0);
+  const vegam::Vector jmax = randVec(rng, dof, 10.0, 120.0);
+  CaseSpec spec;
+  spec.family = "moving_path_states";
+  spec.seed = seed;
+  spec.algorithm = algo;
+  spec.dof = dof;
+  spec.n_waypoints = n_wp;
+  spec.check_jerk = jerk;
+  spec.expected_zero_end_accel = jerk;
+  vegam::LinearConstraintPtrs lims{
+      std::make_shared<vegam::constraint::JointVelocity>(vmax),
+      std::make_shared<vegam::constraint::JointAcceleration>(amax),
+  };
+  if (jerk) lims.push_back(std::make_shared<vegam::constraint::JointJerk>(jmax));
+  if (torque) {
+    const PlanarArmDynamics& dyn = dof == 2 ? dyn2Dof() : dyn3Dof();
+    spec.dynamics = &dyn;
+    vegam::Vector gravity = vegam::Vector::Zero(dof);
+    const vegam::Bound interval = path->pathInterval();
+    for (const double s : vegam::Vector::LinSpaced(81, interval[0], interval[1]))
+      gravity = gravity.cwiseMax(dyn.gravity(path->evalSingle(s, 0)).cwiseAbs());
+    spec.tau_lim = (gravity * uni(rng, 1.6, 3.2)).cwiseMax(vegam::Vector::Constant(dof, 2.0));
+    lims.push_back(std::make_shared<vegam::constraint::JointTorque>(
+        [&dyn](const vegam::Vector& q, const vegam::Vector& qd, const vegam::Vector& qdd) {
+          return dyn.invDyn(q, qd, qdd);
+        },
+        spec.tau_lim));
+  }
+  setSymBounds(spec, vmax, &amax, jerk ? &jmax : nullptr);
+  const vegam::PlanOptions opts = makeOpts(algo);
+
+  double ms = 0.0;
+  vegam::PlanResult res = planTimed(path, lims, opts, ms);
+  const double s0 = path->pathInterval()[0], s1 = path->pathInterval()[1];
+  vegam::PathState start, end;
+  const int mode = static_cast<int>(seed % 5);
+  double reference = 0.0;  // duration of an earlier motion between the same states
+  bool outside = false;
+  std::string note;
+  NativeTrace tr;
+  CaseReport r;
+  const auto replan = [&] {
+    spec.s_start = start.position.value_or(s0);
+    spec.s_end = end.position.value_or(s1);
+    spec.start = spec.end = {};
+    const auto moves = [](const vegam::PathState& s) {
+      return s.velocity > 0 || s.acceleration != 0;
+    };
+    if (moves(start)) spec.start = jointStateOnPath(*path, spec.s_start, start, jerk);
+    if (moves(end)) spec.end = jointStateOnPath(*path, spec.s_end, end, jerk);
+    const auto t0 = std::chrono::steady_clock::now();
+    res = vegam::plan(path, lims, start, end, opts);
+    const auto t1 = std::chrono::steady_clock::now();
+    ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  };
+  if (!res.ok()) {
+    note = "rest to rest";
+    r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+  } else if (mode == 4) {
+    // Any states, also ones that the limits exclude
+    r.subkind = note = "random states";
+    const auto randomState = [&](double a, double b) {
+      vegam::PathState state;
+      if (bern(rng, 0.2)) return state;
+      if (bern(rng, 0.6)) state.position = uni(rng, a, b);
+      const double s = state.position.value_or(a < 0.5 * (s0 + s1) ? s0 : s1);
+      const vegam::Vector qs = path->evalSingle(s, 1).cwiseAbs();
+      const double fastest = (vmax.array() / qs.array().max(1e-6)).minCoeff();
+      state.velocity = fastest * (bern(rng, 0.1) ? uni(rng, 1.0, 1.5) : uni(rng, 0.0, 1.0));
+      if (bern(rng, 0.5)) state.acceleration = uni(rng, -1.0, 1.0) * fastest * fastest;
+      const vegam::JointState q = jointStateOnPath(*path, s, state, true);
+      outside = outside || (q.velocity.cwiseAbs().array() > 1.01 * vmax.array()).any() ||
+                (jerk && (q.acceleration.cwiseAbs().array() > 1.01 * amax.array()).any());
+      return state;
+    };
+    start = randomState(s0, s0 + 0.45 * (s1 - s0));
+    end = randomState(s0 + 0.55 * (s1 - s0), s1);
+    replan();
+    if (res.ok()) {
+      r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+      if (outside) {
+        r.outcome = Outcome::ORACLE_FAIL;
+        r.failed_checks.push_back("accepted_state_outside_limits");
+      }
+    } else {
+      r = verifyRejectedState(spec, res, ms, outside);
+    }
+    r.subkind = note;
+  } else {
+    // States of an earlier motion: a new motion between them has to exist, and be as fast
+    const bool from = mode != 1, to = mode == 1 || mode == 2;
+    const int rounds = mode == 3 ? randint(rng, 3, 9) : 1;
+    note = mode == 3   ? "replans in a row"
+           : mode == 0 ? "moving start"
+           : mode == 1 ? "moving end"
+                       : "moving start and end";
+    for (int k = 0; k < rounds; ++k) {
+      const vegam::Parameterizer& last = *res.trajectory;
+      const double T = last.duration();
+      const double t0 = from ? uni(rng, 0.02, mode == 3 ? 0.3 : 0.6) * T : 0.0;
+      const double t1 = to ? uni(rng, 0.65, 0.98) * T : T;
+      if (from) start = last.pathState(t0);
+      if (to) end = last.pathState(t1);
+      reference = t1 - t0;
+      replan();
+      r = verifyPlanResult(path, res, spec, ms, out_spec != nullptr, &tr);
+      if (r.outcome != Outcome::PASS) break;
+    }
+    r.subkind = note;
+    if (r.outcome == Outcome::PASS) {
+      r.duration_ref_ratio = r.duration_s / reference;
+      if (r.duration_ref_ratio > 1.1) {
+        r.outcome = Outcome::ORACLE_FAIL;
+        r.failed_checks.push_back("slower_than_earlier_motion");
+      }
+    }
+  }
+  if (r.outcome == Outcome::PASS && seed % 16 == 0 &&
+      !sameTrajectory(vegam::plan(path, lims, opts), vegam::plan(path, lims, {}, {}, opts))) {
+    r.outcome = Outcome::ORACLE_FAIL;
+    r.failed_checks.push_back("rest_states_change_result");
+  }
+  if (out_spec && shouldCapture(r, force)) {
+    fillSpecimen(*out_spec, spec, r, false, true, use_blend ? "blended" : "spline", wps,
+                 use_blend ? "" : bc, use_blend, blend_tol, nullptr, 0, note, tr);
+  }
+  return r;
+}
+
+// ---------------------------------------------------------------------------
+// 22. moving_joint_states
+// ---------------------------------------------------------------------------
+inline CaseReport genMovingJointStates(const Planner& /*planner*/, uint64_t seed, bool force,
+                                       SpecimenData* out_spec) {
+  std::mt19937_64 rng(seed);
+  const int dof = randint(rng, 1, 8);
+  const int n_wp = bern(rng, 0.1) ? randint(rng, 9, 40) : randint(rng, 2, 9);
+  const vegam::Vectors wps = randWaypoints(rng, n_wp, dof, -1.2, 1.2);
+  const vegam::Vector vmax = randVec(rng, dof, 0.5, 3.0);
+  const vegam::Vector amax = randVec(rng, dof, 1.0, 12.0);
+  const vegam::Vector jmax = randVec(rng, dof, 5.0, 120.0);
+  const vegam::LinearConstraintPtrs lims{
+      std::make_shared<vegam::constraint::JointVelocity>(vmax),
+      std::make_shared<vegam::constraint::JointAcceleration>(amax),
+      std::make_shared<vegam::constraint::JointJerk>(jmax)};
+  const int mode = static_cast<int>(seed % 5);
+  vegam::ZuegigOptions opts;
+  const bool bounded = bern(rng, 0.2);
+  if (bounded) {
+    opts.lower_bound = opts.upper_bound = wps[0];
+    for (const auto& q : wps) {
+      opts.lower_bound = opts.lower_bound.cwiseMin(q);
+      opts.upper_bound = opts.upper_bound.cwiseMax(q);
+    }
+    const double pad = uni(rng, 0.05, 0.5);
+    opts.lower_bound.array() -= pad;
+    opts.upper_bound.array() += pad;
+  }
+  CaseSpec spec;
+  spec.family = "moving_joint_states";
+  spec.seed = seed;
+  spec.algorithm = "zuegig";
+  spec.dof = dof;
+  spec.n_waypoints = n_wp;
+  spec.check_jerk = true;
+  setSymBounds(spec, vmax, &amax, &jmax);
+
+  double ms = 0.0;
+  vegam::Vectors points = wps;  // all points that the trajectory has to pass
+  vegam::PlanResult res;
+  const auto planBetween = [&](const vegam::Vectors& between) {
+    points = between;
+    if (spec.start.position.size() > 0) points.insert(points.begin(), spec.start.position);
+    if (spec.end.position.size() > 0) points.push_back(spec.end.position);
+    const auto t0 = std::chrono::steady_clock::now();
+    res = vegam::planWaypoints(between, lims, spec.start, spec.end, opts);
+    const auto t1 = std::chrono::steady_clock::now();
+    ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  };
+  planBetween(wps);
+  NativeTrace tr;
+  const auto verify = [&] {
+    return verifyZuegigCase(points, res, spec, ms, opts, nullptr, /*check_stop_all=*/false,
+                            out_spec != nullptr, &tr);
+  };
+  CaseReport r = verify();
+  std::string note = "rest to rest";
+  if (r.outcome == Outcome::PASS && mode == 4) {
+    note = "random states";
+    bool outside = false, inside = true;
+    const auto randomState = [&](double direction) {
+      vegam::JointState state;
+      if (bern(rng, 0.2)) return state;
+      if (bern(rng, 0.5)) {
+        state.position = randVec(rng, dof, -1.2, 1.2);
+        if (bounded)
+          state.position =
+              state.position.cwiseMax(opts.lower_bound).cwiseMin(opts.upper_bound).eval();
+      }
+      const double f = bern(rng, 0.1) ? 1.3 : 1.0;
+      state.velocity = f * randVec(rng, dof, -1.0, 1.0).cwiseProduct(vmax);
+      if (bern(rng, 0.6)) state.acceleration = f * randVec(rng, dof, -1.0, 1.0).cwiseProduct(amax);
+      if (f == 1.0 && state.acceleration.size() > 0) {
+        // Leave enough room to reduce the acceleration to zero
+        for (int d = 0; d < dof; ++d) {
+          const double a = state.acceleration[d];
+          const double change = direction * a * std::abs(a) / (2.0 * jmax[d]);
+          if (std::abs(state.velocity[d] + change) > vmax[d]) state.acceleration[d] = 0.0;
+        }
+      }
+      inside = inside && f == 1.0;
+      outside = outside || (state.velocity.cwiseAbs().array() > 1.01 * vmax.array()).any() ||
+                (state.acceleration.size() > 0 &&
+                 (state.acceleration.cwiseAbs().array() > 1.01 * amax.array()).any());
+      return state;
+    };
+    spec.start = randomState(1.0);
+    spec.end = randomState(-1.0);
+    planBetween(wps);
+    // All states within the limits have a motion, unless the position bounds are in the way
+    const bool may_fail = !inside || bounded;
+    if (!res.ok() && (may_fail || res.status() == vegam::ReturnCode::ERR_INVALID_INPUT)) {
+      r = verifyRejectedState(spec, res, ms, outside);
+      if (!may_fail) {
+        r.failed_checks.push_back("rejected_state_within_limits");
+        r.outcome = Outcome::ORACLE_FAIL;
+      }
+    } else {
+      // A state acceleration that is not given is zero
+      for (vegam::JointState* state : {&spec.start, &spec.end})
+        if (state->velocity.size() > 0 && state->acceleration.size() == 0)
+          state->acceleration = vegam::Vector::Zero(dof);
+      r = verify();
+      if (outside && res.ok()) {
+        r.outcome = Outcome::ORACLE_FAIL;
+        r.failed_checks.push_back("accepted_state_outside_limits");
+      }
+    }
+  } else if (r.outcome == Outcome::PASS) {
+    const bool from = mode != 1, to = mode == 1 || mode == 2;
+    const int rounds = mode == 3 ? randint(rng, 3, 9) : 1;
+    note = mode == 3   ? "replans in a row"
+           : mode == 0 ? "moving start"
+           : mode == 1 ? "moving end"
+                       : "moving start and end";
+    for (int k = 0; k < rounds; ++k) {
+      const vegam::Parameterizer& last = *res.trajectory;
+      const double T = last.duration();
+      const double t0 = from ? uni(rng, 0.02, mode == 3 ? 0.3 : 0.6) * T : 0.0;
+      const double t1 = to ? uni(rng, 0.65, 0.98) * T : T;
+      const vegam::Vector times = last.waypointTimes();
+      vegam::Vectors between;
+      for (Eigen::Index i = 0; i < times.size(); ++i)
+        if ((!from || times[i] > t0 + 1e-6) && (!to || times[i] < t1 - 1e-6))
+          between.push_back(points[static_cast<std::size_t>(i)]);
+      const vegam::JointState start = last.jointState(t0), end = last.jointState(t1);
+      spec.start = from ? start : vegam::JointState{};
+      spec.end = to ? end : vegam::JointState{};
+      planBetween(between);
+      r = verify();
+      // The solver does not always find the way back from a state close to a position bound
+      if (bounded && res.status() == vegam::ReturnCode::ERR_FAIL_FEASIBLE)
+        r = verifyRejectedState(spec, res, ms, /*outside=*/false);
+      if (r.outcome != Outcome::PASS) break;
+      r.duration_ref_ratio = r.duration_s / (t1 - t0);
+    }
+  }
+  r.subkind = note;
+  if (r.outcome == Outcome::PASS && seed % 16 == 0 &&
+      !sameTrajectory(vegam::planWaypoints(wps, lims, opts),
+                      vegam::planWaypoints(wps, lims, {}, {}, opts))) {
+    r.outcome = Outcome::ORACLE_FAIL;
+    r.failed_checks.push_back("rest_states_change_result");
+  }
+  if (out_spec && shouldCapture(r, force)) {
+    fillSpecimen(*out_spec, spec, r, false, true, "zuegig", points, "", false, 0.0, nullptr, 0,
+                 note, tr);
+  }
+  return r;
+}
+
 inline const std::vector<FamilyDef>& allFamilies() {
   static const std::vector<FamilyDef> kFams = {
       {0, "hairpin_reversals", "Hairpin reversals",
@@ -3450,6 +3808,13 @@ inline const std::vector<FamilyDef>& allFamilies() {
        "6-DOF IK Cartesian paths with wrist/shoulder/elbow singularities, IK branch flips, tool "
        "limits, and zuegig vs TOPPRA3 checks.",
        false, 30000, genCartesian6DofFlips, Runs::Specified},
+      {20, "moving_path_states", "Moving path states",
+       "plan() between moving states on the path: from earlier motions, which have to be as fast, "
+       "and random ones.",
+       false, 60000, genMovingPathStates, Runs::PathOnly},
+      {21, "moving_joint_states", "Moving joint states",
+       "planWaypoints() between moving joint states of earlier motions and random ones.", false,
+       60000, genMovingJointStates, Runs::Specified},
   };
   return kFams;
 }

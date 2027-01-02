@@ -91,10 +91,13 @@ looser tolerances let it carry much more speed through the same waypoints.
 
 Two design choices make vegam predictable out of the box:
 
-1. **Rest-to-rest motion.** Every planned trajectory starts and ends at a full
-   stop (zero velocity and zero acceleration). If you want the robot to pass
+1. **Rest-to-rest motion.** Unless you ask for something else, every planned
+   trajectory starts and ends at a full stop (zero velocity and zero
+   acceleration). If you want the robot to pass
    through intermediate poses without stopping, put them in one multi-waypoint
-   path instead of planning separate point-to-point moves.
+   path instead of planning separate point-to-point moves. To change a motion
+   while the robot moves, give the new one a
+   [start state](guide/end-states.md).
 2. **Continuous verification between gridpoints.** Behind the scenes, any
    discretized solver checks limits at a finite set of points along the path.
    A naive solver can stay within limits *at* those points while briefly

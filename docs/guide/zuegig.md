@@ -21,7 +21,8 @@ Properties of the solution:
 - interpolates every waypoint exactly and reports each arrival time via
   `trajectory->waypointTimes()` / `trajectory.waypoint_times` /
   `trajectory.waypoint_times()`;
-- starts and ends at rest (zero velocity and acceleration);
+- starts and ends at rest (zero velocity and acceleration), or in the
+  [states you give](end-states.md);
 - is a $C^2$ cubic polynomial in time with piecewise-constant joint jerk;
 - satisfies constant or position-dependent (stepped, scaled, or varying)
   `JointVelocity` and `JointAcceleration` constraints (symmetric or asymmetric
@@ -86,7 +87,7 @@ Vector q = result.trajectory->evalSingle(0.5);  // position at t = 0.5 s
 
 ```python
 import numpy as np
-from vegam import constraint, plan_waypoints
+from vegam import ZuegigOptions, constraint, plan_waypoints
 
 waypoints = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
 limits = [
@@ -94,7 +95,8 @@ limits = [
     constraint.JointAcceleration([5.0, 5.0]),
     constraint.JointJerk([40.0, 40.0]),
 ]
-result = plan_waypoints(waypoints, limits, max_path_deviation=0.05, cycle_time=0.004)
+options = ZuegigOptions(max_path_deviation=0.05, cycle_time=0.004)
+result = plan_waypoints(waypoints, limits, options=options)
 assert result.ok, result.data.message
 print(result.trajectory.duration, result.trajectory.waypoint_times)
 ```
@@ -129,7 +131,11 @@ that adds intermediate waypoints:
    section, each joint moves with 4 to 12 equally long constant-jerk pieces, so
    the limits are smooth functions of the states and of $h_k$. The Newton system
    is block tridiagonal in the waypoints: an iteration is linear in waypoint
-   count, and 10 to 30 iterations are typical.
+   count, and 10 to 30 iterations are typical. Between states at rest, the start
+   is a spline that is stretched in time until it is inside the limits.
+   Stretching would change a moving state, so the start there speeds up and slows
+   down along the waypoints from the given velocities, and the limits are widened
+   at first and then reduced to their values.
 2. The exact third-order time-optimal profiles of every section are synchronized
    for these states, which is never slower than the constant-jerk pieces.
    Optional position bounds and polyline path deviation limits are enforced on
@@ -173,6 +179,7 @@ The problem is not convex, so the result is a local optimum.
   position-dependent). Custom, Cartesian, and torque constraints are not
   supported.
 - Position-dependent limits are [best effort](#position-dependent-limits).
-- Rest-to-rest only.
+- Motions between [moving states](end-states.md) that lie on the limits can be
+  slower than necessary.
 - Collision checking is not performed.
 - Global optimality is not guaranteed across non-convex multi-axis couplings.

@@ -1,6 +1,7 @@
 // The public algorithm classes, which forward to their implementation
 // (detail::AlgorithmCore and its subclasses).
 
+#include <algorithm>
 #include <utility>
 #include <vegam/algorithm.hpp>
 #include <vegam/algorithm/toppra.hpp>
@@ -54,20 +55,45 @@ namespace {
 template <class Core>
 std::unique_ptr<detail::AlgorithmCore> makeCore(const GeometricPathPtr& path,
                                                 LinearConstraintPtrs constraints,
+                                                const PathState& start, const PathState& end,
                                                 const PlanOptions& options) {
   auto core = std::make_unique<Core>(path, std::move(constraints));
-  core->configureOrRecordError(options);
+  core->configureOrRecordError(start, end, options);
+  return core;
+}
+
+std::unique_ptr<detail::AlgorithmCore> makeToppraCore(const GeometricPathPtr& path,
+                                                      LinearConstraintPtrs constraints,
+                                                      const PathState& start, const PathState& end,
+                                                      const PlanOptions& options) {
+  // A spline between moving ends may have to be optimized itself, which only Toppra3Core can.
+  // Without third-order constraints it is the same algorithm.
+  const bool spline =
+      options.output == OutputType::QuinticSpline && (start != PathState{} || end != PathState{}) &&
+      std::none_of(constraints.begin(), constraints.end(),
+                   [](const LinearConstraintPtr& c) { return c && c->order() > 2; });
+  if (!spline) return makeCore<ToppraCore>(path, std::move(constraints), start, end, options);
+  auto core = std::make_unique<Toppra3Core>(path, std::move(constraints), true);
+  core->configureOrRecordError(start, end, options);
   return core;
 }
 }  // namespace
 
 TOPPRA::TOPPRA(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
                const PlanOptions& options)
-    : PathParameterizationAlgorithm(makeCore<ToppraCore>(path, std::move(constraints), options)) {}
+    : TOPPRA(path, std::move(constraints), PathState{}, PathState{}, options) {}
+TOPPRA::TOPPRA(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
+               const PathState& start, const PathState& end, const PlanOptions& options)
+    : PathParameterizationAlgorithm(
+          makeToppraCore(path, std::move(constraints), start, end, options)) {}
 
 TOPPRA3::TOPPRA3(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
                  const PlanOptions& options)
-    : PathParameterizationAlgorithm(makeCore<Toppra3Core>(path, std::move(constraints), options)) {}
+    : TOPPRA3(path, std::move(constraints), PathState{}, PathState{}, options) {}
+TOPPRA3::TOPPRA3(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
+                 const PathState& start, const PathState& end, const PlanOptions& options)
+    : PathParameterizationAlgorithm(
+          makeCore<Toppra3Core>(path, std::move(constraints), start, end, options)) {}
 
 }  // namespace algorithm
 }  // namespace vegam

@@ -8,6 +8,7 @@
 #include "exact_type.hpp"
 #include "log_internal.hpp"
 #include "parameterizer/quintic_helpers.hpp"
+#include "solver/profile_repair.hpp"
 #include "tolerances.hpp"
 
 #include <algorithm>
@@ -336,12 +337,19 @@ inline void tightenAndPruneBox2(std::vector<solver::FlatBox2>& boxes, std::uint3
 
 }  // namespace
 
+namespace {
+// Between moving ends: the relative excess over the limits above which trying harder is no use, and
+// the room to them that the interior-point method can start from.
+constexpr value_type kHopelessExcess = 0.1, kSmallRoom = 5e-5;
+}  // namespace
+
 // ============================================================================
 // Toppra3Core construction, configuration, and constraint setup
 // ============================================================================
 
-Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs constraints)
-    : ToppraCore(path, std::move(constraints), true) {
+Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
+                         bool asToppra)
+    : ToppraCore(path, std::move(constraints), true), m_asToppra(asToppra) {
   if (!m_inputError.empty()) return;
   try {
     const bool isPoly = dynamic_cast<const PiecewisePolyPath*>(m_path.get()) != nullptr;
@@ -377,6 +385,13 @@ Toppra3Core::Toppra3Core(const GeometricPathPtr& path, LinearConstraintPtrs cons
 
 Toppra3Core::~Toppra3Core() = default;
 
+bool Toppra3Core::canOptimizeSpline() const {
+  if (constantAccelerationOutput()) return false;
+  // A spline cannot follow jumps in the curvature within the limits.
+  const auto* poly = dynamic_cast<const PiecewisePolyPath*>(m_path.get());
+  return !poly || poly->derivativeJump(2) <= detail::kPathJumpTolerance;
+}
+
 void Toppra3Core::configureAlgorithm(const PlanOptions& options) {
   setTOPPRA3Options(options.toppra3);
 }
@@ -399,16 +414,16 @@ void Toppra3Core::setTOPPRA3Options(const TOPPRA3Options& options) {
 
 const std::vector<const ToolCurve*>& Toppra3Core::toolCurves() const {
   static const std::vector<const ToolCurve*> none;
-  return m_toolCurves && hasThirdOrderConstraints() ? m_toolCurves->ready() : none;
+  return m_toolCurves && solvesDirectly() ? m_toolCurves->ready() : none;
 }
 
 bool Toppra3Core::onToolCurve(std::size_t cid) const {
-  return m_toolCurves && hasThirdOrderConstraints() && m_toolCurves->find(cid) != nullptr;
+  return m_toolCurves && solvesDirectly() && m_toolCurves->find(cid) != nullptr;
 }
 
 const TorqueCurve* Toppra3Core::torqueCurve() const {
-  return m_torqueCurve && m_torqueCurve->ready() && hasThirdOrderConstraints() ? m_torqueCurve.get()
-                                                                               : nullptr;
+  return m_torqueCurve && m_torqueCurve->ready() && solvesDirectly() ? m_torqueCurve.get()
+                                                                     : nullptr;
 }
 
 bool Toppra3Core::onTorqueCurve(std::size_t cid) const {
@@ -422,7 +437,7 @@ bool Toppra3Core::onTorqueRate(std::size_t cid) const {
 }
 
 bool Toppra3Core::handlesSecondOrderDirectly(std::size_t cid) const {
-  if (!hasThirdOrderConstraints()) return false;
+  if (!solvesDirectly()) return false;
   const LinearConstraint& lc = *m_constraints[cid];
   if (detail::isAnyExactType<constraint::JointVelocity, constraint::JointAcceleration>(lc))
     return true;
@@ -435,6 +450,12 @@ value_type Toppra3Core::modelMargin() const {
   return m_gridRefinement >= 2 ? 2e-3 : 5e-4;
 }
 
+value_type Toppra3Core::tightened(value_type margin, value_type s) const {
+  const value_type relief = endRelief(s);
+  return 1.0 - margin * (1.0 - relief) +
+         (m_looseNearEnds ? 0.5 * detail::kMovingEndTolerance * std::min(4 * relief, 1.0) : 0.0);
+}
+
 bool Toppra3Core::zeroDerivativeEnd(Eigen::Index e) const {
   const Vector& g = m_data.gridpoints;
   return m_dq[e].cwiseAbs().maxCoeff() <= 1e-6 * (g[m_N] - g[0]) * m_ddq[e].cwiseAbs().maxCoeff();
@@ -443,7 +464,7 @@ bool Toppra3Core::zeroDerivativeEnd(Eigen::Index e) const {
 void Toppra3Core::evaluateThirdOrderConstraints(
     const vegam::detail::PathDerivativeCache& pathData) {
   m_thirdOrderParams.clear();
-  if (!hasThirdOrderConstraints()) return;
+  if (!solvesDirectly()) return;
   const Eigen::Index N = m_N, dof = m_path->dof();
   const Vector& g = m_data.gridpoints;
   Vector sStart(N), sEnd(N);
@@ -604,6 +625,24 @@ ParameterizerPtr Toppra3Core::makeParameterizer() const {
                                                         m_options.zero_end_acceleration);
 }
 
+std::optional<value_type> Toppra3Core::fixedEndAcceleration(int end) const {
+  const PathState& state = end == 0 ? m_start : m_end;
+  if (isMoving(state)) return ToppraCore::fixedEndAcceleration(end);
+  if (!m_options.zero_end_acceleration ||
+      (solvesDirectly() && zeroDerivativeEnd(end == 0 ? 0 : m_N)))
+    return std::nullopt;
+  return 0;
+}
+
+Vector Toppra3Core::estimatePathAccelerations(const Vector& gridpoints, const Vector& x) const {
+  const auto first = fixedEndAcceleration(0), last = fixedEndAcceleration(1);
+  // A free end at rest also frees the other one in the estimate.
+  const bool anyFree = !first || !last;
+  return vegam::detail::computePathAccelerations(
+      gridpoints, x, anyFree && !isMoving(m_start) ? std::nullopt : first,
+      anyFree && !isMoving(m_end) ? std::nullopt : last);
+}
+
 value_type Toppra3Core::currentDuration() const {
   if (m_data.stationary) return m_stationaryDuration;
   if (m_outputType == OutputType::ConstAccel) return ToppraCore::currentDuration();
@@ -613,8 +652,7 @@ value_type Toppra3Core::currentDuration() const {
 }
 
 bool Toppra3Core::handleViolation(std::size_t c, Eigen::Index k, value_type theta, value_type r) {
-  if (!hasThirdOrderConstraints() || m_sampleBegin.size() != static_cast<std::size_t>(m_N) + 1)
-    return false;
+  if (!solvesDirectly() || m_sampleBegin.size() != static_cast<std::size_t>(m_N) + 1) return false;
   if (!(theta > 0.0 && theta < 1.0)) return false;
   const LinearConstraint& lc = *m_constraints[c];
   const bool curves = curveMode();
@@ -718,8 +756,8 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
   const Eigen::Index N = m_N, dof = m_path->dof();
   const Vector& g = m_data.gridpoints;
 
-  m_freeA0 = !m_options.zero_end_acceleration || zeroDerivativeEnd(0);
-  m_freeAN = !m_options.zero_end_acceleration || zeroDerivativeEnd(N);
+  m_freeA0 = !fixedEndAcceleration(0);
+  m_freeAN = !fixedEndAcceleration(1);
   if (!sameGrid || m_intervalSampleAdded.size() != static_cast<std::size_t>(N))
     m_intervalSampleAdded.assign(static_cast<std::size_t>(N), 0);
 
@@ -876,8 +914,7 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
   if (m_samplesDirty) buildSamplePoints();
 
   // Knot velocity margin keeps cruise segments chatter-free (5e-4 fast; 0 strict until refined).
-  const value_type tightVel =
-      fastMode() ? (1.0 - 5e-4) : (m_gridRefinement >= 2 ? (1.0 - modelMargin()) : 1.0);
+  const value_type marginVel = fastMode() ? 5e-4 : (m_gridRefinement >= 2 ? modelMargin() : 0.0);
   m_vLo.setZero(N + 1);
   m_vHi.setConstant(N + 1, infty);
   m_aLo.setConstant(N + 1, -infty);
@@ -886,7 +923,7 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
   for (const BoxLimitTable& tab : m_velTables) {
     for (Eigen::Index k = 0; k <= N; ++k) {
       const Eigen::Index col = tab.constant ? 0 : k;
-      const value_type sc = limitScale(tab.cid, k) * tightVel;
+      const value_type sc = limitScale(tab.cid, k) * tightened(marginVel, g[k]);
       const Bound xb = detail::ConstraintAccess::velocityBound(
           m_dq[static_cast<std::size_t>(k)], tab.knotLo.col(col), tab.knotHi.col(col));
       m_vLo[k] = std::max(m_vLo[k], sc * std::sqrt(std::max<value_type>(xb[0], 0.0)));
@@ -903,11 +940,12 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
             readToolNormAtKnot(*curve, ToolCurve::kVelocity, k, N, g[k], *m_limitSteps);
         const value_type n1 = curve->d1(k).norm();
         if (std::isfinite(rawLim) && n1 > 0.0)
-          m_vHi[k] = std::min(m_vHi[k], tightVel * limitScale(cid, k) * rawLim / n1);
+          m_vHi[k] =
+              std::min(m_vHi[k], tightened(marginVel, g[k]) * limitScale(cid, k) * rawLim / n1);
       }
       if (const auto* box = curve->box(ToolCurve::kVelocity)) {
         const std::size_t cid = curve->boxConstraintId(ToolCurve::kVelocity);
-        const value_type sc = tightVel * limitScale(cid, k);
+        const value_type sc = tightened(marginVel, g[k]) * limitScale(cid, k);
         V3 loV, hiV;
         readToolBoxAtKnot(*curve, ToolCurve::kVelocity, k, N, g[k], *m_limitSteps, loV, hiV);
         const Bound xb = boxVelocityBound(curve->d1(k), loV, hiV, box->count());
@@ -921,7 +959,7 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
     for (Eigen::Index k = 0; k <= N; ++k) {
       const value_type sc = limitScale(prm.cid, k);
       if (prm.hasXbounds) {
-        const value_type scV = sc * tightVel;
+        const value_type scV = sc * tightened(marginVel, g[k]);
         const Bound& xb = prm.xbound[static_cast<std::size_t>(k)];
         m_vLo[k] = std::max(m_vLo[k], scV * std::sqrt(std::max<value_type>(xb[0], 0.0)));
         if (std::isfinite(xb[1]))
@@ -935,26 +973,27 @@ ReturnCode Toppra3Core::prepareModel(bool sameGrid) {
     }
   }
 
-  if (m_vLo[0] > 1e-6 || m_vHi[0] < -1e-9) {
+  const bool movingStart = isMoving(m_start), movingEnd = isMoving(m_end);
+  if (!movingStart && (m_vLo[0] > 1e-6 || m_vHi[0] < -1e-9)) {
     m_messages << "Zero start velocity violates the velocity bounds at the start of the path.\n";
     m_data.failure_position = g[0];
     return ReturnCode::ERR_FAIL_CONTROLLABLE;
   }
-  if (m_vLo[N] > 1e-6 || m_vHi[N] < -1e-9) {
+  if (!movingEnd && (m_vLo[N] > 1e-6 || m_vHi[N] < -1e-9)) {
     m_messages << "Zero end velocity violates the velocity bounds at the end of the path.\n";
     m_data.failure_position = g[N];
     return ReturnCode::ERR_FAIL_CONTROLLABLE;
   }
-  if (m_freeA0)
+  if (m_freeA0 && !movingStart)
     m_aLo[0] = std::max<value_type>(m_aLo[0], 0.0);
-  else if (m_aLo[0] > 1e-9 || m_aHi[0] < -1e-9) {
+  else if (!movingStart && (m_aLo[0] > 1e-9 || m_aHi[0] < -1e-9)) {
     m_messages << "Zero start acceleration violates path acceleration bounds.\n";
     m_data.failure_position = g[0];
     return ReturnCode::ERR_FAIL_CONTROLLABLE;
   }
-  if (m_freeAN)
+  if (m_freeAN && !movingEnd)
     m_aHi[N] = std::min<value_type>(m_aHi[N], 0.0);
-  else if (m_aLo[N] > 1e-9 || m_aHi[N] < -1e-9) {
+  else if (!movingEnd && (m_aLo[N] > 1e-9 || m_aHi[N] < -1e-9)) {
     m_messages << "Zero end acceleration violates path acceleration bounds.\n";
     m_data.failure_position = g[N];
     return ReturnCode::ERR_FAIL_CONTROLLABLE;
@@ -1017,7 +1056,7 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
                                    const std::vector<char>* extraIvDirty) {
   const Eigen::Index N = m_N, dof = m_path->dof();
   const Vector& g = m_data.gridpoints;
-  const value_type tight = 1.0 - modelMargin();
+  const value_type margin = modelMargin();
   const TorqueCurve* tc = torqueCurve();
   const auto& toolList = toolCurves();
 
@@ -1117,10 +1156,13 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
       }
       continue;
     }
-    xUbKnot[k] = m_problem.freeX[uk] ? m_problem.xHi[k] : 0.0;
-    const value_type aLoB = m_problem.freeA[uk] ? m_aLo[k] : 0.0;
-    const value_type aHiB = m_problem.freeA[uk] ? m_aHi[k] : 0.0;
-    if (!m_problem.freeA[uk]) aUb[k] = 0.0;
+    const value_type tight = tightened(margin, g[k]);
+    xUbKnot[k] = m_problem.freeX[uk] ? m_problem.xHi[k] : (k == 0 ? startX() : endX());
+    const value_type given =
+        m_problem.freeA[uk] ? 0.0 : fixedEndAcceleration(k == 0 ? 0 : 1).value_or(0.0);
+    const value_type aLoB = m_problem.freeA[uk] ? m_aLo[k] : given;
+    const value_type aHiB = m_problem.freeA[uk] ? m_aHi[k] : given;
+    if (!m_problem.freeA[uk]) aUb[k] = std::abs(given);
     if (m_problem.freeX[uk] || m_problem.freeA[uk]) {
       const Vector& dq = m_dq[uk];
       const Vector& ddq = m_ddq[uk];
@@ -1211,8 +1253,7 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
   Vector dqBuf(dof), ddqBuf(dof), dddqBuf(dof), loBuf(dof), hiBuf(dof);
   const bool needPathInterior =
       !m_jrkTables.empty() || !m_velTables.empty() || !m_accTables.empty();
-  const value_type tightVel =
-      fastMode() ? (1.0 - 4e-4) : (m_gridRefinement >= 2 ? tight : (1.0 - 5e-4));
+  const value_type marginVel = fastMode() ? 4e-4 : (m_gridRefinement >= 2 ? margin : 5e-4);
 
   for (Eigen::Index k = 0; k < N; ++k) {
     const std::size_t uk = static_cast<std::size_t>(k);
@@ -1305,6 +1346,7 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
       }
       const value_type sPos = s0 + uPos;
       const value_type lam = uPos / D;
+      const value_type tight = tightened(margin, sPos), tightVel = tightened(marginVel, sPos);
       auto scaleAt = [&](std::size_t cid) {
         const value_type k0 = limitScale(cid, k), k1 = limitScale(cid, k + 1);
         return k0 + lam * (k1 - k0);
@@ -1359,6 +1401,10 @@ void Toppra3Core::buildFlatProblem(const Vector* refX, const Vector* refA, bool 
 
       // ---- Interior 1st-order (collapsed to 1 scalar [vMin, vMax]) & 2nd-order ----
       if (isInterior) {
+        // A motion that slows down hard from a given state must not turn back before the next knot.
+        constexpr value_type kSlowest = 0.05;
+        if (k == 0) smp.vMin = kSlowest * std::sqrt(startX());
+        if (k == N - 1) smp.vMin = std::max(smp.vMin, kSlowest * std::sqrt(endX()));
         for (const BoxLimitTable& tab : m_velTables) {
           const value_type sc = scaleAt(tab.cid) * tightVel;
           const value_type *loP = nullptr, *hiP = nullptr;
@@ -1987,15 +2033,14 @@ void Toppra3Core::refreshGenericInterior(const Vector* x, const Vector* a, bool 
   m_genericInteriorIvBegin = std::move(newIvBegin);
 }
 
-ReturnCode Toppra3Core::buildInitialGuess(Vector& x, Vector& a, bool& restFeasible) const {
+// Speed, path acceleration and path jerk that the limits allow at each gridpoint, each on its own,
+// directly from the rows of m_problem.
+void Toppra3Core::localCaps(Vector& v, Vector& aCap, Vector& jCap) const {
   const Eigen::Index N = m_N;
-  const Vector& g = m_data.gridpoints;
   const solver::QuinticProblem& prob = m_problem;
-
-  // 1. O(m) zero-allocation local speed, acceleration, and jerk caps directly from m_problem.
-  Vector v = Vector::Constant(N + 1, infty);
-  Vector aCap = Vector::Constant(N + 1, infty);
-  Vector jCap = Vector::Constant(N + 1, infty);
+  v.setConstant(N + 1, infty);
+  aCap.setConstant(N + 1, infty);
+  jCap.setConstant(N + 1, infty);
   v[0] = 0.0;
   v[N] = 0.0;
 
@@ -2077,6 +2122,16 @@ ReturnCode Toppra3Core::buildInitialGuess(Vector& x, Vector& a, bool& restFeasib
     aCap[0] = std::min(aCap[0], aCap[1]);
     aCap[N] = std::min(aCap[N], aCap[N - 1]);
   }
+}
+
+ReturnCode Toppra3Core::buildInitialGuess(Vector& x, Vector& a, bool& restFeasible) const {
+  const Eigen::Index N = m_N;
+  const Vector& g = m_data.gridpoints;
+  const solver::QuinticProblem& prob = m_problem;
+
+  // 1. Local speed, acceleration, and jerk caps.
+  Vector v, aCap, jCap;
+  localCaps(v, aCap, jCap);
 
   // 2. Forward & backward 2nd-order kinematic acceleration sweep (verifies path velocity is bounded).
   for (Eigen::Index k = 0; k < N; ++k) {
@@ -2143,7 +2198,7 @@ ReturnCode Toppra3Core::buildInitialGuess(Vector& x, Vector& a, bool& restFeasib
     v[0] = 0.0;
     v[N] = 0.0;
     x = v.cwiseAbs2();
-    a = vegam::detail::computePathAccelerations(g, x, !m_freeA0 && !m_freeAN);
+    a = estimatePathAccelerations(g, x);
     if (!m_freeA0) {
       a[0] = 0.0;
       if (N >= 2) {
@@ -2491,7 +2546,7 @@ bool Toppra3Core::coarseWarmStart(Vector& x, Vector& a, bool& restFeasible, valu
                                   ? (0.25 * m_vScale * m_vScale / xMaxC)
                                   : 1.0;
   if (xScaleUp > 1.0) xC *= xScaleUp;
-  aC = vegam::detail::computePathAccelerations(gC, xC, !m_freeA0 && !m_freeAN);
+  aC = estimatePathAccelerations(gC, xC);
   if (!m_freeA0) aC[0] = 0.0;
   if (!m_freeAN) aC[Nc] = 0.0;
   Vector vC = xC.cwiseMax(0.0).cwiseSqrt();
@@ -2595,15 +2650,15 @@ ReturnCode Toppra3Core::seedFromSecondOrder(Vector& x, Vector& a) {
   x = m_data.path_velocities_squared;
   const value_type xFloor = std::max<value_type>(1e-10 * m_xScale, 1e-24);
   for (Eigen::Index k = 1; k < m_N; ++k) x[k] = std::max(x[k], xFloor);
-  x[0] = 0.0;
-  x[m_N] = 0.0;
-  a = vegam::detail::computePathAccelerations(m_data.gridpoints, x, !m_freeA0 && !m_freeAN);
-  if (!m_freeA0)
-    a[0] = 0.0;
+  x[0] = startX();
+  x[m_N] = endX();
+  a = estimatePathAccelerations(m_data.gridpoints, x);
+  if (const auto given = fixedEndAcceleration(0))
+    a[0] = *given;
   else
     a[0] = std::max<value_type>(a[0], 0.25 * x[1] / m_deltas[0]);
-  if (!m_freeAN)
-    a[m_N] = 0.0;
+  if (const auto given = fixedEndAcceleration(1))
+    a[m_N] = *given;
   else
     a[m_N] = std::min<value_type>(a[m_N], -0.25 * x[m_N - 1] / m_deltas[m_N - 1]);
   // Sanitize accelerations so QuinticSpline interval kinematics (disc > 0, P1 > 0, P2 > 0) hold
@@ -2611,6 +2666,128 @@ ReturnCode Toppra3Core::seedFromSecondOrder(Vector& x, Vector& a) {
   Vector vSeed = x.cwiseMax(0.0).cwiseSqrt();
   clampIntervalAccelerations(m_deltas, vSeed, nullptr, a, 10);
   return ReturnCode::OK;
+}
+
+// Changes the velocity profile next to an end to what the jerk limits allow from the velocity and
+// acceleration there.
+void Toppra3Core::sweepFromEnd(int end, const Vector& aCap, const Vector& jCap, Vector& x) const {
+  const std::optional<value_type> given = fixedEndAcceleration(end);
+  if (!given) return;
+  const Eigen::Index N = m_N;
+  const Vector& g = m_data.gridpoints;
+  const Eigen::Index e = end == 0 ? 0 : N, dir = end == 0 ? 1 : -1;
+  for (const value_type sign : {1.0, -1.0}) {  // fastest rise of the velocity, then fastest drop
+    value_type v = std::sqrt(x[e]), acc = static_cast<value_type>(dir) * *given;
+    for (Eigen::Index k = e; k + dir > 0 && k + dir < N; k += dir) {
+      const Eigen::Index next = k + dir;
+      const value_type h = std::abs(g[next] - g[k]), jerk = sign * std::min(jCap[k], jCap[next]),
+                       bound = std::min(aCap[k], aCap[next]);
+      if (!std::isfinite(jerk) || jerk == 0) break;
+      // No motion: it stops in spite of the largest jerk.
+      if (sign > 0 && acc < 0 && acc * acc >= 2 * jerk * v) return;
+      // The time to advance by h, by bisection: s(t) grows until the velocity falls to zero.
+      auto position = [&](value_type t) { return ((jerk / 6 * t + 0.5 * acc) * t + v) * t; };
+      value_type hi = 0;
+      if (sign < 0) {
+        hi = (acc + std::sqrt(std::max(acc * acc - 2 * jerk * v, 0.0))) / -jerk;
+        if (!(position(hi) > h)) {
+          v = 0;
+          break;
+        }
+      } else {
+        for (hi = v > 0 ? h / v : std::cbrt(6 * h / jerk); position(hi) < h;) hi *= 2;
+      }
+      value_type lo = 0;
+      for (int it = 0; it < 50; ++it) {
+        const value_type mid = 0.5 * (lo + hi);
+        (position(mid) < h ? lo : hi) = mid;
+      }
+      v = std::max(v + (acc + 0.5 * jerk * hi) * hi, 0.0);
+      acc = std::clamp(acc + jerk * hi, std::min(acc, -bound), std::max(acc, bound));
+      const value_type reached = v * v;
+      if (sign > 0 ? reached >= x[next] : reached <= x[next]) break;
+      x[next] = reached;
+    }
+  }
+}
+
+// A first profile between ends of which one moves. Slowing down uniformly would change the given
+// velocity, so unlike buildInitialGuess() this starts from the second-order solution, fits it to
+// the jerk limits at the ends, and repairs it.
+bool Toppra3Core::findStartBetweenEnds(Vector& x, Vector& a, value_type& excess) {
+  const bool generic = !m_params.empty() || !m_thirdOrderParams.empty();
+  auto build = [&] {
+    if (generic) refreshGenericInterior(&x, &a, false);
+    buildFlatProblem(&x, &a);
+  };
+  build();
+  Vector v, aCap, jCap;
+  localCaps(v, aCap, jCap);
+  // Slightly more jerk than allowed. With less than an earlier motion had, a state at the end of it
+  // stops before the end of the path.
+  jCap *= 1.01;
+  for (const int end : {0, 1}) sweepFromEnd(end, aCap, jCap, x);
+  a = estimatePathAccelerations(m_data.gridpoints, x);
+  for (const int end : {0, 1}) {
+    const Eigen::Index e = end == 0 ? 0 : m_N, next = end == 0 ? 1 : m_N - 1;
+    const value_type perLength = (end == 0 ? 1 : -1) * x[next] / m_deltas[std::min(e, next)];
+    const auto given = fixedEndAcceleration(end);
+    if (given) a[e] = *given;
+    if (x[e] > 0) continue;
+    // From rest with limited jerk, x grows with the 4/3 power of the distance. If the path starts
+    // with a zero derivative, the acceleration is free, and the power is 2/3.
+    a[next] = (given ? 2 : 1) * perLength / 3;
+    if (!given) a[e] = perLength / 2;
+  }
+  clampIntervalAccelerations(m_deltas, x.cwiseMax(0.0).cwiseSqrt(), &m_problem.freeA, a, 10);
+  const Vector xSeed = x, aSeed = a;
+  // Where the second-order profile changes its acceleration at once, it is far outside the jerk
+  // limits. With little choice left, such as at the end of an earlier motion, it is close to the
+  // only motion there is.
+  constexpr value_type kClose = 1;
+  build();
+  const bool close = solver::profileExcess(m_problem, x, a) < kClose;
+  for (const bool approximate : {!close, close}) {
+    x = xSeed;
+    a = aSeed;
+    if (approximate) {
+      build();
+      excess = solver::approximateProfile(m_problem, x, a);
+      if (excess > kHopelessExcess) continue;
+      clampIntervalAccelerations(m_deltas, x.cwiseSqrt(), &m_problem.freeA, a, 10);
+    }
+    for (int round = 0; round < (generic ? 4 : 1); ++round) {
+      // The rows depend on the positions of the samples, which the repair moves.
+      build();
+      excess = solver::repairProfile(m_problem, x, a, round == 0 ? 0.02 : kSmallRoom);
+      if (excess < 0 && (!generic || round > 0)) return true;
+    }
+  }
+  build();
+  const auto ph = m_ipm.solvePhaseI(m_problem, x, a, 120);
+  if (ph.feasible) return true;
+  excess = ph.maxViolation;
+  if (ph.worstKnot >= 0 && ph.worstKnot <= m_N)
+    m_data.failure_position = m_data.gridpoints[ph.worstKnot];
+  return false;
+}
+
+ReturnCode Toppra3Core::startBetweenEnds(Vector& x, Vector& a) {
+  Vector xSeed, aSeed;
+  if (const ReturnCode rc = seedFromSecondOrder(xSeed, aSeed); rc != ReturnCode::OK) return rc;
+  for (;;) {
+    x = xSeed;
+    a = aSeed;
+    value_type& excess = m_startExcess;
+    if (findStartBetweenEnds(x, a, excess)) return ReturnCode::OK;
+    // From a state on the edge of what the limits allow, the margins and the grid may leave no
+    // motion. Use part of the tolerance then.
+    if (m_looseNearEnds || !limitsEnforced() || excess > kHopelessExcess) break;
+    m_looseNearEnds = true;
+    if (const ReturnCode rc = prepareModel(false); rc != ReturnCode::OK) return rc;
+  }
+  m_messages << "TOPPRA3: found no motion within the limits between the given states.\n";
+  return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
 }
 
 bool Toppra3Core::relaxedStart(const solver::QuinticIPM::Options& options, Vector& x, Vector& a) {
@@ -2651,9 +2828,13 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
   bool restFeasible = true;
 
   if (m_options.max_iterations == 0) {
-    if (seedFromSecondOrder(x, a) != ReturnCode::OK) {
+    const ReturnCode seedRc = seedFromSecondOrder(x, a);
+    if (seedRc != ReturnCode::OK) {
+      // buildInitialGuess() constructs a rest-to-rest profile and must never replace a moving end.
+      if (hasMovingEnd()) return seedRc;
       buildFlatProblem();
-      buildInitialGuess(x, a, restFeasible);
+      if (const ReturnCode rc = buildInitialGuess(x, a, restFeasible); rc != ReturnCode::OK)
+        return rc;
     }
     m_data.path_velocities_squared = x;
     m_data.path_accelerations = a;
@@ -2817,7 +2998,11 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
   // ---- Full-grid solve (cold start or full-grid warm retry fallback) ----
   if (!solvedLocally) {
     value_type warmEffG = 1.0;
-    if (warmRetry) {
+    if (warmRetry && hasMovingEnd()) {
+      x = m_previousX;
+      a = m_previousA;
+      warmRetry = solver::repairProfile(m_problem, x, a, kSmallRoom) < 0;
+    } else if (warmRetry) {
       x = m_previousX;
       a = m_previousA;
       const value_type gamma = m_ipm.computeMaxFeasibleScale(m_problem, x, a, restFeasible);
@@ -2834,7 +3019,9 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
 
     bool mgWarm = false;
     value_type mgGFine = 0.0;
-    if (!warmRetry) {
+    if (!warmRetry && hasMovingEnd()) {
+      if (const ReturnCode rc = startBetweenEnds(x, a); rc != ReturnCode::OK) return rc;
+    } else if (!warmRetry) {
       if (const ReturnCode rc = buildInitialGuess(x, a, restFeasible); rc != ReturnCode::OK)
         return rc;
       if (!restFeasible) {
@@ -2877,6 +3064,7 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
     ipmOpts.init_barrier = warmRetry ? (warmEffG < 0.90 ? 0.05 : 0.0)
                                      : (mgWarm ? (mgGFine >= 0.85 ? 0.15 : 0.25) : 0.0);
     ipmOpts.warm_active_set = (warmRetry && m_hasRetryWS) ? &m_retryWS : nullptr;
+    if (hasMovingEnd()) ipmOpts.centering = 0.05;
     ++m_ipmSolves;
     status = m_ipm.solve(m_problem, x, a, ipmOpts);
     m_ipmIterations += static_cast<std::size_t>(m_ipm.iterations());
@@ -2887,8 +3075,12 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
     if ((status == solver::QuinticIPM::Status::InitialInfeasible ||
          status == solver::QuinticIPM::Status::NumericalFailure) &&
         warmRetry) {
-      if (buildInitialGuess(x, a, restFeasible) != ReturnCode::OK)
+      if (hasMovingEnd()) {
+        if (const ReturnCode rc = startBetweenEnds(x, a); rc != ReturnCode::OK) return rc;
+        restFeasible = true;
+      } else if (buildInitialGuess(x, a, restFeasible) != ReturnCode::OK) {
         return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
+      }
       if (!restFeasible) {
         const auto ph = m_ipm.solvePhaseI(m_problem, x, a, 50);
         if (!ph.feasible) return ReturnCode::ERR_FAIL_JERK_REFINEMENT;
@@ -2976,9 +3168,9 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
 }
 
 ReturnCode Toppra3Core::refine() {
-  if (!hasThirdOrderConstraints()) {
-    m_data.path_accelerations = vegam::detail::computePathAccelerations(
-        m_data.gridpoints, m_data.path_velocities_squared, m_options.zero_end_acceleration);
+  if (!solvesDirectly()) {
+    m_data.path_accelerations =
+        estimatePathAccelerations(m_data.gridpoints, m_data.path_velocities_squared);
     if (!constantAccelerationOutput()) {
       try {
         m_validatedTrajectory = makeParameterizer();

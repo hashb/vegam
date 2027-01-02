@@ -144,14 +144,15 @@ Two options adjust the final timing:
 
 When limit enforcement is enabled, stretched trajectories are re-verified;
 constraints that forbid slow motion (such as positive lower velocity bounds)
-can fail with `ERR_LIMITS_NOT_SATISFIED`.
+can fail with `ERR_LIMITS_NOT_SATISFIED`. Both options need a motion from rest to
+rest, not one with a [moving start or end](end-states.md).
 
 ```python
 # Fixed 4.0 s duration:
-res = vegam.plan(path, constraints, duration=4.0)
+res = vegam.plan(path, constraints, options=vegam.fast_plan_options(duration=4.0))
 
 # Quantize to a 250 Hz controller clock and sample every 4 ms:
-result = vegam.plan(path, constraints, cycle_time=0.004)
+result = vegam.plan(path, constraints, options=vegam.fast_plan_options(cycle_time=0.004))
 assert result.ok, result.data.message
 times, q, qd, qdd, qddd = result.trajectory.sample_at_cycle(0.004)
 ```
@@ -168,7 +169,8 @@ proposal. Short blends require local resolution that coarse uniform grids can
 miss, causing unnecessary enforcement slowdowns.
 
 To specify an initial grid explicitly, pass `intervals=N` (uniform spacing) or
-`gridpoints=...` (strictly increasing array spanning `path_interval`). Adaptive
+`gridpoints=...` (strictly increasing array spanning `path_interval`, or the part
+of it between the positions of a [start and end state](end-states.md)). Adaptive
 refinement may insert additional gridpoints, and `TOPPRA3` snaps interior
 gridpoints within `0.2` of an interval onto nearby `PiecewisePolyPath`
 breakpoints to avoid sliver intervals. Inspect `result.data.gridpoints` for the

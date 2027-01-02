@@ -6,7 +6,8 @@ Suppose you have already found a safe, collision-free path for your robot—a
 list of joint positions or a smooth curve connecting waypoints. That path
 tells the robot *where* to go, not *how fast* to move.
 
-**vegam** computes the fastest rest-to-rest timing along that path while
+**vegam** computes the fastest timing along that path, from rest to rest or
+between [moving states](guide/end-states.md), while
 respecting physical limits on joint velocity, acceleration, **jerk**, torque,
 torque rate, and Cartesian tool motion. It is a self-contained C++17 library
 whose only dependency is Eigen, with Python bindings modeled on
@@ -69,6 +70,8 @@ layer that matches what you need today:
   torques, Cartesian tool bounds, path-varying zones, and custom constraints;
   [Results, errors, and tuning](guide/diagnostics.md) for status codes, logs,
   and solver options; [Zuegig waypoint planning](guide/zuegig.md);
+  [Moving start and end states](guide/end-states.md) for changing a motion while
+  the robot moves;
   and [Porting from toppra](porting.md).
 
 3. Examples & integrations *(learn by running)*
@@ -108,6 +111,7 @@ guide/paths
 guide/constraints
 guide/diagnostics
 guide/zuegig
+guide/end-states
 porting
 ```
 

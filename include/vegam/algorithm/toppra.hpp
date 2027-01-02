@@ -21,6 +21,9 @@ class VEGAM_EXPORT TOPPRA : public PathParameterizationAlgorithm {
   /// ERR_INVALID_INPUT if any constraint has order > 2 (use TOPPRA3) or the input is invalid.
   TOPPRA(const GeometricPathPtr& path, LinearConstraintPtrs constraints,
          const PlanOptions& options = PlanOptions());
+  /// Starts and ends with the given states instead of at rest, see plan().
+  TOPPRA(const GeometricPathPtr& path, LinearConstraintPtrs constraints, const PathState& start,
+         const PathState& end, const PlanOptions& options = PlanOptions());
 };
 
 }  // namespace algorithm

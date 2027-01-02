@@ -188,7 +188,7 @@ opts = vegam.LimitEnforcementOptions(
     samples_per_segment=4,
 )
 
-result = vegam.plan(path, limits, enforcement=opts)
+result = vegam.plan(path, limits, options=vegam.fast_plan_options(enforcement=opts))
 ```
 
 Set `enabled=False` (or `max_iterations=0`) only when reproducing raw toppra
@@ -218,7 +218,8 @@ works internally.
   slows down the second-order motion instead.
 - **`zero_end_acceleration`** (default `True`): fixes path acceleration
   $a_0 = a_N = 0$ at rest endpoints, except where $\|q'\| \approx 0$ (where
-  $\ddot q = q' \ddot s + q'' \dot s^2 = 0$ at rest regardless of $a$).
+  $\ddot q = q' \ddot s + q'' \dot s^2 = 0$ at rest regardless of $a$). A moving end keeps the acceleration of its
+  [state](end-states.md).
 - **`stop_at_first_valid`** (default `False`): stops the optimization at a
   relative gap of `3e-2` instead of `tolerance`. Planning is faster and the
   motion passes the same checks, but it can take slightly longer.
@@ -255,7 +256,7 @@ adaptive grid bisection or uniform slowdown. Use `strictPlanOptions()` (or pass
 regularization, and exact per-sample callbacks.
 
 ```python
-result = vegam.plan(path, limits, fast_mode=False)
+result = vegam.plan(path, limits, options=vegam.fast_plan_options(fast_mode=False))
 ```
 
 ## Capturing solver logs

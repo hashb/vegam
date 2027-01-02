@@ -20,6 +20,7 @@ class ToppraCore : public detail::AlgorithmCore {
   ToppraCore(const GeometricPathPtr& path, LinearConstraintPtrs constraints, bool allowThirdOrder);
 
   ReturnCode computeForwardPass() override;
+  std::optional<value_type> fixedEndAcceleration(int end) const override;
 };
 
 }  // namespace algorithm

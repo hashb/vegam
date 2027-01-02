@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from vegam import PlanResult, constraint, plan_waypoints
+from vegam import PlanResult, ZuegigOptions, constraint, plan_waypoints
 
 WAYPOINTS = np.array([[np.sin(0.7 * i + 0.4 * j) * (1.0 + 0.1 * j) for j in range(6)] for i in range(6)])
 VELOCITY = np.full(6, 2.0)
@@ -32,5 +32,5 @@ if __name__ == "__main__":
     report("plan_waypoints (unconstrained)", plan_waypoints(WAYPOINTS, CONSTRAINTS))
     report(
         "plan_waypoints (max_path_deviation=0.05, cycle_time=0.004)",
-        plan_waypoints(WAYPOINTS, CONSTRAINTS, max_path_deviation=0.05, cycle_time=0.004),
+        plan_waypoints(WAYPOINTS, CONSTRAINTS, options=ZuegigOptions(max_path_deviation=0.05, cycle_time=0.004)),
     )

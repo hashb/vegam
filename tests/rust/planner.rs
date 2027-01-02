@@ -1,6 +1,7 @@
 use vegam::{
-    plan, plan_with, Algorithm, BoundaryCond, Constraint, LimitEnforcementOptions, OutputType,
-    Path, Plan, PlanError, PlanOptions, ReturnCode, Trajectory,
+    plan, plan_between, plan_waypoints, plan_waypoints_between, plan_with, Algorithm, BoundaryCond,
+    Constraint, JointState, LimitEnforcementOptions, OutputType, Path, PathState, Plan, PlanError,
+    PlanOptions, ReturnCode, Trajectory, ZuegigOptions,
 };
 
 fn line() -> Path {
@@ -651,4 +652,84 @@ fn crate_version_matches_core() {
         env!("CARGO_PKG_VERSION"),
         include_str!("../../VERSION").trim()
     );
+}
+
+fn jerk_limits() -> [Constraint; 3] {
+    [
+        Constraint::joint_velocity(&[2.0, 2.0]).unwrap(),
+        Constraint::joint_acceleration(&[5.0, 5.0]).unwrap(),
+        Constraint::joint_jerk(&[50.0, 50.0]).unwrap(),
+    ]
+}
+
+#[test]
+fn path_states_continue_a_trajectory() {
+    let path = Path::cubic_spline(&[[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]]).unwrap();
+    let limits = jerk_limits();
+    let running = plan(&path, &limits).unwrap().trajectory;
+    let now = 0.4 * running.duration();
+    let start = running.path_state(now).unwrap();
+    assert!(start.velocity > 0.1);
+    let end = PathState {
+        velocity: 0.2,
+        ..PathState::default()
+    };
+    let options = PlanOptions::fast();
+    let next = plan_between(&path, &limits, &start, &end, &options)
+        .unwrap()
+        .trajectory;
+    for order in 0..3 {
+        let (a, b) = (
+            next.eval(0.0, order).unwrap(),
+            running.eval(now, order).unwrap(),
+        );
+        assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-6));
+    }
+    let last = next.path_state(next.duration()).unwrap();
+    assert!((last.velocity - 0.2).abs() < 1e-9 && last.position == Some(1.0));
+    assert!(running.path_state(running.duration() + 1.0).is_err());
+
+    let too_fast = PathState {
+        velocity: 100.0,
+        ..PathState::default()
+    };
+    let err = plan_between(&path, &limits, &too_fast, &end, &options).unwrap_err();
+    assert_eq!(err.status, ReturnCode::InvalidInput);
+    assert!(err.data.message.contains("start"));
+    let timed = options.with_duration(10.0);
+    let err = plan_between(&path, &limits, &start, &end, &timed).unwrap_err();
+    assert_eq!(err.status, ReturnCode::InvalidInput);
+}
+
+#[test]
+fn joint_states_continue_a_trajectory() {
+    let limits = jerk_limits();
+    let running = plan_waypoints(&[[0.0, 0.0], [1.0, 0.5]], &limits)
+        .unwrap()
+        .trajectory;
+    let start = running.joint_state(0.3).unwrap();
+    assert_eq!(start.position, running.eval(0.3, 0).unwrap());
+    let end = JointState {
+        velocity: vec![-0.3, 0.1],
+        ..JointState::default()
+    };
+    let options = ZuegigOptions::default();
+    let next = plan_waypoints_between(&[[0.2, 0.9]], &limits, &start, &end, &options)
+        .unwrap()
+        .trajectory;
+    all_close(&next.eval(0.0, 0).unwrap(), &start.position);
+    all_close(&next.eval(0.0, 1).unwrap(), &start.velocity);
+    all_close(&next.eval(0.0, 2).unwrap(), &start.acceleration);
+    all_close(&next.eval(next.duration(), 0).unwrap(), &[0.2, 0.9]);
+    all_close(&next.eval(next.duration(), 1).unwrap(), &end.velocity);
+    all_close(&next.eval(next.duration(), 2).unwrap(), &[0.0, 0.0]);
+    assert!(running.joint_state(-1.0).is_err());
+
+    let wrong_size = JointState {
+        velocity: vec![1.0],
+        ..JointState::default()
+    };
+    let err =
+        plan_waypoints_between(&[[0.2, 0.9]], &limits, &start, &wrong_size, &options).unwrap_err();
+    assert_eq!(err.status, ReturnCode::InvalidInput);
 }

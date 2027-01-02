@@ -166,6 +166,12 @@ struct WaypointsIpm::Impl {
   static constexpr double kBacktrack{0.6};
   static constexpr double kPoorStep{0.1};
   static constexpr double kDualRange{100.0};  // multipliers stay within this factor of mu / slack
+  static constexpr double kWideObjective{
+      0.3};  // weight of the duration while the limits are widened
+  static constexpr double kOvershoot{
+      0.02};  // a full step reduces the widening by more than all of it
+  static constexpr int kMaxPoorSteps{
+      18};  // give up after as many poor steps in a row with moving ends
 
   double start_{0.9};                   // largest normalized constraint value of the starting point
   std::vector<double> scale_, center_;  // per unit and kind: 1 / half range, center / half range
@@ -175,6 +181,10 @@ struct WaypointsIpm::Impl {
   int pieces_{0};
   std::vector<double> diag_, off_, rhs_, hu_, hs_, hr_, loc_;
   double tie_break_{0.0};
+  double objective_{1.0};  // weight of the duration
+  bool moving_{false};     // whether the motion does not start or end at rest
+  std::vector<double> r_,
+      dr_;  // per constraint for moving ends: widening of the limits, and its reduction by a full step
 
   template <int M>
   double evaluate(const double* pos, const double* v, const double* a, const double* h,
@@ -401,7 +411,7 @@ struct WaypointsIpm::Impl {
     const int x = XN > 0 ? XN : static_cast<int>(X);
     std::fill(rhs_.begin(), rhs_.end(), 0.0);
     for (size_t k = 0; k < S; ++k) {
-      double hr = -1.0;
+      double hr = -objective_;
       double* r0 = &rhs_[k * X];
       double* r1 = r0 + X;
       for (size_t d = 0; d < D; ++d) {
@@ -540,7 +550,28 @@ struct WaypointsIpm::Impl {
     }
   }
 
-  template <int M, int XN>
+  //! Widen the limits so that the starting point fulfills them
+  template <int M>
+  bool widen_limits(const double* pos, const double* v, const double* a, const double* h) {
+    constexpr int NR = SectionBasis<M>::kRows;
+    if (!std::isfinite(evaluate<M>(pos, v, a, h, w_.data(), g_.data()))) return false;
+    r_.resize(g_.size());
+    dr_.resize(g_.size());
+    for (size_t i = 0; i < g_.size(); ++i) {
+      r_[i] = std::max(0.0, std::abs(g_[i]) - start_);
+      dr_[i] = (1.0 + kOvershoot) * r_[i];
+    }
+    // Without acceleration at an end, the next velocity control value is the fixed velocity of the end itself
+    for (size_t d = 0; d < D; ++d) {
+      if (a[d] == 0.0) dr_[d * NR + 2 * M] = 0.0;
+      if (a[S * D + d] == 0.0) dr_[((S - 1) * D + d) * NR + 3 * M - 1] = 0.0;
+    }
+    return true;
+  }
+
+  //! With moving ends, the starting point can violate the limits. They are widened to 1 + r_ for that, and all Newton
+  //! steps also reduce r_ to zero. Slacks and steps are relative to the widened limits.
+  template <int M, int XN, bool Moving>
   WaypointsIpmResult run(const double* pos, double* v, double* a, double* h) {
     using Basis = SectionBasis<M>;
     const size_t nc = S * D * Basis::kRows;
@@ -564,34 +595,68 @@ struct WaypointsIpm::Impl {
     loc_.resize(S * D * W * (W + 5));
     WaypointsIpmResult res;
 
-    // Stretch time until strictly feasible
-    for (int it = 0;; ++it) {
-      const double worst = evaluate<M>(pos, v, a, h, w_.data(), g_.data());
-      if (worst < start_) break;
-      // The jerk falls with the cube of the stretch, hence the cube root. Velocities and
-      // accelerations fall more slowly: if they are still too high, continue in steps of 10%.
-      if (it > 200 || !std::isfinite(worst)) return res;
-      const double c = (it == 0) ? std::max(1.05, std::cbrt(worst / (0.9 * start_))) : 1.1;
-      for (size_t i = 0; i < (S + 1) * D; ++i) {
-        v[i] /= c;
-        a[i] /= c * c;
-      }
-      for (size_t k = 0; k < S; ++k) h[k] *= c;
+    if constexpr (Moving) {
+      if (!widen_limits<M>(pos, v, a, h)) return res;
       std::copy_n(v, (S + 1) * D, vn_.begin());
       std::copy_n(a, (S + 1) * D, an_.begin());
+    } else {
+      // Stretch time until strictly feasible
+      for (int it = 0;; ++it) {
+        const double worst = evaluate<M>(pos, v, a, h, w_.data(), g_.data());
+        if (worst < start_) break;
+        // The jerk falls with the cube of the stretch, hence the cube root. Velocities and
+        // accelerations fall more slowly: if they are still too high, continue in steps of 10%.
+        if (it > 200 || !std::isfinite(worst)) return res;
+        const double c = (it == 0) ? std::max(1.05, std::cbrt(worst / (0.9 * start_))) : 1.1;
+        for (size_t i = 0; i < (S + 1) * D; ++i) {
+          v[i] /= c;
+          a[i] /= c * c;
+        }
+        for (size_t k = 0; k < S; ++k) h[k] *= c;
+        std::copy_n(v, (S + 1) * D, vn_.begin());
+        std::copy_n(a, (S + 1) * D, an_.begin());
+      }
     }
+    const auto upper = [&](const std::vector<double>& g, size_t i) {
+      if constexpr (Moving)
+        return 1.0 - g[i] + r_[i];
+      else
+        return 1.0 - g[i];
+    };
+    const auto lower = [&](const std::vector<double>& g, size_t i) {
+      if constexpr (Moving)
+        return 1.0 + g[i] + r_[i];
+      else
+        return 1.0 + g[i];
+    };
+    const auto dg_p = [&](size_t i) {
+      if constexpr (Moving)
+        return dg_[i] + dr_[i];
+      else
+        return dg_[i];
+    };
+    const auto dg_m = [&](size_t i) {
+      if constexpr (Moving)
+        return dg_[i] - dr_[i];
+      else
+        return dg_[i];
+    };
+    const auto is_positive = [](double x) { return x > 0.0; };
+    bool wide = Moving && std::any_of(dr_.begin(), dr_.end(), is_positive);
     double T = 0.0;
     for (size_t k = 0; k < S; ++k) T += h[k];
     const double inc = 1.0 / (2.0 * static_cast<double>(nc));
     double mu = T * inc;
     for (size_t i = 0; i < nc; ++i) {
-      lp_[i] = mu / (1.0 - g_[i]);
-      lm_[i] = mu / (1.0 + g_[i]);
+      lp_[i] = mu / upper(g_, i);
+      lm_[i] = mu / lower(g_, i);
     }
     bool skip_curvature = false;
+    int poor_steps = 0;
     for (int it = 0; it < kMaxIterations; ++it) {
       const double gap = mu / inc;
-      for (size_t i = 0; i < nc; ++i) wt_[i] = lp_[i] / (1.0 - g_[i]) + lm_[i] / (1.0 + g_[i]);
+      objective_ = wide ? kWideObjective : 1.0;
+      for (size_t i = 0; i < nc; ++i) wt_[i] = lp_[i] / upper(g_, i) + lm_[i] / lower(g_, i);
       factorize<M, XN>(v, a, h, gap < kCurvatureGap * T && !skip_curvature,
                        kProximal * std::min(1.0, gap / T));
 
@@ -601,7 +666,7 @@ struct WaypointsIpm::Impl {
           if (dh_[k] < -kMaxShrink * h[k]) t = std::min(t, -kMaxShrink * h[k] / dh_[k]);
         double r = kBoundary / t;
         for (size_t i = 0; i < nc; ++i)
-          r = std::max(r, std::max(dg_[i] / (1.0 - g_[i]), -dg_[i] / (1.0 + g_[i])));
+          r = std::max(r, std::max(dg_p(i) / upper(g_, i), -dg_m(i) / lower(g_, i)));
         return std::min(t, kBoundary / r);
       };
       const auto max_dual = [&](double target, bool corrected) {
@@ -609,8 +674,8 @@ struct WaypointsIpm::Impl {
         double r = 0.99;
         for (size_t i = 0; i < nc; ++i) {
           const double cp = corrected ? corr_p_[i] : 0.0, cm = corrected ? corr_m_[i] : 0.0;
-          const double np = (target + cp + lp_[i] * dg_[i]) / (1.0 - g_[i]);
-          const double nm = (target + cm - lm_[i] * dg_[i]) / (1.0 + g_[i]);
+          const double np = (target + cp + lp_[i] * dg_p(i)) / upper(g_, i);
+          const double nm = (target + cm - lm_[i] * dg_m(i)) / lower(g_, i);
           r = std::max(r, std::max(1.0 - np / lp_[i], 1.0 - nm / lm_[i]));
         }
         return 0.99 / r;
@@ -618,15 +683,16 @@ struct WaypointsIpm::Impl {
       // Predictor step without centering, which sets the centering and second-order terms of the actual step
       double target = 0.0;
       {
-        for (size_t i = 0; i < nc; ++i) gr_[i] = 0.0;
+        for (size_t i = 0; i < nc; ++i)
+          gr_[i] = wide ? dr_[i] * (lp_[i] / upper(g_, i) - lm_[i] / lower(g_, i)) : 0.0;
         backsolve<M, XN>(pos, v, a, h);
         const double tp = max_step(), td = std::min(max_dual(0.0, false), tp);
         double ga = 0.0;
         for (size_t i = 0; i < nc; ++i) {
-          const double sp = 1.0 - g_[i], sm = 1.0 + g_[i];
-          const double np = lp_[i] + td * (lp_[i] * dg_[i] / sp - lp_[i]);
-          const double nm = lm_[i] + td * (-lm_[i] * dg_[i] / sm - lm_[i]);
-          ga += np * (sp - tp * dg_[i]) + nm * (sm + tp * dg_[i]);
+          const double sp = upper(g_, i), sm = lower(g_, i);
+          const double np = lp_[i] + td * (lp_[i] * dg_p(i) / sp - lp_[i]);
+          const double nm = lm_[i] + td * (-lm_[i] * dg_m(i) / sm - lm_[i]);
+          ga += np * (sp - tp * dg_p(i)) + nm * (sm + tp * dg_m(i));
         }
         ga *= inc;
         const double ratio = ga / mu;
@@ -636,50 +702,95 @@ struct WaypointsIpm::Impl {
         retract<M>(tp, v, a, h);
         evaluate<M>(pos, vn_.data(), an_.data(), hn_.data(), wn_.data(), gt_.data());
         for (size_t i = 0; i < nc; ++i) {
-          const double sp = 1.0 - g_[i], sm = 1.0 + g_[i];
+          const double sp = upper(g_, i), sm = lower(g_, i);
           const double e = std::min(0.5, std::max(-0.5, gt_[i] - g_[i] - tp * dg_[i]));
-          const double dlp = lp_[i] * dg_[i] / sp - lp_[i], dlm = -lm_[i] * dg_[i] / sm - lm_[i];
+          const double dlp = lp_[i] * dg_p(i) / sp - lp_[i], dlm = -lm_[i] * dg_m(i) / sm - lm_[i];
           const double f = tp * tp;
           // Safeguard: bound the second-order corrections relative to mu
-          corr_p_[i] = std::min(std::max(lp_[i] * e + f * dlp * dg_[i], -10 * mu), 10 * mu);
-          corr_m_[i] = std::min(std::max(-lm_[i] * e - f * dlm * dg_[i], -10 * mu), 10 * mu);
+          corr_p_[i] = std::min(std::max(lp_[i] * e + f * dlp * dg_p(i), -10 * mu), 10 * mu);
+          corr_m_[i] = std::min(std::max(-lm_[i] * e - f * dlm * dg_m(i), -10 * mu), 10 * mu);
         }
       }
-      for (size_t i = 0; i < nc; ++i) {
-        gr_[i] = (target + corr_p_[i]) / (1.0 - g_[i]) - (target + corr_m_[i]) / (1.0 + g_[i]);
+      const auto solve_step = [&]() {
+        for (size_t i = 0; i < nc; ++i) {
+          gr_[i] = (target + corr_p_[i]) / upper(g_, i) - (target + corr_m_[i]) / lower(g_, i);
+          if (wide) gr_[i] += dr_[i] * (lp_[i] / upper(g_, i) - lm_[i] / lower(g_, i));
+        }
+        backsolve<M, XN>(pos, v, a, h);
+        return max_step();
+      };
+      double tp = solve_step();
+      if constexpr (Moving) {
+        // Retry a poor step without the second-order terms, but with more centering
+        if (tp < kPoorStep) {
+          target = mu;
+          std::fill(corr_p_.begin(), corr_p_.end(), 0.0);
+          std::fill(corr_m_.begin(), corr_m_.end(), 0.0);
+          tp = solve_step();
+        }
       }
-      backsolve<M, XN>(pos, v, a, h);
-      double tp = max_step();
       const double td = max_dual(target, true);
       int ls = 0;
       // Each constraint has to keep 0.5% of its slack. 0.6^30 is 2e-7: the step has failed by then.
       for (; ls < 30; ++ls, tp *= kBacktrack) {
         retract<M>(tp, v, a, h);
-        if (!(evaluate<M>(pos, vn_.data(), an_.data(), hn_.data(), wn_.data(), gt_.data()) < 1.0))
-          continue;
+        const double worst =
+            evaluate<M>(pos, vn_.data(), an_.data(), hn_.data(), wn_.data(), gt_.data());
         bool ok = true;
-        for (size_t i = 0; i < nc; ++i)
-          ok = ok && 1.0 - gt_[i] >= 0.005 * (1.0 - g_[i]) && 1.0 + gt_[i] >= 0.005 * (1.0 + g_[i]);
+        if constexpr (Moving) {
+          for (size_t i = 0; i < nc; ++i) {
+            const double limit = 1.0 + std::max(0.0, r_[i] - tp * dr_[i]);
+            ok = ok && limit - gt_[i] >= 0.005 * upper(g_, i) &&
+                 limit + gt_[i] >= 0.005 * lower(g_, i);
+          }
+        } else {
+          if (!(worst < 1.0)) continue;
+          for (size_t i = 0; i < nc; ++i)
+            ok = ok && upper(gt_, i) >= 0.005 * upper(g_, i) &&
+                 lower(gt_, i) >= 0.005 * lower(g_, i);
+        }
         if (ok) break;
       }
       // A poor step under the exact curvature is followed by one Gauss-Newton iteration
       const bool skipped = skip_curvature;
       skip_curvature = !skipped && gap < kCurvatureGap * T && tp < kPoorStep;
+      if constexpr (Moving) {
+        poor_steps = (tp < kPoorStep) ? poor_steps + 1 : 0;
+        if (poor_steps == kMaxPoorSteps) break;
+      }
       if (ls == 30) {
         if (skip_curvature) continue;
         break;
       }
       double ga = 0.0;
       for (size_t i = 0; i < nc; ++i) {
-        lp_[i] += td * ((target + corr_p_[i] + lp_[i] * dg_[i]) / (1.0 - g_[i]) - lp_[i]);
-        lm_[i] += td * ((target + corr_m_[i] - lm_[i] * dg_[i]) / (1.0 + g_[i]) - lm_[i]);
-        ga += lp_[i] * (1.0 - gt_[i]) + lm_[i] * (1.0 + gt_[i]);
+        lp_[i] += td * ((target + corr_p_[i] + lp_[i] * dg_p(i)) / upper(g_, i) - lp_[i]);
+        lm_[i] += td * ((target + corr_m_[i] - lm_[i] * dg_m(i)) / lower(g_, i) - lm_[i]);
+        if constexpr (!Moving) ga += lp_[i] * upper(gt_, i) + lm_[i] * lower(gt_, i);
+      }
+      const bool was_wide = wide;
+      if constexpr (Moving) {
+        for (size_t i = 0; wide && i < nc; ++i) {
+          r_[i] = std::max(0.0, r_[i] - tp * dr_[i]);
+          dr_[i] = (r_[i] > 0.0) ? (1.0 - tp) * dr_[i] : 0.0;
+        }
+        wide = wide && std::any_of(dr_.begin(), dr_.end(), is_positive);
+        for (size_t i = 0; i < nc; ++i) ga += lp_[i] * upper(gt_, i) + lm_[i] * lower(gt_, i);
       }
       mu = ga * inc;
       for (size_t i = 0; i < nc; ++i) {
-        const double sp = mu / (1.0 - gt_[i]), sm = mu / (1.0 + gt_[i]);
+        const double sp = mu / upper(gt_, i), sm = mu / lower(gt_, i);
         lp_[i] = std::min(std::max(lp_[i], sp / kDualRange), sp * kDualRange);
         lm_[i] = std::min(std::max(lm_[i], sm / kDualRange), sm * kDualRange);
+      }
+      if (was_wide && !wide) {
+        // All limits hold now. Start to minimize the duration with its full weight.
+        mu = 0.0;
+        for (size_t k = 0; k < S; ++k) mu += hn_[k] * inc;
+        for (size_t i = 0; i < nc; ++i) {
+          lp_[i] = mu / upper(gt_, i);
+          lm_[i] = mu / lower(gt_, i);
+        }
       }
       g_.swap(gt_);
       std::copy_n(vn_.begin() + D, (S - 1) * D, v + D);
@@ -691,12 +802,12 @@ struct WaypointsIpm::Impl {
       res.iterations = it + 1;
       const double change = std::abs(Tn - T);
       T = Tn;
-      if (ga < kRelativeGap * T && change < kRelativeGap * T) {
+      if (!wide && ga < kRelativeGap * T && change < kRelativeGap * T) {
         res.ok = true;
         break;
       }
     }
-    res.duration = T;
+    if (!wide) res.duration = T;
     return res;
   }
 
@@ -704,17 +815,17 @@ struct WaypointsIpm::Impl {
   WaypointsIpmResult dispatch(const double* pos, double* v, double* a, double* h) {
     switch (D) {
       case 1:
-        return run<M, 2>(pos, v, a, h);
+        return moving_ ? run<M, 2, true>(pos, v, a, h) : run<M, 2, false>(pos, v, a, h);
       case 2:
-        return run<M, 4>(pos, v, a, h);
+        return moving_ ? run<M, 4, true>(pos, v, a, h) : run<M, 4, false>(pos, v, a, h);
       case 3:
-        return run<M, 6>(pos, v, a, h);
+        return moving_ ? run<M, 6, true>(pos, v, a, h) : run<M, 6, false>(pos, v, a, h);
       case 6:
-        return run<M, 12>(pos, v, a, h);
+        return moving_ ? run<M, 12, true>(pos, v, a, h) : run<M, 12, false>(pos, v, a, h);
       case 7:
-        return run<M, 14>(pos, v, a, h);
+        return moving_ ? run<M, 14, true>(pos, v, a, h) : run<M, 14, false>(pos, v, a, h);
       default:
-        return run<M, 0>(pos, v, a, h);
+        return moving_ ? run<M, 0, true>(pos, v, a, h) : run<M, 0, false>(pos, v, a, h);
     }
   }
 
@@ -791,12 +902,14 @@ WaypointsIpm::~WaypointsIpm() = default;
 
 WaypointsIpmResult WaypointsIpm::solve(size_t sections, size_t dofs, const double* pos,
                                        const WaypointsSectionLimits* limits, double* v, double* a,
-                                       double* h, double tie_break) {
+                                       double* h, double tie_break,
+                                       const WaypointsIpmStart& moving_start) {
   Impl& s = *impl_;
   s.S = sections;
   s.D = dofs;
   s.X = 2 * dofs;
   s.tie_break_ = tie_break;
+  s.moving_ = static_cast<bool>(moving_start);
   s.scale_.resize(3 * sections * dofs);
   s.center_.resize(3 * sections * dofs);
   for (size_t u = 0; u < sections * dofs; ++u) {
@@ -824,8 +937,13 @@ WaypointsIpmResult WaypointsIpm::solve(size_t sections, size_t dofs, const doubl
       as = s.a2_.data();
       hs = s.h2_.data();
     }
-    s.initial_durations(pos, limits, hs);
-    s.spline(pos, vs, as, hs);
+    if (s.moving_) {
+      if (!moving_start(start == 0.9 ? 0 : 1, vs, as, hs)) break;
+      s.start_ = 0.9;
+    } else {
+      s.initial_durations(pos, limits, hs);
+      s.spline(pos, vs, as, hs);
+    }
     const auto r = s.run_with_pieces(s.pieces_, pos, vs, as, hs);
     const int iterations = best.iterations + r.iterations;
     if (r.duration > 0.0 && (!(best.duration > 0.0) || r.duration < best.duration)) {

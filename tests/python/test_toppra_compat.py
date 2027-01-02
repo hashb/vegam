@@ -252,15 +252,39 @@ def test_vegam_overrides_match_native_api():
     assert compat.duration == pytest.approx(native.duration, rel=1e-12)
 
 
-def test_only_rest_to_rest():
+@pytest.mark.parametrize("parametrizer", [None, "ParametrizeConstAccel", "QuinticSpline"])
+def test_boundary_velocities(parametrizer):
     ss, way, vlim, alim = problem(2)
-    instance = algo.TOPPRA([constraint.JointVelocityConstraint(vlim)], ta.SplineInterpolator(ss, way))
-    with pytest.raises(NotImplementedError):
-        instance.compute_trajectory(0.1, 0)
-    with pytest.raises(NotImplementedError):
-        instance.compute_parameterization(0, 0.2)
+    path = ta.SplineInterpolator(ss, way)
+    cs = [constraint.JointVelocityConstraint(vlim), constraint.JointAccelerationConstraint(alim)]
+    instance = algo.TOPPRA(cs, path, parametrizer=parametrizer)
+    rest = instance.compute_trajectory()
+    sd_start, sd_end = (0.2 * np.min(np.max(vlim, axis=-1) / np.abs(path(s, 1))) for s in (ss[0], ss[-1]))
+    moving = instance.compute_trajectory(sd_start, sd_end)
+    assert rest is not None and moving is not None
+    assert moving.duration < rest.duration
+    np.testing.assert_allclose(moving(0, 1), sd_start * path(ss[0], 1), atol=1e-9)
+    np.testing.assert_allclose(moving(moving.duration, 1), sd_end * path(ss[-1], 1), atol=1e-9)
+    _, sd_vec, _ = instance.compute_parameterization(sd_start, sd_end)
+    assert sd_vec is not None
+    assert (sd_vec[0], sd_vec[-1]) == pytest.approx((sd_start, sd_end))
+    # The velocities belong to the call, not to the solver.
+    again = instance.compute_trajectory()
+    assert again is not None and again.duration == pytest.approx(rest.duration, rel=1e-12)
     with pytest.raises(ValueError):
         instance.compute_parameterization(-1, 0)
+
+
+def test_desired_duration_needs_ends_at_rest():
+    ss, way, vlim, _ = problem(2)
+    instance = algo.TOPPRAsd([constraint.JointVelocityConstraint(vlim)], ta.SplineInterpolator(ss, way))
+    instance.set_desired_duration(100.0)
+    solver, ends = instance._vegam, instance._ends
+    with pytest.raises(NotImplementedError):
+        instance.compute_trajectory(0.1, 0)
+    assert instance._vegam is solver and instance._ends == ends
+    trajectory = instance.compute_trajectory()
+    assert trajectory is not None and trajectory.duration == pytest.approx(100.0)
 
 
 def test_unknown_arguments_are_rejected():

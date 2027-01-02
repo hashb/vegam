@@ -22,6 +22,7 @@
 #include <vegam/algorithm.hpp>
 #include <vegam/algorithm/toppra.hpp>
 #include <vegam/algorithm/toppra3.hpp>
+#include <vegam/state.hpp>
 #include <vegam/planner.hpp>
 #include <vegam/parameterizer.hpp>
 #include <vegam/parameterizer/const_accel.hpp>

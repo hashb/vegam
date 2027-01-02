@@ -19,6 +19,7 @@ from ._vegam import (
     OutputType,
     ParameterizationData,
     Parameterizer,
+    PathState,
     PlanOptions,
     ReturnCode,
     _default_gridpoints,
@@ -60,7 +61,8 @@ class PathParameterizationAlgorithm:
     """Base class for :class:`TOPPRA` and :class:`TOPPRA3`.
 
     Configured once with :class:`vegam.PlanOptions` (``options.algorithm`` is ignored: the
-    class is the algorithm). Reuse a solver with a fixed path,
+    class is the algorithm), and starting and ending at rest unless ``start`` or ``end`` give a
+    :class:`vegam.PathState`, see :func:`vegam.plan`. Reuse a solver with a fixed path,
     constraints and options; limits can vary with path position. Create a new solver to
     change the options, or if a constraint or its callback data changes.
     """
@@ -73,12 +75,19 @@ class PathParameterizationAlgorithm:
         path: GeometricPath,
         constraints: Sequence[LinearConstraint],
         options: PlanOptions | None = None,
+        *,
+        start: PathState | None = None,
+        end: PathState | None = None,
     ) -> None:
         if options is not None and not isinstance(options, PlanOptions):
             raise TypeError(f"options must be a PlanOptions instance, got {type(options).__name__}")
         self._constraints = _constraint_tuple(constraints)
         self._algo: _CoreAlgorithm = self._core_class(
-            path, self._constraints, PlanOptions() if options is None else options
+            path,
+            self._constraints,
+            PlanOptions() if options is None else options,
+            start=PathState() if start is None else start,
+            end=PathState() if end is None else end,
         )
 
     def _default_gridpoints(self) -> NDArray[np.float64]:
@@ -137,7 +146,7 @@ class PathParameterizationAlgorithm:
         return data
 
     def compute_parameterization(self) -> ParameterizationData:
-        """Compute a rest-to-rest parameterization, returning :class:`vegam.ParameterizationData`.
+        """Compute the parameterization, returning :class:`vegam.ParameterizationData`.
 
         Errors, including invalid input, are reported in ``data.status`` and
         ``data.message``; nothing is raised.
@@ -145,7 +154,7 @@ class PathParameterizationAlgorithm:
         return self._compute()
 
     def compute_trajectory(self) -> Parameterizer | None:
-        """Plan a rest-to-rest trajectory.
+        """Plan the trajectory.
 
         Returns ``None`` unless the status is ``OK``; :attr:`problem_data` then holds the
         status and message. Nothing is raised for invalid input. To change the target

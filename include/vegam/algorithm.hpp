@@ -21,6 +21,7 @@
 #include <vector>
 #include <vegam/constraint.hpp>
 #include <vegam/geometric_path.hpp>
+#include <vegam/state.hpp>
 #include <vegam/vegam.hpp>
 
 namespace vegam {

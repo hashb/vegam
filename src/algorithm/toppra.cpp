@@ -1,5 +1,6 @@
 #include "algorithm/toppra_core.hpp"
 
+#include "parameterizer/quintic_helpers.hpp"
 #include "tolerances.hpp"
 
 #include <algorithm>
@@ -30,14 +31,23 @@ ReturnCode ToppraCore::computeForwardPass() {
   Vector& x = m_data.path_velocities_squared;
   m_failedStage = -1;
   m_startVelocityInfeasible = false;
-  if (K(0, 0) > detail::kAbsTol * m_xScale) {
+  const value_type xStart = startX(),
+                   // A first guess of TOPPRA3 may start further off.
+      slack = (m_computingFeasibleSets ? 0.2 : 2 * endTolerance()) * xStart +
+              detail::kAbsTol * m_xScale;
+  if (K(0, 0) > xStart + slack || K(0, 1) < xStart - slack) {
     m_startVelocityInfeasible = true;
     m_data.failure_position = m_data.gridpoints[0];
-    m_messages << "Zero start velocity violates the velocity bounds at the "
-                  "start of the path.\n";
+    if (xStart > 0)
+      m_messages << "No motion within the limits starts with the path velocity " << m_start.velocity
+                 << ": it must be between " << std::sqrt(std::max(K(0, 0), value_type(0)))
+                 << " and " << std::sqrt(std::max(K(0, 1), value_type(0))) << ".\n";
+    else
+      m_messages << "Zero start velocity violates the velocity bounds at the "
+                    "start of the path.\n";
     return ReturnCode::ERR_FAIL_FORWARD_PASS;
   }
-  x[0] = 0;
+  x[0] = xStart > 0 ? std::clamp(xStart, K(0, 0), K(0, 1)) : 0;
   for (Eigen::Index i = 0; i < m_N; ++i) {
     value_type u;
     if (!forwardStep(i, x[i], K(i + 1, 0), K(i + 1, 1), u)) {
@@ -48,7 +58,16 @@ ReturnCode ToppraCore::computeForwardPass() {
     }
     x[i + 1] = std::min(K(i + 1, 1), std::max(K(i + 1, 0), x[i] + 2 * m_deltas[i] * u));
   }
+  if (hasMovingEnd()) {
+    x[0] = xStart;
+    x[m_N] = endX();
+  }
   return ReturnCode::OK;
+}
+
+std::optional<value_type> ToppraCore::fixedEndAcceleration(int end) const {
+  if (constantAccelerationOutput()) return std::nullopt;
+  return AlgorithmCore::fixedEndAcceleration(end);
 }
 
 ParameterizerPtr ToppraCore::makeParameterizer() const {
@@ -56,7 +75,10 @@ ParameterizerPtr ToppraCore::makeParameterizer() const {
   const Vector vs = m_data.pathVelocities();
   switch (m_outputType) {
     case OutputType::QuinticSpline:
-      return std::make_shared<parameterizer::QuinticSpline>(m_path, m_data.gridpoints, vs, true);
+      return std::make_shared<parameterizer::QuinticSpline>(
+          m_path, m_data.gridpoints, vs,
+          detail::computePathAccelerations(m_data.gridpoints, vs.cwiseAbs2(),
+                                           fixedEndAcceleration(0), fixedEndAcceleration(1)));
     default:
       return std::make_shared<parameterizer::ConstAccel>(m_path, m_data.gridpoints, vs);
   }

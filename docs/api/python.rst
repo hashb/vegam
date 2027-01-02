@@ -23,6 +23,10 @@ Planning in one call
 
 .. autofunction:: vegam.strict_plan_options
 
+.. autoclass:: vegam.JointState
+
+.. autoclass:: vegam.PathState
+
 .. autoclass:: vegam.PlanResult
 
 .. autoclass:: vegam.PlanOptions

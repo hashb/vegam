@@ -18,7 +18,7 @@ def check_motion(path, velocity, acceleration, jerk=None, **options):
     constraints = [JointVelocity(velocity), JointAcceleration(acceleration)]
     if jerk is not None:
         constraints.append(JointJerk(jerk))
-    result = vg.plan(path, constraints, **options)
+    result = vg.plan(path, constraints, options=vg.fast_plan_options(**options))
     assert result.ok and result.data.limits_satisfied, result.data.message
     traj = result.trajectory
     ends = np.array([0.0, traj.duration])

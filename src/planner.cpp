@@ -12,6 +12,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vegam/algorithm/toppra.hpp>
 #include <vegam/algorithm/toppra3.hpp>
 #include <vegam/constraint/joint_acceleration.hpp>
@@ -22,18 +23,18 @@ namespace vegam {
 
 namespace {
 
-std::unique_ptr<PathParameterizationAlgorithm> makeSolver(const GeometricPathPtr& path,
-                                                          const LinearConstraintPtrs& constraints,
-                                                          const PlanOptions& options,
-                                                          bool useThirdOrder) {
+std::unique_ptr<PathParameterizationAlgorithm> makeSolver(
+    const GeometricPathPtr& path, const LinearConstraintPtrs& constraints, const PathState& start,
+    const PathState& end, const PlanOptions& options, bool useThirdOrder) {
   switch (options.algorithm) {
     case PlanOptions::Algorithm::Auto:
-      if (useThirdOrder) return std::make_unique<algorithm::TOPPRA3>(path, constraints, options);
-      return std::make_unique<algorithm::TOPPRA>(path, constraints, options);
+      if (useThirdOrder)
+        return std::make_unique<algorithm::TOPPRA3>(path, constraints, start, end, options);
+      return std::make_unique<algorithm::TOPPRA>(path, constraints, start, end, options);
     case PlanOptions::Algorithm::TOPPRA:
-      return std::make_unique<algorithm::TOPPRA>(path, constraints, options);
+      return std::make_unique<algorithm::TOPPRA>(path, constraints, start, end, options);
     case PlanOptions::Algorithm::TOPPRA3:
-      return std::make_unique<algorithm::TOPPRA3>(path, constraints, options);
+      return std::make_unique<algorithm::TOPPRA3>(path, constraints, start, end, options);
   }
   return nullptr;
 }
@@ -79,6 +80,14 @@ value_type minScaleOnSegment(const Vector& positions, const Vector& factors, val
   return min_val;
 }
 
+// Rounding error between a waypoint and the position of a state that count as the same, relative to
+// the position but at least to 1
+constexpr value_type kSamePositionTolerance = 1e-9;
+
+PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
+                          const JointState& start, const JointState& end,
+                          const ZuegigOptions& options, std::exception_ptr& cause);
+
 }  // namespace
 
 PlanOptions fastPlanOptions() {
@@ -106,13 +115,19 @@ PlanOptions strictPlanOptions() {
 
 PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
                 const PlanOptions& options) {
+  return plan(path, constraints, PathState{}, PathState{}, options);
+}
+
+PlanResult plan(const GeometricPathPtr& path, const LinearConstraintPtrs& constraints,
+                const PathState& start, const PathState& end, const PlanOptions& options) {
   std::exception_ptr cause;
-  return detail::planWithCause(path, constraints, options, cause);
+  return detail::planWithCause(path, constraints, start, end, options, cause);
 }
 
 PlanResult detail::planWithCause(const GeometricPathPtr& path,
-                                 const LinearConstraintPtrs& constraints,
-                                 const PlanOptions& options, std::exception_ptr& cause) {
+                                 const LinearConstraintPtrs& constraints, const PathState& start,
+                                 const PathState& end, const PlanOptions& options,
+                                 std::exception_ptr& cause) {
   cause = nullptr;
   PlanResult result;
   auto fail = [&](ReturnCode status, const char* message) {
@@ -131,7 +146,7 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
     }
 
     std::unique_ptr<PathParameterizationAlgorithm> algo =
-        makeSolver(path, constraints, options, thirdOrder);
+        makeSolver(path, constraints, start, end, options, thirdOrder);
     if (!algo) {
       fail(ReturnCode::ERR_INVALID_INPUT, "Unknown planning algorithm.");
       return result;
@@ -151,17 +166,56 @@ PlanResult detail::planWithCause(const GeometricPathPtr& path,
 
 PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
                          const ZuegigOptions& options) {
+  return planWaypoints(waypoints, constraints, JointState{}, JointState{}, options);
+}
+
+PlanResult planWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
+                         const JointState& start, const JointState& end,
+                         const ZuegigOptions& options) {
   std::exception_ptr cause;
-  return detail::planWaypointsWithCause(waypoints, constraints, options, cause);
+  return detail::planWaypointsWithCause(waypoints, constraints, start, end, options, cause);
 }
 
 PlanResult detail::planWaypointsWithCause(const Vectors& waypoints,
                                           const LinearConstraintPtrs& constraints,
+                                          const JointState& start, const JointState& end,
                                           const ZuegigOptions& options, std::exception_ptr& cause) {
+  if (start.position.size() == 0 && end.position.size() == 0)
+    return solveWaypoints(waypoints, constraints, start, end, options, cause);
+  // A waypoint at the position of a state is the same one. Rounding errors would otherwise
+  // leave a very short segment, which a moving joint passes in almost no time.
+  const auto same = [&](const Vector& q, const Vector& position) {
+    if (q.size() != position.size()) return false;
+    const value_type tol = std::min(options.duplicate_tolerance, options.max_path_deviation);
+    return ((q - position).array().abs() <=
+            (kSamePositionTolerance * position.array().abs().max(1)).max(tol))
+        .all();
+  };
+  Vectors all = waypoints;
+  if (start.position.size() > 0) {
+    const bool replace = !all.empty() && same(all.front(), start.position);
+    if (replace) all.front() = start.position;
+    // Two equal positions remain two poses
+    if (!replace || (all.size() == 1 && end.position.size() == 0))
+      all.insert(all.begin(), start.position);
+  }
+  if (end.position.size() > 0) {
+    const bool replace = same(all.back(), end.position);
+    if (replace && (all.size() > 1 || start.position.size() == 0)) all.back() = end.position;
+    if (!replace || all.size() == 1) all.push_back(end.position);
+  }
+  return solveWaypoints(all, constraints, start, end, options, cause);
+}
+
+namespace {
+
+PlanResult solveWaypoints(const Vectors& waypoints, const LinearConstraintPtrs& constraints,
+                          const JointState& start, const JointState& end,
+                          const ZuegigOptions& options, std::exception_ptr& cause) {
   cause = nullptr;
-  const auto start = std::chrono::steady_clock::now();
+  const auto start_time = std::chrono::steady_clock::now();
   auto elapsed = [&]() {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count();
   };
 
   PlanResult result;
@@ -178,6 +232,17 @@ PlanResult detail::planWaypointsWithCause(const Vectors& waypoints,
     fail(ReturnCode::ERR_INVALID_INPUT, "planWaypoints requires at least two nonempty poses.");
     return result;
   }
+  // Before the sizes of the constraints, which would blame those
+  for (const auto& [name, position, other] :
+       {std::tuple("start", &start.position, &waypoints.back()),
+        std::tuple("end", &end.position, &waypoints.front())})
+    if (position->size() > 0 && position->size() != other->size()) {
+      fail(ReturnCode::ERR_INVALID_INPUT, "The position of the " + std::string(name) +
+                                              " state has " + std::to_string(position->size()) +
+                                              " values, but the waypoints have " +
+                                              std::to_string(other->size()) + ".");
+      return result;
+    }
   const Eigen::Index dof = waypoints.front().size();
   const std::size_t S = waypoints.size() - 1;
 
@@ -322,7 +387,7 @@ PlanResult detail::planWaypointsWithCause(const Vectors& waypoints,
   }
 
   try {
-    result = detail::solveZuegig(waypoints, v_min, v_max, a_min, a_max, j_hi, options);
+    result = detail::solveZuegig(waypoints, v_min, v_max, a_min, a_max, j_hi, start, end, options);
     result.data.compute_time = elapsed();
     if (!result.ok())
       VEGAM_LOG_WARN("planWaypoints: " << toString(result.status()) << ": " << result.data.message);
@@ -337,5 +402,7 @@ PlanResult detail::planWaypointsWithCause(const Vectors& waypoints,
   }
   return result;
 }
+
+}  // namespace
 
 }  // namespace vegam

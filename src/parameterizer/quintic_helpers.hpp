@@ -2,12 +2,17 @@
 #ifndef VEGAM_SRC_PARAMETERIZER_QUINTIC_HELPERS_HPP
 #define VEGAM_SRC_PARAMETERIZER_QUINTIC_HELPERS_HPP
 
+#include <optional>
 #include <vector>
 #include <vegam/vegam.hpp>
 
 namespace vegam {
 namespace detail {
 
+/// Path accelerations estimated from the squared path velocities, with the given values at the
+/// first and last gridpoint (estimated where unset).
+Vector computePathAccelerations(const Vector& gridpoints, const Vector& vsquared,
+                                std::optional<value_type> first, std::optional<value_type> last);
 Vector computePathAccelerations(const Vector& gridpoints, const Vector& vsquared,
                                 bool zeroEndAcceleration);
 

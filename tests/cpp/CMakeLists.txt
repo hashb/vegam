@@ -1,6 +1,6 @@
 vegam_find_googletest()
 
-add_executable(vegam_tests test_path.cpp test_solvers.cpp test_toppra_lp.cpp test_algorithm.cpp
+add_executable(vegam_tests test_path.cpp test_end_states.cpp test_solvers.cpp test_toppra_lp.cpp test_algorithm.cpp
   test_quintic_ipm.cpp
   test_constraints.cpp test_constraint_cache.cpp test_robustness.cpp
   test_parameterizer_eval.cpp test_cobot_constraints.cpp

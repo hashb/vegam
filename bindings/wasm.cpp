@@ -474,6 +474,23 @@ class TrajectoryJS {
   double timeAtPathPosition(double s) const { return traj->timeAtPathPosition(s); }
   // Arrival times [s] at the path's input waypoints (empty if unavailable).
   em::val waypointTimes() const { return toFloat64Array(traj->waypointTimes()); }
+  // States at time t, to continue the trajectory: the `start` option of planWaypoints() and plan().
+  em::val jointState(double t) const {
+    const JointState state = traj->jointState(t);
+    em::val out = em::val::object();
+    out.set("position", toFloat64Array(state.position));
+    out.set("velocity", toFloat64Array(state.velocity));
+    out.set("acceleration", toFloat64Array(state.acceleration));
+    return out;
+  }
+  em::val pathState(double t) const {
+    const PathState state = traj->pathState(t);
+    em::val out = em::val::object();
+    out.set("position", state.position.value_or(0));
+    out.set("velocity", state.velocity);
+    out.set("acceleration", state.acceleration);
+    return out;
+  }
 
  private:
   em::val pack(const Vector& ts, const Vectors& q, const Vectors& qd, const Vectors& qdd,
@@ -521,6 +538,36 @@ bool hasOption(const em::val& options, const char* k) {
          !options[k].isNull();
 }
 
+// Options start and end of plan() and planWaypoints(): { position, velocity, acceleration }, each
+// optional.
+em::val stateObject(const em::val& options, const char* k) {
+  const em::val object = options[k];
+  if (object.typeOf().as<std::string>() != "object" || object.isArray())
+    throw std::invalid_argument(std::string(k) +
+                                " must be an object with position, velocity, or acceleration");
+  return object;
+}
+
+PathState readPathState(const em::val& options, const char* k) {
+  PathState state;
+  if (!hasOption(options, k)) return state;
+  const em::val object = stateObject(options, k);
+  if (hasOption(object, "position")) state.position = object["position"].as<double>();
+  if (hasOption(object, "velocity")) state.velocity = object["velocity"].as<double>();
+  if (hasOption(object, "acceleration")) state.acceleration = object["acceleration"].as<double>();
+  return state;
+}
+
+JointState readJointState(const em::val& options, const char* k) {
+  JointState state;
+  if (!hasOption(options, k)) return state;
+  const em::val object = stateObject(options, k);
+  if (hasOption(object, "position")) state.position = toVector(object["position"]);
+  if (hasOption(object, "velocity")) state.velocity = toVector(object["velocity"]);
+  if (hasOption(object, "acceleration")) state.acceleration = toVector(object["acceleration"]);
+  return state;
+}
+
 int readInt(const em::val& options, const char* k) {
   // Checked as a double first: as<int>() truncates fractions and wraps large values.
   const em::val value = options[k];
@@ -532,6 +579,8 @@ int readInt(const em::val& options, const char* k) {
 
 // plan(path, constraints, options): planning failures are reported in the returned
 // status rather than thrown (wrong JS option types still throw). `options` (all optional):
+//   start, end: states along the path { position, velocity, acceleration } (default: at rest at
+//     the start and the end of the path)
 //   algorithm: "auto" | "toppra" | "toppra3"
 //   intervals: number of uniform grid intervals (0 = auto)
 //   gridpoints: explicit gridpoints
@@ -570,7 +619,8 @@ em::val planJS(const PathJS& path, const ConstraintsJS& constraints, const em::v
   if (has("enforcement")) opt.enforcement.enabled = options["enforcement"].as<bool>();
   if (has("fastMode")) opt.fast_mode = options["fastMode"].as<bool>();
 
-  return toResult(plan(path.path, constraints.items, opt));
+  return toResult(plan(path.path, constraints.items, readPathState(options, "start"),
+                       readPathState(options, "end"), opt));
 }
 
 ZuegigOptions parseZuegigOptions(const em::val& options) {
@@ -589,11 +639,14 @@ ZuegigOptions parseZuegigOptions(const em::val& options) {
   return opt;
 }
 
+// Options start and end are joint states { position, velocity, acceleration } with one value per
+// joint (default: at rest at the first and last waypoint). The others are those of ZuegigOptions.
 em::val planWaypointsJS(const em::val& flat, int dof, const ConstraintsJS& constraints,
                         const em::val& options) {
   const ZuegigOptions opt = parseZuegigOptions(options);
   const auto poses = toRows(flat, dof);
-  return toResult(planWaypoints(poses, constraints.items, opt));
+  return toResult(planWaypoints(poses, constraints.items, readJointState(options, "start"),
+                                readJointState(options, "end"), opt));
 }
 
 em::val removeDuplicateWaypointsJS(const em::val& waypoints, int dof, double tolerance) {
@@ -715,7 +768,9 @@ EMSCRIPTEN_BINDINGS(vegam) {
       .function("sample", &G<&TrajectoryJS::sample>::call)
       .function("evalAt", &G<&TrajectoryJS::evalAt>::call)
       .function("timeAtPathPosition", &G<&TrajectoryJS::timeAtPathPosition>::call)
-      .function("waypointTimes", &G<&TrajectoryJS::waypointTimes>::call);
+      .function("waypointTimes", &G<&TrajectoryJS::waypointTimes>::call)
+      .function("jointState", &G<&TrajectoryJS::jointState>::call)
+      .function("pathState", &G<&TrajectoryJS::pathState>::call);
 
   em::function("plan", &G<&planJS>::call);
   em::function("plan", em::optional_override([](const PathJS& p, const ConstraintsJS& c) {

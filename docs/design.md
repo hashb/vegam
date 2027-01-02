@@ -259,7 +259,7 @@ unless you benchmark your specific workload.
 ## Robustness testing
 
 The fuzz harness (`tests/fuzz`) plans random problems and checks every result
-independently against its limits. It covers 20 families of problems, from
+independently against its limits. It covers 22 families of problems, from
 1-joint micro-motions to 6-joint tool motions through singularities, with
 constant and path-varying joint, torque, and tool limits. It runs on every pull
 request with both `strictPlanOptions()` and `fastPlanOptions()`, and nightly with

@@ -7,7 +7,7 @@ and torque-rate limits, Cartesian tool limits, and `vegam.plan`.
 
 ## Step 1: Drop-in compatibility (`vegam.compat.toppra`)
 
-For **rest-to-rest** scripts ($\dot{s}(0) = \dot{s}(T) = 0$), replace
+Replace
 `import toppra as ta` with `import vegam.compat.toppra as ta`:
 
 ```python
@@ -19,7 +19,8 @@ import vegam.compat.toppra.constraint as constraint
 The compatibility layer preserves toppra's class names, argument order, and
 method signatures. Differences from upstream toppra:
 
-- Only rest-to-rest boundary conditions (`sd_start = sd_end = 0`) are supported.
+- `TOPPRAsd` needs `sd_start = sd_end = 0`; the other algorithms support moving
+  ends.
 - Discretization always uses toppra's interpolation scheme
   (`discretization_scheme` is accepted for compatibility).
 - `solver_wrapper` is ignored (vegam uses its built-in `LP2D` solver).
@@ -81,9 +82,11 @@ Key differences from `vegam.compat.toppra`:
   `vegam.plan(path, constraints)`, `algorithm.TOPPRA(path, constraints, options)`,
   and `algorithm.TOPPRA3(path, constraints, options)`, where `options` is a
   `vegam.PlanOptions`.
-- **Rest-to-rest signatures:** `compute_trajectory()` and
-  `compute_parameterization() -> ParameterizationData` replace
-  `(sd_start, sd_end, ...)`; target duration and cycle time are `PlanOptions`
+- **States instead of velocities:** `compute_trajectory()` and
+  `compute_parameterization() -> ParameterizationData` take no arguments. Pass
+  `start=vegam.PathState(velocity=sd_start)` and `end=...` to `vegam.plan` or to
+  the constructor of the algorithm; see
+  [Moving start and end states](guide/end-states.md). Target duration and cycle time are `PlanOptions`
   fields.
 - **Duplicate waypoint filtering:**
   `vegam.remove_duplicate_waypoints(waypoints, tolerance, return_indices=True)`.
