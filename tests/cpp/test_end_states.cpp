@@ -268,6 +268,46 @@ TEST(PathStates, ReportsStatesOutsideTheLimits) {
   }
 }
 
+TEST(PathStates, TooFastEndRejectsWithZeroMaxIterationsAndZeroTolerance) {
+  const auto shortLine = line(2, 0.1);
+  for (const bool jerk : {false, true}) {
+    const LinearConstraintPtrs limits = jointLimits(2, jerk);
+    for (const value_type tol : {0.0, 1e-12}) {
+      PlanOptions opts = fastPlanOptions();
+      opts.enforcement.tolerance = tol;
+      const PlanResult startRes = plan(shortLine, limits, moving(1.5), PathState{}, opts);
+      EXPECT_FALSE(startRes.ok()) << "jerk=" << jerk << " tol=" << tol;
+      EXPECT_FALSE(startRes.trajectory);
+      const PlanResult endRes = plan(shortLine, limits, PathState{}, moving(1.5), opts);
+      EXPECT_FALSE(endRes.ok()) << "jerk=" << jerk << " tol=" << tol;
+      EXPECT_FALSE(endRes.trajectory);
+    }
+  }
+  // With max_iterations = 0, a moving state that cannot be met must fail instead of falling back
+  // to a rest-to-rest profile.
+  const LinearConstraintPtrs jerkLimits = jointLimits(2, true);
+  for (const bool enforce : {true, false}) {
+    PlanOptions opts = fastPlanOptions();
+    opts.toppra3.max_iterations = 0;
+    opts.enforcement.enabled = enforce;
+    const PlanResult startRes = plan(shortLine, jerkLimits, moving(1.5), PathState{}, opts);
+    EXPECT_FALSE(startRes.ok()) << "enforce=" << enforce;
+    EXPECT_FALSE(startRes.trajectory);
+    const PlanResult endRes = plan(shortLine, jerkLimits, PathState{}, moving(1.5), opts);
+    EXPECT_FALSE(endRes.ok()) << "enforce=" << enforce;
+    EXPECT_FALSE(endRes.trajectory);
+  }
+  // When a moving start is feasible with max_iterations = 0, any OK result must preserve it.
+  PlanOptions feasibleOpts = fastPlanOptions();
+  feasibleOpts.toppra3.max_iterations = 0;
+  const PlanResult feasible =
+      plan(line(2, 1.0), jerkLimits, moving(0.5), PathState{}, feasibleOpts);
+  if (feasible.ok()) {
+    ASSERT_TRUE(feasible.trajectory);
+    EXPECT_NEAR(feasible.trajectory->pathState(0).velocity, 0.5, 1e-6);
+  }
+}
+
 TEST(PathStates, RejectsInvalidStates) {
   const auto path = line(2, 1);
   const auto status = [&](const PathState& start, PlanOptions options = fastPlanOptions()) {

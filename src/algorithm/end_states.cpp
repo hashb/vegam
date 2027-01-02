@@ -284,7 +284,9 @@ bool detail::AlgorithmCore::allowToleranceNear(int end) {
   // little later in the new motion, needs less.
   const Vector& g = m_data.gridpoints;
   const value_type share = 0.8 * endTolerance();
-  raise = std::min(raise > 0 ? 2 * raise : 0.125 * share, kLargestRaise);
+  if (!(share > 0)) return false;
+  const value_type initial = std::max(0.125 * share, 0.01 * kLargestRaise);
+  raise = std::min(raise > 0 ? 2 * raise : initial, kLargestRaise);
   if (raise > share) m_looseNearEnds = true;
   const Vector raised =
       1 + raise * (1 - (g.array() - g[end == 0 ? 0 : m_N]).abs() / (0.5 * m_settleDistance[e]));

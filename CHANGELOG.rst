@@ -24,6 +24,8 @@ Forthcoming
   of range, such as a negative ``duration``, still return ``ERR_INVALID_INPUT``.
 * ``vegam.compat.toppra`` supports ``sd_start`` and ``sd_end`` other than zero,
   except in ``TOPPRAsd``.
+* Messages about states or waypoints outside the position bounds name the state
+  or waypoint, the joint, and the bounds.
 * The fuzz tests cover motions between moving states of earlier trajectories and
   random ones.
 

@@ -2828,9 +2828,13 @@ ReturnCode Toppra3Core::solveQuinticIpm() {
   bool restFeasible = true;
 
   if (m_options.max_iterations == 0) {
-    if (seedFromSecondOrder(x, a) != ReturnCode::OK) {
+    const ReturnCode seedRc = seedFromSecondOrder(x, a);
+    if (seedRc != ReturnCode::OK) {
+      // buildInitialGuess() constructs a rest-to-rest profile and must never replace a moving end.
+      if (hasMovingEnd()) return seedRc;
       buildFlatProblem();
-      buildInitialGuess(x, a, restFeasible);
+      if (const ReturnCode rc = buildInitialGuess(x, a, restFeasible); rc != ReturnCode::OK)
+        return rc;
     }
     m_data.path_velocities_squared = x;
     m_data.path_accelerations = a;
